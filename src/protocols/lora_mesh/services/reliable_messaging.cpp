@@ -24,6 +24,7 @@ namespace lora_mesh {
 
 namespace {
 using SlotType = types::protocols::lora_mesh::SlotAllocation::SlotType;
+}  // namespace
 
 // A resume snapshot holds every message the state machine can track
 static_assert(storage::ResumeSnapshotCodec::kMaxPendingReliable ==
@@ -32,7 +33,6 @@ static_assert(storage::ResumeSnapshotCodec::kMaxPendingPayload ==
               reliability::ReliableDelivery::kMaxReliablePayload);
 static_assert(storage::ResumeSnapshotCodec::kMaxResponders ==
               reliability::ReliableDelivery::kMaxGroupResponders);
-}  // namespace
 
 ReliableMessaging::ReliableMessaging(MessageCache& message_cache, Host host)
     : message_cache_(message_cache),
