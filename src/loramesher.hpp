@@ -276,6 +276,13 @@ class LoraMesher {
      * that acknowledges, then GroupWindowClosed with the number of members
      * that acknowledged.
      *
+     * A message that is open when the node deep-sleeps continues after the
+     * wake-up. The application restarts with the node, so register the
+     * callback before Start() and keep any MessageId you need across the
+     * sleep, for example in RTC_DATA_ATTR memory. A node that wakes too late
+     * to resume reports each open message as Failed and each open group
+     * window as GroupWindowClosed from Start().
+     *
      * @warning Runs on the protocol task; keep it short.
      *
      * @param callback Function to call with each outcome
