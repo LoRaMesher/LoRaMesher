@@ -345,8 +345,8 @@ mesher->Start();  // after a deep sleep: resumes the membership
 | `clock_drift_ppm` | 10000 | Worst-case error of the RTC sleep clock before it is calibrated (light sleep uses it too) |
 | `calibrated_drift_ppm` | 3000 | Worst-case error once the node has calibrated its sleep clock |
 
-- Only members deep-sleep, and only with nothing queued or in flight; the network manager stays
-  awake or light-sleeps.
+- Only members deep-sleep, and only with an empty TX queue. The network manager stays awake or
+  light-sleeps.
 - The prepare-sleep callback is asked for `PowerState::DEEP_SLEEP` first; a veto lets the node
   light-sleep instead. A deep sleep ends in a reboot (`setup()` runs again), never in the wake-up
   callback.
