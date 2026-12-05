@@ -8,6 +8,7 @@
 
 #ifdef LORAMESHER_BUILD_ARDUINO
 
+#include "esp_timer.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/queue.h"
 #include "freertos/task.h"
@@ -155,7 +156,17 @@ class RTOSFreeRTOS : public RTOS {
 #endif
     }
 
-    uint32_t getTickCount() override { return xTaskGetTickCount(); }
+    /**
+     * Milliseconds since boot, from esp_timer rather than xTaskGetTickCount().
+     * esp_light_sleep_start() (see LightSleep) stops the FreeRTOS tick and does
+     * not advance it on wake, so the tick count falls behind by every light
+     * sleep and slot timing drifts away from the rest of the network. esp_timer
+     * is corrected for light sleep. Wraps at 2^32 ms, as the tick count did at
+     * the usual 1000 Hz tick rate.
+     */
+    uint32_t getTickCount() override {
+        return static_cast<uint32_t>(esp_timer_get_time() / 1000ULL);
+    }
 
     void StartScheduler() override { vTaskStartScheduler(); }
 
