@@ -625,6 +625,7 @@ User payload: up to 251 bytes
 - Each receiving node delivers to the application layer AND re-broadcasts with TTL-1
 - De-duplication: 32-entry circular cache keyed on `(source, seq_num)` prevents duplicate delivery
 - A single per-node sequence counter numbers every link-layer packet a node originates (DATA, DATA_BROADCAST, DATA_GROUP and each DATA_RELIABLE attempt)
+- The counter starts at a random value on a cold start, so a restarted node rarely reuses a number its neighbours still cache. A warm restart continues the stored count
 - Messages with TTL ≤ 1 are delivered but not forwarded
 
 **Loop Prevention** (applies to both DATA and DATA_BROADCAST):
