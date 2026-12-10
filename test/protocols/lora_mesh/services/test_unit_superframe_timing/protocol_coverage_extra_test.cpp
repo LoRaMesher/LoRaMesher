@@ -5,8 +5,8 @@
  * Targets uncovered lines:
  * - LoRaMeshProtocol: setActionReceive failure, Configure network service
  *   failure, StartDiscovery null guard, GetTimeUntilNextDataSlot edge cases,
- *   GetDataSlotsPerSuperframe null guard, OnNetworkTopologyChange route_updated
- *   path, CreateServiceConfig (non-DEBUG), NotifyProtocolTask null guard
+ *   GetDataSlotsPerSuperframe null guard, route update callback,
+ *   CreateServiceConfig (non-DEBUG), NotifyProtocolTask null guard
  * - SuperframeService: GetTotalSlots, UpdateSlotDuration, GetUpdateInterval,
  *   IsAutoAdvanceEnabled, SetDiscoveryJitter/GetDiscoveryJitter,
  *   StopSuperframe while not running, StartSuperframe while already running,
@@ -17,10 +17,13 @@
 
 #include <gtest/gtest.h>
 
+#include <atomic>
 #include <chrono>
 #include <memory>
 #include <thread>
+#include <vector>
 
+#include "../test/utils/protocol_lifecycle_helpers.hpp"
 #include "hardware/hardware_manager.hpp"
 #include "os/os_port.hpp"
 #include "protocols/lora_mesh/services/superframe_service.hpp"
@@ -108,15 +111,51 @@ class ProtocolCoverageExtraTest : public ::testing::Test {
 };
 
 // ---------------------------------------------------------------------------
-// Init() with setActionReceive failure
+// Radio callback wiring is scoped to Start()/Stop()
 // ---------------------------------------------------------------------------
 
-TEST_F(ProtocolCoverageExtraTest, InitFailsWhenSetActionReceiveFails) {
+TEST_F(ProtocolCoverageExtraTest, StartFailsWhenSetActionReceiveFails) {
     auto hw = std::make_shared<ActionReceiveFailHW>();
     auto protocol = std::make_unique<protocols::LoRaMeshProtocol>();
 
-    Result result = protocol->Init(hw, 0x2001);
+    ASSERT_TRUE(protocol->Init(hw, 0x2001));
+    ASSERT_TRUE(protocol->Configure(LoRaMeshProtocolConfig(0x2001)));
+
+    Result result = protocol->Start();
     EXPECT_FALSE(result);
+    EXPECT_EQ(result.getErrorCode(), LoraMesherErrorCode::kHardwareError);
+}
+
+// ---------------------------------------------------------------------------
+// Application callbacks before Init() and across Stop()/Start()
+// ---------------------------------------------------------------------------
+
+TEST_F(ProtocolCoverageExtraTest, SetCallbacksBeforeInitIsSafe) {
+    auto protocol = std::make_unique<protocols::LoRaMeshProtocol>();
+
+    protocol->SetRouteUpdateCallback(
+        [](bool, AddressType, AddressType, uint8_t) {});
+    protocol->SetDataReceivedCallback(
+        [](AddressType, const std::vector<uint8_t>&) {});
+}
+
+TEST_F(ProtocolCoverageExtraTest, RouteUpdateCallbackSurvivesRestart) {
+    auto protocol = CreateInitialized();
+    std::atomic<int> route_updates{0};
+    protocol->SetRouteUpdateCallback(
+        [&route_updates](bool, AddressType, AddressType, uint8_t) {
+            route_updates.fetch_add(1);
+        });
+
+    ASSERT_TRUE(protocol->Start());
+    ASSERT_TRUE(protocol->Stop());
+    ASSERT_TRUE(protocol->Start());
+    ASSERT_TRUE(protocol->Stop());
+
+    ASSERT_TRUE(protocol->GetNetworkServiceForTest()->UpdateRouteEntry(
+        0x2000, 0x3000, /*hop_count=*/0, /*link_quality=*/200,
+        /*allocated_slots=*/1, /*capabilities=*/0));
+    EXPECT_GT(route_updates.load(), 0);
 }
 
 // ---------------------------------------------------------------------------
@@ -164,6 +203,86 @@ TEST_F(ProtocolCoverageExtraTest, GetTimeUntilNextDataSlotAfterStart) {
     // Just verify it doesn't crash
     (void)time;
     protocol->Stop();
+}
+
+// ---------------------------------------------------------------------------
+// ComputeWaitUntilSlot: wait until guard time before a slot's next occurrence
+// ---------------------------------------------------------------------------
+
+namespace {
+constexpr uint32_t kSlotMs = 650;
+constexpr uint32_t kSuperframeMs = 184 * kSlotMs;
+constexpr uint32_t kGuardMs = 200;
+constexpr uint32_t kSuperframeStartMs = 314370;
+constexpr uint32_t kTxSlotStartMs = kSuperframeStartMs + 6 * kSlotMs;
+}  // namespace
+
+TEST(ComputeWaitUntilSlotTest, SlotAheadWaitsUntilGuardBeforeSlot) {
+    const uint32_t now = kSuperframeStartMs + 2 * kSlotMs;
+    EXPECT_EQ(protocols::LoRaMeshProtocol::ComputeWaitUntilSlot(
+                  kTxSlotStartMs, now, kSuperframeMs, kGuardMs),
+              4 * kSlotMs - kGuardMs);
+}
+
+TEST(ComputeWaitUntilSlotTest, SlotAlreadyPastTargetsNextSuperframe) {
+    // Three slots after the TX slot started: the next occurrence is one
+    // superframe after the slot start, not one superframe after now.
+    const uint32_t now = kTxSlotStartMs + 3 * kSlotMs;
+    EXPECT_EQ(protocols::LoRaMeshProtocol::ComputeWaitUntilSlot(
+                  kTxSlotStartMs, now, kSuperframeMs, kGuardMs),
+              kSuperframeMs - 3 * kSlotMs - kGuardMs);
+}
+
+TEST(ComputeWaitUntilSlotTest, SlotStartingNowTargetsNextSuperframe) {
+    EXPECT_EQ(protocols::LoRaMeshProtocol::ComputeWaitUntilSlot(
+                  kTxSlotStartMs, kTxSlotStartMs, kSuperframeMs, kGuardMs),
+              kSuperframeMs - kGuardMs);
+}
+
+TEST(ComputeWaitUntilSlotTest, SlotWithinGuardTargetsNextSuperframe) {
+    const uint32_t now = kTxSlotStartMs - kGuardMs / 2;
+    EXPECT_EQ(protocols::LoRaMeshProtocol::ComputeWaitUntilSlot(
+                  kTxSlotStartMs, now, kSuperframeMs, kGuardMs),
+              kSuperframeMs + kGuardMs / 2 - kGuardMs);
+}
+
+TEST(ComputeWaitUntilSlotTest, SlotJustOutsideGuardIsUsed) {
+    const uint32_t now = kTxSlotStartMs - kGuardMs - 1;
+    EXPECT_EQ(protocols::LoRaMeshProtocol::ComputeWaitUntilSlot(
+                  kTxSlotStartMs, now, kSuperframeMs, kGuardMs),
+              1u);
+}
+
+TEST(ComputeWaitUntilSlotTest, StaleSuperframeStartStillFindsNextOccurrence) {
+    // Slot start is more than one superframe old.
+    const uint32_t now = kTxSlotStartMs + kSuperframeMs + 3 * kSlotMs;
+    EXPECT_EQ(protocols::LoRaMeshProtocol::ComputeWaitUntilSlot(
+                  kTxSlotStartMs, now, kSuperframeMs, kGuardMs),
+              kSuperframeMs - 3 * kSlotMs - kGuardMs);
+}
+
+TEST(ComputeWaitUntilSlotTest, TickCounterWrapIsHandled) {
+    // Slot start lies just after the 32-bit tick counter wraps.
+    const uint32_t now = UINT32_MAX - 999;
+    const uint32_t slot_start = 1000;
+    EXPECT_EQ(protocols::LoRaMeshProtocol::ComputeWaitUntilSlot(
+                  slot_start, now, kSuperframeMs, kGuardMs),
+              2000u - kGuardMs);
+}
+
+TEST(ComputeWaitUntilSlotTest, SendAlwaysLandsGuardTimeBeforeTheSlot) {
+    for (uint32_t offset = 0; offset < 2 * kSuperframeMs; offset += 37) {
+        const uint32_t now = kSuperframeStartMs + offset;
+        const uint32_t wait = protocols::LoRaMeshProtocol::ComputeWaitUntilSlot(
+            kTxSlotStartMs, now, kSuperframeMs, kGuardMs);
+        EXPECT_LE(wait, kSuperframeMs) << "offset=" << offset;
+        // Compared modulo the superframe; the added superframe keeps the
+        // dividend positive before the first slot occurrence.
+        EXPECT_EQ((now + wait + kGuardMs + kSuperframeMs - kTxSlotStartMs) %
+                      kSuperframeMs,
+                  0u)
+            << "offset=" << offset;
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -252,23 +371,27 @@ TEST_F(ProtocolCoverageExtraTest, ConfigureInvalidConfigFails) {
 // ---------------------------------------------------------------------------
 
 TEST_F(ProtocolCoverageExtraTest, RestartAfterStop) {
+    ResetTaskMisuseCounters();
     auto protocol = CreateInitialized();
 
     Result start1 = protocol->Start();
-    EXPECT_TRUE(start1) << start1.GetErrorMessage();
+    ASSERT_TRUE(start1) << start1.GetErrorMessage();
 
     Result stop = protocol->Stop();
-    EXPECT_TRUE(stop) << stop.GetErrorMessage();
+    ASSERT_TRUE(stop) << stop.GetErrorMessage();
+    EXPECT_FALSE(SuperframeRunning(*protocol));
 
-    // Re-configure to re-setup internal state
+    // Reconfiguring a stopped protocol is allowed
     LoRaMeshProtocolConfig config(0x1001);
     EXPECT_TRUE(protocol->Configure(config));
 
-    // Re-init needed after stop since radio_event_queue_ is deleted
     Result start2 = protocol->Start();
-    EXPECT_TRUE(start2) << start2.GetErrorMessage();
+    ASSERT_TRUE(start2) << start2.GetErrorMessage();
+    EXPECT_TRUE(ProtocolTaskResponds(*protocol));
+    EXPECT_TRUE(SuperframeRunning(*protocol));
 
-    protocol->Stop();
+    EXPECT_TRUE(protocol->Stop());
+    ExpectNoTaskMisuse();
 }
 
 }  // namespace test

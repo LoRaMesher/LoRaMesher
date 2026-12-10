@@ -87,6 +87,7 @@ class RTOS {
 
     /**
      * @brief Create a new task
+     * @param stackSize Stack size in bytes
      */
     virtual bool CreateTask(TaskFunction_t taskFunction, const char* name,
                             uint32_t stackSize, void* parameters,
@@ -195,15 +196,54 @@ class RTOS {
      *
      * On embedded targets (ESP32) reduces power beyond task blocking.
      * On native/desktop this is a no-op — virtual time handles slot timing.
+     * The sleep can end before @p ms when another wake-up source fires.
+     * On ESP32 the FreeRTOS tick count stands still during the sleep and is
+     * not advanced afterwards: delay() and the timeouts of the queue,
+     * semaphore and notification waits count awake time only, while
+     * getTickCount() keeps counting.
      * @param ms Sleep duration in milliseconds
+     * @return Milliseconds slept as counted by the sleep clock, at most @p ms
      */
-    virtual void LightSleep(uint32_t ms) = 0;
+    virtual uint32_t LightSleep(uint32_t ms) = 0;
 
     /**
      * @brief Get current tick count
      * @return Current tick count
      */
     virtual uint32_t getTickCount() = 0;
+
+    /**
+     * @brief Time of a clock that keeps running through deep sleep
+     *
+     * Only differences between two readings are meaningful. The default has
+     * no such clock and uses the tick count, which restarts after a reset.
+     *
+     * @return Clock time in microseconds
+     */
+    virtual uint64_t GetPersistentTimeUs() {
+        return static_cast<uint64_t>(getTickCount()) * 1000ULL;
+    }
+
+    /**
+     * @brief Make getTickCount() continue from @p tick_ms at this instant
+     *
+     * After a deep sleep the tick count restarts near 0; calling this with the
+     * tick count the node had before sleeping plus the time slept keeps every
+     * stored timestamp valid. Affects only the calling node on the mock.
+     *
+     * @param tick_ms Tick count the clock must read now
+     */
+    virtual void ContinueTickCountFrom(uint32_t /* tick_ms */) {}
+
+    /**
+     * @brief Put the MCU into deep sleep for @p ms milliseconds
+     *
+     * On ESP32 this does not return: the device resets when it wakes up. The
+     * default only light-sleeps.
+     *
+     * @param ms Sleep duration in milliseconds
+     */
+    virtual void DeepSleep(uint32_t ms) { LightSleep(ms); }
 
     /**
      * @brief Start the RTOS scheduler
