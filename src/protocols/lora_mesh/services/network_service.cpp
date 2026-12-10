@@ -74,6 +74,11 @@ NetworkService::NetworkService(
     config_.node_address = node_address;
     node_address_ = node_address;
 
+    // A cold start numbers its packets from a random value: nodes that still
+    // cache the packets of the previous run would drop a restarted count as
+    // duplicates. A warm restart replaces this from its snapshot.
+    message_cache_.RestoreLastSeq(static_cast<uint8_t>(GetRTOS().GetRandom()));
+
     reliable_messaging_ = std::make_unique<ReliableMessaging>(
         message_cache_, MakeReliableMessagingHost());
     slot_scheduler_ = std::make_unique<SlotScheduler>(MakeSlotSchedulerHost());

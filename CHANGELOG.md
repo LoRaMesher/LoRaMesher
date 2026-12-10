@@ -140,6 +140,9 @@ Upgrading from `1.x`? See [MIGRATION.md](MIGRATION.md).
   survives a rejoin, and the join timeout is 13 superframes (was 3).
 
 ### Fixed
+- The link-layer sequence counter starts at a random value on a cold start.
+  It started at 0, so the first messages of a restarted node were dropped as
+  duplicates by every node that still cached the numbers of its previous run.
 - `GetTimeUntilNextDataSlot()` returns the time until the TX data slot comes
   round again when that slot has already passed in the current superframe.
   It returned one full superframe from the moment of the call, so a send loop

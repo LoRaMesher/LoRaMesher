@@ -239,7 +239,7 @@ TEST_F(NodeRebootTest, MemberRebootKeepsSequenceNumbersWithStore) {
     EXPECT_EQ(ExpectDataFlows(member, manager, 3), 3u);
 }
 
-TEST_F(NodeRebootTest, MemberColdRebootLosesMessagesToDuplicateCache) {
+TEST_F(NodeRebootTest, MemberColdRebootKeepsMessagesFlowing) {
     NetworkSpec spec;
     spec.topology = Topology::kStar;
     spec.with_store = false;
@@ -254,9 +254,9 @@ TEST_F(NodeRebootTest, MemberColdRebootLosesMessagesToDuplicateCache) {
         nodes, manager.address, RecoveryBudgetMs(nodes), formed_network_id_))
         << DescribeNetwork(nodes);
 
-    // The restarted sequence numbers collide with the manager's cache entries
-    // of the messages sent before the reboot
-    EXPECT_LT(ExpectDataFlows(member, manager, 3), 3u);
+    // The count restarts at a random value, away from the manager's cache
+    // entries of the messages sent before the reboot
+    EXPECT_EQ(ExpectDataFlows(member, manager, 3), 3u);
 }
 
 TEST_F(NodeRebootTest, SnapshotIsConsumedByTheBoot) {

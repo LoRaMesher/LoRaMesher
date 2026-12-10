@@ -52,6 +52,16 @@ TEST(MessageCacheTest, ResetDoesNotReuseRecentSequences) {
     }
 }
 
+/**
+ * @brief RestoreLastSeq() sets where the count continues, wrapping at 255
+ */
+TEST(MessageCacheTest, RestoreLastSeqContinuesTheCount) {
+    MessageCache cache;
+    cache.RestoreLastSeq(254);
+    EXPECT_EQ(cache.NextSeq(), 255);
+    EXPECT_EQ(cache.NextSeq(), 0);
+}
+
 TEST(MessageCacheTest, ResetClearsReceivedEntries) {
     MessageCache cache;
     cache.Record(kOther, 9);
