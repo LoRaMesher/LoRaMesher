@@ -7,7 +7,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-## [2.0.0] - Unreleased
+## [2.0.0] - 2026-12-10
 
 The on-air protocol changes again: every node of a network must run 2.x.
 Upgrading from `1.x`? See [MIGRATION.md](MIGRATION.md).
