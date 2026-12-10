@@ -139,6 +139,14 @@ Upgrading from `1.x`? See [MIGRATION.md](MIGRATION.md).
   deadline (a `delay()` stands still while the MCU light-sleeps), and the LoRa
   power rail stays on during sleep.
 
+### Thanks
+- @bhcuong2008 for the Stop/Start report and the first fix idea (#112), and
+  the SX1278 report (#108).
+- @mitra42 for the light sleep report (#153) and #123.
+- @anishbhondwe for the SPI host fix (#120).
+- @antony66 for #124 and @94xhn for #118.
+- @felixfreitag for the Discord community.
+
 ## [1.0.0] - 2026-05-15
 
 Complete rewrite of LoRaMesher. The public API, configuration model, and wire
