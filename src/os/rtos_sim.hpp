@@ -27,7 +27,6 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
-#include <deque>
 #include <functional>
 #include <list>
 #include <map>
@@ -85,10 +84,20 @@ class RTOSMock : public RTOS {
    private:
     struct TaskInfo;
 
-    /// Tasks blocked on one queue side
-    struct WaitList {
-        std::vector<TaskInfo*> tasks;
+    /// Links of a task in one TaskList
+    struct ListLinks {
+        TaskInfo* prev = nullptr;
+        TaskInfo* next = nullptr;
     };
+
+    /// Intrusive FIFO list of tasks
+    struct TaskList {
+        TaskInfo* head = nullptr;
+        TaskInfo* tail = nullptr;
+    };
+
+    /// Tasks blocked on one queue side, in the order they blocked
+    using WaitList = TaskList;
 
    public:
     /// Virtual time value (ms) set whenever the mock switches to virtual time
@@ -316,8 +325,7 @@ class RTOSMock : public RTOS {
         uint32_t index = task_name_counts_[order_base]++;
         char suffix[16];
         snprintf(suffix, sizeof(suffix), "#%010u", index);
-        task->order_key =
-            std::make_shared<const std::string>(order_base + suffix);
+        task->order_key = order_base + suffix;
 
         if (!AllocateFiber(*task)) {
             LOG_ERROR("MOCK: Could not allocate a stack for task '%s'",
@@ -529,10 +537,14 @@ class RTOSMock : public RTOS {
         ApiLock lock(*this);
         auto* q = static_cast<QueueData*>(queue);
         for (WaitList* list : {&q->receivers, &q->senders}) {
-            for (TaskInfo* task : list->tasks) {
+            TaskInfo* task = list->head;
+            while (task) {
+                TaskInfo* next = task->wait_links.next;
                 LOG_WARNING("MOCK: Deleting a queue task '%s' waits on",
                             task->name.c_str());
                 task->wait_list = nullptr;
+                task->wait_links = {};
+                task = next;
             }
         }
         delete q;
@@ -1094,7 +1106,9 @@ class RTOSMock : public RTOS {
         timer.period = periodMs;
         timer.active = true;
         timer_callbacks_.push_back(std::move(timer));
-        return static_cast<uint32_t>(timer_callbacks_.size() - 1);
+        const size_t index = timer_callbacks_.size() - 1;
+        PushTimerExpiry(index);
+        return static_cast<uint32_t>(index);
     }
 
     /**
@@ -1269,6 +1283,8 @@ class RTOSMock : public RTOS {
     static constexpr uint64_t kMaxHostWaitJumpMs = 24ULL * 3600ULL * 1000ULL;
     /// Size of a node address buffer, terminator included
     static constexpr size_t kNodeAddressSize = 8;
+    /// TaskInfo::timed_wait_index of a task without a timed wait
+    static constexpr size_t kNotTimed = SIZE_MAX;
 
     enum class FiberState : uint8_t {
         kReady,      ///< In the ready queue (also before its first run)
@@ -1288,7 +1304,7 @@ class RTOSMock : public RTOS {
         RTOSMock* owner = nullptr;
         uint64_t id = 0;
         std::string name;
-        std::shared_ptr<const std::string> order_key;
+        std::string order_key;
         uint32_t stack_size = 0;
         uint32_t priority = 0;
         TaskFunction_t function;
@@ -1300,12 +1316,21 @@ class RTOSMock : public RTOS {
         sim::FiberStackPool::Stack stack;
         EhGlobals eh;
         FiberState state = FiberState::kReady;
+        /// Position in the ready queue while the state is kReady
+        ListLinks ready_links;
 
         // Current wait
         WaitKind wait_kind = WaitKind::kOther;
+        /// Queue side the task waits on; the task is linked in it by
+        /// wait_links
         WaitList* wait_list = nullptr;
-        uint64_t wait_generation = 0;
-        bool has_timed_wait = false;
+        ListLinks wait_links;
+        /// Index in timed_waits_, kNotTimed without a timed wait
+        size_t timed_wait_index = kNotTimed;
+        uint64_t wait_deadline = 0;
+        /// Registration order of the timed wait among equal deadlines and
+        /// order keys
+        uint64_t wait_seq = 0;
         bool timed_out = false;
         /// The current wait ends when the task is suspended or resumed
         bool wakes_on_suspend = false;
@@ -1331,21 +1356,18 @@ class RTOSMock : public RTOS {
         uint32_t peak_stack_used = 0;
     };
 
-    /// A timed wait of a task in the min-heap
-    struct TimedWait {
-        uint64_t deadline;
-        std::shared_ptr<const std::string> order_key;
-        uint64_t seq;
-        uint64_t task_id;
-        uint64_t generation;
-    };
-
     /// A blocking wait of a thread that does not drive the clock
     struct ForeignWait {
         uint64_t deadline;
         uint64_t seq;
         std::function<bool()> satisfied;
         bool timed_out = false;
+    };
+
+    /// Expiry of a timer in the timer heap
+    struct TimerExpiry {
+        uint64_t time;
+        size_t index;
     };
 
     enum class EventKind { kTask, kForeign, kTimer, kExternal };
@@ -1482,11 +1504,41 @@ class RTOSMock : public RTOS {
         sim::FiberContext::Switch(task.context, *task.return_context);
     }
 
+    // Intrusive task lists
+
+    static void PushBack(TaskList& list, TaskInfo& task,
+                         ListLinks TaskInfo::* links) {
+        (task.*links).prev = list.tail;
+        (task.*links).next = nullptr;
+        if (list.tail) {
+            (list.tail->*links).next = &task;
+        } else {
+            list.head = &task;
+        }
+        list.tail = &task;
+    }
+
+    static void Unlink(TaskList& list, TaskInfo& task,
+                       ListLinks TaskInfo::* links) {
+        ListLinks& own = task.*links;
+        if (own.prev) {
+            (own.prev->*links).next = own.next;
+        } else {
+            list.head = own.next;
+        }
+        if (own.next) {
+            (own.next->*links).prev = own.prev;
+        } else {
+            list.tail = own.prev;
+        }
+        own = {};
+    }
+
     // Scheduling
 
     void MakeReady(TaskInfo* task) {
         task->state = FiberState::kReady;
-        ready_.push_back(task);
+        PushBack(ready_, *task, &TaskInfo::ready_links);
     }
 
     /**
@@ -1499,7 +1551,7 @@ class RTOSMock : public RTOS {
         task.wait_kind = kind;
         task.timed_out = false;
         if (list) {
-            list->tasks.push_back(&task);
+            PushBack(*list, task, &TaskInfo::wait_links);
             task.wait_list = list;
         }
         PushTimedWait(task, deadline);
@@ -1509,40 +1561,17 @@ class RTOSMock : public RTOS {
         return !task.timed_out;
     }
 
-    void PushTimedWait(TaskInfo& task, uint64_t deadline) {
-        task.has_timed_wait = true;
-        ++live_timed_waits_;
-        timed_waits_.push_back(TimedWait{deadline, task.order_key,
-                                         ++next_wait_seq_, task.id,
-                                         ++task.wait_generation});
-        std::push_heap(timed_waits_.begin(), timed_waits_.end(), WaitsLater);
-    }
-
-    static bool WaitsLater(const TimedWait& a, const TimedWait& b) {
-        if (a.deadline != b.deadline) {
-            return a.deadline > b.deadline;
-        }
-        if (*a.order_key != *b.order_key) {
-            return *a.order_key > *b.order_key;
-        }
-        return a.seq > b.seq;
-    }
-
     /**
      * @brief Remove a blocked task from its wait without readying it
      */
     void CancelWait(TaskInfo& task) {
         if (task.wait_list) {
-            auto& tasks = task.wait_list->tasks;
-            tasks.erase(std::remove(tasks.begin(), tasks.end(), &task),
-                        tasks.end());
+            Unlink(*task.wait_list, task, &TaskInfo::wait_links);
             task.wait_list = nullptr;
         }
-        if (task.has_timed_wait) {
-            task.has_timed_wait = false;
-            --live_timed_waits_;
+        if (task.timed_wait_index != kNotTimed) {
+            RemoveTimedWait(task);
         }
-        ++task.wait_generation;
     }
 
     /**
@@ -1557,14 +1586,13 @@ class RTOSMock : public RTOS {
     }
 
     void WakeAll(WaitList& list) {
-        if (list.tasks.empty()) {
-            return;
-        }
-        std::vector<TaskInfo*> tasks = std::move(list.tasks);
-        list.tasks.clear();
-        for (TaskInfo* task : tasks) {
+        TaskInfo* task = std::exchange(list, TaskList{}).head;
+        while (task) {
+            TaskInfo* next = task->wait_links.next;
+            task->wait_links = {};
             task->wait_list = nullptr;
             Wake(*task);
+            task = next;
         }
     }
 
@@ -1574,8 +1602,7 @@ class RTOSMock : public RTOS {
      */
     void Detach(TaskInfo& task) {
         if (task.state == FiberState::kReady) {
-            ready_.erase(std::remove(ready_.begin(), ready_.end(), &task),
-                         ready_.end());
+            Unlink(ready_, task, &TaskInfo::ready_links);
         } else if (task.state == FiberState::kBlocked) {
             CancelWait(task);
         }
@@ -1586,12 +1613,9 @@ class RTOSMock : public RTOS {
      */
     void RunUntilIdle() {
         uint32_t resumes = 0;
-        while (!ready_.empty()) {
-            TaskInfo* task = ready_.front();
-            ready_.pop_front();
-            if (task->state != FiberState::kReady) {
-                continue;
-            }
+        while (ready_.head) {
+            TaskInfo* task = ready_.head;
+            Unlink(ready_, *task, &TaskInfo::ready_links);
             Resume(*task);
             if (task->state == FiberState::kFinished && task->deleted) {
                 Destroy(task);
@@ -1625,11 +1649,6 @@ class RTOSMock : public RTOS {
         return live_tasks_.count(task) != 0 ? task : nullptr;
     }
 
-    TaskInfo* FindTaskById(uint64_t id) {
-        auto it = tasks_.find(id);
-        return it == tasks_.end() ? nullptr : it->second.get();
-    }
-
     static void SetNotificationPending(TaskInfo& task) {
         task.notification_pending = true;
         if (task.state == FiberState::kBlocked &&
@@ -1638,27 +1657,119 @@ class RTOSMock : public RTOS {
         }
     }
 
+    // Timed waits: a binary min-heap of the blocked tasks, each of which
+    // knows its index in it
+
+    static bool EndsBefore(const TaskInfo& a, const TaskInfo& b) {
+        if (a.wait_deadline != b.wait_deadline) {
+            return a.wait_deadline < b.wait_deadline;
+        }
+        if (a.order_key != b.order_key) {
+            return a.order_key < b.order_key;
+        }
+        return a.wait_seq < b.wait_seq;
+    }
+
+    void PushTimedWait(TaskInfo& task, uint64_t deadline) {
+        task.wait_deadline = deadline;
+        task.wait_seq = ++next_wait_seq_;
+        task.timed_wait_index = timed_waits_.size();
+        timed_waits_.push_back(&task);
+        SiftUp(task.timed_wait_index);
+    }
+
+    void RemoveTimedWait(TaskInfo& task) {
+        const size_t index = task.timed_wait_index;
+        TaskInfo* last = timed_waits_.back();
+        timed_waits_.pop_back();
+        task.timed_wait_index = kNotTimed;
+        if (last == &task) {
+            return;
+        }
+        PlaceTimedWait(index, last);
+        SiftUp(index);
+        SiftDown(last->timed_wait_index);
+    }
+
+    void PlaceTimedWait(size_t index, TaskInfo* task) {
+        timed_waits_[index] = task;
+        task->timed_wait_index = index;
+    }
+
+    void SiftUp(size_t index) {
+        TaskInfo* task = timed_waits_[index];
+        while (index > 0) {
+            const size_t parent = (index - 1) / 2;
+            if (!EndsBefore(*task, *timed_waits_[parent])) {
+                break;
+            }
+            PlaceTimedWait(index, timed_waits_[parent]);
+            index = parent;
+        }
+        PlaceTimedWait(index, task);
+    }
+
+    void SiftDown(size_t index) {
+        TaskInfo* task = timed_waits_[index];
+        const size_t size = timed_waits_.size();
+        while (true) {
+            size_t child = 2 * index + 1;
+            if (child >= size) {
+                break;
+            }
+            if (child + 1 < size &&
+                EndsBefore(*timed_waits_[child + 1], *timed_waits_[child])) {
+                ++child;
+            }
+            if (!EndsBefore(*timed_waits_[child], *task)) {
+                break;
+            }
+            PlaceTimedWait(index, timed_waits_[child]);
+            index = child;
+        }
+        PlaceTimedWait(index, task);
+    }
+
+    // Timers: a min-heap of (expiry, timer index); entries of stopped or
+    // re-armed timers are dropped when they reach the top
+
+    void PushTimerExpiry(size_t index) {
+        timer_expiries_.push_back(
+            TimerExpiry{timer_callbacks_[index].expiryTime, index});
+        std::push_heap(timer_expiries_.begin(), timer_expiries_.end(),
+                       ExpiresLater);
+    }
+
+    static bool ExpiresLater(const TimerExpiry& a, const TimerExpiry& b) {
+        if (a.time != b.time) {
+            return a.time > b.time;
+        }
+        return a.index > b.index;
+    }
+
+    void PopTimerExpiry() {
+        std::pop_heap(timer_expiries_.begin(), timer_expiries_.end(),
+                      ExpiresLater);
+        timer_expiries_.pop_back();
+    }
+
+    /**
+     * @brief Index of the active timer that expires first (the lowest index
+     * among equal expiry times)
+     */
+    std::optional<size_t> NextTimer() {
+        while (!timer_expiries_.empty()) {
+            const TimerExpiry& top = timer_expiries_.front();
+            const TimerCallback& timer = timer_callbacks_[top.index];
+            if (timer.active && timer.expiryTime == top.time) {
+                return top.index;
+            }
+            PopTimerExpiry();
+        }
+        return std::nullopt;
+    }
+
     // Events
-
-    bool IsStale(const TimedWait& wait) {
-        TaskInfo* task = FindTaskById(wait.task_id);
-        return task == nullptr || task->state != FiberState::kBlocked ||
-               task->wait_generation != wait.generation;
-    }
-
-    void PruneStaleTimedWaits() {
-        while (!timed_waits_.empty() && IsStale(timed_waits_.front())) {
-            std::pop_heap(timed_waits_.begin(), timed_waits_.end(), WaitsLater);
-            timed_waits_.pop_back();
-        }
-        if (timed_waits_.size() > 1024 &&
-            timed_waits_.size() > 4 * live_timed_waits_) {
-            std::erase_if(timed_waits_,
-                          [this](const TimedWait& w) { return IsStale(w); });
-            std::make_heap(timed_waits_.begin(), timed_waits_.end(),
-                           WaitsLater);
-        }
-    }
 
     /**
      * @brief Earliest pending event: task waits precede waits of other
@@ -1667,11 +1778,10 @@ class RTOSMock : public RTOS {
     std::optional<Event> FindNextEvent(VirtualEventSource* source) {
         std::optional<uint64_t> external_time =
             source ? source->NextEventTime() : std::nullopt;
-        PruneStaleTimedWaits();
 
         std::optional<Event> best;
         if (!timed_waits_.empty()) {
-            best = Event{EventKind::kTask, timed_waits_.front().deadline};
+            best = Event{EventKind::kTask, timed_waits_.front()->wait_deadline};
         }
         ForeignWait* foreign = nullptr;
         for (ForeignWait* wait : foreign_waits_) {
@@ -1687,14 +1797,7 @@ class RTOSMock : public RTOS {
         if (foreign && (!best || foreign->deadline < best->time)) {
             best = Event{EventKind::kForeign, foreign->deadline, foreign};
         }
-        std::optional<size_t> timer;
-        for (size_t i = 0; i < timer_callbacks_.size(); ++i) {
-            if (timer_callbacks_[i].active &&
-                (!timer || timer_callbacks_[i].expiryTime <
-                               timer_callbacks_[*timer].expiryTime)) {
-                timer = i;
-            }
-        }
+        std::optional<size_t> timer = NextTimer();
         if (timer &&
             (!best || timer_callbacks_[*timer].expiryTime < best->time)) {
             best = Event{EventKind::kTimer, timer_callbacks_[*timer].expiryTime,
@@ -1709,11 +1812,7 @@ class RTOSMock : public RTOS {
     void ProcessEvent(const Event& event, VirtualEventSource* source) {
         switch (event.kind) {
             case EventKind::kTask: {
-                const TimedWait wait = timed_waits_.front();
-                std::pop_heap(timed_waits_.begin(), timed_waits_.end(),
-                              WaitsLater);
-                timed_waits_.pop_back();
-                TaskInfo* task = FindTaskById(wait.task_id);
+                TaskInfo* task = timed_waits_.front();
                 task->timed_out = true;
                 Wake(*task);
                 break;
@@ -1722,10 +1821,12 @@ class RTOSMock : public RTOS {
                 event.foreign->timed_out = true;
                 break;
             case EventKind::kTimer: {
+                PopTimerExpiry();
                 TimerCallback& timer = timer_callbacks_[event.timer_index];
                 std::function<void()> callback = timer.callback;
                 if (timer.period > 0) {
                     timer.expiryTime += timer.period;
+                    PushTimerExpiry(event.timer_index);
                 } else {
                     timer.active = false;
                 }
@@ -2001,12 +2102,13 @@ class RTOSMock : public RTOS {
     std::map<uint64_t, std::unique_ptr<TaskInfo>> tasks_;
     std::unordered_set<TaskInfo*> live_tasks_;
     sim::FiberStackPool stack_pool_;
-    std::deque<TaskInfo*> ready_;
-    std::vector<TimedWait> timed_waits_;
-    size_t live_timed_waits_ = 0;
+    TaskList ready_;
+    /// Blocked tasks with a deadline, a binary min-heap by EndsBefore()
+    std::vector<TaskInfo*> timed_waits_;
     uint64_t next_task_id_ = 0;
     uint64_t next_wait_seq_ = 0;
     std::vector<TimerCallback> timer_callbacks_;
+    std::vector<TimerExpiry> timer_expiries_;
     /// Tasks created per (creator node address, task name)
     std::map<std::string, uint32_t> task_name_counts_;
 
