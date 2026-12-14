@@ -33,8 +33,11 @@ NetworkService::NetworkService(
     std::shared_ptr<IMessageQueueService> message_queue_service,
     std::shared_ptr<ISuperframeService> superframe_service,
     std::shared_ptr<hardware::IHardwareManager> hardware_manager,
-    std::unique_ptr<IRoutingTable> routing_table)
-    : node_address_(node_address),
+    std::unique_ptr<IRoutingTable> routing_table,
+    std::shared_ptr<os::IClock> clock, std::shared_ptr<os::IRandom> random)
+    : clock_(clock ? std::move(clock) : std::make_shared<os::RtosClock>()),
+      random_(random ? std::move(random) : std::make_shared<os::RtosRandom>()),
+      node_address_(node_address),
       message_queue_service_(message_queue_service),
       superframe_service_(superframe_service),
       hardware_manager_(hardware_manager),
@@ -77,7 +80,7 @@ NetworkService::NetworkService(
     // A cold start numbers its packets from a random value: nodes that still
     // cache the packets of the previous run would drop a restarted count as
     // duplicates. A warm restart replaces this from its snapshot.
-    message_cache_.RestoreLastSeq(static_cast<uint8_t>(GetRTOS().GetRandom()));
+    message_cache_.RestoreLastSeq(static_cast<uint8_t>(random_->Next()));
 
     reliable_messaging_ = std::make_unique<ReliableMessaging>(
         message_cache_, MakeReliableMessagingHost());
@@ -89,8 +92,8 @@ NetworkService::NetworkService(
 ReliableMessaging::Host NetworkService::MakeReliableMessagingHost() {
     ReliableMessaging::Host host;
     host.node_address = node_address_;
-    host.now_ms = []() {
-        return GetRTOS().getTickCount();
+    host.now_ms = [clock = clock_]() {
+        return clock->NowMs();
     };
     host.enqueue =
         [this](types::protocols::lora_mesh::SlotAllocation::SlotType slot,
@@ -141,8 +144,8 @@ ReliableMessaging::Host NetworkService::MakeReliableMessagingHost() {
     host.get_path_rtt = [this](AddressType dest) {
         return routing_table_->GetPathRtt(dest);
     };
-    host.random = []() {
-        return GetRTOS().GetRandom();
+    host.random = [random = random_]() {
+        return random->Next();
     };
     host.set_path_rtt = [this](
                             AddressType dest,
@@ -205,7 +208,7 @@ SlotScheduler::Context NetworkService::MakeSlotContext() const {
     ctx.target_duty_cycle = target_duty_cycle_;
     ctx.min_sleep_fraction = min_sleep_fraction_;
     ctx.churn_margin_slots = churn_margin_slots_;
-    ctx.now_ms = GetRTOS().getTickCount();
+    ctx.now_ms = clock_->NowMs();
     ctx.direct_reception_window_ms =
         superframe_service_ ? kDirectReceptionWindowSuperframes *
                                   superframe_service_->GetSuperframeDuration()
@@ -238,7 +241,7 @@ bool NetworkService::UpdateNetworkNode(AddressType node_address,
 
     std::lock_guard<std::mutex> lock(network_mutex_);
 
-    uint32_t current_time = GetRTOS().getTickCount();
+    uint32_t current_time = clock_->NowMs();
 
     // Try to update existing node first
     bool changed = routing_table_->UpdateNode(node_address, is_network_manager,
@@ -303,7 +306,7 @@ size_t NetworkService::GetNetworkSize() const {
 size_t NetworkService::RemoveInactiveNodes() {
     std::lock_guard<std::mutex> lock(network_mutex_);
 
-    uint32_t current_time = GetRTOS().getTickCount();
+    uint32_t current_time = clock_->NowMs();
 
     // Scale aging timeouts to the rotation period so a node whose
     // route appears in a sliced broadcast every ceil(N/k) superframes
@@ -589,7 +592,7 @@ bool NetworkService::UpdateRouteEntry(AddressType source,
 
     std::lock_guard<std::mutex> lock(network_mutex_);
 
-    uint32_t current_time = GetRTOS().getTickCount();
+    uint32_t current_time = clock_->NowMs();
 
     // Delegate to routing table implementation
     bool route_changed = routing_table_->UpdateRoute(
@@ -686,7 +689,7 @@ Result NetworkService::StartDiscovery(uint32_t discovery_timeout_ms) {
     SetDiscoverySlots();
 
     // Record discovery start time
-    discovery_start_time_ = GetRTOS().getTickCount();
+    discovery_start_time_ = clock_->NowMs();
     nm_election_start_ms_.reset();
 
     // A warm-restarted manager first listens for its network: if another
@@ -769,7 +772,7 @@ Result NetworkService::ApplySnapshot(const storage::NetworkSnapshot& snapshot) {
             superframe_ms * kManagerResumeListenPercent / 100, UINT32_MAX));
 
         const uint32_t expires_at_ms =
-            GetRTOS().getTickCount() + config_.node_timeout_ms;
+            clock_->NowMs() + config_.node_timeout_ms;
         std::lock_guard<std::mutex> lock(reservations_mutex_);
         control_slot_reservations_.clear();
         for (const auto& reservation : snapshot.reservations) {
@@ -942,7 +945,7 @@ void NetworkService::RecordSleepForCalibration(power::SleepKind kind,
     } else {
         sleep_tally_.deep_ms += slept_ms;
     }
-    sleep_tally_.woke_at_ms = GetRTOS().getTickCount();
+    sleep_tally_.woke_at_ms = clock_->NowMs();
 }
 
 void NetworkService::RecordSleepClockDrift(int32_t drift_ms) {
@@ -958,7 +961,7 @@ void NetworkService::RecordSleepClockDrift(int32_t drift_ms) {
             "Sleep clock: no sample, a beacon was missed since the sleep");
         return;
     }
-    const uint32_t awake_ms = GetRTOS().getTickCount() - tally.woke_at_ms;
+    const uint32_t awake_ms = clock_->NowMs() - tally.woke_at_ms;
     if (superframe_service_ &&
         awake_ms > superframe_service_->GetSuperframeDuration() / 2) {
         LOG_DEBUG("Sleep clock: no sample, awake %u ms since the sleep",
@@ -997,7 +1000,7 @@ const char* NetworkService::GetSleepHold() const {
         return "settling after joining";
     }
     if (relayed_joiner_ != 0 &&
-        !utils::TimeReached(GetRTOS().getTickCount(), relay_hold_until_ms_)) {
+        !utils::TimeReached(clock_->NowMs(), relay_hold_until_ms_)) {
         const auto joiner = routing_table_->FindNode(relayed_joiner_);
         if (!joiner || !joiner->is_active) {
             return "relaying a join";
@@ -1012,7 +1015,7 @@ void NetworkService::HoldSleepForRelayedJoin(AddressType joiner) {
     const uint32_t superframe_ms =
         superframe_service_ ? superframe_service_->GetSuperframeDuration() : 0;
     const uint32_t superframe_start =
-        GetRTOS().getTickCount() -
+        clock_->NowMs() -
         (superframe_service_
              ? superframe_service_->GetTimeSinceSuperframeStart()
              : 0);
@@ -1033,14 +1036,14 @@ bool NetworkService::ReceivedSyncBeaconWithin(uint32_t window_ms) const {
     if (last_sync_beacon_received_ == 0) {
         return false;
     }
-    return GetRTOS().getTickCount() - last_sync_beacon_received_ <= window_ms;
+    return clock_->NowMs() - last_sync_beacon_received_ <= window_ms;
 }
 
 uint32_t NetworkService::GetManagerResumeDelayRemaining() const {
     if (!manager_resume_deadline_ms_) {
         return 0;
     }
-    const uint32_t now = GetRTOS().getTickCount();
+    const uint32_t now = clock_->NowMs();
     if (utils::TimeReached(now, *manager_resume_deadline_ms_)) {
         return 1;
     }
@@ -1054,7 +1057,7 @@ Result NetworkService::ResumeNetworkAsManager() {
 }
 
 bool NetworkService::PruneControlSlotReservations() {
-    const uint32_t now = GetRTOS().getTickCount();
+    const uint32_t now = clock_->NowMs();
     std::lock_guard<std::mutex> lock(reservations_mutex_);
     const size_t before = control_slot_reservations_.size();
     control_slot_reservations_.erase(
@@ -1114,7 +1117,7 @@ Result NetworkService::StartJoining(AddressType /* manager_address */,
     join_backoff_remaining_ = (join_retry_count_ > 0) ? DrawJoinBackoff() : 0;
 
     // Record discovery start time
-    joining_start_time_ = GetRTOS().getTickCount();
+    joining_start_time_ = clock_->NowMs();
 
     LOG_INFO("Starting network joining, timeout: %d ms, current time: %d ms",
              join_timeout_ms, joining_start_time_);
@@ -1138,8 +1141,7 @@ void NetworkService::ScheduleJoinAttempt() {
                          ? 1
                          : static_cast<uint16_t>(current_network_depth_) + 1;
     join_request_disc_index_ =
-        (pairs > 1) ? static_cast<uint8_t>(2 * (GetRTOS().GetRandom() % pairs))
-                    : 0;
+        (pairs > 1) ? static_cast<uint8_t>(2 * (random_->Next() % pairs)) : 0;
     join_attempt_ = JoinAttempt::kScheduled;
     LOG_DEBUG("Join request scheduled in discovery slot %d",
               join_request_disc_index_);
@@ -1148,7 +1150,7 @@ void NetworkService::ScheduleJoinAttempt() {
 uint8_t NetworkService::DrawJoinBackoff() const {
     uint8_t exponent =
         std::clamp<uint8_t>(join_retry_count_, 1, kMaxJoinBackoffExponent);
-    return static_cast<uint8_t>(GetRTOS().GetRandom() % (1u << exponent));
+    return static_cast<uint8_t>(random_->Next() % (1u << exponent));
 }
 
 bool NetworkService::IsSponsoredJoin() const {
@@ -1266,7 +1268,7 @@ void NetworkService::SetNetworkManager(AddressType manager_address) {
         LOG_INFO("Network manager set to 0x%04X", manager_address);
 
         // Update network manager status for nodes
-        uint32_t current_time = GetRTOS().getTickCount();
+        uint32_t current_time = clock_->NowMs();
         for (const auto& node : routing_table_->GetNodesCopy()) {
             bool is_manager =
                 (node.routing_entry.destination == manager_address);
@@ -1415,7 +1417,7 @@ Result NetworkService::JoinNetwork(AddressType manager_address) {
 
     // Mark as synchronized
     is_synchronized_ = true;
-    last_sync_time_ = GetRTOS().getTickCount();
+    last_sync_time_ = clock_->NowMs();
 
     LOG_INFO("Joining network with manager 0x%04X", manager_address);
 
@@ -1467,8 +1469,8 @@ Result NetworkService::CreateNetwork() {
 
     // Generate stable network_id_ if not already set (e.g. from a prior beacon)
     if (network_id_ == 0) {
-        network_id_ = static_cast<uint16_t>(node_address_ ^
-                                            (GetRTOS().GetRandom() & 0xFFFF));
+        network_id_ =
+            static_cast<uint16_t>(node_address_ ^ (random_->Next() & 0xFFFF));
         if (network_id_ == 0)
             network_id_ = node_address_;  // never 0
     }
@@ -1478,7 +1480,7 @@ Result NetworkService::CreateNetwork() {
 
     // Update states
     is_synchronized_ = true;
-    last_sync_time_ = GetRTOS().getTickCount();
+    last_sync_time_ = clock_->NowMs();
     network_found_ = true;
     network_creator_ = true;
 
@@ -1595,7 +1597,7 @@ Result NetworkService::PerformTimingSynchronization(
     std::optional<int32_t> drift;
     if (superframe_service_->IsSynchronized()) {
         const uint32_t current_sf_start =
-            GetRTOS().getTickCount() -
+            clock_->NowMs() -
             superframe_service_->GetTimeSinceSuperframeStart();
         drift = utils::WrapToPeriod(
             static_cast<int32_t>(estimated_nm_time - current_sf_start),
@@ -1776,7 +1778,7 @@ uint32_t NetworkService::CalculateMinSlotDuration() const {
 }
 
 uint8_t NetworkService::CalculateLinkStability(const NetworkNodeRoute& node) {
-    uint32_t current_time = GetRTOS().getTickCount();
+    uint32_t current_time = clock_->NowMs();
 
     // Time-based stability
     uint32_t node_age_ms = current_time - node.last_updated;
@@ -2039,7 +2041,7 @@ Result NetworkService::ProcessJoinRequest(const BaseMessage& message,
         route_next_hop = source;
     }
 
-    uint32_t current_time = GetRTOS().getTickCount();
+    uint32_t current_time = clock_->NowMs();
     bool route_updated = routing_table_->UpdateRoute(
         route_next_hop,  // source of the route (next hop towards joining node)
         source,          // destination (the joining node)
@@ -2141,7 +2143,7 @@ Result NetworkService::ProcessJoinResponse(const BaseMessage& message,
         // Update network state
         SetNetworkManager(source);
         is_synchronized_ = true;
-        last_sync_time_ = GetRTOS().getTickCount();
+        last_sync_time_ = clock_->NowMs();
         network_found_ = true;
         superframe_service_->SetSynchronized(true);
 
@@ -2778,7 +2780,7 @@ Result NetworkService::ProcessSlotAllocation(
 
     // // Update synchronization
     // is_synchronized_ = true;
-    // last_sync_time_ = GetRTOS().getTickCount();
+    // last_sync_time_ = clock_->NowMs();
 
     return Result::Success();
 }
@@ -2876,7 +2878,7 @@ Result NetworkService::BroadcastSlotAllocation() {
 // Discovery implementation
 
 Result NetworkService::PerformDiscovery(uint32_t timeout_ms) {
-    uint32_t current_time = GetRTOS().getTickCount();
+    uint32_t current_time = clock_->NowMs();
 
     if (manager_resume_deadline_ms_) {
         if (!utils::TimeReached(current_time, *manager_resume_deadline_ms_)) {
@@ -2938,7 +2940,7 @@ Result NetworkService::PerformDiscovery(uint32_t timeout_ms) {
 }
 
 Result NetworkService::PerformJoining(uint32_t timeout_ms) {
-    uint32_t current_time = GetRTOS().getTickCount();
+    uint32_t current_time = clock_->NowMs();
     uint32_t end_time = joining_start_time_ + timeout_ms;
 
     // If we're already in JOINING state, just wait for join response or timeout
@@ -2962,7 +2964,7 @@ uint32_t NetworkService::GetNMElectionTimeout() const {
         return window_ms;
     }
     const uint32_t end_time = *nm_election_start_ms_ + window_ms;
-    const uint32_t now = GetRTOS().getTickCount();
+    const uint32_t now = clock_->NowMs();
     return utils::TimeReached(now, end_time) ? 0 : end_time - now;
 }
 
@@ -2981,7 +2983,7 @@ Result NetworkService::PerformNMElection() {
             network_found_ = false;
             network_creator_ = false;
             selected_sponsor_ = 0;
-            discovery_start_time_ = GetRTOS().getTickCount();
+            discovery_start_time_ = clock_->NowMs();
             SetDiscoverySlots();
             SetState(ProtocolState::DISCOVERY);
             return Result::Success();
@@ -3163,7 +3165,7 @@ Result NetworkService::ProcessSyncBeacon(const BaseMessage& message,
         return Result::Success();
     }
 
-    uint32_t current_time = GetRTOS().getTickCount();
+    uint32_t current_time = clock_->NowMs();
     if (current_time < last_sync_beacon_received_ +
                            superframe_service_->GetSuperframeDuration() / 2 &&
         last_sync_beacon_received_ != 0) {
@@ -3297,7 +3299,7 @@ Result NetworkService::ProcessSyncBeacon(const BaseMessage& message,
     AddressType beacon_nm = sync_beacon.GetNetworkManager();
     uint8_t our_hop_count_to_nm = sync_beacon.GetHopCount() + 1;
     if (beacon_nm != node_address_) {
-        current_time = GetRTOS().getTickCount();
+        current_time = clock_->NowMs();
         bool direct_nm_beacon = (beacon_source == beacon_nm);
         if (direct_nm_beacon) {
             // Don't displace an existing indirect route on a sync-beacon
@@ -3457,7 +3459,7 @@ Result NetworkService::HandleSuperframeStart() {
     // expire regardless of protocol state (e.g., after entering
     // FAULT_RECOVERY or DISCOVERY following neighbor loss)
     {
-        uint32_t current_time = GetRTOS().getTickCount();
+        uint32_t current_time = clock_->NowMs();
         if ((current_time - last_cleanup_time_) >= kCleanupIntervalMs) {
             last_cleanup_time_ = current_time;
             RemoveInactiveNodes();
@@ -3613,8 +3615,7 @@ Result NetworkService::ApplyPendingJoin() {
         uint8_t routing_hop_count =
             pending.GetHopCount() + (has_external_sponsor ? 2 : 1);
         routing_table_->UpdateRoute(route_next_hop, source, routing_hop_count,
-                                    255, allocated_slots, 0,
-                                    GetRTOS().getTickCount());
+                                    255, allocated_slots, 0, clock_->NowMs());
         LOG_INFO(
             "Re-established route to joining node 0x%04X via 0x%04X (hops=%d)",
             source, route_next_hop, routing_hop_count);
@@ -3733,7 +3734,7 @@ Result NetworkService::ForwardJoinResponseToSponsoredNode(
             200,           // link_quality: good quality for direct link
             join_response.GetAllocatedSlots(),  // allocated_data_slots
             0,                                  // capabilities: unknown yet
-            GetRTOS().getTickCount());
+            clock_->NowMs());
         LOG_DEBUG(
             "Sponsor added joining node 0x%04X as direct neighbor (hops=1)",
             joining_node);
@@ -3830,7 +3831,7 @@ Result NetworkService::ForwardJoinResponse(
                 200,              // link_quality
                 join_response.GetAllocatedSlots(),  // allocated_data_slots
                 0,                                  // capabilities: unknown yet
-                GetRTOS().getTickCount());
+                clock_->NowMs());
             LOG_DEBUG(
                 "Added joining node 0x%04X with hops=%d (via sponsor 0x%04X)",
                 joining_node, hops_to_joining, dest);
@@ -4027,13 +4028,13 @@ void NetworkService::StartElectionBackoff() {
     // addr_bonus: up to 1 extra listen window spread over address space
     uint32_t addr_bonus_ms =
         (kElectionListenWindowMs * (node_address_ & 0xFF)) / 256;
-    uint32_t jitter_ms = static_cast<uint32_t>(GetRTOS().GetRandom()) %
+    uint32_t jitter_ms = static_cast<uint32_t>(random_->Next()) %
                          (kElectionListenWindowMs / 2 + 1);
 
     uint32_t backoff_ms =
         listen_window_ms + role_bonus_ms + addr_bonus_ms + jitter_ms;
 
-    election_deadline_ms_ = GetRTOS().getTickCount() + backoff_ms;
+    election_deadline_ms_ = clock_->NowMs() + backoff_ms;
 
     // Without beacons the old schedule is stale; listen on every slot so a
     // higher-priority NM_CLAIM is heard whenever it is sent
@@ -4050,7 +4051,7 @@ uint32_t NetworkService::GetElectionBackoffRemaining() const {
     if (!election_deadline_ms_) {
         return 0;
     }
-    const uint32_t now = GetRTOS().getTickCount();
+    const uint32_t now = clock_->NowMs();
     return utils::TimeReached(now, *election_deadline_ms_)
                ? 0
                : *election_deadline_ms_ - now;
@@ -4068,7 +4069,7 @@ void NetworkService::CheckElectionBackoff() {
     // DISCOVERY_RX fallback
     SetDiscoverySlots();
     SendNMClaim();
-    nm_election_start_ms_ = GetRTOS().getTickCount();
+    nm_election_start_ms_ = clock_->NowMs();
     SetState(ProtocolState::NM_ELECTION);
 }
 
@@ -4143,7 +4144,7 @@ Result NetworkService::ProcessNMClaim(const BaseMessage& message) {
             network_found_ = false;
             network_creator_ = false;
             selected_sponsor_ = 0;
-            discovery_start_time_ = GetRTOS().getTickCount();
+            discovery_start_time_ = clock_->NowMs();
             SetDiscoverySlots();
             SetState(ProtocolState::DISCOVERY);
         } else {
@@ -4159,7 +4160,7 @@ Result NetworkService::ProcessNMClaim(const BaseMessage& message) {
     // arrive, then join the winner instead of resuming in parallel
     if (manager_resume_deadline_ms_ && claim.GetNetworkId() == network_id_) {
         const uint32_t deadline =
-            GetRTOS().getTickCount() + manager_resume_listen_ms_ +
+            clock_->NowMs() + manager_resume_listen_ms_ +
             (superframe_service_ ? 2 * superframe_service_->GetSlotDuration()
                                  : 0);
         if (!utils::TimeReached(*manager_resume_deadline_ms_, deadline)) {
@@ -4197,7 +4198,7 @@ Result NetworkService::ProcessNMClaim(const BaseMessage& message) {
         network_found_ = false;
         network_creator_ = false;
         selected_sponsor_ = 0;
-        discovery_start_time_ = GetRTOS().getTickCount();
+        discovery_start_time_ = clock_->NowMs();
         SetDiscoverySlots();
         SetState(ProtocolState::DISCOVERY);
     } else if (their_priority > election_priority_ &&
@@ -4209,7 +4210,7 @@ Result NetworkService::ProcessNMClaim(const BaseMessage& message) {
         LOG_INFO(
             "Weaker claimant 0x%04X (their=%d ours=%d): claiming immediately",
             claimant, their_priority, election_priority_);
-        election_deadline_ms_ = GetRTOS().getTickCount();
+        election_deadline_ms_ = clock_->NowMs();
         CheckElectionBackoff();
     }
     // Otherwise our own claim, already sent, settles the election
@@ -4277,7 +4278,7 @@ Result NetworkService::ApplyRoleChange(NodeRole new_role) {
         network_found_ = false;
         network_creator_ = false;
         selected_sponsor_ = 0;
-        discovery_start_time_ = GetRTOS().getTickCount();
+        discovery_start_time_ = clock_->NowMs();
         Result r = SetDiscoverySlots();
         if (!r) {
             LOG_ERROR("Failed to set discovery slots during demotion: %s",
@@ -4291,7 +4292,7 @@ Result NetworkService::ApplyRoleChange(NodeRole new_role) {
 
     election_priority_ = ComputeElectionPriority();
     if (state_ == ProtocolState::DISCOVERY && new_role == NodeRole::AUTO) {
-        discovery_start_time_ = GetRTOS().getTickCount();
+        discovery_start_time_ = clock_->NowMs();
     }
     return Result::Success();
 }

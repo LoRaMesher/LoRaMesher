@@ -22,8 +22,11 @@ using namespace loramesher::types::protocols::lora_mesh;
 namespace loramesher {
 namespace protocols {
 
-LoRaMeshProtocol::LoRaMeshProtocol()
+LoRaMeshProtocol::LoRaMeshProtocol(std::shared_ptr<os::IClock> clock,
+                                   std::shared_ptr<os::IRandom> random)
     : Protocol(ProtocolType::kLoraMesh),
+      clock_(clock ? std::move(clock) : std::make_shared<os::RtosClock>()),
+      random_(random ? std::move(random) : std::make_shared<os::RtosRandom>()),
       protocol_task_handle_(nullptr),
       radio_event_queue_(nullptr),
       protocol_notification_queue_(nullptr),
@@ -108,7 +111,9 @@ Result LoRaMeshProtocol::Init(
         service_config_.message_queue_size);
 
     // Create superframe service
-    superframe_service_ = std::make_shared<lora_mesh::SuperframeService>();
+    superframe_service_ = std::make_shared<lora_mesh::SuperframeService>(
+        lora_mesh::SuperframeService::DEFAULT_DISCOVERY_SLOT_COUNT,
+        lora_mesh::SuperframeService::DEFAULT_SLOT_DURATION_MS, clock_);
     superframe_service_->SetNodeAddress(node_address);
 
     // Create distance vector routing table; NetworkService::Configure applies
@@ -121,7 +126,7 @@ Result LoRaMeshProtocol::Init(
     // Create network service
     network_service_ = std::make_shared<lora_mesh::NetworkService>(
         node_address, message_queue_service_, superframe_service_, hardware_,
-        std::move(routing_table));
+        std::move(routing_table), clock_, random_);
 
     // Initialize radio event queue
     radio_event_queue_ =
@@ -872,7 +877,7 @@ LoRaMeshProtocol::StartMode LoRaMeshProtocol::ApplyWarmRestart(
 bool LoRaMeshProtocol::ResumeAfterDeepSleep(
     const storage::ResumeSnapshot& snapshot) {
     const storage::ResumeTiming& timing = snapshot.timing;
-    const uint64_t now_us = GetRTOS().GetPersistentTimeUs();
+    const uint64_t now_us = clock_->PersistentUs();
     if (now_us < timing.persistent_time_at_save_us) {
         LOG_WARNING("Cannot resume: the persistent clock restarted");
         return false;
@@ -892,8 +897,8 @@ bool LoRaMeshProtocol::ResumeAfterDeepSleep(
         return false;
     }
 
-    GetRTOS().ContinueTickCountFrom(timing.tick_at_save_ms +
-                                    static_cast<uint32_t>(slept_ms));
+    clock_->ContinueFrom(timing.tick_at_save_ms +
+                         static_cast<uint32_t>(slept_ms));
     Result result = network_service_->ApplyResumeSnapshot(snapshot);
     if (!result) {
         LOG_WARNING("Cannot resume: %s", result.GetErrorMessage().c_str());
@@ -1453,7 +1458,7 @@ uint16_t LoRaMeshProtocol::ComputeSubslotIdentifier(
     const lora_mesh::SubslotConfig& config) {
     switch (config.strategy) {
         case lora_mesh::SubslotAssignment::RANDOM:
-            return static_cast<uint16_t>(GetRTOS().GetRandom());
+            return static_cast<uint16_t>(random_->Next());
         case lora_mesh::SubslotAssignment::ADDRESS_HASH: {
             uint32_t frame =
                 superframe_service_->GetSuperframeStats().superframes_completed;
@@ -1690,7 +1695,7 @@ uint16_t LoRaMeshProtocol::GetNextActiveSlot() {
 }
 
 uint32_t LoRaMeshProtocol::GetTimeUntilSlot(uint16_t slot) {
-    const uint32_t now = GetRTOS().getTickCount();
+    const uint32_t now = clock_->NowMs();
     const uint32_t slot_start = superframe_service_->GetSlotStartTime(slot);
     return utils::TimeReached(now, slot_start) ? 0 : slot_start - now;
 }
@@ -1793,8 +1798,7 @@ void LoRaMeshProtocol::SleepThroughSleepRun() {
     const auto real_ms =
         static_cast<uint32_t>(sleep_clock.ToRealMs(counted_ms));
     if (counted_ms != real_ms) {
-        GetRTOS().ContinueTickCountFrom(GetRTOS().getTickCount() - counted_ms +
-                                        real_ms);
+        clock_->ContinueFrom(clock_->NowMs() - counted_ms + real_ms);
     }
     network_service_->RecordSleepForCalibration(power::SleepKind::LIGHT,
                                                 real_ms);
@@ -1841,10 +1845,10 @@ bool LoRaMeshProtocol::TryDeepSleep(uint32_t until_active_ms,
         return false;
     }
 
-    const uint32_t now = GetRTOS().getTickCount();
+    const uint32_t now = clock_->NowMs();
     storage::ResumeTiming& timing = snapshot->timing;
     timing.tick_at_save_ms = now;
-    timing.persistent_time_at_save_us = GetRTOS().GetPersistentTimeUs();
+    timing.persistent_time_at_save_us = clock_->PersistentUs();
     timing.wake_deadline_ms = now + until_active_ms;
     timing.superframe_start_ms = superframe_service_->GetSlotStartTime(0);
     timing.superframes_completed =
@@ -2008,7 +2012,7 @@ uint32_t LoRaMeshProtocol::GetTimeUntilNextDataSlot(
     if (superframe_duration == 0)
         return 0;
 
-    const uint32_t now = GetRTOS().getTickCount();
+    const uint32_t now = clock_->NowMs();
     uint32_t best_wait = UINT32_MAX;
 
     for (const auto& slot : network_service_->GetSlotTable()) {
