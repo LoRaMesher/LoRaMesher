@@ -1,0 +1,134 @@
+name: Simulation
+
+on: [push, pull_request]
+
+permissions:
+  contents: read
+
+jobs:
+  sim:
+    name: Every suite on the fiber RTOS (scripts/sim.sh)
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    env:
+      CCACHE_BASEDIR: ${{ github.workspace }}
+      CCACHE_MAXSIZE: 1G
+
+    steps:
+    - uses: actions/checkout@v7
+
+    # What scripts/sim.sh uses: clang, CMake with Ninja, ccache, mold, and the
+    # system GoogleTest sources (/usr/src/googletest). RadioLib is fetched by CMake.
+    - name: Install the toolchain
+      run: |
+        sudo apt-get update -q
+        sudo apt-get install -y --no-install-recommends \
+          clang cmake ninja-build ccache mold googletest
+
+    - name: Set paths and record the compiler version
+      id: setup
+      run: |
+        echo "LORAMESHER_SIM_BUILD_DIR=$RUNNER_TEMP/sim-build" >> "$GITHUB_ENV"
+        echo "CCACHE_DIR=$HOME/.cache/ccache" >> "$GITHUB_ENV"
+        echo "compiler=clang-$(clang++ -dumpversion)" >> "$GITHUB_OUTPUT"
+        clang++ --version | head -1
+        cmake --version | head -1
+        echo "ninja $(ninja --version)"
+        ccache --version | head -1
+        mold --version
+
+    - name: Restore the compiler cache
+      uses: actions/cache@v6
+      with:
+        path: ~/.cache/ccache
+        key: ccache-sim-${{ runner.os }}-${{ steps.setup.outputs.compiler }}-${{ hashFiles('**/CMakeLists.txt', 'scripts/sim.sh') }}-${{ github.sha }}
+        restore-keys: |
+          ccache-sim-${{ runner.os }}-${{ steps.setup.outputs.compiler }}-${{ hashFiles('**/CMakeLists.txt', 'scripts/sim.sh') }}-
+          ccache-sim-${{ runner.os }}-${{ steps.setup.outputs.compiler }}-
+
+    # Compiler warnings do not stop this build: sim.sh configures with
+    # -DLORAMESHER_WERROR=OFF, like the PlatformIO test environments.
+    - name: Build every suite
+      id: build
+      run: |
+        ccache --zero-stats
+        bash scripts/sim.sh build
+        ccache --show-stats
+
+    - name: Run every suite
+      if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+      run: bash scripts/sim.sh all
+
+    # A suite that crashed, printed no GoogleTest result, ran no test or is
+    # missing from the summary fails the job.
+    - name: Check that every suite ran
+      if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+      run: |
+        summary="$LORAMESHER_SIM_BUILD_DIR/results/summary.txt"
+        if [[ ! -s "$summary" ]]; then
+          echo "::error::No suite summary at $summary"
+          exit 1
+        fi
+        {
+          echo "## Simulation suites"
+          echo
+          echo "| Suite | Passed | Failed | Skipped | Seconds | Status |"
+          echo "|---|---:|---:|---:|---:|---|"
+          awk '{ printf "| `%s` | %s | %s | %s | %s | %s |\n", $1, $2, $3, $4, $5, $6 }' "$summary"
+        } >> "$GITHUB_STEP_SUMMARY"
+        bad=0
+        missing="$(comm -23 <(bash scripts/sim.sh list | sort) <(awk '{ print $1 }' "$summary" | sort))"
+        for suite in $missing; do
+          echo "::error::Suite $suite did not run"
+          bad=1
+        done
+        while read -r suite passed failed skipped _ status; do
+          if [[ "$status" != ok ]]; then
+            echo "::error::Suite $suite: $status ($failed failed), log: results/${suite//\//_}_tests.log"
+            bad=1
+          elif (( passed + failed + skipped == 0 )); then
+            echo "::error::Suite $suite ran no test"
+            bad=1
+          fi
+        done < "$summary"
+        echo "$(wc -l < "$summary") suites in the summary"
+        exit "$bad"
+
+    # Two runs of the 10-node stress test with the same seed must print the
+    # same ##METRICS## lines.
+    - name: Check that the stress test is deterministic
+      if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+      run: |
+        out="$LORAMESHER_SIM_BUILD_DIR/determinism"
+        rm -rf "$out"
+        mkdir -p "$out"
+        status=0
+        for run in 1 2; do
+          LORAMESHER_TEST_LOG_DIR="$out/test_logs_$run" \
+            bash scripts/sim.sh test test_network_stress > "$out/run$run.log" 2>&1 ||
+            { echo "::error::Stress run $run exited with $?"; status=1; }
+          grep '^##METRICS##' "$out/run$run.log" > "$out/metrics$run.txt" || true
+        done
+        if [[ ! -s "$out/metrics1.txt" ]]; then
+          echo "::error::The stress test printed no ##METRICS## line"
+          tail -n 50 "$out/run1.log"
+          exit 1
+        fi
+        if ! diff -u "$out/metrics1.txt" "$out/metrics2.txt"; then
+          echo "::error::The ##METRICS## lines differ between two runs with the same seed"
+          exit 1
+        fi
+        cat "$out/metrics1.txt"
+        exit "$status"
+
+    - name: Upload results and logs
+      if: failure()
+      uses: actions/upload-artifact@v7
+      with:
+        name: sim-results
+        path: |
+          ${{ env.LORAMESHER_SIM_BUILD_DIR }}/results/
+          ${{ env.LORAMESHER_SIM_BUILD_DIR }}/test_logs/
+          ${{ env.LORAMESHER_SIM_BUILD_DIR }}/determinism/
+        retention-days: 14
+        if-no-files-found: ignore

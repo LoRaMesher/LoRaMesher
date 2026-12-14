@@ -633,6 +633,15 @@ Measured on WSL2 (12 threads, repo on `/mnt/d`), all 28 suites:
 For comparison, `pio test -e test_native_sim -f <suite> --without-testing` takes 30–43 s for one
 suite even when nothing changed, with ccache and `PLATFORMIO_BUILD_DIR` on the Linux file system.
 
+CI runs this profile on every push and pull request (`.github/workflows/sim.yml`): it installs
+clang, CMake, Ninja, ccache, mold and `googletest`, restores the ccache directory (keyed on the
+clang version and the CMake files), builds every suite with `scripts/sim.sh build` and runs them
+with `scripts/sim.sh all`. The job fails when a suite fails, crashes, runs no test or is missing
+from the summary. It then runs the 10-node stress test twice
+(`scripts/sim.sh test test_network_stress`) and fails if the `##METRICS##` lines differ. On
+failure, `results/`, `test_logs/` and the two stress runs are uploaded as the `sim-results`
+artifact.
+
 ### CMake
 
 ```bash
