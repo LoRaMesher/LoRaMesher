@@ -14,6 +14,7 @@
 #include "os/rtos.hpp"
 #include "os/task_run_gate.hpp"
 #include "protocols/lora_mesh/interfaces/i_superframe_service.hpp"
+#include "protocols/lora_mesh/services/superframe_timeline.hpp"
 #include "types/protocols/lora_mesh/slot_allocation.hpp"
 #include "types/protocols/lora_mesh/superframe.hpp"
 #include "utils/logger.hpp"
@@ -44,8 +45,9 @@ using SuperframeCallback =
 /**
   * @brief Implementation of superframe management service with automatic updates
   * 
-  * Manages superframe timing, slot transitions, synchronization and provides
-  * automatic updates via an integrated RTOS task.
+  * Runs the RTOS task that reports slot transitions and new superframes, and
+  * keeps the synchronization state and statistics. The schedule arithmetic
+  * lives in SuperframeTimeline, evaluated at the time of the injected clock.
   */
 class SuperframeService : public ISuperframeService {
    public:
@@ -131,7 +133,7 @@ class SuperframeService : public ISuperframeService {
      * 
      * @return uint16_t Total number of slots
      */
-    uint16_t GetTotalSlots() const { return total_slots_; }
+    uint16_t GetTotalSlots() const { return timeline_.TotalSlots(); }
 
     /**
      * @brief Update superframe configuration
@@ -150,7 +152,9 @@ class SuperframeService : public ISuperframeService {
      * 
      * @return uint32_t Slot duration ms
      */
-    uint32_t GetSlotDuration() const override { return slot_duration_ms_; }
+    uint32_t GetSlotDuration() const override {
+        return timeline_.SlotDurationMs();
+    }
 
     /**
      * @brief Update superframe configuration with new slot duration
@@ -160,7 +164,7 @@ class SuperframeService : public ISuperframeService {
      */
     Result UpdateSlotDuration(uint32_t slot_duration_ms,
                               bool update_superframe = true) {
-        return UpdateSuperframeConfig(total_slots_, slot_duration_ms,
+        return UpdateSuperframeConfig(timeline_.TotalSlots(), slot_duration_ms,
                                       update_superframe);
     }
 
@@ -321,14 +325,14 @@ class SuperframeService : public ISuperframeService {
       * 
       * @param enable True to enable automatic advancement
       */
-    void SetAutoAdvance(bool enable) { auto_advance_ = enable; }
+    void SetAutoAdvance(bool enable) { timeline_.SetAutoAdvance(enable); }
 
     /**
       * @brief Check if auto-advance is enabled
       * 
       * @return bool True if auto-advance is enabled
       */
-    bool IsAutoAdvanceEnabled() const { return auto_advance_; }
+    bool IsAutoAdvanceEnabled() const { return timeline_.AutoAdvance(); }
 
     /**
       * @brief Set the node address for logging context
@@ -364,9 +368,9 @@ class SuperframeService : public ISuperframeService {
     // Test-only helpers — available only in native (desktop) builds
     bool TestCheckForNewSuperframe() { return CheckForNewSuperframe(); }
 
-    void TestSetSuperframeStartTime(uint32_t t) { superframe_start_time_ = t; }
+    void TestSetSuperframeStartTime(uint32_t t) { timeline_.SetStartTime(t); }
 
-    void TestSetAutoAdvance(bool v) { auto_advance_ = v; }
+    void TestSetAutoAdvance(bool v) { timeline_.SetAutoAdvance(v); }
 
     void TestSetSyncInProgress(bool v) { sync_in_progress_ = v; }
 
@@ -419,26 +423,6 @@ class SuperframeService : public ISuperframeService {
     void UpdateTimingStats();
 
     /**
-     * @brief Get the end time of the superframe
-     * 
-     * @return uint32_t End time of the superframe in milliseconds
-     */
-    uint32_t GetSuperframeEndTime() const;
-
-    /**
-     * @brief Whether the clock is in a slot the update task has not handled
-     *
-     * A slot lower than the last one handled starts a new superframe only
-     * once the superframe's time is over. Before that, the clock was stepped
-     * back (a clock correction after a sleep) into a slot already handled.
-     *
-     * @param current_slot Slot the clock is in now
-     * @param[out] new_superframe Set when the slot starts a new superframe
-     * @return true if the slot has not been handled yet
-     */
-    bool IsUnhandledSlot(uint16_t current_slot, bool& new_superframe) const;
-
-    /**
      * @brief Calculate timeout until next significant event
      * 
      * Calculates milliseconds until next slot transition or superframe end,
@@ -459,13 +443,8 @@ class SuperframeService : public ISuperframeService {
     void NotifyUpdateTask(SuperframeNotificationType notification_type);
 
     std::shared_ptr<os::IClock> clock_;  ///< Time source
-    std::atomic<uint16_t> total_slots_ =
-        16;  ///< Total number of slots in the superframe
-    std::atomic<uint32_t> slot_duration_ms_ =
-        1000;  ///< Duration of each slot in milliseconds
-    std::atomic<uint32_t> superframe_start_time_ =
-        0;                       ///< Start time of current superframe cycle
-    uint16_t node_address_ = 0;  ///< Node address for logging context
+    SuperframeTimeline timeline_;        ///< Schedule of the superframe
+    uint16_t node_address_ = 0;          ///< Node address for logging context
 
     /// Maximum random jitter added to discovery timeout (ms).
     /// Prevents simultaneous network creation when multiple nodes start together.
@@ -474,16 +453,12 @@ class SuperframeService : public ISuperframeService {
 
     std::atomic<bool> is_running_;
     bool is_synchronized_;
-    std::atomic<bool> auto_advance_ = true;
-    bool update_start_time_in_new_superframe =
-        true;  ///< Flag to control start time updates
     std::atomic<bool> sync_in_progress_{
         false};  ///< Flag to prevent cascading sync operations
     std::atomic<bool> suppress_notifications_{
         false};  ///< Flag to temporarily suppress notifications
     std::atomic<SuperframeNotificationType> last_notification_{
         SuperframeNotificationType::STARTED};  ///< Last notification sent
-    std::atomic<uint16_t> last_slot_;
     uint32_t service_start_time_;
     SuperframeCallback superframe_callback_;
     mutable std::mutex callback_mutex_;
@@ -495,7 +470,6 @@ class SuperframeService : public ISuperframeService {
     os::TaskRunGate update_gate_;  ///< Parks and stops the update task
 
     // Statistics
-    std::atomic<uint32_t> superframes_completed_;
     std::atomic<uint32_t> total_timing_error_ms_;
     std::atomic<uint32_t> timing_samples_;
     uint32_t last_sync_time_;
