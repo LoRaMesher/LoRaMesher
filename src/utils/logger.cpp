@@ -2,17 +2,99 @@
 #include <mutex>
 #include "os/os_port.hpp"
 
+#ifndef LORAMESHER_BUILD_ARDUINO
+#include <cctype>
+#include <cstdio>
+#include <cstdlib>
+#include <exception>
+#include <optional>
+#include <string>
+
+#include "utils/file_log_handler.hpp"
+#endif
+
+/// Minimum log level when LORAMESHER_LOG is unset (0 = debug ... 4 = none)
+#ifndef LORAMESHER_RUNTIME_LOG_DEFAULT
+#define LORAMESHER_RUNTIME_LOG_DEFAULT 0
+#endif
+
 namespace loramesher {
+
+#ifndef LORAMESHER_BUILD_ARDUINO
+namespace {
+
+/**
+ * @brief Parse a LORAMESHER_LOG value (case-insensitive)
+ */
+std::optional<LogLevel> ParseLogLevel(const char* text) {
+    std::string name(text);
+    for (char& c : name) {
+        c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+    }
+    if (name == "debug") {
+        return LogLevel::kDebug;
+    }
+    if (name == "info") {
+        return LogLevel::kInfo;
+    }
+    if (name == "warning") {
+        return LogLevel::kWarning;
+    }
+    if (name == "error") {
+        return LogLevel::kError;
+    }
+    if (name == "none") {
+        return LogLevel::kNone;
+    }
+    return std::nullopt;
+}
+
+LogLevel LogLevelFromEnvironment() {
+    static_assert(LORAMESHER_RUNTIME_LOG_DEFAULT >= 0 &&
+                      LORAMESHER_RUNTIME_LOG_DEFAULT <= 4,
+                  "LORAMESHER_RUNTIME_LOG_DEFAULT must be 0..4");
+    const auto fallback = static_cast<LogLevel>(LORAMESHER_RUNTIME_LOG_DEFAULT);
+    const char* text = std::getenv("LORAMESHER_LOG");
+    if (text == nullptr || text[0] == '\0') {
+        return fallback;
+    }
+    std::optional<LogLevel> level = ParseLogLevel(text);
+    if (!level) {
+        std::fprintf(stderr,
+                     "LORAMESHER_LOG=%s is not one of debug, info, warning, "
+                     "error, none; keeping the default\n",
+                     text);
+        return fallback;
+    }
+    return *level;
+}
+
+}  // namespace
+#endif  // LORAMESHER_BUILD_ARDUINO
 
 Logger::Logger() : logger_semaphore_(nullptr) {
 #ifdef LORAMESHER_BUILD_ARDUINO
     handler_ = std::make_unique<SerialLogHandler>();
 #else
-    handler_ = std::make_unique<ConsoleLogHandler>();
+    SetLogLevel(LogLevelFromEnvironment());
+    const char* path = std::getenv("LORAMESHER_LOG_FILE");
+    if (path != nullptr && path[0] != '\0') {
+        try {
+            handler_ = std::make_unique<FileLogHandler>(path, false, true);
+        } catch (const std::exception& e) {
+            std::fprintf(stderr, "LORAMESHER_LOG_FILE: %s\n", e.what());
+        }
+    }
+    if (!handler_) {
+        handler_ = std::make_unique<ConsoleLogHandler>();
+    }
 #endif
 }
 
 void Logger::LogRaw(LogLevel level, const char* message) {
+    if (level < min_log_level_.load(std::memory_order_relaxed)) {
+        return;
+    }
     EnsureSemaphoreInitialized();
 
     if (!logger_semaphore_ ||
@@ -31,6 +113,9 @@ void Logger::LogRaw(LogLevel level, const char* message) {
 }
 
 void Logger::Log(LogLevel level, const char* format, ...) {
+    if (level < min_log_level_.load(std::memory_order_relaxed)) {
+        return;
+    }
     EnsureSemaphoreInitialized();
 
     char buffer[LOGGER_BUFFER_SIZE];
@@ -74,13 +159,11 @@ void Logger::LogMessage(LogLevel level, const char* message) {
 }
 
 void Logger::SetLogLevel(LogLevel level) {
-    EnsureSemaphoreInitialized();
+    min_log_level_.store(level, std::memory_order_relaxed);
+}
 
-    if (logger_semaphore_ &&
-        GetRTOS().TakeSystemSemaphore(logger_semaphore_, 100)) {
-        min_log_level_ = level;
-        GetRTOS().GiveSystemSemaphore(logger_semaphore_);
-    }
+LogLevel Logger::GetLogLevel() const {
+    return min_log_level_.load(std::memory_order_relaxed);
 }
 
 std::unique_ptr<LogHandler> Logger::SetHandler(

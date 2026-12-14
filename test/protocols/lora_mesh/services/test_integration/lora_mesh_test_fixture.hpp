@@ -74,6 +74,8 @@ class LoRaMeshTestFixture : public ::testing::Test {
 
     // File logging support
     FileLogHandler* file_log_handler_ = nullptr;  ///< Owned by LOG while set
+    /// Handler the per-test file handler replaced, restored afterwards
+    std::unique_ptr<LogHandler> previous_log_handler_;
     std::string log_directory_;
 
     LoRaMeshTestFixture()
@@ -1131,8 +1133,18 @@ class LoRaMeshTestFixture : public ::testing::Test {
    private:
     /**
      * @brief Set up file logging for the current test
+     *
+     * Skipped when LORAMESHER_LOG_FILE is set: the logger already writes
+     * every test into that single file.
      */
     void SetupFileLogging() {
+        if (std::getenv("LORAMESHER_LOG_FILE") != nullptr) {
+            LOG_INFO("=== Test Started: %s.%s ===",
+                     ::testing::UnitTest::GetInstance()->current_test_info()->test_case_name(),
+                     ::testing::UnitTest::GetInstance()->current_test_info()->name());
+            return;
+        }
+
         // Create log directory if it doesn't exist
         CreateLogDirectory();
 
@@ -1154,7 +1166,7 @@ class LoRaMeshTestFixture : public ::testing::Test {
             file_log_handler_ = handler.get();
 
             // Set the file handler as the active logger
-            LOG.SetHandler(std::move(handler));
+            previous_log_handler_ = LOG.SetHandler(std::move(handler));
 
             // Log test start
             LOG_INFO("=== Test Started: %s ===", test_name.c_str());
@@ -1178,9 +1190,14 @@ class LoRaMeshTestFixture : public ::testing::Test {
             // Get the log filename before cleanup
             std::string log_filename = file_log_handler_->GetFilename();
 
-            // Restore the console handler, then close the file handler here
+            // Restore the replaced handler, then close the file handler here
+            std::unique_ptr<LogHandler> restored =
+                std::move(previous_log_handler_);
+            if (!restored) {
+                restored = std::make_unique<ConsoleLogHandler>();
+            }
             std::unique_ptr<LogHandler> file_handler =
-                LOG.SetHandler(std::make_unique<ConsoleLogHandler>());
+                LOG.SetHandler(std::move(restored));
             file_log_handler_ = nullptr;
             file_handler.reset();
 

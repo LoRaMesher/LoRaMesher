@@ -35,8 +35,10 @@ struct Colors {
 
 /**
  * @brief Enumeration for different logging levels.
+ *
+ * kNone is not a message level: as the minimum level it disables all output.
  */
-enum class LogLevel { kDebug, kInfo, kWarning, kError };
+enum class LogLevel { kDebug, kInfo, kWarning, kError, kNone };
 
 /**
  * @brief Abstract interface for log output handlers.
@@ -198,6 +200,17 @@ class ConsoleLogHandler : public LogHandler {
  */
 class Logger {
    public:
+    /**
+     * @brief Create the logger with the platform's default handler
+     *
+     * On desktop builds two environment variables configure it at start-up:
+     * - `LORAMESHER_LOG`: minimum level, one of debug, info, warning, error
+     *   or none (case-insensitive). Unset, the level is
+     *   LORAMESHER_RUNTIME_LOG_DEFAULT (0 = debug ... 4 = none, default 0).
+     *   Levels removed at compile time by LORAMESHER_LOG_LEVEL stay off.
+     * - `LORAMESHER_LOG_FILE`: path of a file that receives all log output in
+     *   place of the console.
+     */
     Logger();
 
     /**
@@ -213,9 +226,17 @@ class Logger {
 
     /**
      * @brief Set the minimum log level to be processed.
-     * @param level The minimum log level.
+     *
+     * Messages below it return before being formatted.
+     *
+     * @param level The minimum log level (kNone disables all output).
      */
     void SetLogLevel(LogLevel level);
+
+    /**
+     * @brief Minimum log level currently processed.
+     */
+    LogLevel GetLogLevel() const;
 
     /**
      * @brief Set a custom log handler.
@@ -280,7 +301,7 @@ class Logger {
     Logger& operator=(const Logger&) = delete;
 
    private:
-    LogLevel min_log_level_{LogLevel::kDebug};
+    std::atomic<LogLevel> min_log_level_{LogLevel::kDebug};
     std::unique_ptr<LogHandler> handler_;
     // Binary semaphore for thread safety using RTOS abstraction
     os::SemaphoreHandle_t logger_semaphore_;
