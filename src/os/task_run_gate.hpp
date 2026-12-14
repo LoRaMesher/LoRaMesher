@@ -195,10 +195,16 @@ class TaskRunGate {
         return true;
     }
 
+#ifdef LORAMESHER_RTOS_SIM
+    static const void*& CurrentTaskGate() {
+        return RTOSMock::CurrentTaskRunGate();
+    }
+#else
     static const TaskRunGate*& CurrentTaskGate() {
         thread_local const TaskRunGate* gate = nullptr;
         return gate;
     }
+#endif  // LORAMESHER_RTOS_SIM
 
     SemaphoreHandle_t run_sem_;
     SemaphoreHandle_t parked_sem_;

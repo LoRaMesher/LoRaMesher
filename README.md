@@ -569,6 +569,27 @@ each its own `PLATFORMIO_BUILD_DIR` and `PLATFORMIO_LIBDEPS_DIR`. `test_native_t
 Failing integration tests print `Reproduce with LORAMESHER_TEST_SEED=N`; set that variable to
 replay the same deterministic run.
 
+#### Fast simulation profile
+
+`pio test -e test_native_sim` builds the tests optimised and without sanitizers, on a
+deterministic simulation RTOS (`-DLORAMESHER_RTOS_SIM`, `src/os/rtos_sim.hpp`): every task is a
+fiber, all fibers run one at a time on one thread, and virtual time jumps from event to event.
+Two runs with the same seed give the same result. Suites that use the threaded mock's internals
+(`test/test_os`) need `test_native`.
+
+Logging is set at run time, without rebuilding (desktop builds only):
+
+| Variable | Effect |
+|---|---|
+| `LORAMESHER_LOG` | Minimum level: `debug`, `info`, `warning`, `error` or `none`. Default in `test_native_sim`: `error`; in other desktop builds: `debug` (set by `LORAMESHER_RUNTIME_LOG_DEFAULT`, 0 = debug … 4 = none) |
+| `LORAMESHER_LOG_FILE` | Write all log output to this single file instead of the console. The mesh test fixtures then skip their per-test log files and mark each test start in this file. Without it, they write `<LORAMESHER_TEST_LOG_DIR>/<Suite>_<Test>.log` |
+
+```bash
+LORAMESHER_LOG=debug LORAMESHER_LOG_FILE=/tmp/sim.log ./program --gtest_filter='*10n_uniform*'
+```
+
+Levels removed at compile time with `LORAMESHER_LOG_LEVEL` cannot be turned back on.
+
 ### CMake
 
 ```bash

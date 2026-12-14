@@ -6,6 +6,10 @@
 
 #include "config/system_config.hpp"
 
+#ifdef LORAMESHER_RTOS_SIM
+#include "os/rtos_sim.hpp"
+#else  // LORAMESHER_RTOS_SIM
+
 #ifdef LORAMESHER_BUILD_NATIVE
 
 // Provide __lsan_ignore_object only when AddressSanitizer (which includes LSan)
@@ -3006,3 +3010,5 @@ class RTOSMock : public RTOS {
 }  // namespace loramesher
 
 #endif  // LORAMESHER_BUILD_NATIVE
+
+#endif  // LORAMESHER_RTOS_SIM

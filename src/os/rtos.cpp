@@ -30,8 +30,10 @@ RTOS& RTOS::instance() {
 namespace loramesher {
 namespace os {
 
+#ifndef LORAMESHER_RTOS_SIM
 // Thread-local storage definition for node address cache
 thread_local char RTOSMock::thread_local_node_address_[8] = {};
+#endif  // LORAMESHER_RTOS_SIM
 
 // Eager file-scope singleton. See note in the Arduino branch above and
 // the doc comment on RTOS::instance() in rtos.hpp.
