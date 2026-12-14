@@ -578,6 +578,8 @@ Two runs with the same seed give the same result. Suites that use the threaded m
 (`test/test_os`) need `test_native`. Tests that need tasks to be threads skip themselves in this
 profile with a reason (`RTOSCoverageTest`, `SuperframeServiceRaceConditionTest.ConcurrentAccess`).
 Tests in real-time mode still run, but only virtual-time runs are deterministic.
+On x86-64 a fiber switch is a few instructions (`src/os/fiber_context.hpp`); other architectures,
+or a build with `-DLORAMESHER_SIM_UCONTEXT`, switch with POSIX `ucontext`. Both give the same run.
 
 Logging is set at run time, without rebuilding (desktop builds only):
 
