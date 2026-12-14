@@ -1,0 +1,2 @@
+# Shell scripts run under Linux and WSL, keep Unix line endings on every checkout
+*.sh text eol=lf
