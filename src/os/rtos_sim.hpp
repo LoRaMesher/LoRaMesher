@@ -161,13 +161,13 @@ class RTOSMock : public RTOS {
      * @brief Queue storage: a ring of fixed-size items and the blocked tasks
      */
     struct QueueData {
-        uint32_t maxSize;               ///< Capacity in items
-        uint32_t itemSize;              ///< Item size in bytes
-        std::vector<uint8_t> storage;   ///< maxSize * itemSize bytes
-        uint32_t head = 0;              ///< Index of the oldest item
-        uint32_t count = 0;             ///< Items stored
-        WaitList receivers;             ///< Tasks waiting for an item
-        WaitList senders;               ///< Tasks waiting for room
+        uint32_t maxSize;              ///< Capacity in items
+        uint32_t itemSize;             ///< Item size in bytes
+        std::vector<uint8_t> storage;  ///< maxSize * itemSize bytes
+        uint32_t head = 0;             ///< Index of the oldest item
+        uint32_t count = 0;            ///< Items stored
+        WaitList receivers;            ///< Tasks waiting for an item
+        WaitList senders;              ///< Tasks waiting for room
     };
 
     /**
@@ -366,8 +366,8 @@ class RTOSMock : public RTOS {
             return;
         }
 
-        for (uint32_t i = 0; task->state != FiberState::kFinished &&
-                             i < kMaxDeleteResumes;
+        for (uint32_t i = 0;
+             task->state != FiberState::kFinished && i < kMaxDeleteResumes;
              ++i) {
             Detach(*task);
             Resume(*task);
@@ -568,9 +568,8 @@ class RTOSMock : public RTOS {
                     return task->stop_requested ? QueueResult::kError
                                                 : QueueResult::kTimeout;
                 }
-            } else if (!WaitAsHost(NowMs() + timeout, [q]() {
-                           return q->count < q->maxSize;
-                       })) {
+            } else if (!WaitAsHost(NowMs() + timeout,
+                                   [q]() { return q->count < q->maxSize; })) {
                 return QueueResult::kTimeout;
             }
         }
@@ -612,8 +611,8 @@ class RTOSMock : public RTOS {
                 while (q->count == 0 && !task->stop_requested &&
                        !task->suspended) {
                     task->wakes_on_suspend = true;
-                    woken = Block(*task, WaitKind::kQueue, deadline,
-                                  &q->receivers);
+                    woken =
+                        Block(*task, WaitKind::kQueue, deadline, &q->receivers);
                     if (!woken) {
                         break;
                     }
@@ -880,12 +879,12 @@ class RTOSMock : public RTOS {
         ApiLock lock(*this);
         std::vector<TaskStats> stats;
         for (const auto& [id, task] : tasks_) {
-            stats.push_back(TaskStats{
-                .name = task->name,
-                .state = task->suspended ? TaskState::kSuspended
-                                         : TaskState::kRunning,
-                .stackWatermark = ComputeFreeStackBytes(*task),
-                .runtime = 0});
+            stats.push_back(
+                TaskStats{.name = task->name,
+                          .state = task->suspended ? TaskState::kSuspended
+                                                   : TaskState::kRunning,
+                          .stackWatermark = ComputeFreeStackBytes(*task),
+                          .runtime = 0});
         }
         return stats;
     }
@@ -1414,8 +1413,8 @@ class RTOSMock : public RTOS {
 
     bool AllocateFiber(TaskInfo& task) {
         const size_t page = static_cast<size_t>(sysconf(_SC_PAGESIZE));
-        size_t usable = std::max(kMinFiberStackBytes,
-                                 kFiberStackFactor * task.stack_size);
+        size_t usable =
+            std::max(kMinFiberStackBytes, kFiberStackFactor * task.stack_size);
         usable = (usable + page - 1) / page * page;
         const size_t total = usable + page;  // lowest page is a guard
         void* memory = mmap(nullptr, total, PROT_READ | PROT_WRITE,
@@ -1432,8 +1431,8 @@ class RTOSMock : public RTOS {
         task.context.uc_stack.ss_size = usable;
         task.context.uc_link = nullptr;
         const auto address = reinterpret_cast<uintptr_t>(&task);
-        makecontext(&task.context, reinterpret_cast<void (*)()>(&FiberEntry),
-                    2, static_cast<uint32_t>(address >> 32),
+        makecontext(&task.context, reinterpret_cast<void (*)()>(&FiberEntry), 2,
+                    static_cast<uint32_t>(address >> 32),
                     static_cast<uint32_t>(address & 0xFFFFFFFFu));
         return true;
     }
@@ -1668,8 +1667,7 @@ class RTOSMock : public RTOS {
 
     void PruneStaleTimedWaits() {
         while (!timed_waits_.empty() && IsStale(timed_waits_.front())) {
-            std::pop_heap(timed_waits_.begin(), timed_waits_.end(),
-                          WaitsLater);
+            std::pop_heap(timed_waits_.begin(), timed_waits_.end(), WaitsLater);
             timed_waits_.pop_back();
         }
         if (timed_waits_.size() > 1024 &&
@@ -1718,8 +1716,8 @@ class RTOSMock : public RTOS {
         }
         if (timer &&
             (!best || timer_callbacks_[*timer].expiryTime < best->time)) {
-            best = Event{EventKind::kTimer,
-                         timer_callbacks_[*timer].expiryTime, nullptr, *timer};
+            best = Event{EventKind::kTimer, timer_callbacks_[*timer].expiryTime,
+                         nullptr, *timer};
         }
         if (external_time && (!best || *external_time < best->time)) {
             best = Event{EventKind::kExternal, *external_time};

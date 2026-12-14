@@ -1140,8 +1140,12 @@ class LoRaMeshTestFixture : public ::testing::Test {
     void SetupFileLogging() {
         if (std::getenv("LORAMESHER_LOG_FILE") != nullptr) {
             LOG_INFO("=== Test Started: %s.%s ===",
-                     ::testing::UnitTest::GetInstance()->current_test_info()->test_case_name(),
-                     ::testing::UnitTest::GetInstance()->current_test_info()->name());
+                     ::testing::UnitTest::GetInstance()
+                         ->current_test_info()
+                         ->test_case_name(),
+                     ::testing::UnitTest::GetInstance()
+                         ->current_test_info()
+                         ->name());
             return;
         }
 
