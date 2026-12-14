@@ -668,6 +668,18 @@ over any sliding hour and over fixed hours and the duty-cycle violations (1 % bu
 frames and bytes sent and received per message type (`GetRadioStats()`), plus the lost frames
 by cause (`GetLossCounters()`). The tests are in `test/utils/test_sim_channel`.
 
+#### Scenario runs: `lmsim`
+
+The same build makes `lmsim`, which runs one JSON scenario (topology, protocol settings,
+traffic per class, node resets and link changes) in virtual time and prints one JSON line with
+delivery ratio and latency per class, convergence and recovery times, queue depth, collisions
+and per-node airtime. `tools/lmsim/optimize.py` searches protocol settings with Optuna against
+those metrics. See [tools/lmsim/README.md](tools/lmsim/README.md).
+
+```bash
+bash scripts/sim.sh run tools/lmsim/scenarios/grid25.json --seed 3 --csv /tmp/grid25.csv
+```
+
 ### CMake
 
 ```bash

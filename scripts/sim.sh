@@ -16,10 +16,12 @@ usage() {
     cat <<'EOF'
 Usage: scripts/sim.sh <command> [arguments]
 
-  build [suite...]             Build every suite, or only the given ones
+  build [suite...]             Build every suite and lmsim, or only the given ones
+                               (lmsim is also accepted as a name)
   test <suite> [gtest args]    Build one suite and run it; extra arguments go to GoogleTest
   all [-j N]                   Build every suite, run them in parallel and print a summary
   list                         List the suites
+  run <scenario.json> [args]   Build lmsim and run one scenario (tools/lmsim/README.md)
   configure                    Re-run CMake (needed after adding or removing a source file)
   clean                        Delete the build directory
 
@@ -28,6 +30,8 @@ protocols/lora_mesh/services/test_routing, or any unique ending of it (test_rout
 
 Environment:
   LORAMESHER_SIM_BUILD_DIR   Build directory (default: ~/.cache/loramesher-sim/<repo>-<hash>)
+  LORAMESHER_RADIOLIB_SOURCE_DIR, LORAMESHER_GTEST_SOURCE_DIR
+                             Local dependency sources used when configuring
   LORAMESHER_TEST_LOG_DIR    Per-test log files (default: <build>/test_logs/<suite>)
   LORAMESHER_LOG, LORAMESHER_LOG_FILE, LORAMESHER_TEST_SEED
                              Passed to the tests unchanged
@@ -73,8 +77,8 @@ resolve_suite() {
 # RadioLib from the PlatformIO library folder, GoogleTest from the system package.
 dependency_args() {
     local radiolib gtest
-    for radiolib in "$REPO"/.pio/libdeps/*/RadioLib; do
-        if [[ -f "$radiolib/CMakeLists.txt" ]]; then
+    for radiolib in "${LORAMESHER_RADIOLIB_SOURCE_DIR:-}" "$REPO"/.pio/libdeps/*/RadioLib; do
+        if [[ -n "$radiolib" && -f "$radiolib/CMakeLists.txt" ]]; then
             echo "-DFETCHCONTENT_SOURCE_DIR_RADIOLIB=$radiolib"
             break
         fi
@@ -163,7 +167,7 @@ run_all() {
     if [[ "${1:-}" == "-j" ]]; then
         jobs="${2:?-j needs a number}"
     fi
-    build_targets build_all_tests
+    build_targets build_all_tests lmsim
     local summary="$BUILD_DIR/results/summary.txt"
     mkdir -p "$BUILD_DIR/results"
     local start end
@@ -186,10 +190,22 @@ main() {
         build)
             local targets=() s
             for s in "$@"; do
+                if [[ "$s" == lmsim ]]; then
+                    targets+=(lmsim)
+                    continue
+                fi
                 s="$(resolve_suite "$s")"
                 targets+=("$(target_of "$s")")
             done
-            build_targets "${targets[@]:-build_all_tests}"
+            if [[ ${#targets[@]} -eq 0 ]]; then
+                targets=(build_all_tests lmsim)
+            fi
+            build_targets "${targets[@]}"
+            ;;
+        run)
+            [[ $# -ge 1 ]] || die "run needs a scenario file"
+            build_targets lmsim >&2
+            exec "$BUILD_DIR/tools/lmsim/lmsim" "$@"
             ;;
         test)
             [[ $# -ge 1 ]] || die "test needs a suite"
@@ -205,6 +221,7 @@ main() {
             ;;
         all) run_all "$@" ;;
         _run_one) run_one "$1" ;;
+        _lmsim_path) echo "$BUILD_DIR/tools/lmsim/lmsim" ;;
         list) list_suites ;;
         configure) configure ;;
         clean) rm -rf "$BUILD_DIR" ;;

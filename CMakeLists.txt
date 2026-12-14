@@ -121,6 +121,10 @@ add_subdirectory(src)
 if(BUILD_TESTING AND (BUILD_DESKTOP OR CMAKE_TESTING_ENABLED))
     enable_testing()
     add_subdirectory(test)
+    # Scenario runner of the simulation profile (tools/lmsim/README.md)
+    if(LORAMESHER_SIM)
+        add_subdirectory(tools/lmsim)
+    endif()
 endif()
 
 # Print configuration

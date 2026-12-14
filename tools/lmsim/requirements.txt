@@ -1,0 +1,2 @@
+# Python packages for tools/lmsim/optimize.py (lmsim itself needs none)
+optuna>=3.6

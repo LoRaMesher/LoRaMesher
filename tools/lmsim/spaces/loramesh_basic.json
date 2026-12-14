@@ -1,0 +1,6 @@
+{
+  "protocol.default_data_slots": {"type": "int", "low": 1, "high": 4},
+  "protocol.guard_time_ms": {"type": "int", "low": 20, "high": 100, "step": 10},
+  "protocol.churn_margin_slots": {"type": "int", "low": 0, "high": 2},
+  "protocol.target_duty_cycle": {"type": "categorical", "choices": [0.05, 0.1, 0.25, 1.0]}
+}
