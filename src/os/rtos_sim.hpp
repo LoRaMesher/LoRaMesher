@@ -14,13 +14,10 @@
 #if defined(LORAMESHER_BUILD_NATIVE) && defined(LORAMESHER_RTOS_SIM)
 
 #if !defined(__unix__) && !defined(__APPLE__)
-#error "LORAMESHER_RTOS_SIM needs POSIX ucontext: build on Linux or WSL"
+#error "LORAMESHER_RTOS_SIM needs POSIX (mmap, ucontext): build on Linux or WSL"
 #endif
 
 #include <cxxabi.h>
-#include <sys/mman.h>
-#include <ucontext.h>
-#include <unistd.h>
 
 #include <algorithm>
 #include <atomic>
@@ -44,6 +41,7 @@
 #include <utility>
 #include <vector>
 
+#include "os/fiber_context.hpp"
 #include "os/rtos.hpp"
 #include "utils/logger.hpp"
 
@@ -1297,10 +1295,9 @@ class RTOSMock : public RTOS {
         void* parameters = nullptr;
 
         // Fiber
-        ucontext_t context{};
-        ucontext_t* return_context = nullptr;
-        void* stack_memory = nullptr;
-        size_t stack_bytes = 0;
+        sim::FiberContext context;
+        sim::FiberContext* return_context = nullptr;
+        sim::FiberStackPool::Stack stack;
         EhGlobals eh;
         FiberState state = FiberState::kReady;
 
@@ -1416,43 +1413,23 @@ class RTOSMock : public RTOS {
     }
 
     bool AllocateFiber(TaskInfo& task) {
-        const size_t page = static_cast<size_t>(sysconf(_SC_PAGESIZE));
-        size_t usable =
-            std::max(kMinFiberStackBytes, kFiberStackFactor * task.stack_size);
-        usable = (usable + page - 1) / page * page;
-        const size_t total = usable + page;  // lowest page is a guard
-        void* memory = mmap(nullptr, total, PROT_READ | PROT_WRITE,
-                            MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
-        if (memory == MAP_FAILED) {
+        task.stack = stack_pool_.Acquire(
+            std::max(kMinFiberStackBytes, kFiberStackFactor * task.stack_size));
+        if (!task.stack.memory) {
             return false;
         }
-        mprotect(memory, page, PROT_NONE);
-        task.stack_memory = memory;
-        task.stack_bytes = total;
-
-        getcontext(&task.context);
-        task.context.uc_stack.ss_sp = static_cast<char*>(memory) + page;
-        task.context.uc_stack.ss_size = usable;
-        task.context.uc_link = nullptr;
-        const auto address = reinterpret_cast<uintptr_t>(&task);
-        makecontext(&task.context, reinterpret_cast<void (*)()>(&FiberEntry), 2,
-                    static_cast<uint32_t>(address >> 32),
-                    static_cast<uint32_t>(address & 0xFFFFFFFFu));
+        task.context.Init(task.stack.usable_low, task.stack.usable_bytes,
+                          &FiberEntry, &task);
         return true;
     }
 
-    static void ReleaseStack(TaskInfo& task) {
-        if (task.stack_memory) {
-            munmap(task.stack_memory, task.stack_bytes);
-            task.stack_memory = nullptr;
-            task.stack_bytes = 0;
-        }
+    void ReleaseStack(TaskInfo& task) {
+        stack_pool_.Release(task.stack);
+        task.stack = {};
     }
 
-    static void FiberEntry(uint32_t high, uint32_t low) {
-        auto* task = reinterpret_cast<TaskInfo*>(
-            (static_cast<uintptr_t>(high) << 32) | low);
-        RunTaskBody(*task);
+    static void FiberEntry(void* task) {
+        RunTaskBody(*static_cast<TaskInfo*>(task));
     }
 
     [[noreturn]] static void RunTaskBody(TaskInfo& task) {
@@ -1470,7 +1447,7 @@ class RTOSMock : public RTOS {
         }
         task.exited = true;
         task.state = FiberState::kFinished;
-        setcontext(task.return_context);
+        sim::FiberContext::Switch(task.context, *task.return_context);
         std::abort();
     }
 
@@ -1481,7 +1458,7 @@ class RTOSMock : public RTOS {
      * keeps its own exception-handling state across switches.
      */
     void Resume(TaskInfo& task) {
-        ucontext_t resumer;
+        sim::FiberContext resumer;
         TaskInfo* previous = CurrentTaskSlot();
         task.return_context = &resumer;
         task.state = FiberState::kRunning;
@@ -1489,7 +1466,7 @@ class RTOSMock : public RTOS {
         EhGlobals* eh = CurrentEhGlobals();
         const EhGlobals resumer_eh = *eh;
         *eh = task.eh;
-        swapcontext(&resumer, &task.context);
+        sim::FiberContext::Switch(resumer, task.context);
         task.eh = *eh;
         *eh = resumer_eh;
         CurrentTaskSlot() = previous;
@@ -1502,7 +1479,7 @@ class RTOSMock : public RTOS {
      * @brief Return from the running task to whoever resumed it
      */
     static void SwitchOut(TaskInfo& task) {
-        swapcontext(&task.context, task.return_context);
+        sim::FiberContext::Switch(task.context, *task.return_context);
     }
 
     // Scheduling
@@ -2023,6 +2000,7 @@ class RTOSMock : public RTOS {
     // Scheduler state (guarded by api_mutex_)
     std::map<uint64_t, std::unique_ptr<TaskInfo>> tasks_;
     std::unordered_set<TaskInfo*> live_tasks_;
+    sim::FiberStackPool stack_pool_;
     std::deque<TaskInfo*> ready_;
     std::vector<TimedWait> timed_waits_;
     size_t live_timed_waits_ = 0;
