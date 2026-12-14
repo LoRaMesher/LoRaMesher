@@ -14,6 +14,12 @@
  *   leaves   (i % 5 != 0) link only to their cluster head  (star)
  *   backbone h(c) <-> h(c+1)                                (line)
  *   network manager = the centre head
+ *
+ * Physical variant: the same roles on the physical channel (link budget,
+ * capture, inter-SF rejection) instead of binary links. The nodes stand on a
+ * line, each cluster in the order leaf, leaf, head, leaf, leaf, kLineSpacingM
+ * apart; a frame is decodable up to two positions away, so the network is
+ * multi-hop and frames from further away still interfere.
  */
 
 #include <gtest/gtest.h>
@@ -36,6 +42,7 @@ struct StressParams {
     bool enforce;         // apply hard pass/fail asserts (shipping config)
     bool opt_in;          // runs only when LORAMESHER_STRESS_FULL=1 is set
     const char* label;
+    bool physical = false;  // physical channel, nodes on a line (see below)
 };
 
 class NetworkStressTest : public RoutingTestFixture,
@@ -52,6 +59,8 @@ class NetworkStressTest : public RoutingTestFixture,
     static constexpr int kRounds = 20;
     static constexpr int kSettleSuperframes = 20;
     static constexpr int kMaxDrainSuperframes = 40;
+    /// Physical variant: distance between neighbouring positions on the line
+    static constexpr double kLineSpacingM = 2200.0;
 
     protocols::lora_mesh::NetworkService* Net(TestNode& node) {
         return node.protocol->GetNetworkServiceForTest();
@@ -74,6 +83,9 @@ class NetworkStressTest : public RoutingTestFixture,
             << "node_count must be a multiple of " << kClusterSize;
         num_clusters_ = p.node_count / kClusterSize;
         nm_index_ = (num_clusters_ / 2) * kClusterSize;  // centre head
+        if (p.physical) {
+            virtual_network_.SetChannelModel(sim::ChannelModel::Physical());
+        }
 
         uint8_t slots = p.data_slots;
         for (int i = 0; i < p.node_count; i++) {
@@ -96,6 +108,10 @@ class NetworkStressTest : public RoutingTestFixture,
         }
 
         neighbours_.assign(p.node_count, {});
+        if (p.physical) {
+            PlaceOnLine(p);
+            return;
+        }
         auto link = [this](int a, int b) {
             SetLinkStatus(*topo_[a], *topo_[b], true);
             neighbours_[a].push_back(b);
@@ -115,6 +131,36 @@ class NetworkStressTest : public RoutingTestFixture,
             link(a, b);
             if (p.backbone_loss > 0.0f) {
                 SetLinkLoss(*topo_[a], *topo_[b], p.backbone_loss);
+            }
+        }
+    }
+
+    /// Position of node i on the line: leaf, leaf, head, leaf, leaf per
+    /// cluster. Neighbours are the pairs that can decode each other.
+    void PlaceOnLine(const StressParams& p) {
+        static constexpr int kSlotInCluster[kClusterSize] = {2, 0, 1, 3, 4};
+        for (int i = 0; i < p.node_count; i++) {
+            int slot = ClusterOf(i) * kClusterSize + kSlotInCluster[i % 5];
+            virtual_network_.SetNodePosition(topo_[i]->address,
+                                             {slot * kLineSpacingM, 0.0, 0.0});
+        }
+        const sim::ChannelModel channel = virtual_network_.GetChannelModel();
+        for (int a = 0; a < p.node_count; a++) {
+            const RadioConfig& config = topo_[a]->radio_config;
+            const uint32_t bandwidth_hz =
+                static_cast<uint32_t>(config.getBandwidth() * 1000.0f);
+            for (int b = 0; b < p.node_count; b++) {
+                std::optional<double> loss = virtual_network_.GetPathLossDb(
+                    topo_[a]->address, topo_[b]->address);
+                if (a == b || !loss) {
+                    continue;
+                }
+                double snr =
+                    config.getPower() - *loss -
+                    sim::NoiseFloorDbm(bandwidth_hz, channel.noise_figure_db);
+                if (snr >= sim::SnrThresholdDb(config.getSpreadingFactor())) {
+                    neighbours_[a].push_back(b);
+                }
             }
         }
     }
@@ -289,6 +335,8 @@ class NetworkStressTest : public RoutingTestFixture,
             virtual_network_.ResetDroppedMessageCount(node->address);
             virtual_network_.ResetCollisionCount(node->address);
         }
+        virtual_network_.ResetRadioAccounting();
+        virtual_network_.ResetLossCounters();
     }
 
     // -- TDMA alignment ------------------------------------------------------
@@ -444,6 +492,29 @@ class NetworkStressTest : public RoutingTestFixture,
             metrics_.link_collisions +=
                 virtual_network_.GetCollisionCount(node->address);
         }
+
+        RadioMetrics& radio = metrics_.radio;
+        for (auto* node : topo_) {
+            sim::RadioStats stats =
+                virtual_network_.GetRadioStats(node->address);
+            radio.window_us = stats.observed_us;
+            radio.max_airtime_per_hour_us.push_back(
+                stats.max_sliding_window_airtime_us);
+            radio.duty_cycle_violations += stats.sliding_window_violations;
+            radio.energy_mah_per_day.push_back(stats.EnergyMahPerDay());
+            radio.data_frames += stats.Tx(true).frames;
+            radio.data_bytes += stats.Tx(true).bytes;
+            radio.control_frames += stats.Tx(false).frames;
+            radio.control_bytes += stats.Tx(false).bytes;
+        }
+        sim::LossCounters losses = virtual_network_.GetTotalLossCounters();
+        radio.frames_delivered = losses.delivered;
+        for (size_t c = 0; c < static_cast<size_t>(sim::LossCause::kCount);
+             c++) {
+            auto cause = static_cast<sim::LossCause>(c);
+            radio.losses.emplace_back(sim::LossCauseName(cause),
+                                      losses.Get(cause));
+        }
     }
 
     void EmitScorecard(const StressParams& p) {
@@ -510,6 +581,30 @@ class NetworkStressTest : public RoutingTestFixture,
         row("superframe / convergence",
             std::to_string(m.superframe_ms) + " / " +
                 std::to_string(m.convergence_ms) + " ms");
+        const RadioMetrics& r = m.radio;
+        auto fixed = [](double d, int precision) {
+            std::ostringstream o;
+            o << std::fixed << std::setprecision(precision) << d;
+            return o.str();
+        };
+        row("max airtime per hour",
+            fixed(r.MaxAirtimePerHourUs() / 1000.0, 1) + " ms  (" +
+                std::to_string(r.duty_cycle_violations) +
+                " duty-cycle violations)");
+        row("energy mAh/day min/med/max",
+            fixed(r.EnergyQuantile(0.0), 2) + "/" +
+                fixed(r.EnergyQuantile(0.5), 2) + "/" +
+                fixed(r.EnergyQuantile(1.0), 2));
+        row("TX data / control frames",
+            std::to_string(r.data_frames) + " / " +
+                std::to_string(r.control_frames) + "  (" +
+                std::to_string(r.data_bytes) + " / " +
+                std::to_string(r.control_bytes) + " bytes)");
+        std::string loss_text = std::to_string(r.frames_delivered) + " ok";
+        for (const auto& [cause, count] : r.losses) {
+            loss_text += " " + cause + "=" + std::to_string(count);
+        }
+        row("frames delivered / lost", loss_text);
         std::cout << "VERDICT: " << (healthy ? "HEALTHY" : "COLLAPSED") << "\n";
 
         // Machine-readable line (tier B) — sorted keys for byte-stable output.
@@ -536,6 +631,28 @@ class NetworkStressTest : public RoutingTestFixture,
            << "\"tdma_misalignments\":" << m.tdma_misalignments << ","
            << "\"superframe_ms\":" << m.superframe_ms << ","
            << "\"convergence_ms\":" << m.convergence_ms << ","
+           << "\"channel\":\"" << (p.physical ? "physical" : "legacy") << "\","
+           << "\"window_ms\":" << r.window_us / 1000 << ","
+           << "\"airtime_max_hour_ms\":[";
+        for (size_t i = 0; i < r.max_airtime_per_hour_us.size(); i++) {
+            js << (i ? "," : "") << r.max_airtime_per_hour_us[i] / 1000.0;
+        }
+        js << "],"
+           << "\"duty_cycle_violations\":" << r.duty_cycle_violations << ","
+           << "\"energy_mah_day_min\":" << r.EnergyQuantile(0.0) << ","
+           << "\"energy_mah_day_median\":" << r.EnergyQuantile(0.5) << ","
+           << "\"energy_mah_day_max\":" << r.EnergyQuantile(1.0) << ","
+           << "\"tx_data_frames\":" << r.data_frames << ","
+           << "\"tx_data_bytes\":" << r.data_bytes << ","
+           << "\"tx_control_frames\":" << r.control_frames << ","
+           << "\"tx_control_bytes\":" << r.control_bytes << ","
+           << "\"frames_delivered\":" << r.frames_delivered << ","
+           << "\"losses\":{";
+        for (size_t i = 0; i < r.losses.size(); i++) {
+            js << (i ? "," : "") << "\"" << r.losses[i].first
+               << "\":" << r.losses[i].second;
+        }
+        js << "},"
            << "\"verdict\":\"" << (healthy ? "HEALTHY" : "COLLAPSED") << "\"}";
         std::cout << js.str() << "\n" << std::flush;
 
@@ -620,6 +737,7 @@ INSTANTIATE_TEST_SUITE_P(
     ::testing::Values(
         // node_count, data_slots, backbone_loss, enforce, opt_in, label
         StressParams{10, 2, 0.0f, true, false, "10n_uniform"},
+        StressParams{10, 2, 0.0f, false, false, "10n_physical", true},
         StressParams{25, 2, 0.0f, false, true, "25n_uniform"}),
     [](const ::testing::TestParamInfo<StressParams>& info) {
         return std::string(info.param.label);

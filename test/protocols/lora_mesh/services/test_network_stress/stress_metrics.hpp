@@ -22,6 +22,7 @@
 #include <set>
 #include <sstream>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "types/messages/base_message.hpp"
@@ -115,6 +116,45 @@ inline double Ratio(uint64_t num, uint64_t den) {
     return den == 0 ? 0.0 : static_cast<double>(num) / static_cast<double>(den);
 }
 
+/// Radio accounting of the virtual network over the measured window.
+struct RadioMetrics {
+    uint64_t window_us = 0;
+    /// Per node: most airtime in any sliding hour
+    std::vector<uint64_t> max_airtime_per_hour_us;
+    /// Frames that ended with the node's trailing hour over the duty-cycle
+    /// budget, summed over all nodes
+    uint64_t duty_cycle_violations = 0;
+    /// Per node: charge extrapolated to one day
+    std::vector<double> energy_mah_per_day;
+    uint64_t data_frames = 0;
+    uint64_t data_bytes = 0;
+    uint64_t control_frames = 0;
+    uint64_t control_bytes = 0;
+    /// Frames accepted by receivers, and lost copies by cause
+    uint64_t frames_delivered = 0;
+    std::vector<std::pair<std::string, uint64_t>> losses;
+
+    uint64_t MaxAirtimePerHourUs() const {
+        uint64_t m = 0;
+        for (uint64_t v : max_airtime_per_hour_us) {
+            m = std::max(m, v);
+        }
+        return m;
+    }
+
+    /// Nearest-rank quantile of the per-node daily charge (q in [0,1]).
+    double EnergyQuantile(double q) const {
+        if (energy_mah_per_day.empty()) {
+            return 0.0;
+        }
+        std::vector<double> v = energy_mah_per_day;
+        std::sort(v.begin(), v.end());
+        size_t idx = static_cast<size_t>(std::ceil(q * v.size()));
+        idx = idx > 0 ? idx - 1 : 0;
+        return v[std::min(idx, v.size() - 1)];
+    }
+};
+
 /// Aggregated per-run measurements. Populated by the fixture callbacks and the
 /// per-round samplers, then rendered at the end of the run.
 struct StressMetrics {
@@ -149,6 +189,9 @@ struct StressMetrics {
     uint64_t link_received = 0;
     uint64_t link_dropped = 0;
     uint64_t link_collisions = 0;
+
+    // ---- Link plane: radio accounting (filled at teardown) ----
+    RadioMetrics radio;
 
     // ---- Schedule: data TX slots not matched by a neighbour's RX slot ----
     size_t tdma_misalignments = 0;

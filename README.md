@@ -633,6 +633,32 @@ Measured on WSL2 (12 threads, repo on `/mnt/d`), all 28 suites:
 For comparison, `pio test -e test_native_sim -f <suite> --without-testing` takes 30–43 s for one
 suite even when nothing changed, with ccache and `PLATFORMIO_BUILD_DIR` on the Linux file system.
 
+#### Simulated radio channel
+
+`VirtualNetwork` (`test/utils/network_testing_impl.hpp`) carries frames between the mock radios.
+Its channel model (`sim::ChannelModel`, `test/utils/sim_channel.hpp`) has two modes:
+
+- **Legacy** (default, used by every existing test): binary links set with `SetLinkStatus()`,
+  fixed RSSI -65 dBm and SNR 8 dB, any overlap of two arrivals at a receiver loses both.
+- **Physical** (`SetChannelModel(sim::ChannelModel::Physical())` before creating nodes): received
+  power = TX power - path loss, set per pair (`SetPathLoss()`), loaded from a CSV matrix
+  (`LoadPathLossCsv()`, lines `src,dst,path_loss_db`) or derived from node positions
+  (`SetNodePosition()`) with a log-distance model and seeded log-normal shadowing. Noise floor
+  -174 + 10 log10(BW) + NF (6 dB); a frame alone needs SNR ≥ -7.5 dB at SF7 down to -20 dB at
+  SF12. A frame occupies [start, start + time on air] (exact, in µs) and is resolved at its end:
+  the receiver must listen from the preamble start to the frame end and must not transmit
+  meanwhile. Overlapping frames add their power, also below sensitivity: with the same SF the
+  wanted frame survives if it is 6 dB (configurable) above their sum and the receiver locked on
+  it (it started first, or it is stronger and started at most 3 preamble symbols later); with
+  another SF it survives an interferer up to 8 dB (SF7) … 23 dB (SF12) stronger; another
+  frequency channel does not interfere. The radios receive the real RSSI and SNR.
+
+Both modes keep, per node and exactly in virtual time, the time in TX, RX, idle and sleep, the
+energy (SX1262 currents at 3.3 V by default; `sim::EnergyModel`), the airtime with its maximum
+over any sliding hour and over fixed hours and the duty-cycle violations (1 % budget), and the
+frames and bytes sent and received per message type (`GetRadioStats()`), plus the lost frames
+by cause (`GetLossCounters()`). The tests are in `test/utils/test_sim_channel`.
+
 ### CMake
 
 ```bash
@@ -781,6 +807,7 @@ Checks enabled: `clang-analyzer-*`, `bugprone-*`, `cppcoreguidelines-owning-memo
 |------|-------|-----------------|---------|------------------|
 | `10n_uniform` | 10 | 3 | Pass/fail on 1-hop delivery, relay queue, TDMA alignment | ~1 min |
 | `25n_uniform` | 25 | 6 | TDMA alignment only (other metrics reported); **opt-in** | ~5–10 min |
+| `10n_physical` | 10 | 5 | TDMA alignment only; same roles and traffic on the physical channel, nodes on a line 2.2 km apart (decodable up to two positions away) | ~2 s (`scripts/sim.sh`) |
 
 Build the suite once, then run a single cell directly (the full suite runs every cell):
 
@@ -800,8 +827,8 @@ grep -aE "STRESS SCORECARD|^(reliable|non-reliable|group|relay|collision|TDMA|su
 
 **Reading the output:**
 
-- **Scorecard:** delivery ratio per traffic class, reliable RTT and one-way latency, relay TX-queue depth (max / mean of the final quarter; queue capacity is 10), link collision rate, TDMA misalignments (a count, 0 when every neighbour listens in every slot a node transmits), superframe length and convergence time, and a `HEALTHY` / `COLLAPSED` verdict.
-- `##METRICS## {...}`: the same values as one JSON line, for scripting.
+- **Scorecard:** delivery ratio per traffic class, reliable RTT and one-way latency, relay TX-queue depth (max / mean of the final quarter; queue capacity is 10), link collision rate, TDMA misalignments (a count, 0 when every neighbour listens in every slot a node transmits), superframe length and convergence time, and a `HEALTHY` / `COLLAPSED` verdict. Below it, from the radio accounting of the measured window: the most airtime of a node in any hour and the duty-cycle violations, the energy per node (min / median / max, mAh per day), the data and control frames and bytes sent, and the frames delivered and lost by cause.
+- `##METRICS## {...}`: the same values as one JSON line, for scripting (`airtime_max_hour_ms` lists every node).
 - `##DATA## N<i> | ...`: each node's data band after settling — `T` = own TX slot, `R<j>` = listening to node `j`.
 - `##ALLOC## N<i> ...`: per-node TX / RX / sleep slot counts and frame length.
 - `##MISALIGNED## slot <s>: ...`: a slot where a node transmits but a neighbour is not listening to it.

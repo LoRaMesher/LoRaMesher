@@ -11,8 +11,10 @@
 #include <cmath>
 #include <cstdint>
 #include <cstdlib>
+#include <deque>
 #include <functional>
 #include <iostream>
+#include <istream>
 #include <map>
 #include <memory>
 #include <mutex>
@@ -20,12 +22,15 @@
 #include <queue>
 #include <random>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "hardware/SPIMock.hpp"
 #include "mock_radio.hpp"
 #include "os/os_port.hpp"
 #include "protocols/lora_mesh_protocol.hpp"
+#include "sim_channel.hpp"
+#include "sim_radio_accounting.hpp"
 #include "types/error_codes/result.hpp"
 #include "types/radio/radio_state.hpp"
 
@@ -181,6 +186,28 @@ class IRadioReceiver {
 
 /**
  * @brief A virtual network for simulating LoRa radio communication between nodes
+ *
+ * The channel model (sim::ChannelModel) selects how frames propagate:
+ *
+ * - Legacy (default): a frame reaches every node with an active link
+ *   (SetLinkStatus()) at -65 dBm and 8 dB SNR. It is lost when another
+ *   arrival at the receiver overlaps it, when the receiver transmitted during
+ *   it or when the receiver is not receiving at its end.
+ * - Physical: a frame reaches every node with a known path loss
+ *   (SetPathLoss(), LoadPathLossCsv() or SetNodePosition()); a link set
+ *   inactive with SetLinkStatus() blocks it. It occupies
+ *   [start, start + time on air] and is resolved at its end. The receiver
+ *   must have been in RX from the start of the preamble to the end of the
+ *   frame without interruption and must not have transmitted meanwhile, and
+ *   its radio must accept the frame when it ends (in RX, previous frame
+ *   read). Interference and capture follow sim_channel.hpp: the receiver
+ *   locks on the wanted frame if it started before every detectable same-SF
+ *   interferer, or if it is stronger than each one that started earlier (or
+ *   at the same time) and started at most lock_preamble_symbols symbols
+ *   after it.
+ *
+ * Both modes keep a per-node radio accounting (state times, energy, airtime,
+ * frames per type) and count lost frames by cause.
  */
 class VirtualNetwork {
    public:
@@ -188,6 +215,154 @@ class VirtualNetwork {
      * @brief Constructor
      */
     VirtualNetwork() : current_time_(0), packet_loss_rate_(0.0f) {}
+
+    /**
+     * @brief Select the channel model
+     *
+     * Call it before registering nodes; it does not reset the accounting.
+     *
+     * @param model Channel configuration
+     */
+    void SetChannelModel(const sim::ChannelModel& model) {
+        std::lock_guard<std::mutex> lock(nodes_mutex_);
+        channel_ = model;
+    }
+
+    /**
+     * @brief Current channel configuration
+     */
+    sim::ChannelModel GetChannelModel() const {
+        std::lock_guard<std::mutex> lock(nodes_mutex_);
+        return channel_;
+    }
+
+    /**
+     * @brief Set the path loss from one node to another (physical mode)
+     *
+     * Takes precedence over a loss derived from positions.
+     *
+     * @param from Transmitting node
+     * @param to Receiving node
+     * @param loss_db Path loss in dB
+     */
+    void SetDirectionalPathLoss(uint32_t from, uint32_t to, double loss_db) {
+        std::lock_guard<std::mutex> lock(nodes_mutex_);
+        path_loss_db_[{from, to}] = loss_db;
+    }
+
+    /**
+     * @brief Set the path loss between two nodes in both directions
+     */
+    void SetPathLoss(uint32_t node1, uint32_t node2, double loss_db) {
+        SetDirectionalPathLoss(node1, node2, loss_db);
+        SetDirectionalPathLoss(node2, node1, loss_db);
+    }
+
+    /**
+     * @brief Load directed path losses from a CSV matrix
+     *
+     * See sim::ParsePathLossCsv() for the format.
+     *
+     * @return true if every line was valid; nothing is loaded otherwise
+     */
+    bool LoadPathLossCsv(std::istream& input) {
+        std::optional<std::vector<sim::PathLossEntry>> entries =
+            sim::ParsePathLossCsv(input);
+        if (!entries) {
+            return false;
+        }
+        std::lock_guard<std::mutex> lock(nodes_mutex_);
+        for (const auto& entry : *entries) {
+            path_loss_db_[{entry.source, entry.destination}] =
+                entry.path_loss_db;
+        }
+        return true;
+    }
+
+    /**
+     * @brief Place a node; pairs of placed nodes without an explicit path
+     * loss use the log-distance model of the channel
+     */
+    void SetNodePosition(uint32_t address, const sim::Position& position) {
+        std::lock_guard<std::mutex> lock(nodes_mutex_);
+        positions_[address] = position;
+    }
+
+    /**
+     * @brief Path loss from one node to another, if it is known
+     */
+    std::optional<double> GetPathLossDb(uint32_t from, uint32_t to) const {
+        std::lock_guard<std::mutex> lock(nodes_mutex_);
+        return PathLossLocked(from, to);
+    }
+
+    /**
+     * @brief Report that a node's radio entered @p state now
+     *
+     * During a transmission the change takes effect when the frame ends.
+     */
+    void NotifyRadioState(uint32_t address, radio::RadioState state) {
+        std::lock_guard<std::mutex> lock(nodes_mutex_);
+        auto it = nodes_.find(address);
+        if (it == nodes_.end()) {
+            return;
+        }
+        const uint64_t now_us = NowUs();
+        it->second.accounting.SetState(now_us, state);
+        it->second.accounting.Prune(RetentionCutoffUs(now_us));
+    }
+
+    /**
+     * @brief Radio accounting of a node up to now
+     */
+    sim::RadioStats GetRadioStats(uint32_t address) {
+        std::lock_guard<std::mutex> lock(nodes_mutex_);
+        auto it = nodes_.find(address);
+        if (it == nodes_.end()) {
+            return sim::RadioStats{};
+        }
+        return it->second.accounting.Snapshot(NowUs(), channel_);
+    }
+
+    /**
+     * @brief Restart the radio accounting of every node now
+     */
+    void ResetRadioAccounting() {
+        std::lock_guard<std::mutex> lock(nodes_mutex_);
+        const uint64_t now_us = NowUs();
+        for (auto& [address, node] : nodes_) {
+            node.accounting.Reset(now_us);
+        }
+    }
+
+    /**
+     * @brief Frames delivered to and lost at one receiver, by cause
+     */
+    sim::LossCounters GetLossCounters(uint32_t address) const {
+        std::lock_guard<std::mutex> lock(nodes_mutex_);
+        auto it = losses_.find(address);
+        return it == losses_.end() ? sim::LossCounters{} : it->second;
+    }
+
+    /**
+     * @brief Frames delivered and lost over all receivers, by cause
+     */
+    sim::LossCounters GetTotalLossCounters() const {
+        std::lock_guard<std::mutex> lock(nodes_mutex_);
+        sim::LossCounters total;
+        for (const auto& [address, counters] : losses_) {
+            total += counters;
+        }
+        return total;
+    }
+
+    /**
+     * @brief Clear the loss counters of every receiver
+     */
+    void ResetLossCounters() {
+        std::lock_guard<std::mutex> lock(nodes_mutex_);
+        losses_.clear();
+    }
 
     /// Seed used by the global packet-loss decisions until SetSeed() is called
     static constexpr uint32_t kDefaultSeed = 42;
@@ -240,7 +415,10 @@ class VirtualNetwork {
         NodeInfo node_info;
         node_info.radio = radio;
         node_info.radio_config = config;
-        nodes_[address] = node_info;
+        node_info.accounting =
+            sim::RadioAccounting(NowUs(), radio ? radio->GetRadioState()
+                                                : radio::RadioState::kSleep);
+        nodes_[address] = std::move(node_info);
     }
 
     /**
@@ -272,6 +450,9 @@ class VirtualNetwork {
             return false;
         }
         it->second.radio = radio;
+        it->second.accounting.SetState(
+            NowUs(),
+            radio ? radio->GetRadioState() : radio::RadioState::kSleep);
         return true;
     }
 
@@ -319,23 +500,16 @@ class VirtualNetwork {
      */
     void TransmitMessage(uint32_t source, const std::vector<uint8_t>& data,
                          float rssi = -65.0f, float snr = 8.0f) {
-        // Store the sent message for testing purposes
-        {
+        if (channel_.record_sent_messages) {
             std::lock_guard<std::mutex> lock(sent_messages_mutex_);
             sent_messages_[source].push_back(data);
         }
+        LogTransmission(source, data);
 
-        std::string hex_data;
-        if (data.size() > 0) {
-            char hex_byte[4];  // Extra space for the format
-            for (uint8_t byte : data) {
-                snprintf(hex_byte, sizeof(hex_byte), "%02X ", byte);
-                hex_data += hex_byte;
-            }
+        if (channel_.mode == sim::ChannelMode::kPhysical) {
+            TransmitPhysical(source, data);
+            return;
         }
-
-        LOG_DEBUG("Transmitting message from 0x%04X, hex: %s", source,
-                  hex_data.c_str());
 
         std::unique_lock<std::mutex> nodes_lock(nodes_mutex_);
         auto src_it = nodes_.find(source);
@@ -352,6 +526,9 @@ class VirtualNetwork {
             src_config.getCodingRate(), src_config.getPreambleLength(), true,
             src_config.getCRC());
         const uint32_t now = GetCurrentTime();
+        src_it->second.accounting.StartTransmission(
+            uint64_t{now} * 1000, uint64_t{toa} * 1000, data, channel_);
+        max_toa_us_ = std::max<uint64_t>(max_toa_us_, uint64_t{toa} * 1000);
         std::vector<PendingMessage> arrivals;
 
         // Determine which nodes should receive the message
@@ -368,17 +545,8 @@ class VirtualNetwork {
                 continue;
             }
 
-            // Check for per-link packet loss
-            if (ShouldDropPacketForLink(source, dest_address)) {
-                continue;
-            }
-
-            // Check for global packet loss
-            if (ShouldDropPacket(source, dest_address)) {
-                continue;
-            }
-
-            if (drop_filter_ && drop_filter_(source, dest_address, data)) {
+            if (IsRandomlyLostLocked(source, dest_address, data)) {
+                losses_[dest_address].Add(sim::LossCause::kRandomLoss);
                 continue;
             }
 
@@ -630,13 +798,10 @@ class VirtualNetwork {
      */
     std::optional<uint32_t> NextDeliveryTime() const {
         std::lock_guard<std::mutex> lock(pending_messages_mutex_);
-        std::optional<uint32_t> next;
-        for (const auto& msg : pending_messages_) {
-            if (!next || msg.delivery_time < *next) {
-                next = msg.delivery_time;
-            }
+        if (pending_messages_.empty()) {
+            return std::nullopt;
         }
-        return next;
+        return pending_messages_.front().delivery_time;
     }
 
     /**
@@ -644,73 +809,34 @@ class VirtualNetwork {
      * collided or its receiver cannot take it
      *
      * Due messages are resolved in (delivery time, transmission start,
-     * source, destination) order. A message collides when another arrival at
-     * the same receiver overlaps its on-air interval, whichever step either
-     * was delivered in. It is dropped when the receiver was itself
-     * transmitting during the arrival (half duplex) or its radio is not
-     * receiving at delivery time.
+     * source, destination, transmission order) order. In the legacy channel
+     * a message collides when another arrival at the same receiver overlaps
+     * its on-air interval, whichever step either was delivered in. It is
+     * dropped when the receiver was itself transmitting during the arrival
+     * (half duplex) or its radio is not receiving at delivery time. The
+     * physical channel applies the rules described at the class.
      *
      * @return true if the message was accepted by its receiver
      */
     bool DeliverNextMessage() {
         PendingMessage msg;
-        bool collided = false;
-        bool receiver_transmitting = false;
         {
             std::lock_guard<std::mutex> lock(pending_messages_mutex_);
-            const uint32_t now = GetCurrentTime();
-            auto next = pending_messages_.end();
-            for (auto it = pending_messages_.begin();
-                 it != pending_messages_.end(); ++it) {
-                if (it->delivery_time <= now &&
-                    (next == pending_messages_.end() ||
-                     DeliversBefore(*it, *next))) {
-                    next = it;
-                }
-            }
-            if (next == pending_messages_.end()) {
+            if (pending_messages_.empty() ||
+                pending_messages_.front().delivery_time > GetCurrentTime()) {
                 return false;
             }
-            msg = std::move(*next);
-            pending_messages_.erase(next);
-
-            for (const auto& other : arrivals_[msg.destination]) {
-                if (other.packet_id != msg.packet_id &&
-                    Overlaps(other, msg.arrival_start, msg.delivery_time)) {
-                    collided = true;
-                    LOG_WARNING(
-                        "[COLLISION] Messages from 0x%04X and 0x%04X collided "
-                        "at destination 0x%04X (windows: [%u-%u] vs [%u-%u])",
-                        msg.source, other.source, msg.destination,
-                        msg.arrival_start, msg.delivery_time, other.start,
-                        other.end);
-                    break;
-                }
-            }
-            for (const auto& own : transmissions_[msg.destination]) {
-                if (Overlaps(own, msg.arrival_start, msg.delivery_time)) {
-                    receiver_transmitting = true;
-                    break;
-                }
-            }
-            PruneAirLog(now);
+            std::pop_heap(pending_messages_.begin(), pending_messages_.end(),
+                          DeliversAfter);
+            msg = std::move(pending_messages_.back());
+            pending_messages_.pop_back();
         }
 
-        if (collided) {
-            LOG_DEBUG(
-                "[COLLISION] Dropping message from 0x%04X to 0x%04X due to "
-                "collision",
-                msg.source, msg.destination);
-            std::lock_guard<std::mutex> lock(collided_by_dest_mutex_);
-            collided_by_dest_[msg.destination]++;
-            return false;
-        }
-        if (receiver_transmitting) {
-            LOG_DEBUG(
-                "[%u ms] Message from 0x%04X dropped at 0x%04X - receiver "
-                "was transmitting",
-                GetCurrentTime(), msg.source, msg.destination);
-            RecordReceiverDrop(msg.destination);
+        std::optional<sim::LossCause> lost =
+            channel_.mode == sim::ChannelMode::kPhysical ? ResolvePhysical(msg)
+                                                         : ResolveLegacy(msg);
+        if (lost) {
+            RecordLoss(msg, *lost);
             return false;
         }
         return DeliverMessage(msg);
@@ -821,6 +947,28 @@ class VirtualNetwork {
         /// Per-destination transmit counter driving the global-loss decisions
         std::map<uint32_t, uint32_t> global_loss_counts;
         RadioConfig radio_config;
+        sim::RadioAccounting accounting;
+    };
+
+    /**
+     * @brief Spreading factor, bandwidth and frequency of a frame or radio
+     */
+    struct PhyParams {
+        uint8_t spreading_factor = 7;
+        uint32_t bandwidth_hz = 125000;
+        float frequency_mhz = 0.0f;
+    };
+
+    /**
+     * @brief A transmission as one receiver sees it (physical channel)
+     */
+    struct Signal {
+        uint64_t packet_id = 0;
+        uint32_t source = 0;
+        uint64_t start_us = 0;
+        uint64_t end_us = 0;
+        double power_dbm = 0.0;
+        PhyParams phy;
     };
 
     /**
@@ -837,6 +985,8 @@ class VirtualNetwork {
         uint32_t delivery_time = 0;  ///< arrival_start + time_on_air
         float rssi = 0.0f;
         float snr = 0.0f;
+        /// Physical channel: the frame at its receiver
+        Signal signal;
     };
 
     /**
@@ -852,18 +1002,34 @@ class VirtualNetwork {
     /// How long past its end an air interval is kept for overlap checks
     static constexpr uint32_t kAirLogRetentionMs = 60000;
 
-    /// Guards nodes_ (links, delays, loss settings and counters), the loss
-    /// rate and the seed; transmit threads and the test thread share them
+    /// Two frequencies closer than this are the same channel for decoding
+    static constexpr double kSameFrequencyToleranceHz = 1000.0;
+
+    /// Guards nodes_ (links, delays, loss settings, accounting and
+    /// counters), the channel model, the path losses, the loss rate and the
+    /// seed; transmit threads and the test thread share them. Taken before
+    /// pending_messages_mutex_ when both are held.
     mutable std::mutex nodes_mutex_;
     std::map<uint32_t, NodeInfo> nodes_;
+    sim::ChannelModel channel_;
+    std::map<std::pair<uint32_t, uint32_t>, double> path_loss_db_;
+    std::map<uint32_t, sim::Position> positions_;
+    std::map<uint32_t, sim::LossCounters> losses_;
+    /// Pending messages, a min-heap in delivery order (see DeliversAfter)
     std::vector<PendingMessage> pending_messages_;
     /// Arrivals per receiver, including those already delivered or dropped
     std::map<uint32_t, std::vector<AirInterval>> arrivals_;
     /// Own transmissions per node
     std::map<uint32_t, std::vector<AirInterval>> transmissions_;
+    /// Physical channel: recent transmissions reaching each node
+    std::map<uint32_t, std::deque<Signal>> heard_;
     uint64_t next_packet_id_ = 0;
     mutable std::mutex
         pending_messages_mutex_;  ///< Guards pending_messages_ and the air logs
+    /// Longest time on air and link delay seen, bounding how long the air
+    /// logs and state timelines must be kept
+    std::atomic<uint64_t> max_toa_us_{0};
+    std::atomic<uint64_t> max_delay_us_{0};
     std::map<uint32_t, std::vector<std::vector<uint8_t>>>
         sent_messages_;  ///< Store sent messages per node
     mutable std::mutex
@@ -883,6 +1049,41 @@ class VirtualNetwork {
     std::map<uint32_t, uint32_t>
         collided_by_dest_;  ///< Collision drops per destination
     mutable std::mutex collided_by_dest_mutex_;
+
+    uint64_t NowUs() const { return uint64_t{GetCurrentTime()} * 1000; }
+
+    /**
+     * @brief Oldest time a pending frame resolved at @p now_us can start
+     */
+    uint64_t RetentionCutoffUs(uint64_t now_us) const {
+        const uint64_t retention = max_toa_us_.load() + max_delay_us_.load() +
+                                   1000;  // delivery rounds up to whole ms
+        return now_us > retention ? now_us - retention : 0;
+    }
+
+    /**
+     * @brief Hex dump of a sent frame, built only when debug logs are on
+     */
+    static void LogTransmission(uint32_t source,
+                                const std::vector<uint8_t>& data) {
+#if LORAMESHER_LOG_LEVEL <= 0
+        if (LOG.GetLogLevel() > LogLevel::kDebug) {
+            return;
+        }
+        std::string hex_data;
+        hex_data.reserve(data.size() * 3);
+        char hex_byte[4];
+        for (uint8_t byte : data) {
+            snprintf(hex_byte, sizeof(hex_byte), "%02X ", byte);
+            hex_data += hex_byte;
+        }
+        LOG_DEBUG("Transmitting message from 0x%04X, hex: %s", source,
+                  hex_data.c_str());
+#else
+        (void)source;
+        (void)data;
+#endif
+    }
 
     /**
      * @brief Check if a link is active; caller holds nodes_mutex_
@@ -904,6 +1105,39 @@ class VirtualNetwork {
     }
 
     /**
+     * @brief Whether a link was explicitly set inactive; caller holds
+     * nodes_mutex_
+     */
+    bool IsLinkBlockedLocked(uint32_t from, uint32_t to) const {
+        auto it = nodes_.find(from);
+        if (it == nodes_.end()) {
+            return false;
+        }
+        auto link = it->second.active_links.find(to);
+        return link != it->second.active_links.end() && !link->second;
+    }
+
+    /**
+     * @brief Explicit path loss, else the one derived from positions; caller
+     * holds nodes_mutex_
+     */
+    std::optional<double> PathLossLocked(uint32_t from, uint32_t to) const {
+        auto explicit_loss = path_loss_db_.find({from, to});
+        if (explicit_loss != path_loss_db_.end()) {
+            return explicit_loss->second;
+        }
+        auto from_position = positions_.find(from);
+        auto to_position = positions_.find(to);
+        if (from_position == positions_.end() ||
+            to_position == positions_.end()) {
+            return std::nullopt;
+        }
+        return sim::LogDistancePathLossDb(channel_.log_distance,
+                                          from_position->second,
+                                          to_position->second, from, to);
+    }
+
+    /**
      * @brief Get delay between two nodes; caller holds nodes_mutex_
      */
     uint32_t GetLinkDelay(uint32_t node1, uint32_t node2) const {
@@ -919,6 +1153,17 @@ class VirtualNetwork {
             return 0;
 
         return it2->second;
+    }
+
+    /**
+     * @brief Per-link, global and filter loss decisions for one copy of a
+     * frame; caller holds nodes_mutex_
+     */
+    bool IsRandomlyLostLocked(uint32_t from, uint32_t to,
+                              const std::vector<uint8_t>& data) {
+        return ShouldDropPacketForLink(from, to) ||
+               ShouldDropPacket(from, to) ||
+               (drop_filter_ && drop_filter_(from, to, data));
     }
 
     /**
@@ -989,29 +1234,45 @@ class VirtualNetwork {
                            std::vector<PendingMessage> arrivals) {
         std::lock_guard<std::mutex> lock(pending_messages_mutex_);
         const uint64_t packet_id = ++next_packet_id_;
+        PruneAirLog(source, start);
         transmissions_[source].push_back(
             AirInterval{packet_id, source, start, start + toa});
         for (auto& msg : arrivals) {
             msg.packet_id = packet_id;
+            PruneAirLog(msg.destination, start);
             arrivals_[msg.destination].push_back(AirInterval{
                 packet_id, source, msg.arrival_start, msg.delivery_time});
             LOG_DEBUG(
                 "[%u ms] - Queued message from 0x%04X to 0x%04X for delivery "
                 "at %u ms (tx_start: %u, toa: %u)",
                 start, source, msg.destination, msg.delivery_time, start, toa);
-            pending_messages_.push_back(std::move(msg));
+            PushPending(std::move(msg));
         }
     }
 
-    static bool DeliversBefore(const PendingMessage& a,
-                               const PendingMessage& b) {
+    /**
+     * @brief Queue a message; caller holds pending_messages_mutex_
+     */
+    void PushPending(PendingMessage msg) {
+        pending_messages_.push_back(std::move(msg));
+        std::push_heap(pending_messages_.begin(), pending_messages_.end(),
+                       DeliversAfter);
+    }
+
+    /**
+     * @brief Delivery order: true if @p a is resolved after @p b
+     */
+    static bool DeliversAfter(const PendingMessage& a,
+                              const PendingMessage& b) {
         if (a.delivery_time != b.delivery_time)
-            return a.delivery_time < b.delivery_time;
+            return a.delivery_time > b.delivery_time;
         if (a.transmission_start_time != b.transmission_start_time)
-            return a.transmission_start_time < b.transmission_start_time;
+            return a.transmission_start_time > b.transmission_start_time;
         if (a.source != b.source)
-            return a.source < b.source;
-        return a.destination < b.destination;
+            return a.source > b.source;
+        if (a.destination != b.destination)
+            return a.destination > b.destination;
+        return a.packet_id > b.packet_id;
     }
 
     static bool Overlaps(const AirInterval& interval, uint32_t start,
@@ -1020,25 +1281,325 @@ class VirtualNetwork {
     }
 
     /**
-     * @brief Drop air intervals that can no longer overlap a pending
-     * message; caller holds pending_messages_mutex_
+     * @brief Drop a node's air intervals that can no longer overlap a
+     * pending message; caller holds pending_messages_mutex_
      */
-    void PruneAirLog(uint32_t now) {
-        auto prune = [now](std::map<uint32_t, std::vector<AirInterval>>& log) {
-            for (auto& [address, intervals] : log) {
-                std::erase_if(intervals, [now](const AirInterval& interval) {
-                    return interval.end + kAirLogRetentionMs < now;
-                });
+    void PruneAirLog(uint32_t address, uint32_t now) {
+        auto prune = [now](std::vector<AirInterval>& intervals) {
+            auto expired = [now](const AirInterval& interval) {
+                return interval.end + kAirLogRetentionMs < now;
+            };
+            // Intervals are appended in time order: skip the scan while the
+            // oldest one is still needed
+            if (!intervals.empty() && expired(intervals.front())) {
+                std::erase_if(intervals, expired);
             }
         };
-        prune(arrivals_);
-        prune(transmissions_);
+        prune(arrivals_[address]);
+        prune(transmissions_[address]);
+    }
+
+    /**
+     * @brief Legacy channel: collision and half-duplex checks
+     */
+    std::optional<sim::LossCause> ResolveLegacy(const PendingMessage& msg) {
+        std::lock_guard<std::mutex> lock(pending_messages_mutex_);
+        std::optional<sim::LossCause> lost;
+        for (const auto& other : arrivals_[msg.destination]) {
+            if (other.packet_id != msg.packet_id &&
+                Overlaps(other, msg.arrival_start, msg.delivery_time)) {
+                lost = sim::LossCause::kCollision;
+                LOG_WARNING(
+                    "[COLLISION] Messages from 0x%04X and 0x%04X collided "
+                    "at destination 0x%04X (windows: [%u-%u] vs [%u-%u])",
+                    msg.source, other.source, msg.destination,
+                    msg.arrival_start, msg.delivery_time, other.start,
+                    other.end);
+                break;
+            }
+        }
+        if (!lost) {
+            for (const auto& own : transmissions_[msg.destination]) {
+                if (Overlaps(own, msg.arrival_start, msg.delivery_time)) {
+                    lost = sim::LossCause::kHalfDuplex;
+                    break;
+                }
+            }
+        }
+        PruneAirLog(msg.destination, GetCurrentTime());
+        return lost;
+    }
+
+    /**
+     * @brief Physical channel: transmit a frame to every node it reaches
+     */
+    void TransmitPhysical(uint32_t source, const std::vector<uint8_t>& data) {
+        std::vector<PendingMessage> arrivals;
+        std::vector<std::pair<uint32_t, Signal>> signals;
+        {
+            std::lock_guard<std::mutex> lock(nodes_mutex_);
+            auto src_it = nodes_.find(source);
+            if (src_it == nodes_.end()) {
+                std::cerr << "Source node " << source << " not found in network"
+                          << std::endl;
+                return;
+            }
+            const RadioConfig& config = src_it->second.radio_config;
+            const PhyParams phy = PhyOf(config);
+            const uint64_t toa_us = sim::TimeOnAirUs(
+                static_cast<uint16_t>(data.size()), phy.spreading_factor,
+                phy.bandwidth_hz, config.getCodingRate(),
+                config.getPreambleLength(), true, config.getCRC(),
+                sim::LdroRequired(phy.spreading_factor, phy.bandwidth_hz));
+            const uint64_t start_us =
+                src_it->second.accounting.StartTransmission(NowUs(), toa_us,
+                                                            data, channel_);
+            max_toa_us_ = std::max(max_toa_us_.load(), toa_us);
+
+            for (auto& [address, node] : nodes_) {
+                if (address == source || IsLinkBlockedLocked(source, address)) {
+                    continue;
+                }
+                const std::optional<double> loss =
+                    PathLossLocked(source, address);
+                if (!loss) {
+                    continue;
+                }
+                const uint64_t delay_us =
+                    uint64_t{GetLinkDelay(source, address)} * 1000;
+                max_delay_us_ = std::max(max_delay_us_.load(), delay_us);
+                Signal signal;
+                signal.source = source;
+                signal.start_us = start_us + delay_us;
+                signal.end_us = signal.start_us + toa_us;
+                signal.power_dbm = config.getPower() - *loss;
+                signal.phy = phy;
+                signals.emplace_back(address, signal);
+
+                const PhyParams receiver = PhyOf(node.radio_config);
+                if (!Decodes(receiver, phy)) {
+                    continue;
+                }
+                const double snr = signal.power_dbm -
+                                   sim::NoiseFloorDbm(phy.bandwidth_hz,
+                                                      channel_.noise_figure_db);
+                if (snr < sim::SnrThresholdDb(phy.spreading_factor)) {
+                    losses_[address].Add(sim::LossCause::kBelowSensitivity);
+                    continue;
+                }
+                if (IsRandomlyLostLocked(source, address, data)) {
+                    losses_[address].Add(sim::LossCause::kRandomLoss);
+                    continue;
+                }
+                PendingMessage msg;
+                msg.source = source;
+                msg.destination = address;
+                msg.data = data;
+                msg.transmission_start_time =
+                    static_cast<uint32_t>(start_us / 1000);
+                msg.time_on_air = static_cast<uint32_t>((toa_us + 999) / 1000);
+                msg.arrival_start =
+                    static_cast<uint32_t>(signal.start_us / 1000);
+                msg.delivery_time =
+                    static_cast<uint32_t>((signal.end_us + 999) / 1000);
+                msg.signal = signal;
+                arrivals.push_back(std::move(msg));
+            }
+        }
+
+        std::lock_guard<std::mutex> lock(pending_messages_mutex_);
+        const uint64_t packet_id = ++next_packet_id_;
+        const uint64_t cutoff = RetentionCutoffUs(NowUs());
+        for (auto& [address, signal] : signals) {
+            std::deque<Signal>& heard = heard_[address];
+            while (!heard.empty() && heard.front().end_us <= cutoff) {
+                heard.pop_front();
+            }
+            signal.packet_id = packet_id;
+            heard.push_back(signal);
+        }
+        for (auto& msg : arrivals) {
+            msg.packet_id = packet_id;
+            msg.signal.packet_id = packet_id;
+            PushPending(std::move(msg));
+        }
+    }
+
+    static PhyParams PhyOf(const RadioConfig& config) {
+        PhyParams phy;
+        phy.spreading_factor = config.getSpreadingFactor();
+        phy.bandwidth_hz =
+            static_cast<uint32_t>(std::lround(config.getBandwidth() * 1000.0));
+        phy.frequency_mhz = config.getFrequency();
+        return phy;
+    }
+
+    /**
+     * @brief Whether a radio set to @p receiver demodulates @p frame
+     */
+    static bool Decodes(const PhyParams& receiver, const PhyParams& frame) {
+        return receiver.spreading_factor == frame.spreading_factor &&
+               receiver.bandwidth_hz == frame.bandwidth_hz &&
+               FrequencySeparationHz(receiver, frame) <
+                   kSameFrequencyToleranceHz;
+    }
+
+    /**
+     * @brief Whether two transmissions overlap in frequency
+     */
+    static bool SharesSpectrum(const PhyParams& a, const PhyParams& b) {
+        return FrequencySeparationHz(a, b) <
+               (static_cast<double>(a.bandwidth_hz) + b.bandwidth_hz) / 2.0;
+    }
+
+    static double FrequencySeparationHz(const PhyParams& a,
+                                        const PhyParams& b) {
+        return std::fabs(static_cast<double>(a.frequency_mhz) -
+                         static_cast<double>(b.frequency_mhz)) *
+               1e6;
+    }
+
+    /**
+     * @brief Physical channel: decide the fate of a frame at its end
+     *
+     * Sets the frame's RSSI and SNR when it survives.
+     */
+    std::optional<sim::LossCause> ResolvePhysical(PendingMessage& msg) {
+        std::lock_guard<std::mutex> nodes_lock(nodes_mutex_);
+        std::lock_guard<std::mutex> lock(pending_messages_mutex_);
+        auto node_it = nodes_.find(msg.destination);
+        if (node_it == nodes_.end()) {
+            return sim::LossCause::kNotInRx;
+        }
+        const Signal& wanted = msg.signal;
+        sim::RadioAccounting& receiver = node_it->second.accounting;
+        receiver.Settle(NowUs());
+        const uint64_t cutoff =
+            RetentionCutoffUs(uint64_t{msg.delivery_time} * 1000);
+        receiver.Prune(cutoff);
+        std::deque<Signal>& heard = heard_[msg.destination];
+        while (!heard.empty() && heard.front().end_us <= cutoff) {
+            heard.pop_front();
+        }
+
+        if (receiver.InStateDuring(radio::RadioState::kTransmit,
+                                   wanted.start_us, wanted.end_us)) {
+            return sim::LossCause::kHalfDuplex;
+        }
+        if (!receiver.InStateThroughout(radio::RadioState::kReceive,
+                                        wanted.start_us, wanted.end_us)) {
+            return sim::LossCause::kNotInRx;
+        }
+
+        const uint8_t sf = wanted.phy.spreading_factor;
+        const double noise_dbm = sim::NoiseFloorDbm(wanted.phy.bandwidth_hz,
+                                                    channel_.noise_figure_db);
+        const double threshold_db = sim::SnrThresholdDb(sf);
+        const uint64_t lock_window_us =
+            channel_.lock_preamble_symbols *
+            sim::SymbolTimeUs(sf, wanted.phy.bandwidth_hz);
+        double same_sf_mw = 0.0;
+        bool locked = true;
+        bool inter_sf_survived = true;
+        for (const Signal& other : heard) {
+            if (other.packet_id == wanted.packet_id ||
+                other.start_us >= wanted.end_us ||
+                wanted.start_us >= other.end_us ||
+                !SharesSpectrum(other.phy, wanted.phy)) {
+                continue;
+            }
+            if (other.phy.spreading_factor == sf &&
+                other.phy.bandwidth_hz == wanted.phy.bandwidth_hz) {
+                same_sf_mw += sim::DbmToMw(other.power_dbm);
+                // The receiver may lock on a detectable frame that started
+                // first unless the wanted one is stronger and follows it
+                // within the lock window
+                const bool detectable =
+                    other.power_dbm - noise_dbm >= threshold_db;
+                if (detectable && other.start_us <= wanted.start_us &&
+                    !(wanted.power_dbm > other.power_dbm &&
+                      wanted.start_us - other.start_us <= lock_window_us)) {
+                    locked = false;
+                }
+            } else if (other.power_dbm - wanted.power_dbm >
+                       sim::InterSfToleranceDb(sf)) {
+                inter_sf_survived = false;
+            }
+        }
+
+        const double sinr_db =
+            wanted.power_dbm -
+            sim::MwToDbm(sim::DbmToMw(noise_dbm) + same_sf_mw);
+        if (same_sf_mw > 0.0) {
+            if (wanted.power_dbm - sim::MwToDbm(same_sf_mw) <
+                    channel_.capture_threshold_db ||
+                sinr_db < threshold_db) {
+                return sim::LossCause::kCollision;
+            }
+            if (!locked) {
+                return sim::LossCause::kCaptureLost;
+            }
+        }
+        if (!inter_sf_survived) {
+            return sim::LossCause::kInterSf;
+        }
+        msg.rssi = static_cast<float>(wanted.power_dbm);
+        msg.snr = static_cast<float>(sinr_db);
+        return std::nullopt;
     }
 
     void RecordReceiverDrop(uint32_t destination) {
         ++dropped_message_count_;
         std::lock_guard<std::mutex> lock(dropped_by_dest_mutex_);
         ++dropped_by_dest_[destination];
+    }
+
+    /**
+     * @brief Count a frame lost at its receiver
+     */
+    void RecordLoss(const PendingMessage& msg, sim::LossCause cause) {
+        switch (cause) {
+            case sim::LossCause::kCollision:
+            case sim::LossCause::kCaptureLost:
+            case sim::LossCause::kInterSf: {
+                LOG_DEBUG(
+                    "[COLLISION] Dropping message from 0x%04X to 0x%04X (%s)",
+                    msg.source, msg.destination, sim::LossCauseName(cause));
+                std::lock_guard<std::mutex> lock(collided_by_dest_mutex_);
+                collided_by_dest_[msg.destination]++;
+                break;
+            }
+            case sim::LossCause::kHalfDuplex:
+            case sim::LossCause::kNotInRx:
+            case sim::LossCause::kReceiverBusy:
+                LOG_DEBUG("[%u ms] Message from 0x%04X dropped at 0x%04X (%s)",
+                          GetCurrentTime(), msg.source, msg.destination,
+                          sim::LossCauseName(cause));
+                RecordReceiverDrop(msg.destination);
+                break;
+            case sim::LossCause::kBelowSensitivity:
+            case sim::LossCause::kRandomLoss:
+            case sim::LossCause::kCount:
+                break;
+        }
+        std::lock_guard<std::mutex> lock(nodes_mutex_);
+        losses_[msg.destination].Add(cause);
+    }
+
+    /**
+     * @brief Count a frame accepted by its receiver
+     */
+    void RecordDelivery(const PendingMessage& msg) {
+        {
+            std::lock_guard<std::mutex> lock(received_by_dest_mutex_);
+            ++received_by_dest_[msg.destination];
+        }
+        std::lock_guard<std::mutex> lock(nodes_mutex_);
+        ++losses_[msg.destination].delivered;
+        auto it = nodes_.find(msg.destination);
+        if (it != nodes_.end()) {
+            it->second.accounting.RecordReception(msg.data);
+        }
     }
 
     /**
@@ -1097,21 +1658,16 @@ class VirtualNetwork {
         // Drop message if receiver can't accept it — matches real LoRa PHY
         // where packets arriving while the radio is off/busy are lost
         if (!radio->CanReceive()) {
-            LOG_DEBUG(
-                "[%u ms] Message from 0x%04X dropped at 0x%04X - receiver "
-                "unavailable (state=%d)",
-                GetCurrentTime(), msg.source, msg.destination,
-                static_cast<int>(radio->GetRadioState()));
-            RecordReceiverDrop(msg.destination);
+            const radio::RadioState state = radio->GetRadioState();
+            RecordLoss(msg, state == radio::RadioState::kReceive
+                                ? sim::LossCause::kReceiverBusy
+                                : sim::LossCause::kNotInRx);
             GetRTOS().SetCurrentTaskNodeAddress("0xFFFF");
             return false;
         }
 
         radio->ReceiveMessage(msg.data, msg.rssi, msg.snr);
-        {
-            std::lock_guard<std::mutex> lock(received_by_dest_mutex_);
-            ++received_by_dest_[msg.destination];
-        }
+        RecordDelivery(msg);
         GetRTOS().SetCurrentTaskNodeAddress("0xFFFF");
         return true;
     }
@@ -1361,7 +1917,7 @@ class RadioToNetworkAdapter : public IRadioReceiver {
             }));
 
         EXPECT_CALL(*radio_, getRSSI())
-            .WillRepeatedly(testing::Invoke([this]() -> int8_t {
+            .WillRepeatedly(testing::Invoke([this]() -> float {
                 std::lock_guard<std::mutex> lock(queue_mutex_);
                 if (message_queue_.empty()) {
                     return -100;  // Default RSSI value when no message
@@ -1370,7 +1926,7 @@ class RadioToNetworkAdapter : public IRadioReceiver {
             }));
 
         EXPECT_CALL(*radio_, getSNR())
-            .WillRepeatedly(testing::Invoke([this]() -> int8_t {
+            .WillRepeatedly(testing::Invoke([this]() -> float {
                 std::lock_guard<std::mutex> lock(queue_mutex_);
                 if (message_queue_.empty()) {
                     return 0;  // Default SNR value when no message
@@ -1424,24 +1980,22 @@ class RadioToNetworkAdapter : public IRadioReceiver {
         EXPECT_CALL(*radio_, ClearActionReceive())
             .WillRepeatedly(testing::Return(Result::Success()));
         EXPECT_CALL(*radio_, Sleep())
-            .WillRepeatedly(
-                testing::DoAll(testing::Invoke([this]() {
-                                   current_radio_state_ =
-                                       loramesher::radio::RadioState::kSleep;
-                               }),
-                               testing::Return(Result::Success())));
+            .WillRepeatedly(testing::DoAll(
+                testing::Invoke([this]() {
+                    SetState(loramesher::radio::RadioState::kSleep);
+                }),
+                testing::Return(Result::Success())));
 
         EXPECT_CALL(*radio_, StartReceive())
-            .WillRepeatedly(
-                testing::DoAll(testing::Invoke([this]() {
-                                   current_radio_state_ =
-                                       loramesher::radio::RadioState::kReceive;
-                               }),
-                               testing::Return(Result::Success())));
+            .WillRepeatedly(testing::DoAll(
+                testing::Invoke([this]() {
+                    SetState(loramesher::radio::RadioState::kReceive);
+                }),
+                testing::Return(Result::Success())));
         EXPECT_CALL(*radio_, Begin(testing::_))
             .WillRepeatedly(testing::DoAll(
                 testing::Invoke([this](const RadioConfig&) {
-                    current_radio_state_ = loramesher::radio::RadioState::kIdle;
+                    SetState(loramesher::radio::RadioState::kIdle);
                 }),
                 testing::Return(Result::Success())));
 
@@ -1464,10 +2018,9 @@ class RadioToNetworkAdapter : public IRadioReceiver {
                     // Transmit via the virtual network
                     network_.TransmitMessage(address, packet);
 
-                    // After sending, reset the radio state
-                    // to receive mode
-                    current_radio_state_ =
-                        loramesher::radio::RadioState::kReceive;
+                    // After sending, the radio returns to receive mode (the
+                    // network applies it when the frame ends)
+                    SetState(loramesher::radio::RadioState::kReceive);
 
                     return Result::Success();
                 }));
@@ -1542,6 +2095,14 @@ class RadioToNetworkAdapter : public IRadioReceiver {
     void SetRadioConfig(const RadioConfig& config) { radio_config_ = config; }
 
    private:
+    /**
+     * @brief Change the radio state and report it to the network
+     */
+    void SetState(loramesher::radio::RadioState state) {
+        current_radio_state_ = state;
+        network_.NotifyRadioState(address_, state);
+    }
+
     struct QueuedMessage {
         std::vector<uint8_t> data;
         float rssi;
