@@ -15,5 +15,5 @@
     {"type": "reset", "node": 5, "at_s": 1800, "down_s": 10}
   ],
   "duration_s": 3600,
-  "drain_s": 300
+  "drain_s": 600
 }

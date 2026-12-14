@@ -633,6 +633,18 @@ Measured on WSL2 (12 threads, repo on `/mnt/d`), all 28 suites:
 For comparison, `pio test -e test_native_sim -f <suite> --without-testing` takes 30–43 s for one
 suite even when nothing changed, with ccache and `PLATFORMIO_BUILD_DIR` on the Linux file system.
 
+#### Scenario runs: `lmsim`
+
+The same build makes `lmsim`, which runs one JSON scenario (topology, protocol settings,
+traffic per class, node resets and link changes) in virtual time and prints one JSON line with
+delivery ratio and latency per class, convergence and recovery times, queue depth, collisions
+and per-node airtime. `tools/lmsim/optimize.py` searches protocol settings with Optuna against
+those metrics. See [tools/lmsim/README.md](tools/lmsim/README.md).
+
+```bash
+bash scripts/sim.sh run tools/lmsim/scenarios/grid25.json --seed 3 --csv /tmp/grid25.csv
+```
+
 ### CMake
 
 ```bash
