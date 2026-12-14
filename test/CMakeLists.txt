@@ -98,6 +98,12 @@ function(discover_tests REL_PATH)
         set(ABS_PATH "${CMAKE_CURRENT_SOURCE_DIR}/${REL_PATH}")
     endif()
 
+    # test_os tests the internals of the threaded mock, which the simulation replaces
+    if(LORAMESHER_SIM AND REL_PATH STREQUAL "test_os")
+        message(STATUS "Skipping test_os in the simulation profile")
+        return()
+    endif()
+
     file(GLOB CPP_FILES "${ABS_PATH}/*.cpp")
 
     if(CPP_FILES AND NOT REL_PATH STREQUAL "")

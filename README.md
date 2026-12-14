@@ -575,7 +575,9 @@ replay the same deterministic run.
 deterministic simulation RTOS (`-DLORAMESHER_RTOS_SIM`, `src/os/rtos_sim.hpp`): every task is a
 fiber, all fibers run one at a time on one thread, and virtual time jumps from event to event.
 Two runs with the same seed give the same result. Suites that use the threaded mock's internals
-(`test/test_os`) need `test_native`.
+(`test/test_os`) need `test_native`. Tests that need tasks to be threads skip themselves in this
+profile with a reason (`RTOSCoverageTest`, `SuperframeServiceRaceConditionTest.ConcurrentAccess`).
+Tests in real-time mode still run, but only virtual-time runs are deterministic.
 
 Logging is set at run time, without rebuilding (desktop builds only):
 
@@ -590,6 +592,47 @@ LORAMESHER_LOG=debug LORAMESHER_LOG_FILE=/tmp/sim.log ./program --gtest_filter='
 
 Levels removed at compile time with `LORAMESHER_LOG_LEVEL` cannot be turned back on.
 
+#### Fast build loop: `scripts/sim.sh`
+
+PlatformIO builds every suite as a separate project, so each suite recompiles `src/`.
+`scripts/sim.sh` builds the same simulation profile with CMake (Linux or WSL): the library once,
+one executable per test directory, with Ninja, ccache and mold (or lld) when they are installed.
+An edit in one source file then rebuilds in seconds.
+
+```bash
+bash scripts/sim.sh all                     # build every suite, run them in parallel, print a summary
+bash scripts/sim.sh test test_routing --gtest_filter='GroupAckTests.*'   # build one suite and run it
+bash scripts/sim.sh build test_node_reboot  # build only
+bash scripts/sim.sh list                    # suite names
+bash scripts/sim.sh configure               # after adding or removing a source file
+```
+
+A suite is a directory below `test/` or any unique ending of it (`test_routing`,
+`services/test_routing`). The build goes to `~/.cache/loramesher-sim/<repo>-<hash>`
+(`LORAMESHER_SIM_BUILD_DIR` overrides it); `all` writes each suite's output to `results/` there
+and the per-test logs to `test_logs/<suite>/`. `LORAMESHER_LOG`, `LORAMESHER_LOG_FILE` and
+`LORAMESHER_TEST_SEED` pass through to the tests. The configure step works offline when RadioLib
+is in `.pio/libdeps/` (after any PlatformIO build) and GoogleTest is installed as the system
+package `googletest` (`/usr/src/googletest`); otherwise CMake downloads them. The build uses
+the system GoogleTest (1.14 on Ubuntu 24.04), PlatformIO uses 1.17. Compiler warnings do not
+stop this build (`-DLORAMESHER_WERROR=OFF`).
+
+Measured on WSL2 (12 threads, repo on `/mnt/d`), all 28 suites:
+
+| Step | Time |
+|---|---|
+| Clean build, empty ccache | 183 s |
+| Clean build, warm ccache | 10 s |
+| Rebuild with no change | 0.7 s |
+| Rebuild after changing one `src/` file (`network_service.cpp`) | 7.8 s |
+| Same change, build one suite and run a test filter | 7.2 s |
+| Rebuild after changing one mesh test file (`basic_routing_test.cpp`), one suite | 12 s |
+| Rebuild after changing a header that every file includes (`os/rtos_sim.hpp`) | 124 s |
+| Run every suite (`all`, in parallel) | 7.4 s |
+
+For comparison, `pio test -e test_native_sim -f <suite> --without-testing` takes 30–43 s for one
+suite even when nothing changed, with ccache and `PLATFORMIO_BUILD_DIR` on the Linux file system.
+
 ### CMake
 
 ```bash
@@ -600,6 +643,9 @@ cmake --build . --target build_all_tests  # build tests
 cmake --build . --target run_all_tests    # build + run
 ctest                                     # alternative runner
 ```
+
+`-DLORAMESHER_SIM=ON` selects the simulation profile (same settings as `test_native_sim`, see
+`scripts/sim.sh`); `-DLORAMESHER_WERROR=OFF` keeps warnings from failing the build.
 
 ---
 

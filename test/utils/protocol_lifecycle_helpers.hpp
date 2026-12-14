@@ -15,6 +15,23 @@ namespace loramesher {
 namespace test {
 
 /**
+ * @brief Let the RTOS tasks run for @p ms of real time
+ *
+ * The threaded mock runs tasks on their own threads, so the caller sleeps.
+ * The simulation RTOS runs tasks only inside RTOS calls of the thread that
+ * drives the clock, so the caller waits through the RTOS.
+ *
+ * @param ms Real time to wait in milliseconds
+ */
+inline void LetTasksRun(uint32_t ms) {
+#ifdef LORAMESHER_RTOS_SIM
+    GetRTOS().delay(ms);
+#else
+    std::this_thread::sleep_for(std::chrono::milliseconds(ms));
+#endif
+}
+
+/**
  * @brief Whether the protocol task processes a queued notification
  *
  * Queues a role change, which only the protocol task applies, and waits up
@@ -37,7 +54,7 @@ inline bool ProtocolTaskResponds(protocols::LoRaMeshProtocol& protocol,
         if (protocol.GetNodeRole() == target) {
             return true;
         }
-        std::this_thread::sleep_for(std::chrono::milliseconds(kPollMs));
+        LetTasksRun(kPollMs);
     }
     return protocol.GetNodeRole() == target;
 }

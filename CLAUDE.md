@@ -51,6 +51,11 @@ runs"): `ccache` on `PATH` is used automatically (~47 s per suite);
 `LORAMESHER_TEST_LOG_DIR` moves the per-test logs. Run binaries from a Linux directory (not `/mnt/<drive>`), and copy the
 binary before building another suite if a run is still using it.
 
+For the simulation profile (`test_native_sim`), `bash scripts/sim.sh` builds with CMake instead:
+`src/` once for all suites, seconds per rebuild after an edit (README "Fast build loop").
+`bash scripts/sim.sh test <suite> --gtest_filter=...` builds one suite and runs it;
+`bash scripts/sim.sh all` runs every suite.
+
 ### ESP32 Compilation Check
 
 ```bash

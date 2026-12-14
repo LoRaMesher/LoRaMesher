@@ -8,6 +8,7 @@
 #include <memory>
 #include <thread>
 
+#include "../test/utils/protocol_lifecycle_helpers.hpp"
 #include "config/task_config.hpp"
 #include "os/os_port.hpp"
 #include "protocols/lora_mesh/services/superframe_service.hpp"
@@ -179,6 +180,10 @@ TEST(SuperframeServiceRaceConditionTest, RapidCreateDestroy) {
  * and destroy SuperframeService instances.
  */
 TEST(SuperframeServiceRaceConditionTest, ConcurrentAccess) {
+#ifdef LORAMESHER_RTOS_SIM
+    GTEST_SKIP() << "Starts and stops services from several threads at once; "
+                    "the simulation RTOS runs every task on one thread";
+#endif
     const int num_threads = 5;
     const int iterations_per_thread = 10;
     std::vector<std::thread> threads;
@@ -1077,7 +1082,7 @@ TEST(SuperframeServiceCheckNewSuperframe, DetectsElapsedSuperframe) {
     ASSERT_TRUE(service->StartSuperframe().IsSuccess());
 
     // Wait for more than one full superframe so elapsed_time >= superframe_duration
-    std::this_thread::sleep_for(std::chrono::milliseconds(100));
+    ::loramesher::test::LetTasksRun(100);
 
     // UpdateSuperframeState will internally call CheckForNewSuperframe() and
     // HandleNewSuperframe() when the superframe wraps around. Just verify it

@@ -656,17 +656,17 @@ class RTOSMock : public RTOS {
      * @brief Delays the current task for the specified time
      *
      * Throws TaskTerminationException when the task is deleted or powered
-     * off before or during the delay. Outside a task it returns at once.
+     * off before or during the delay. Outside a task, see DelayOutsideTask().
      *
      * @param ms Number of milliseconds to delay
      */
     void delay(uint32_t ms) override {
-        ApiLock lock(*this);
-        TaskInfo* task = CurrentTask();
-        if (!task) {
-            LOG_WARNING("MOCK: delay() called outside a task");
+        if (!CurrentTask()) {
+            DelayOutsideTask(ms);
             return;
         }
+        ApiLock lock(*this);
+        TaskInfo* task = CurrentTask();
         if (task->stop_requested || task->delay_interrupted) {
             throw TaskTerminationException();
         }
@@ -1063,12 +1063,16 @@ class RTOSMock : public RTOS {
     /**
      * @brief Put the calling task at the back of the ready queue
      *
-     * Does nothing outside a task.
+     * Outside a task, the thread that drives the clock runs the ready tasks
+     * until none is ready; other threads return at once.
      */
     void YieldTask() override {
         ApiLock lock(*this);
         TaskInfo* task = CurrentTask();
         if (!task) {
+            if (IsDriverThread()) {
+                RunUntilIdle();
+            }
             return;
         }
         MakeReady(task);
@@ -1760,6 +1764,28 @@ class RTOSMock : public RTOS {
     }
 
     // Waits outside a task
+
+    /**
+     * @brief delay() of a caller that is not a task
+     *
+     * The thread that drives the clock runs the tasks meanwhile: in real time
+     * for @p ms, in virtual time until no task is ready, without moving the
+     * clock. Any other thread sleeps @p ms of real time.
+     */
+    void DelayOutsideTask(uint32_t ms) {
+        {
+            ApiLock lock(*this);
+            if (IsDriverThread()) {
+                if (getTimeMode() == TimeMode::kVirtualTime) {
+                    RunUntilIdle();
+                } else {
+                    DriveUntil(NowMs() + ms, [] { return false; });
+                }
+                return;
+            }
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds(ms));
+    }
 
     bool IsDriverThread() const {
         return driver_thread_.load(std::memory_order_acquire) ==

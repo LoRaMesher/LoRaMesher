@@ -17,6 +17,14 @@ TEST(RTOSCoverageTest, SkipOnArduino) {
     GTEST_SKIP();
 }
 
+#elif defined(LORAMESHER_RTOS_SIM)
+
+TEST(RTOSCoverageTest, SkipOnSimulation) {
+    GTEST_SKIP() << "Covers the threaded RTOS mock (src/os/rtos_mock.hpp): its "
+                    "tasks are threads that poll with sleep_for, which never "
+                    "yield on the single-threaded simulation RTOS";
+}
+
 #else
 
 #include <atomic>
