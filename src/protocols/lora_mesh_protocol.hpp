@@ -17,6 +17,7 @@
 #include "lora_mesh/services/network_service.hpp"
 #include "lora_mesh/services/subslot_scheduler.hpp"
 #include "lora_mesh/services/superframe_service.hpp"
+#include "os/clock.hpp"
 #include "os/rtos.hpp"
 #include "os/task_run_gate.hpp"
 #include "types/configurations/protocol_configuration.hpp"
@@ -69,8 +70,13 @@ class LoRaMeshProtocol : public Protocol {
 
     /**
      * @brief Constructor
+     *
+     * @param clock Time source of the protocol and its services; the RTOS
+     *        tick count when null
+     * @param random Random number source; the RTOS generator when null
      */
-    LoRaMeshProtocol();
+    explicit LoRaMeshProtocol(std::shared_ptr<os::IClock> clock = nullptr,
+                              std::shared_ptr<os::IRandom> random = nullptr);
 
     /**
      * @brief Destructor
@@ -767,6 +773,9 @@ class LoRaMeshProtocol : public Protocol {
     /// superframe counter so that addresses congruent modulo the subslot count
     /// diverge across superframes instead of colliding every frame.
     uint16_t ComputeSubslotIdentifier(const lora_mesh::SubslotConfig& config);
+
+    std::shared_ptr<os::IClock> clock_;    ///< Time source
+    std::shared_ptr<os::IRandom> random_;  ///< Random number source
 
     // Services
     std::shared_ptr<lora_mesh::MessageQueueService> message_queue_service_;

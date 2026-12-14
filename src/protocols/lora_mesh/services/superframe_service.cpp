@@ -22,8 +22,10 @@ namespace protocols {
 namespace lora_mesh {
 
 SuperframeService::SuperframeService(uint16_t total_slots,
-                                     uint32_t slot_duration_ms)
-    : total_slots_(total_slots),
+                                     uint32_t slot_duration_ms,
+                                     std::shared_ptr<os::IClock> clock)
+    : clock_(clock ? std::move(clock) : std::make_shared<os::RtosClock>()),
+      total_slots_(total_slots),
       slot_duration_ms_(slot_duration_ms),
       is_running_(false),
       is_synchronized_(false),
@@ -72,7 +74,7 @@ Result SuperframeService::StartSuperframe() {
     LOG_DEBUG("Starting superframe service...");
 
     // Initialize timing
-    uint32_t current_time = GetRTOS().getTickCount();
+    uint32_t current_time = clock_->NowMs();
     // We cannot update this superframe since after the syncronization,
     // we are setting this to start, and we do not want to update our
     // superframe_start_time_.
@@ -124,7 +126,7 @@ Result SuperframeService::ResumeAt(uint32_t last_known_start,
         return Result(LoraMesherErrorCode::kInvalidState,
                       "Superframe already running");
     }
-    const uint32_t now = GetRTOS().getTickCount();
+    const uint32_t now = clock_->NowMs();
     if (total_slots == 0 || slot_duration_ms == 0 ||
         !utils::TimeReached(now, last_known_start)) {
         return Result(LoraMesherErrorCode::kInvalidArgument,
@@ -192,7 +194,7 @@ Result SuperframeService::HandleNewSuperframe() {
     // Update superframe start time
     // We need this because, if it is not a manager this node should not update the superframe_start_time_ unless
     // is from a syncronization node.
-    uint32_t current_time = GetRTOS().getTickCount();
+    uint32_t current_time = clock_->NowMs();
     if (update_start_time_in_new_superframe) {
         superframe_start_time_ = current_time;
     } else {
@@ -252,7 +254,7 @@ bool SuperframeService::IsSynchronized() const {
     }
 
     // Check if we haven't lost sync due to timing drift
-    // uint32_t current_time = GetRTOS().getTickCount();
+    // uint32_t current_time = clock_->NowMs();
     // uint32_t time_since_sync = current_time - last_sync_time_;
 
     // Consider synchronized if within reasonable drift limits
@@ -267,7 +269,7 @@ void SuperframeService::SetSynchronized(bool synchronized) {
     if (synchronized) {
         // Reset drift accumulator when synchronized
         sync_drift_accumulator_ = 0;
-        last_sync_time_ = GetRTOS().getTickCount();
+        last_sync_time_ = clock_->NowMs();
     }
     LOG_INFO("Superframe synchronization state set to %s",
              synchronized ? "true" : "false");
@@ -335,7 +337,7 @@ bool SuperframeService::IsUnhandledSlot(uint16_t current_slot,
         return false;
     }
     // Wrap-around, also when a large time jump skips slot 0 entirely
-    new_superframe = GetRTOS().getTickCount() >= GetSuperframeEndTime();
+    new_superframe = clock_->NowMs() >= GetSuperframeEndTime();
     return new_superframe;
 }
 
@@ -365,7 +367,7 @@ uint16_t SuperframeService::GetCurrentSlot() const {
         return 0;
     }
 
-    uint32_t current_time = GetRTOS().getTickCount();
+    uint32_t current_time = clock_->NowMs();
 
     if (auto_advance_) {
         if (current_time < superframe_start_time_) {
@@ -437,7 +439,7 @@ uint32_t SuperframeService::GetTimeRemainingInSlot() {
         return 0;
     }
 
-    uint32_t current_time = GetRTOS().getTickCount();
+    uint32_t current_time = clock_->NowMs();
     uint16_t current_slot = GetCurrentSlot();
     uint32_t current_slot_end_time = GetSlotEndTime(current_slot);
 
@@ -453,7 +455,7 @@ uint32_t SuperframeService::GetTimeInSlot() const {
         return 0;
     }
 
-    uint32_t current_time = GetRTOS().getTickCount();
+    uint32_t current_time = clock_->NowMs();
     uint16_t current_slot = GetCurrentSlot();
     uint32_t slot_start_time =
         superframe_start_time_ + (current_slot * slot_duration_ms_);
@@ -487,7 +489,7 @@ Result SuperframeService::SynchronizeWith(uint32_t external_slot_start_time,
     // Calculate when the external superframe started
     uint32_t slot_duration = slot_duration_ms_;
     uint32_t elapsed_time = external_slot * slot_duration;
-    uint32_t current_time = GetRTOS().getTickCount();
+    uint32_t current_time = clock_->NowMs();
 
     // Enhanced diagnostic logging for timing analysis
     LOG_INFO("[TIMING_SYNC] Node 0x%04X synchronization START:", node_address_);
@@ -600,7 +602,7 @@ SuperframeService::SuperframeStats SuperframeService::GetSuperframeStats()
     stats.time_in_current_slot_ms = GetTimeInSlot();
 
     if (is_running_) {
-        uint32_t current_time = GetRTOS().getTickCount();
+        uint32_t current_time = clock_->NowMs();
         stats.total_runtime_ms = current_time - service_start_time_;
         stats.sync_drift_ms =
             sync_drift_accumulator_ /
@@ -832,7 +834,7 @@ bool SuperframeService::CheckForNewSuperframe() {
         return false;
     }
 
-    uint32_t current_time = GetRTOS().getTickCount();
+    uint32_t current_time = clock_->NowMs();
     uint32_t elapsed_time = current_time - superframe_start_time_;
     uint32_t superframe_duration = GetSuperframeDuration();
     if (elapsed_time >= superframe_duration) {
@@ -853,7 +855,7 @@ void SuperframeService::UpdateTimingStats() {
         return;
     }
 
-    uint32_t current_time = GetRTOS().getTickCount();
+    uint32_t current_time = clock_->NowMs();
     uint32_t expected_time = superframe_start_time_;
 
     // Calculate timing error
@@ -869,7 +871,7 @@ uint32_t SuperframeService::CalculateNextEventTimeout() const {
         return 1;  // 1s bounded wait instead of indefinite sleep
     }
 
-    uint32_t current_time = GetRTOS().getTickCount();
+    uint32_t current_time = clock_->NowMs();
 
     // Calculate time until next slot boundary
     uint16_t current_slot = GetCurrentSlot();
@@ -986,7 +988,7 @@ uint32_t SuperframeService::GetTimeSinceSuperframeStart() {
         return 0;
     }
 
-    uint32_t current_time = GetRTOS().getTickCount();
+    uint32_t current_time = clock_->NowMs();
 
     if (current_time < superframe_start_time_) {
         return 0;  // Before superframe started

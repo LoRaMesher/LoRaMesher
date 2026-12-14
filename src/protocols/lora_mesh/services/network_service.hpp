@@ -13,6 +13,7 @@
 #include <optional>
 #include <vector>
 
+#include "os/clock.hpp"
 #include "protocols/lora_mesh/interfaces/i_message_queue_service.hpp"
 #include "protocols/lora_mesh/interfaces/i_network_service.hpp"
 #include "protocols/lora_mesh/interfaces/i_routing_table.hpp"
@@ -100,13 +101,17 @@ class NetworkService : public INetworkService {
      * @param superframe_service Optional superframe service for TDMA integration
      * @param hardware_manager Hardware manager for ToA calculations
      * @param routing_table Optional routing table implementation (default: distance-vector)
+     * @param clock Time source; the RTOS tick count when null
+     * @param random Random number source; the RTOS generator when null
      */
     NetworkService(
         AddressType node_address,
         std::shared_ptr<IMessageQueueService> message_queue_service,
         std::shared_ptr<ISuperframeService> superframe_service = nullptr,
         std::shared_ptr<hardware::IHardwareManager> hardware_manager = nullptr,
-        std::unique_ptr<IRoutingTable> routing_table = nullptr);
+        std::unique_ptr<IRoutingTable> routing_table = nullptr,
+        std::shared_ptr<os::IClock> clock = nullptr,
+        std::shared_ptr<os::IRandom> random = nullptr);
 
     /**
      * @brief Virtual destructor
@@ -1546,7 +1551,9 @@ class NetworkService : public INetworkService {
     }
 
     // Member variables
-    AddressType node_address_;  ///< Local node address
+    std::shared_ptr<os::IClock> clock_;    ///< Time source
+    std::shared_ptr<os::IRandom> random_;  ///< Random number source
+    AddressType node_address_;             ///< Local node address
     std::shared_ptr<IMessageQueueService> message_queue_service_;
     std::shared_ptr<ISuperframeService> superframe_service_;
     std::shared_ptr<hardware::IHardwareManager> hardware_manager_;

@@ -10,6 +10,7 @@
 #include <memory>
 #include <mutex>
 #include <vector>
+#include "os/clock.hpp"
 #include "os/rtos.hpp"
 #include "os/task_run_gate.hpp"
 #include "protocols/lora_mesh/interfaces/i_superframe_service.hpp"
@@ -53,10 +54,12 @@ class SuperframeService : public ISuperframeService {
       * 
       * @param total_slots Total number of slots in the superframe
       * @param slot_duration_ms Duration of each slot in milliseconds
+      * @param clock Time source; the RTOS tick count when null
       */
     explicit SuperframeService(
         uint16_t total_slots = DEFAULT_DISCOVERY_SLOT_COUNT,
-        uint32_t slot_duration_ms = DEFAULT_SLOT_DURATION_MS);
+        uint32_t slot_duration_ms = DEFAULT_SLOT_DURATION_MS,
+        std::shared_ptr<os::IClock> clock = nullptr);
 
     /**
       * @brief Virtual destructor
@@ -455,6 +458,7 @@ class SuperframeService : public ISuperframeService {
      */
     void NotifyUpdateTask(SuperframeNotificationType notification_type);
 
+    std::shared_ptr<os::IClock> clock_;  ///< Time source
     std::atomic<uint16_t> total_slots_ =
         16;  ///< Total number of slots in the superframe
     std::atomic<uint32_t> slot_duration_ms_ =
