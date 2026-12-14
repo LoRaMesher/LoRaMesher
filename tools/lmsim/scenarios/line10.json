@@ -1,0 +1,19 @@
+{
+  "name": "line10",
+  "seed": 1,
+  "nodes": 10,
+  "topology": {"type": "line"},
+  "sink": 0,
+  "manager": 0,
+  "protocol": {"max_hops": 10},
+  "traffic": {
+    "telemetry": {"period_s": 600, "jitter_s": 60, "size": 20},
+    "alarm": {"period_s": 1800, "jitter_s": 120, "size": 16, "reliable": true, "retries": 3},
+    "downlink": {"period_s": 1800, "jitter_s": 120, "size": 16}
+  },
+  "events": [
+    {"type": "reset", "node": 5, "at_s": 1800, "down_s": 10}
+  ],
+  "duration_s": 3600,
+  "drain_s": 300
+}

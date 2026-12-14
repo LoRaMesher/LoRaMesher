@@ -1,0 +1,20 @@
+{
+  "name": "grid25",
+  "seed": 1,
+  "nodes": 25,
+  "topology": {"type": "grid", "cols": 5},
+  "sink": 12,
+  "manager": 12,
+  "protocol": {"max_hops": 8},
+  "traffic": {
+    "telemetry": {"period_s": 900, "jitter_s": 90, "size": 20},
+    "alarm": {"period_s": 3600, "jitter_s": 300, "size": 16, "reliable": true, "retries": 3},
+    "downlink": {"period_s": 3600, "jitter_s": 300, "size": 16}
+  },
+  "events": [
+    {"type": "reset", "node": 6, "at_s": 1800, "down_s": 10},
+    {"type": "link_down", "a": 11, "b": 12, "at_s": 2400, "until_s": 3000}
+  ],
+  "duration_s": 3600,
+  "drain_s": 300
+}
