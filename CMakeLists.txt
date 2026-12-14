@@ -22,6 +22,10 @@ option(LORAMESHER_SIM
     "Desktop simulation profile: deterministic fiber RTOS, optimised, all log calls compiled in"
     OFF)
 
+option(LORAMESHER_LEAN_PROTOCOLS
+    "Simulation tests of protocol step functions compiled from Lean (tools/lean_proto)"
+    OFF)
+
 # Build type
 if(NOT CMAKE_BUILD_TYPE)
     if(LORAMESHER_SIM)
@@ -125,10 +129,17 @@ if(BUILD_TESTING AND (BUILD_DESKTOP OR CMAKE_TESTING_ENABLED))
     if(LORAMESHER_SIM)
         add_subdirectory(tools/lmsim)
     endif()
+    # Protocols compiled from Lean, on the fiber RTOS (tools/lean_proto/README.md)
+    if(LORAMESHER_LEAN_PROTOCOLS)
+        if(NOT LORAMESHER_SIM)
+            message(FATAL_ERROR "LORAMESHER_LEAN_PROTOCOLS requires LORAMESHER_SIM=ON")
+        endif()
+        add_subdirectory(tools/lean_proto)
+    endif()
 endif()
 
 # Print configuration
 message(STATUS "Configuration:")
 message(STATUS "  Build type: ${CMAKE_BUILD_TYPE}")
 message(STATUS "  Build testing: ${BUILD_TESTING}")
-message(STATUS "  Build for desktop: ${BUILD_DESKTOP}")
+message(STATUS "  Build for desktop: ${BUILD_DESKTOP}")

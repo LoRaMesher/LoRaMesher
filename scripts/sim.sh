@@ -30,6 +30,7 @@ protocols/lora_mesh/services/test_routing, or any unique ending of it (test_rout
 
 Environment:
   LORAMESHER_SIM_BUILD_DIR   Build directory (default: ~/.cache/loramesher-sim/<repo>-<hash>)
+  LORAMESHER_SIM_CMAKE_ARGS  Extra CMake arguments for configure (space separated)
   LORAMESHER_RADIOLIB_SOURCE_DIR, LORAMESHER_GTEST_SOURCE_DIR
                              Local dependency sources used when configuring
   LORAMESHER_TEST_LOG_DIR    Per-test log files (default: <build>/test_logs/<suite>)
@@ -108,6 +109,11 @@ configure() {
         args+=(-DCMAKE_EXE_LINKER_FLAGS=-fuse-ld=mold)
     elif command -v ld.lld >/dev/null; then
         args+=(-DCMAKE_EXE_LINKER_FLAGS=-fuse-ld=lld)
+    fi
+    if [[ -n "${LORAMESHER_SIM_CMAKE_ARGS:-}" ]]; then
+        local extra
+        read -ra extra <<<"$LORAMESHER_SIM_CMAKE_ARGS"
+        args+=("${extra[@]}")
     fi
     local dep
     while read -r dep; do
