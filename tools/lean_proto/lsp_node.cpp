@@ -1,6 +1,7 @@
 /**
  * @file lsp_node.cpp
- * @brief Frames of the LSP nodes
+ * @brief Frames of the LSP nodes (and of the LSC nodes, which carry the same
+ * header with other type bytes)
  */
 #include "lsp_node.hpp"
 
@@ -36,13 +37,14 @@ bool GetEntries(const Bytes& frame, size_t at, LspHeader& header) {
 
 }  // namespace
 
-Bytes EncodeLspFrame(const LspHeader& header, const Bytes& payload) {
+Bytes EncodeLsFrame(const LspHeader& header, const Bytes& payload,
+                    const LsFrameTypes& types) {
     Bytes frame;
     if (!header.data) {
         frame.reserve(kLspBeaconHeaderBytes + 2 * header.entries.size());
         PutField(frame, kBroadcast, 2);
         PutField(frame, header.sender, 2);
-        frame.push_back(kLspBeaconFrameType);
+        frame.push_back(types.beacon);
         PutField(frame, header.phase, 2);
         PutEntries(frame, header);
         return frame;
@@ -52,7 +54,7 @@ Bytes EncodeLspFrame(const LspHeader& header, const Bytes& payload) {
                   payload.size());
     PutField(frame, data.dst, 2);
     PutField(frame, data.src, 2);
-    frame.push_back(kLspDataFrameType);
+    frame.push_back(types.data);
     PutField(frame, data.seq, 1);
     PutField(frame, data.age, 2);
     PutField(frame, header.sender, 2);
@@ -62,9 +64,9 @@ Bytes EncodeLspFrame(const LspHeader& header, const Bytes& payload) {
     return frame;
 }
 
-std::optional<std::pair<LspHeader, Bytes>> DecodeLspFrame(const Bytes& frame) {
-    if (frame.size() >= kLspBeaconHeaderBytes &&
-        frame[4] == kLspBeaconFrameType) {
+std::optional<std::pair<LspHeader, Bytes>> DecodeLsFrame(
+    const Bytes& frame, const LsFrameTypes& types) {
+    if (frame.size() >= kLspBeaconHeaderBytes && frame[4] == types.beacon) {
         LspHeader header;
         header.sender = GetField(frame, 2, 2);
         header.phase = GetField(frame, 5, 2);
@@ -74,7 +76,7 @@ std::optional<std::pair<LspHeader, Bytes>> DecodeLspFrame(const Bytes& frame) {
         }
         return std::make_pair(header, Bytes{});
     }
-    if (frame.size() < kLspDataHeaderBytes || frame[4] != kLspDataFrameType) {
+    if (frame.size() < kLspDataHeaderBytes || frame[4] != types.data) {
         return std::nullopt;
     }
     LspHeader header;
@@ -89,6 +91,14 @@ std::optional<std::pair<LspHeader, Bytes>> DecodeLspFrame(const Bytes& frame) {
     return std::make_pair(
         header, Bytes(frame.begin() + static_cast<std::ptrdiff_t>(payload_at),
                       frame.end()));
+}
+
+Bytes EncodeLspFrame(const LspHeader& header, const Bytes& payload) {
+    return EncodeLsFrame(header, payload, kLspFrameTypes);
+}
+
+std::optional<std::pair<LspHeader, Bytes>> DecodeLspFrame(const Bytes& frame) {
+    return DecodeLsFrame(frame, kLspFrameTypes);
 }
 
 }  // namespace lean_proto

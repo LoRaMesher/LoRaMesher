@@ -131,14 +131,7 @@ bool LspHeaderConforms(const LspHeader& header, const LspParams& params) {
     return true;
 }
 
-LspState::LspState(uint64_t me, const LspParams& params)
-    : words_(WordsOrThrow(LspInitBytes(me, ToBytes(params.ToWords())),
-                          "lsp init")) {}
-
-LspAction LspState::Act(uint64_t k,
-                        const std::vector<uint64_t>& new_destinations) {
-    Words out = WordsOrThrow(
-        LspActBytes(ToBytes(words_), k, ToBytes(new_destinations)), "lsp act");
+LspAction LspTakeAction(const Words& out, Words& state) {
     LspAction action;
     action.kind = static_cast<C1ActKind>(WordAt(out, 0));
     if (WordAt(out, 1) != 0) {
@@ -160,8 +153,61 @@ LspAction LspState::Act(uint64_t k,
     if (out.size() <= at) {
         throw std::runtime_error("lean_lsp: act returned no state");
     }
-    words_.assign(out.begin() + static_cast<std::ptrdiff_t>(at), out.end());
+    state.assign(out.begin() + static_cast<std::ptrdiff_t>(at), out.end());
     return action;
+}
+
+std::optional<C1Handle> LspTakeDelivery(const Words& out, Words& state) {
+    if (out.size() <= kDeliveryWords) {
+        throw std::runtime_error("lean_lsp: recv returned no state");
+    }
+    std::optional<C1Handle> delivered;
+    if (out[0] != 0) {
+        delivered = C1Handle{out[1], out[2]};
+    }
+    state.assign(out.begin() + kDeliveryWords, out.end());
+    return delivered;
+}
+
+std::optional<uint64_t> LspFrozenResidueOf(const Words& state) {
+    if (WordAt(state, kExtWords) == 0) {
+        return std::nullopt;
+    }
+    return WordAt(state, kExtWords + 1);
+}
+
+std::vector<LspNeighbour> LspNeighboursOf(const Words& state) {
+    size_t at = kExtWords + kResWords;
+    const uint64_t count = WordAt(state, at++);
+    std::vector<LspNeighbour> neighbours;
+    for (uint64_t i = 0; i < count; ++i, at += kEntryWords) {
+        neighbours.push_back({WordAt(state, at), WordAt(state, at + 1),
+                              WordAt(state, at + 2), WordAt(state, at + 3)});
+    }
+    return neighbours;
+}
+
+std::vector<LspFar> LspFarEntriesOf(const Words& state) {
+    size_t at = kExtWords + kResWords;
+    at += 1 + WordAt(state, at) * kEntryWords;  // neighbour table
+    const uint64_t count = WordAt(state, at++);
+    std::vector<LspFar> far;
+    for (uint64_t i = 0; i < count; ++i, at += kEntryWords) {
+        far.push_back({WordAt(state, at), WordAt(state, at + 1),
+                       WordAt(state, at + 2), WordAt(state, at + 3)});
+    }
+    return far;
+}
+
+LspState::LspState(uint64_t me, const LspParams& params)
+    : words_(WordsOrThrow(LspInitBytes(me, ToBytes(params.ToWords())),
+                          "lsp init")) {}
+
+LspAction LspState::Act(uint64_t k,
+                        const std::vector<uint64_t>& new_destinations) {
+    const Words out = WordsOrThrow(
+        LspActBytes(ToBytes(words_), k, ToBytes(new_destinations)), "lsp act");
+    return LspTakeAction(out, words_);
 }
 
 std::optional<C1Handle> LspState::Recv(uint64_t k,
@@ -170,47 +216,21 @@ std::optional<C1Handle> LspState::Recv(uint64_t k,
     if (frame) {
         frame_words = LspFrameWords(*frame);
     }
-    Words out = WordsOrThrow(
+    const Words out = WordsOrThrow(
         LspRecvBytes(ToBytes(words_), k, ToBytes(frame_words)), "lsp recv");
-    if (out.size() <= kDeliveryWords) {
-        throw std::runtime_error("lean_lsp: recv returned no state");
-    }
-    std::optional<C1Handle> delivered;
-    if (out[0] != 0) {
-        delivered = C1Handle{out[1], out[2]};
-    }
-    words_.assign(out.begin() + kDeliveryWords, out.end());
-    return delivered;
+    return LspTakeDelivery(out, words_);
 }
 
 std::optional<uint64_t> LspState::FrozenResidue() const {
-    if (WordAt(words_, kExtWords) == 0) {
-        return std::nullopt;
-    }
-    return WordAt(words_, kExtWords + 1);
+    return LspFrozenResidueOf(words_);
 }
 
 std::vector<LspNeighbour> LspState::Neighbours() const {
-    size_t at = kExtWords + kResWords;
-    const uint64_t count = WordAt(words_, at++);
-    std::vector<LspNeighbour> neighbours;
-    for (uint64_t i = 0; i < count; ++i, at += kEntryWords) {
-        neighbours.push_back({WordAt(words_, at), WordAt(words_, at + 1),
-                              WordAt(words_, at + 2), WordAt(words_, at + 3)});
-    }
-    return neighbours;
+    return LspNeighboursOf(words_);
 }
 
 std::vector<LspFar> LspState::FarEntries() const {
-    size_t at = kExtWords + kResWords;
-    at += 1 + WordAt(words_, at) * kEntryWords;  // neighbour table
-    const uint64_t count = WordAt(words_, at++);
-    std::vector<LspFar> far;
-    for (uint64_t i = 0; i < count; ++i, at += kEntryWords) {
-        far.push_back({WordAt(words_, at), WordAt(words_, at + 1),
-                       WordAt(words_, at + 2), WordAt(words_, at + 3)});
-    }
-    return far;
+    return LspFarEntriesOf(words_);
 }
 
 }  // namespace lean_proto

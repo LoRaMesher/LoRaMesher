@@ -1,6 +1,6 @@
 /**
  * @file network_scenario.hpp
- * @brief Networks of nodes running a Lean step function (C1, C2 or LSP) on
+ * @brief Networks of nodes running a Lean step function (C1, C2, LSP or LSC) on
  * the physical channel, with per-node and per-message outcomes
  */
 #pragma once
@@ -75,14 +75,14 @@ struct TxRecord {
     uint64_t age = 0;
     uint64_t sender = 0;
     uint64_t phase = 0;
-    /// Sequence number and neighbour entries (LSP only)
+    /// Sequence number and neighbour entries (LSP and LSC only)
     uint64_t seq = 0;
     std::vector<std::pair<uint64_t, uint64_t>> entries;
 
     auto operator<=>(const TxRecord&) const = default;
 };
 
-/// The residue a node froze, and when (LSP)
+/// The residue a node froze, and when (LSP and LSC)
 struct FreezeRecord {
     uint64_t slot = 0;
     uint32_t node = 0;

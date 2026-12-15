@@ -10,14 +10,17 @@
 #include <stdexcept>
 #include <string>
 
-// Module initialisers of MeshProto.Export.Abi, MeshProto.C2.Abi and
-// MeshProto.LSP.Abi. Their names carry the Lake package name, so CMake passes
-// them.
+// Module initialisers of MeshProto.Export.Abi, MeshProto.C2.Abi,
+// MeshProto.LSP.Abi and MeshProto.LSC.Abi. Their names carry the Lake package
+// name, so CMake passes them.
 #ifndef LORAMESHER_LEAN_C1_MODULE_INIT
 #error "LORAMESHER_LEAN_C1_MODULE_INIT must name the Lean module initialiser"
 #endif
 #ifndef LORAMESHER_LEAN_C2_MODULE_INIT
 #error "LORAMESHER_LEAN_C2_MODULE_INIT must name the Lean module initialiser"
+#endif
+#ifndef LORAMESHER_LEAN_LSC_MODULE_INIT
+#error "LORAMESHER_LEAN_LSC_MODULE_INIT must name the Lean module initialiser"
 #endif
 #ifndef LORAMESHER_LEAN_LSP_MODULE_INIT
 #error "LORAMESHER_LEAN_LSP_MODULE_INIT must name the Lean module initialiser"
@@ -27,6 +30,7 @@ extern "C" {
 lean_object* LORAMESHER_LEAN_C1_MODULE_INIT(uint8_t builtin);
 lean_object* LORAMESHER_LEAN_C2_MODULE_INIT(uint8_t builtin);
 lean_object* LORAMESHER_LEAN_LSP_MODULE_INIT(uint8_t builtin);
+lean_object* LORAMESHER_LEAN_LSC_MODULE_INIT(uint8_t builtin);
 // Runtime initialisation (not declared by lean.h)
 void lean_initialize_runtime_module(void);
 }
@@ -56,11 +60,13 @@ void EnsureLeanInitialized() {
         lean_object* c1 = LORAMESHER_LEAN_C1_MODULE_INIT(1);
         lean_object* c2 = LORAMESHER_LEAN_C2_MODULE_INIT(1);
         lean_object* lsp = LORAMESHER_LEAN_LSP_MODULE_INIT(1);
+        lean_object* lsc = LORAMESHER_LEAN_LSC_MODULE_INIT(1);
         lean_set_panic_messages(true);
         lean_io_mark_end_initialization();
         CheckInitialisation(c1, "MeshProto.Export.Abi");
         CheckInitialisation(c2, "MeshProto.C2.Abi");
         CheckInitialisation(lsp, "MeshProto.LSP.Abi");
+        CheckInitialisation(lsc, "MeshProto.LSC.Abi");
     });
 }
 

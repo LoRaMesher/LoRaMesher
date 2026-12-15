@@ -16,6 +16,7 @@
 
 #include "c1_node.hpp"
 #include "c2_node.hpp"
+#include "lsc_node.hpp"
 #include "lsp_node.hpp"
 
 namespace loramesher {
@@ -344,6 +345,8 @@ template NetworkResult RunNetwork<C1Protocol>(const NetworkScenario&,
                                               const C1Params&);
 template NetworkResult RunNetwork<C2Protocol>(const NetworkScenario&,
                                               const C2Params&);
+template NetworkResult RunNetwork<LscProtocol>(const NetworkScenario&,
+                                               const LscParams&);
 template NetworkResult RunNetwork<LspProtocol>(const NetworkScenario&,
                                                const LspParams&);
 

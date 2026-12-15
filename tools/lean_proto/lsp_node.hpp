@@ -24,6 +24,23 @@ constexpr size_t kLspDataHeaderBytes = 13;
 /// broadcast(2) sender(2) type phase(2) n, then n (id, res)
 constexpr size_t kLspBeaconHeaderBytes = 8;
 
+/// Type bytes of the data frames and beacons of a protocol with LSP's header
+struct LsFrameTypes {
+    uint8_t data;
+    uint8_t beacon;
+};
+
+constexpr LsFrameTypes kLspFrameTypes{kLspDataFrameType, kLspBeaconFrameType};
+
+/// Frame bytes of a header with LSP's layout and its payload, with the
+/// given type bytes
+Bytes EncodeLsFrame(const LspHeader& header, const Bytes& payload,
+                    const LsFrameTypes& types);
+/// Header and payload of a frame with LSP's layout and the given type bytes,
+/// std::nullopt if it is not one
+std::optional<std::pair<LspHeader, Bytes>> DecodeLsFrame(
+    const Bytes& frame, const LsFrameTypes& types);
+
 /// Frame bytes of an LSP header and payload (a beacon has no payload)
 Bytes EncodeLspFrame(const LspHeader& header, const Bytes& payload);
 /// Header and payload of an LSP frame, std::nullopt if it is not one

@@ -133,6 +133,24 @@ uint64_t LspHandOverSlot(uint64_t requested, uint64_t boot, bool alarm);
 /// (every field below 2^width, at most chunk entries)
 bool LspHeaderConforms(const LspHeader& header, const LspParams& params);
 
+/*
+ * Readers of the word layouts of MeshProto/LSP/Abi.lean. LSC
+ * (MeshProto/LSC/Abi.lean) uses the same state, header and result layouts,
+ * so lean_lsc.cpp reads its words with them too.
+ */
+
+/// The action in the output words of act; @p state receives the new state
+LspAction LspTakeAction(const Words& out, Words& state);
+/// The handle to deliver in the output words of recv; @p state receives the
+/// new state
+std::optional<C1Handle> LspTakeDelivery(const Words& out, Words& state);
+/// The frozen residue of the state words, once frozen
+std::optional<uint64_t> LspFrozenResidueOf(const Words& state);
+/// The neighbour table of the state words
+std::vector<LspNeighbour> LspNeighboursOf(const Words& state);
+/// The two-hop table of the state words (for LSC also its three-hop entries)
+std::vector<LspFar> LspFarEntriesOf(const Words& state);
+
 /**
  * @brief The protocol state of one node, kept as the serialised words that
  * the Lean functions take and return
