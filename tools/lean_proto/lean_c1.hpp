@@ -13,19 +13,10 @@
 #include <optional>
 #include <vector>
 
+#include "lean_runtime.hpp"
+
 namespace loramesher {
 namespace lean_proto {
-
-using Bytes = std::vector<uint8_t>;
-using Words = std::vector<uint64_t>;
-
-/**
- * @brief Initialise the Lean runtime and the exported module once per process
- *
- * Every function below calls it; it is idempotent and must run on the thread
- * (or fiber thread) that later calls Lean.
- */
-void EnsureLeanInitialized();
 
 /// lean_c1_init on raw bytes
 Bytes C1InitBytes(uint64_t me, uint64_t p, uint64_t d, uint64_t w,
@@ -35,10 +26,6 @@ Bytes C1InitBytes(uint64_t me, uint64_t p, uint64_t d, uint64_t w,
 Bytes C1ActBytes(const Bytes& state, uint64_t k, const Bytes& dsts);
 /// lean_c1_recv on raw bytes; empty result when an input does not parse
 Bytes C1RecvBytes(const Bytes& state, uint64_t k, const Bytes& frame);
-
-Bytes ToBytes(const Words& words);
-/// Words of @p bytes; std::nullopt when the size is not a multiple of 8
-std::optional<Words> ToWords(const Bytes& bytes);
 
 /**
  * @brief Constants of C1: pattern (p, d, w), deadline D in slots and the
