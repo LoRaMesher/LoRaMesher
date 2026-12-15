@@ -16,6 +16,7 @@
 
 #include "c1_node.hpp"
 #include "c2_node.hpp"
+#include "lsp_node.hpp"
 
 namespace loramesher {
 namespace lean_proto {
@@ -43,6 +44,18 @@ TxRecord MakeTxRecord(uint64_t slot, uint32_t node, const C2Header& header,
     }
     return {slot,          node,        MessageIndex(payload), header.data->age,
             header.sender, header.phase};
+}
+
+TxRecord MakeTxRecord(uint64_t slot, uint32_t node, const LspHeader& header,
+                      const Bytes& payload) {
+    TxRecord record{slot, node, kBeaconMessage, 0, header.sender, header.phase};
+    if (header.data) {
+        record.message = MessageIndex(payload);
+        record.age = header.data->age;
+        record.seq = header.data->seq;
+    }
+    record.entries = header.entries;
+    return record;
 }
 
 /// Most entries equal to @p kind in any @p window consecutive entries
@@ -216,7 +229,9 @@ NetworkResult RunNetwork(const NetworkScenario& scenario,
         throw std::invalid_argument("one boot slot per node expected");
     }
     test::VirtualNetwork network;
-    network.SetChannelModel(test::sim::ChannelModel::Physical());
+    test::sim::ChannelModel model = test::sim::ChannelModel::Physical();
+    model.duty_cycle_budget = scenario.duty_cycle_budget;
+    network.SetChannelModel(model);
     test::VirtualTimeController clock(network);
 
     SlotTiming timing = scenario.timing;
@@ -269,6 +284,19 @@ NetworkResult RunNetwork(const NetworkScenario& scenario,
                 result.transmissions.push_back(MakeTxRecord(
                     tx.global_slot, node->id(), tx.header, tx.payload));
             }
+            if constexpr (requires { Protocol::Conforms(tx.header, params); }) {
+                if (!Protocol::Conforms(tx.header, params)) {
+                    ++result.nonconforming_frames;
+                }
+            }
+        }
+        for (const DataReception& rx : node->data_receptions()) {
+            result.receptions.push_back(
+                {rx.global_slot, node->id(), MessageIndex(rx.payload)});
+        }
+        if (node->freeze()) {
+            result.freezes.push_back({node->freeze()->global_slot, node->id(),
+                                      node->freeze()->residue});
         }
         for (const LearnEvent& learn : node->learns()) {
             result.learns.push_back(
@@ -278,6 +306,8 @@ NetworkResult RunNetwork(const NetworkScenario& scenario,
     std::sort(result.deliveries.begin(), result.deliveries.end());
     std::sort(result.transmissions.begin(), result.transmissions.end());
     std::sort(result.learns.begin(), result.learns.end());
+    std::sort(result.receptions.begin(), result.receptions.end());
+    std::sort(result.freezes.begin(), result.freezes.end());
     for (auto& node : nodes) {
         result.nodes.push_back(MakeNodeOutcome(network, *node, scenario,
                                                adjacent, result.transmissions));
@@ -314,10 +344,14 @@ template NetworkResult RunNetwork<C1Protocol>(const NetworkScenario&,
                                               const C1Params&);
 template NetworkResult RunNetwork<C2Protocol>(const NetworkScenario&,
                                               const C2Params&);
+template NetworkResult RunNetwork<LspProtocol>(const NetworkScenario&,
+                                               const LspParams&);
 
 bool NetworkResult::SameAs(const NetworkResult& other) const {
     return protocol == other.protocol && deliveries == other.deliveries &&
            transmissions == other.transmissions && learns == other.learns &&
+           receptions == other.receptions && freezes == other.freezes &&
+           nonconforming_frames == other.nonconforming_frames &&
            nodes == other.nodes && messages == other.messages &&
            losses.lost == other.losses.lost &&
            losses.delivered == other.losses.delivered;

@@ -1,7 +1,7 @@
 /**
  * @file network_scenario.hpp
- * @brief Networks of nodes running a Lean step function (C1 or C2) on the
- * physical channel, with per-node and per-message outcomes
+ * @brief Networks of nodes running a Lean step function (C1, C2 or LSP) on
+ * the physical channel, with per-node and per-message outcomes
  */
 #pragma once
 
@@ -52,20 +52,43 @@ struct NetworkScenario {
     double link_snr_db = 10.0;
     double weak_snr_db = -25.0;
     size_t payload_bytes = 8;
+    /// Fraction of each hour a node may transmit (1 % or 10 % band)
+    double duty_cycle_budget = 0.01;
 };
 
 /// Message index of a beacon in a TxRecord
 constexpr uint32_t kBeaconMessage = 0xFFFFFFFF;
 
 struct TxRecord {
+    TxRecord(uint64_t slot_ = 0, uint32_t node_ = 0, uint32_t message_ = 0,
+             uint64_t age_ = 0, uint64_t sender_ = 0, uint64_t phase_ = 0)
+        : slot(slot_),
+          node(node_),
+          message(message_),
+          age(age_),
+          sender(sender_),
+          phase(phase_) {}
+
     uint64_t slot = 0;
     uint32_t node = 0;
     uint32_t message = 0;  ///< kBeaconMessage for a beacon
     uint64_t age = 0;
     uint64_t sender = 0;
     uint64_t phase = 0;
+    /// Sequence number and neighbour entries (LSP only)
+    uint64_t seq = 0;
+    std::vector<std::pair<uint64_t, uint64_t>> entries;
 
     auto operator<=>(const TxRecord&) const = default;
+};
+
+/// The residue a node froze, and when (LSP)
+struct FreezeRecord {
+    uint64_t slot = 0;
+    uint32_t node = 0;
+    uint64_t residue = 0;
+
+    auto operator<=>(const FreezeRecord&) const = default;
 };
 
 struct LearnRecord {
@@ -135,6 +158,12 @@ struct NetworkResult {
     std::vector<DeliveryRecord> deliveries;
     std::vector<TxRecord> transmissions;
     std::vector<LearnRecord> learns;
+    /// Every data frame decoded, at every node (slot, node, message)
+    std::vector<DeliveryRecord> receptions;
+    std::vector<FreezeRecord> freezes;
+    /// Transmitted headers that do not conform to the frame fields of the
+    /// proved instance (protocols with a Conforms check; 0 expected)
+    uint64_t nonconforming_frames = 0;
     std::vector<NodeOutcome> nodes;
     std::vector<MessageOutcome> messages;
     test::sim::LossCounters losses;

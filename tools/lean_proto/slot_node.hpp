@@ -14,7 +14,8 @@
  * guard and the time on air of the longest frame.
  *
  * The protocol is a traits type with Params, Header, State (Act/Recv as in
- * lean_c1.hpp), Encode/Decode of frames and CarriesPayload(header).
+ * lean_c1.hpp), Encode/Decode of frames and CarriesPayload(header). A state
+ * with FrozenResidue() (LSP) has the slot at which it froze recorded.
  */
 #pragma once
 
@@ -52,6 +53,18 @@ struct TransmissionOf {
     uint64_t global_slot = 0;
     Header header;
     Bytes payload;
+};
+
+/// A data frame decoded in global_slot, with its payload
+struct DataReception {
+    uint64_t global_slot = 0;
+    Bytes payload;
+};
+
+/// The residue frozen by act in global_slot (protocols that freeze one)
+struct FreezeEvent {
+    uint64_t global_slot = 0;
+    uint64_t residue = 0;
 };
 
 /// A neighbour entered the table from a frame decoded in global_slot
@@ -142,6 +155,14 @@ class SlotNode : public test::IRadioReceiver {
     /// Neighbours that entered the table (protocols with a table only)
     const std::vector<LearnEvent>& learns() const { return learns_; }
 
+    /// Every data frame handed to recv, with its payload
+    const std::vector<DataReception>& data_receptions() const {
+        return data_receptions_;
+    }
+
+    /// When and which residue the state froze (protocols that freeze one)
+    const std::optional<FreezeEvent>& freeze() const { return freeze_; }
+
     /// Frames handed to recv
     uint64_t frames_decoded() const { return frames_decoded_; }
 
@@ -212,6 +233,7 @@ class SlotNode : public test::IRadioReceiver {
             header = decoded_->first;
             ++frames_decoded_;
             if (Protocol::CarriesPayload(*header)) {
+                data_receptions_.push_back({global_slot - 1, decoded_->second});
                 payloads_[C1Handle{k - 1, 0}] = std::move(decoded_->second);
             }
         }
@@ -258,6 +280,13 @@ class SlotNode : public test::IRadioReceiver {
 
         const auto action = state_.Act(k, destinations);
         actions_.push_back(action.kind);
+        if constexpr (requires(const State& s) { s.FrozenResidue(); }) {
+            if (!freeze_) {
+                if (const auto residue = state_.FrozenResidue()) {
+                    freeze_ = FreezeEvent{global_slot, *residue};
+                }
+            }
+        }
         switch (action.kind) {
             case C1ActKind::kSleep:
                 SetRadioState(radio::RadioState::kSleep);
@@ -298,6 +327,8 @@ class SlotNode : public test::IRadioReceiver {
     std::vector<Transmission> transmissions_;
     std::vector<C1ActKind> actions_;
     std::vector<LearnEvent> learns_;
+    std::vector<DataReception> data_receptions_;
+    std::optional<FreezeEvent> freeze_;
 
     os::TaskHandle_t task_ = nullptr;
     std::string task_name_;

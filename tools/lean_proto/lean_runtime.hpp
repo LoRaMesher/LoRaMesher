@@ -4,8 +4,9 @@
  * functions
  *
  * Every value that crosses the C ABI of the Lean modules MeshProto.Export.Abi
- * (C1) and MeshProto.C2.Abi (C2) is a Lean ByteArray of little-endian 64-bit
- * words, so the wrappers only copy bytes in and out.
+ * (C1), MeshProto.C2.Abi (C2) and MeshProto.LSP.Abi (LSP) is a Lean
+ * ByteArray of little-endian 64-bit words, so the wrappers only copy bytes
+ * in and out.
  */
 #pragma once
 
