@@ -83,13 +83,14 @@ ctest                                       # Alternative test runner
 - **Message System**: Type-safe message handling with headers and payloads
 
 ### State Machine
-The mesh protocol operates in 6 states:
+The mesh protocol operates in 7 states:
 1. **Initialization**: System startup
 2. **Discovery**: Network detection or creation
 3. **Joining**: Connection to existing network
 4. **Normal Operation**: Data transmission/reception
 5. **Network Manager**: Special coordination role  
 6. **Fault Recovery**: Connection loss handling
+7. **NM Election**: Running for network manager after the fault recovery backoff
 
 ### Hardware Abstraction
 - **RadioLib Integration**: SX126x, SX127x series support
@@ -111,7 +112,7 @@ The mesh protocol operates in 6 states:
 
 Follows Google C++ Style Guide with specific conventions:
 - **C++20 standard required**
-- **4 spaces indentation, 100 char line limit**
+- **4 spaces indentation, 80 char line limit** (`.clang-format`)
 - **PascalCase**: Classes and functions
 - **UPPER_CASE**: Constants and enums
 - **trailing underscore**: Private members (`config_`)
@@ -149,7 +150,7 @@ Update these files when protocol or library behavior changes:
 - Implemented features belong in Sections 1–9; planned/unimplemented features belong in Section 10
 - Message wire formats must match the actual `*FieldsSize()` values in the corresponding header `.hpp` files
 - When a planned feature (Section 10) is implemented, move it to the appropriate main section
-- Section 7.2 table must list ALL message types with correct total sizes
+- The message table in Section 7.3 must list ALL message types with correct total sizes
 - Do not describe unimplemented mechanisms (e.g., ROUTE_POISON) in main sections — use Section 10
 
 ## Code Quality
@@ -163,14 +164,8 @@ Update these files when protocol or library behavior changes:
 - Only then implement the change, and re-run the test to confirm it passes
 - Applies to both unit and integration tests; for the slow integration suite, narrow the `--filter` so the red→green cycle stays short
 
-## Context Management
-- Re-read files before editing
-- Work in phases (max 5 files per phase)
-- Remove dead code before refactoring
-
 ## Execution
-- Split large tasks into parallel agents
-- Read large files in chunks (never assume full context)
+- Use subagents only for large, independent pieces of work, such as a wide multi-file investigation. Otherwise work directly.
 
 ## Search Safety
 - Do not rely on a single search
