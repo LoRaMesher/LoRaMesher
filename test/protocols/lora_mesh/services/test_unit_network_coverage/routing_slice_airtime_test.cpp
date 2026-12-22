@@ -50,8 +50,8 @@ class RoutingSliceAirtimeTest : public ::testing::Test {
         cfg.max_hops = 5;
         cfg.max_packet_size = 255;
         cfg.guard_time_ms = kGuardMs;
-        cfg.default_data_slots = 1;
-        cfg.max_network_nodes = 30;
+        cfg.slots.default_data_slots = 1;
+        cfg.slots.max_network_nodes = 30;
         ASSERT_TRUE(service_->Configure(cfg));
         for (AddressType i = 0; i < 20; ++i) {
             const auto neighbour = static_cast<AddressType>(0x2000 + i);

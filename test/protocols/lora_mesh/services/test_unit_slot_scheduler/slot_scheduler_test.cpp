@@ -63,12 +63,12 @@ class SlotSchedulerTest : public ::testing::Test {
         ctx.beacon_node_count = 1;
         ctx.my_control_slot_index = 0;
         ctx.no_received_sync_beacon_count = 0;
-        ctx.max_network_nodes = 20;
-        ctx.max_data_slots = 10;
-        ctx.default_data_slots = 2;
-        ctx.target_duty_cycle = 0.01f;
-        ctx.min_sleep_fraction = 0.30f;
-        ctx.churn_margin_slots = 2;
+        ctx.slots.max_network_nodes = 20;
+        ctx.slots.max_data_slots = 10;
+        ctx.slots.default_data_slots = 2;
+        ctx.slots.target_duty_cycle = 0.01f;
+        ctx.slots.min_sleep_fraction = 0.30f;
+        ctx.slots.churn_margin_slots = 2;
         return ctx;
     }
 
@@ -99,7 +99,7 @@ TEST_F(SlotSchedulerTest, UpdateSlotTableProducesValidSuperframe) {
     EXPECT_TRUE(scheduler_->UpdateSlotTableIfDirty(ctx, true).IsSuccess());
 
     EXPECT_EQ(notify_count_, 1);
-    EXPECT_GE(scheduler_->GetSlotCount(), kMinSlots);
+    EXPECT_GE(scheduler_->GetSlotCount(), kMinSuperframeSlots);
     EXPECT_EQ(scheduler_->GetSlotCount(), last_notified_slots_);
     EXPECT_GE(scheduler_->GetAllocatedControlSlots(), 1u);
 
@@ -240,9 +240,9 @@ struct SchedulerRig {
         ctx.number_of_slots_per_superframe = kFrameSlots;
         ctx.beacon_node_count = kControlSlots;
         ctx.my_control_slot_index = index;
-        ctx.max_network_nodes = 50;
-        ctx.max_data_slots = 100;
-        ctx.default_data_slots = kDataSlots;
+        ctx.slots.max_network_nodes = 50;
+        ctx.slots.max_data_slots = 100;
+        ctx.slots.default_data_slots = kDataSlots;
         return ctx;
     }
 
@@ -463,7 +463,7 @@ TEST(SlotSchedulerAlignmentTest, IndexBeyondDataBudgetGetsNoDataSlots) {
     SchedulerRig b(kNodeB, /*control_index=*/2, 1);
     b.AddNode(kNm, 0, 1, /*is_manager=*/true);
     SlotScheduler::Context ctx = b.Context(kNm);
-    ctx.max_data_slots = 4;
+    ctx.slots.max_data_slots = 4;
 
     ASSERT_TRUE(b.scheduler->UpdateSlotTableIfDirty(ctx, true).IsSuccess());
     for (const auto& slot : b.scheduler->GetSlotTable()) {
@@ -473,7 +473,7 @@ TEST(SlotSchedulerAlignmentTest, IndexBeyondDataBudgetGetsNoDataSlots) {
 
 TEST_F(SlotSchedulerTest, NmDataBandIsControlSlotsTimesDataSlots) {
     SlotScheduler::Context ctx = NmContext();
-    ctx.max_data_slots = 100;
+    ctx.slots.max_data_slots = 100;
     for (uint8_t index = 1; index <= 3; index++) {
         NetworkNodeRoute node(static_cast<AddressType>(0x10 + index), 0, false,
                               0, 2, /*hops=*/1);
@@ -491,8 +491,8 @@ TEST_F(SlotSchedulerTest, NmDataBandIsControlSlotsTimesDataSlots) {
         tx += slot.type == SlotType::TX;
         rx += slot.type == SlotType::RX;
     }
-    EXPECT_EQ(tx, ctx.default_data_slots);
-    EXPECT_EQ(rx, 3u * ctx.default_data_slots);
+    EXPECT_EQ(tx, ctx.slots.default_data_slots);
+    EXPECT_EQ(rx, 3u * ctx.slots.default_data_slots);
 }
 
 /**

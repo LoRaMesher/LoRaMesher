@@ -8,6 +8,7 @@
 #include <functional>
 #include <vector>
 #include "types/configurations/protocol_configuration.hpp"
+#include "types/configurations/slot_config.hpp"
 #include "types/error_codes/result.hpp"
 #include "types/messages/base_message.hpp"
 #include "types/protocols/lora_mesh/network_node_route.hpp"
@@ -52,21 +53,14 @@ class INetworkService {
         AddressType node_address = 0;  ///< Local node address
         uint32_t hello_interval_ms =
             60000;  ///< Interval between hello messages
-        uint32_t route_timeout_ms = 180000;   ///< Route expiration timeout
-        uint32_t node_timeout_ms = 300000;    ///< Node expiration timeout
-        uint8_t max_hops = 5;                 ///< Maximum hops for routing
-        uint8_t max_packet_size = 255;        ///< Maximum packet size
-        uint8_t max_network_nodes = 50;       ///< Maximum network nodes
-        uint8_t max_data_slots = 100;         ///< Ceiling on total data slots
-        uint8_t default_data_slots = 2;       ///< Data slots per node
+        uint32_t route_timeout_ms = 180000;  ///< Route expiration timeout
+        uint32_t node_timeout_ms = 300000;   ///< Node expiration timeout
+        uint8_t max_hops = 5;                ///< Maximum hops for routing
+        uint8_t max_packet_size = 255;       ///< Maximum packet size
+        SlotConfig slots;  ///< Layout parameters of the superframe
         uint8_t default_control_slots = 1;    ///< Default control slots
         uint8_t default_discovery_slots = 1;  ///< Default discovery slots
-        uint32_t guard_time_ms = 50;      ///< TX guard time for RX readiness
-        float target_duty_cycle = 0.01f;  ///< Target TX duty cycle (default 1%)
-        float min_sleep_fraction =
-            0.30f;  ///< Minimum sleep fraction (0.0–1.0, default 30%)
-        uint8_t churn_margin_slots =
-            2;  ///< Absolute extra slots reserved by NM to absorb routing churn
+        uint32_t guard_time_ms = 50;  ///< TX guard time for RX readiness
         float link_quality_ewma_alpha =
             0.30f;  ///< EWMA smoothing factor for link quality
         uint8_t consecutive_missed_for_inactivation =
