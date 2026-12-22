@@ -20,10 +20,10 @@ constexpr AddressType kManager = 0x1000;
 /// Offset of the first route record
 constexpr size_t kScheduleSlots = 3;
 constexpr size_t kRoutesOffset =
-    4 + 1 + 1 + 21 + 30 + 31 + 2 + 2 + kScheduleSlots * 5 + 4 + 1;
+    4 + 1 + 1 + 21 + 30 + 32 + 2 + 2 + kScheduleSlots * 5 + 4 + 1;
 /// Size of everything but the route, stream and open message records
 constexpr size_t kFixedSize =
-    4 + 1 + 1 + 21 + 30 + 31 + 2 + 2 + 4 + 1 + 1 + 1 + 1 + 1 + 4;
+    4 + 1 + 1 + 21 + 30 + 32 + 2 + 2 + 4 + 1 + 1 + 1 + 1 + 1 + 4;
 constexpr AddressType kGroup = 0x8001;
 /// Open messages of MakeSnapshot(): a unicast with 3 bytes of payload and a
 /// group message with 2 bytes and two responders
@@ -467,7 +467,7 @@ TEST(ResumeSnapshotCodecTest, UnknownDeliveryStreamKindIsRejected) {
 }
 
 TEST(ResumeSnapshotCodecTest, OtherFormatVersionIsRejected) {
-    for (const uint8_t version : {1, 2, 3, 5}) {
+    for (const uint8_t version : {1, 2, 3, 4}) {
         auto blob = EncodeOrFail(MakeSnapshot());
         blob[4] = version;
         FixCrc(blob);
@@ -477,9 +477,10 @@ TEST(ResumeSnapshotCodecTest, OtherFormatVersionIsRejected) {
 }
 
 TEST(ResumeSnapshotCodecTest, ImplausibleSleepClockErrorIsRejected) {
-    // Light-sleep clock error: after the member's manager (2), five 1-byte
+    // Light-sleep clock error: after the member's manager (2), the slot
+    // count (2), four 1-byte
     // and three 4-byte fields; the deep-sleep one follows its samples byte
-    const size_t light_ppm_offset = 4 + 1 + 1 + 21 + 30 + 2 + 5 + 12;
+    const size_t light_ppm_offset = 4 + 1 + 1 + 21 + 30 + 2 + 2 + 4 + 12;
     for (const size_t ppm_offset : {light_ppm_offset, light_ppm_offset + 5}) {
         SCOPED_TRACE(ppm_offset);
         auto blob = EncodeOrFail(MakeSnapshot());
