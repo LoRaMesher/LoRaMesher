@@ -86,7 +86,8 @@ class NetworkServiceCoverageTest : public ::testing::Test {
 
     // Helper to build a sync beacon base message
     BaseMessage MakeSyncBeacon(AddressType src, uint16_t network_id = 0xABCD,
-                               uint8_t max_hops = 3, uint8_t total_slots = 20) {
+                               uint8_t max_hops = 3,
+                               uint16_t total_slots = 20) {
         auto beacon = SyncBeaconMessage::CreateOriginal(
             0xFFFF, src, network_id, total_slots,
             /*slot_duration=*/1000,
@@ -2147,8 +2148,29 @@ TEST_F(NetworkServiceCoverageTest, ImplausibleSyncBeaconIsIgnoredWhole) {
         100);
     EXPECT_NE(service_->GetNetworkManagerAddress(), kNMAddress);
 
+    // Superframe larger than this node can schedule.
+    service_->ProcessReceivedMessage(
+        MakeSyncBeacon(kNMAddress, 0xABCD, /*max_hops=*/3,
+                       /*total_slots=*/kMaxSuperframeSlots + 1),
+        100);
+    EXPECT_NE(service_->GetNetworkManagerAddress(), kNMAddress);
+
     service_->ProcessReceivedMessage(MakeSyncBeacon(kNMAddress), 100);
     EXPECT_EQ(service_->GetNetworkManagerAddress(), kNMAddress);
+}
+
+TEST_F(NetworkServiceCoverageTest, SyncBeaconAnnouncesMoreThan255Slots) {
+    service_->SetState(INetworkService::ProtocolState::NORMAL_OPERATION);
+    service_->SetNetworkManager(kNMAddress);
+    service_->UpdateRouteEntry(kNMAddress, kNMAddress, 1, 200, 2, 0);
+
+    service_->ProcessReceivedMessage(
+        MakeSyncBeacon(kNMAddress, 0xABCD, /*max_hops=*/3,
+                       /*total_slots=*/300),
+        100);
+
+    EXPECT_EQ(superframe_->GetTotalSlots(), 300u);
+    EXPECT_EQ(service_->GetSlotTable().size(), 300u);
 }
 
 TEST_F(NetworkServiceCoverageTest, RoutingTableUsesConfiguredNodeLimit) {

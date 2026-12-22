@@ -129,6 +129,34 @@ TEST_F(SlotSchedulerTest, DeepNetworkDepthDoesNotWrapBandSizes) {
     EXPECT_GT(count(SlotType::DISCOVERY_RX), 0);
 }
 
+TEST_F(SlotSchedulerTest, DutyCycleGrowsTheSuperframeBeyond255Slots) {
+    // 3 s on air at 1 % with 1 s slots needs 300 slots.
+    nm_tx_time_ms_ = 3000;
+    SlotScheduler::Context ctx = NmContext();
+
+    EXPECT_TRUE(scheduler_->UpdateSlotTableIfDirty(ctx, true).IsSuccess());
+
+    EXPECT_EQ(scheduler_->GetSlotCount(), 300u);
+    EXPECT_EQ(last_notified_slots_, 300u);
+    auto table = scheduler_->GetSlotTable();
+    ASSERT_EQ(table.size(), 300u);
+    EXPECT_EQ(table.back().type, SlotType::DISCOVERY_RX);
+    EXPECT_EQ(table.back().slot_number, 299u);
+}
+
+TEST_F(SlotSchedulerTest, AnnouncedSuperframeBeyondTheTableIsCutToTheTable) {
+    SlotScheduler::Context ctx = NmContext();
+    ctx.network_manager = 2;
+    ctx.in_network_manager_state = false;
+    ctx.network_creator = false;
+    ctx.number_of_slots_per_superframe = 0xFFFF;
+
+    EXPECT_TRUE(scheduler_->UpdateSlotTableIfDirty(ctx, true).IsSuccess());
+
+    EXPECT_EQ(scheduler_->GetSlotCount(), kMaxSuperframeSlots);
+    EXPECT_EQ(scheduler_->GetSlotTable().size(), kMaxSuperframeSlots);
+}
+
 TEST_F(SlotSchedulerTest, DirtyGatingSkipsRebuildWhenClean) {
     SlotScheduler::Context ctx = NmContext();
 

@@ -1569,8 +1569,8 @@ Result NetworkService::PerformTimingSynchronization(
         original_timing, estimated_nm_time);
 
     // Update superframe configuration to match network manager
-    uint16_t superframe_duration = sync_beacon.GetSuperframeDuration();
-    uint8_t total_slots = sync_beacon.GetTotalSlots();
+    uint32_t superframe_duration = sync_beacon.GetSuperframeDuration();
+    SlotCount total_slots = sync_beacon.GetTotalSlots();
     uint16_t slot_duration = sync_beacon.GetSlotDuration();
 
     LOG_DEBUG(
@@ -2988,7 +2988,7 @@ Result NetworkService::PerformNMElection() {
     return Result::Success();
 }
 
-void NetworkService::SetNumberOfSlotsPerSuperframe(uint8_t slots) {
+void NetworkService::SetNumberOfSlotsPerSuperframe(SlotCount slots) {
     number_of_slots_per_superframe_ = slots;
 }
 
@@ -3088,15 +3088,19 @@ namespace {
  * @brief Whether a sync beacon's schedule parameters are internally consistent
  *
  * Every node lays out its superframe from the beacon, so a beacon announcing a
- * depth beyond the protocol limit, or a sync band that cannot fit in the
- * announced superframe, is discarded as a whole.
+ * depth beyond the protocol limit, a superframe larger than this node can
+ * schedule, or a sync band that cannot fit in the announced superframe, is
+ * discarded as a whole.
  */
 bool IsPlausibleSyncBeacon(const SyncBeaconMessage& beacon) {
     const uint8_t depth = beacon.GetMaxHops();
     if (depth > LoRaMeshProtocolConfig::kMaxHopsLimit) {
         return false;
     }
-    const uint8_t total_slots = beacon.GetTotalSlots();
+    const SlotCount total_slots = beacon.GetTotalSlots();
+    if (total_slots > kMaxSuperframeSlots) {
+        return false;
+    }
     return total_slots == 0 || static_cast<uint16_t>(depth) + 1 <= total_slots;
 }
 
@@ -3252,7 +3256,7 @@ Result NetworkService::ProcessSyncBeacon(const BaseMessage& message,
 
         // Ignore an empty (corrupt) superframe size; otherwise adopt the
         // NM-announced slot count.
-        uint8_t total_slots = sync_beacon.GetTotalSlots();
+        SlotCount total_slots = sync_beacon.GetTotalSlots();
         if (total_slots != 0 &&
             total_slots != number_of_slots_per_superframe_) {
             SetNumberOfSlotsPerSuperframe(total_slots);

@@ -1168,7 +1168,7 @@ class NetworkService : public INetworkService {
     /**
      * @brief Set the number of slots per superframe
      */
-    void SetNumberOfSlotsPerSuperframe(uint8_t slots) override;
+    void SetNumberOfSlotsPerSuperframe(SlotCount slots) override;
 
     /**
      * @brief Set the max number of hops of the actual network
@@ -1575,7 +1575,7 @@ class NetworkService : public INetworkService {
     // Superframe parameters
     uint8_t current_network_depth_ =
         0;  ///< Current network depth from sync beacons/routing table
-    uint8_t number_of_slots_per_superframe_ =
+    SlotCount number_of_slots_per_superframe_ =
         0;  ///< Number of allocated slots x superframe, received from sync beacon
     uint8_t no_received_sync_beacon_count_ =
         0;  ///< Count of nº superframes without receiving sync beacons

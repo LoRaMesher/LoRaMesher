@@ -60,7 +60,7 @@ class SlotScheduler {
         bool in_network_manager_state = false;
         bool network_creator = false;
         uint8_t current_network_depth = 0;
-        uint8_t number_of_slots_per_superframe = 0;
+        SlotCount number_of_slots_per_superframe = 0;
         uint8_t beacon_node_count = 1;
         uint8_t my_control_slot_index = 0xFF;
         /// Highest control slot index the manager holds for members expected

@@ -252,6 +252,33 @@ TEST(ResumeSnapshotCodecTest, SnapshotRoundTrips) {
     ExpectSameSnapshot(*decoded, snapshot);
 }
 
+TEST(ResumeSnapshotCodecTest, SuperframeAbove255SlotsRoundTrips) {
+    ResumeSnapshot snapshot = MakeSnapshot();
+    snapshot.timing.total_slots = 300;
+    snapshot.member.slots_per_superframe = 300;
+    snapshot.network.superframe_duration_ms =
+        300 * snapshot.timing.slot_duration_ms;
+    const auto blob = EncodeOrFail(snapshot);
+
+    auto decoded = ResumeSnapshotCodec::Decode(blob);
+    ASSERT_TRUE(decoded.has_value());
+    EXPECT_EQ(decoded->member.slots_per_superframe, 300u);
+    ExpectSameSnapshot(*decoded, snapshot);
+}
+
+TEST(ResumeSnapshotCodecTest, SuperframeBeyondTheSlotTableIsRejected) {
+    ResumeSnapshot snapshot = MakeSnapshot();
+    snapshot.member.slots_per_superframe = ResumeSnapshotCodec::kMaxSlots + 1;
+    EXPECT_FALSE(ResumeSnapshotCodec::IsValid(snapshot));
+
+    snapshot = MakeSnapshot();
+    snapshot.timing.total_slots = ResumeSnapshotCodec::kMaxSlots + 1;
+    snapshot.network.superframe_duration_ms =
+        static_cast<uint32_t>(snapshot.timing.total_slots) *
+        snapshot.timing.slot_duration_ms;
+    EXPECT_FALSE(ResumeSnapshotCodec::IsValid(snapshot));
+}
+
 TEST(ResumeSnapshotCodecTest, OnlyRoutesWithHistoryCarryStatistics) {
     const ResumeSnapshot snapshot = MakeSnapshot();
     const auto blob = EncodeOrFail(snapshot);

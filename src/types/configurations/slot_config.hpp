@@ -11,7 +11,7 @@
 /// Largest superframe, in slots, a node can schedule. Sizes the slot table and
 /// the saved schedule, so it is fixed at build time (`-DLORAMESHER_MAX_SLOTS`).
 #ifndef LORAMESHER_MAX_SLOTS
-#define LORAMESHER_MAX_SLOTS 255
+#define LORAMESHER_MAX_SLOTS 512
 #endif
 
 namespace loramesher {
@@ -26,7 +26,7 @@ inline constexpr size_t kMaxSuperframeSlots = LORAMESHER_MAX_SLOTS;
 inline constexpr SlotCount kMinSuperframeSlots = 16;
 
 /// Largest superframe size the sync beacon can announce
-inline constexpr size_t kMaxAnnouncedSlots = 255;
+inline constexpr size_t kMaxAnnouncedSlots = 65535;
 
 static_assert(kMaxSuperframeSlots >= kMinSuperframeSlots,
               "LORAMESHER_MAX_SLOTS must hold the smallest superframe");

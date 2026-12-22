@@ -320,7 +320,7 @@ class INetworkService {
     /**
      * @brief Set the number of slots per superframe
      */
-    virtual void SetNumberOfSlotsPerSuperframe(uint8_t slots) = 0;
+    virtual void SetNumberOfSlotsPerSuperframe(SlotCount slots) = 0;
 
     /**
      * @brief Set the max number of hops of the actual network
