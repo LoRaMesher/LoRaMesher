@@ -534,5 +534,54 @@ TEST_F(SyncBeaconMessageTest, PreSendCallbackUpdatesMessage) {
     EXPECT_EQ(beacon->GetPropagationDelay(), injected_delay);
 }
 
+/**
+ * @brief Test a superframe size that needs both bytes of the field
+ */
+TEST_F(SyncBeaconMessageTest, TotalSlotsAbove255SurviveSerialization) {
+    constexpr uint16_t kTotalSlots = 0x0234;
+    auto beacon =
+        SyncBeaconMessage::CreateOriginal(dest, src, network_id, kTotalSlots,
+                                          slot_duration_ms, src, 50, max_hops);
+    ASSERT_TRUE(beacon.has_value());
+    EXPECT_EQ(beacon->GetTotalSlots(), kTotalSlots);
+    EXPECT_EQ(beacon->GetSuperframeDuration(),
+              static_cast<uint32_t>(kTotalSlots) * slot_duration_ms);
+
+    auto serialized = beacon->Serialize();
+    ASSERT_TRUE(serialized.has_value());
+    auto from_bytes = SyncBeaconMessage::CreateFromSerialized(*serialized);
+    ASSERT_TRUE(from_bytes.has_value());
+    EXPECT_EQ(from_bytes->GetTotalSlots(), kTotalSlots);
+    EXPECT_EQ(from_bytes->GetSlotDuration(), slot_duration_ms);
+
+    auto from_base =
+        SyncBeaconMessage::CreateFromBaseMessage(beacon->ToBaseMessage());
+    ASSERT_TRUE(from_base.has_value());
+    EXPECT_EQ(from_base->GetTotalSlots(), kTotalSlots);
+    EXPECT_EQ(from_base->GetSlotDuration(), slot_duration_ms);
+}
+
+/**
+ * @brief Test the size of the beacon on the air
+ */
+TEST_F(SyncBeaconMessageTest, SerializedBeaconIs21Bytes) {
+    ASSERT_TRUE(original_msg.has_value());
+
+    auto serialized = original_msg->Serialize();
+    ASSERT_TRUE(serialized.has_value());
+    EXPECT_EQ(serialized->size(), 21u);
+    EXPECT_EQ(SyncBeaconHeader::SyncBeaconFieldsSize(), 15u);
+}
+
+/**
+ * @brief Test the superframe duration of a long superframe
+ */
+TEST_F(SyncBeaconMessageTest, SuperframeDurationDoesNotWrap) {
+    auto beacon = SyncBeaconMessage::CreateOriginal(dest, src, network_id, 255,
+                                                    1000, src, 50, max_hops);
+    ASSERT_TRUE(beacon.has_value());
+    EXPECT_EQ(beacon->GetSuperframeDuration(), 255000u);
+}
+
 }  // namespace test
 }  // namespace loramesher
