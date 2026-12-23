@@ -1129,6 +1129,16 @@ class NetworkService : public INetworkService {
         slot_scheduler_->ForEachSlot(visitor);
     }
 
+    /**
+     * @brief Type of @p slot and its position among the discovery slots
+     *
+     * @param slot Slot number in the superframe
+     * @return SLEEP for a slot past the end of the slot table
+     */
+    SlotScheduler::SlotLookup LookUpSlot(uint16_t slot) const {
+        return slot_scheduler_->LookUpSlot(slot);
+    }
+
     // Discovery methods
 
     /**

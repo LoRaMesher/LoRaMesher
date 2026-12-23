@@ -91,6 +91,14 @@ void ExpectTableIndexedBySlot(const SlotScheduler& scheduler) {
         ASSERT_EQ(searched.discovery_index,
                   static_cast<uint8_t>(discovery_before))
             << "slot " << slot;
+
+        const SlotScheduler::SlotLookup direct = scheduler.LookUpSlot(slot);
+        ASSERT_EQ(direct.type, searched.type) << "slot " << slot;
+        const bool discovery_slot = searched.type == SlotType::DISCOVERY_RX ||
+                                    searched.type == SlotType::DISCOVERY_TX;
+        ASSERT_EQ(direct.discovery_index,
+                  discovery_slot ? searched.discovery_index : 0)
+            << "slot " << slot;
     }
 }
 

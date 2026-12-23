@@ -1351,17 +1351,8 @@ void LoRaMeshProtocol::OnSlotTransition(uint16_t current_slot,
     }
 
     // Get current slot type and its position within the discovery band
-    SlotAllocation::SlotType slot_type = SlotAllocation::SlotType::SLEEP;
-    uint8_t discovery_index = 0;
-
-    network_service_->ForEachSlot([&](const SlotAllocation& allocation) {
-        if (allocation.slot_number == current_slot) {
-            slot_type = allocation.type;
-        } else if (allocation.slot_number < current_slot &&
-                   allocation.IsDiscoverySlot()) {
-            discovery_index++;
-        }
-    });
+    const auto slot_lookup = network_service_->LookUpSlot(current_slot);
+    const SlotAllocation::SlotType slot_type = slot_lookup.type;
 
     LOG_INFO("Slot %d transition: type=%s start=%u%s", current_slot,
              slot_utils::SlotTypeToString(slot_type).c_str(),
@@ -1370,7 +1361,7 @@ void LoRaMeshProtocol::OnSlotTransition(uint16_t current_slot,
 
     if (slot_type == SlotAllocation::SlotType::DISCOVERY_RX ||
         slot_type == SlotAllocation::SlotType::DISCOVERY_TX) {
-        network_service_->HandleDiscoverySlotStart(discovery_index);
+        network_service_->HandleDiscoverySlotStart(slot_lookup.discovery_index);
     }
 
     // Process messages based on slot type

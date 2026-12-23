@@ -163,6 +163,25 @@ class SlotScheduler {
     void ForEachSlot(
         const std::function<void(const SlotAllocation&)>& visitor) const;
 
+    /// Type of one slot and its position among the discovery slots.
+    struct SlotLookup {
+        SlotAllocation::SlotType type = SlotAllocation::SlotType::SLEEP;
+        /// Discovery slots before the slot, counted in 8 bits (0 unless the
+        /// slot is a discovery slot)
+        uint8_t discovery_index = 0;
+    };
+
+    /**
+     * @brief Look up @p slot in the slot table.
+     *
+     * The table holds the allocation of slot N at position N.
+     *
+     * @param slot Slot number in the superframe.
+     * @return The slot's type and discovery index; SLEEP for a slot past the
+     *         end of the table.
+     */
+    SlotLookup LookUpSlot(uint16_t slot) const;
+
     /// Number of valid slots in the slot table.
     uint16_t GetSlotCount() const;
 

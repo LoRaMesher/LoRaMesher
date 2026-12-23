@@ -69,6 +69,24 @@ void SlotScheduler::ForEachSlot(
     }
 }
 
+SlotScheduler::SlotLookup SlotScheduler::LookUpSlot(uint16_t slot) const {
+    std::lock_guard<std::mutex> lock(mutex_);
+    SlotLookup lookup;
+    if (slot >= slot_count_) {
+        return lookup;
+    }
+    lookup.type = slot_table_[slot].type;
+    if (slot_table_[slot].IsDiscoverySlot()) {
+        const auto discovery_slots_before =
+            std::count_if(slot_table_.begin(), slot_table_.begin() + slot,
+                          [](const SlotAllocation& allocation) {
+                              return allocation.IsDiscoverySlot();
+                          });
+        lookup.discovery_index = static_cast<uint8_t>(discovery_slots_before);
+    }
+    return lookup;
+}
+
 uint16_t SlotScheduler::GetSlotCount() const {
     std::lock_guard<std::mutex> lock(mutex_);
     return slot_count_;
