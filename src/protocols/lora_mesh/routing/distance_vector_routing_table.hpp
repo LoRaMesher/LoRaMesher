@@ -158,6 +158,42 @@ class DistanceVectorRoutingTable : public IRoutingTable {
         float snr = 0.0f, uint8_t remote_absent_threshold = 1) override;
 
    private:
+    using NodeRoute = types::protocols::lora_mesh::NetworkNodeRoute;
+
+    /**
+     * @brief A route to a destination as advertised by a neighbour
+     *
+     * Hop count and link quality are those of the whole path through the
+     * advertising neighbour, which would be the next hop of the route.
+     */
+    struct RouteAdvertisement {
+        AddressType destination;       ///< Advertised destination
+        AddressType via;               ///< Advertising neighbour
+        uint8_t hop_count;             ///< Hops to the destination through via
+        uint8_t link_quality;          ///< Quality of the path through via
+        uint8_t allocated_data_slots;  ///< Data slots of the destination
+        uint8_t capabilities;          ///< Capabilities, 0 when unknown
+        uint32_t timestamp;            ///< Time the advertisement arrived
+        /// Whether it arrived as an entry of a routing table message
+        bool from_routing_message;
+    };
+
+    /**
+     * @brief What one received routing table message says about its sender
+     */
+    struct SourceReport {
+        AddressType address;           ///< Sender of the message
+        uint32_t timestamp;            ///< Time the message arrived
+        uint8_t local_link_quality;    ///< Sender's reception quality of us
+        uint8_t capabilities;          ///< Sender's capabilities
+        uint8_t allocated_data_slots;  ///< Sender's allocated data slots
+        float rssi;                    ///< RSSI of the reception (dBm)
+        float snr;                     ///< SNR of the reception (dB)
+        /// Consecutive reports omitting us before the link counts as
+        /// unidirectional
+        uint8_t remote_absent_threshold;
+    };
+
     // Internal helper methods
 
     /**
@@ -186,6 +222,13 @@ class DistanceVectorRoutingTable : public IRoutingTable {
     bool WouldExceedLimit() const;
 
     /**
+     * @brief Evict the oldest non-manager node when the table is full
+     *
+     * @return bool False when the table is full and no node can be evicted
+     */
+    bool MakeRoomForNode();
+
+    /**
      * @brief Remove the oldest non-manager node to make space
      * 
      * @return bool True if a node was removed
@@ -199,6 +242,30 @@ class DistanceVectorRoutingTable : public IRoutingTable {
      * @return uint8_t Calculated link quality (0-255)
      */
     uint8_t CalculateComprehensiveLinkQuality(AddressType node_address) const;
+
+    /**
+     * @brief Link quality of a stored node
+     *
+     * @param node Stored node
+     * @return uint8_t The measured quality of the direct link once the node
+     *         was heard directly, else the quality of its stored route
+     */
+    static uint8_t MeasuredLinkQuality(const NodeRoute& node);
+
+    /**
+     * @brief Whether a stored route is an active one-hop route to the node
+     *        itself
+     *
+     * @param node Stored node
+     */
+    static bool IsDirectRoute(const NodeRoute& node);
+
+    /**
+     * @brief Whether an address is stored with an active one-hop route
+     *
+     * @param node_address Address to look up
+     */
+    bool IsActiveDirectNeighbor(AddressType node_address) const;
 
     /**
      * @brief Check if a potential route is better than the current route
@@ -224,6 +291,183 @@ class DistanceVectorRoutingTable : public IRoutingTable {
 
     void LogRouteEntry(
         const types::protocols::lora_mesh::NetworkNodeRoute& node);
+
+    /**
+     * @brief Update the stored sender of a routing table message
+     *
+     * Records the reception, takes over the sender's capabilities and data
+     * slots, selects between the direct route and the stored relay route,
+     * and re-activates an inactive sender.
+     *
+     * @param source Stored node of the sender
+     * @param report What the message says about its sender
+     * @return bool True if the route or the attributes of the sender changed
+     */
+    bool UpdateSourceNeighbor(NodeRoute& source, const SourceReport& report);
+
+    /**
+     * @brief Record a direct reception in the sender's link statistics
+     *
+     * @param source Stored node of the sender
+     * @param report What the message says about its sender
+     * @return uint8_t Quality of the direct link after the reception
+     */
+    uint8_t RecordSourceReception(NodeRoute& source,
+                                  const SourceReport& report);
+
+    /**
+     * @brief Take over the capabilities and data slots the sender reports
+     *
+     * @param source Stored node of the sender
+     * @param report What the message says about its sender
+     * @return bool True if either changed
+     */
+    bool UpdateSourceAttributes(NodeRoute& source, const SourceReport& report);
+
+    /**
+     * @brief Select between the direct route to a sender and its stored route
+     *
+     * The direct route is taken when the sender is inactive, when the stored
+     * route is already direct, or when the direct link is not confirmed
+     * unidirectional and the stored relay route is unusable or costs no less
+     * than a direct link of trusted quality.
+     *
+     * @param source Stored node of the sender
+     * @param direct_quality Quality of the direct link to the sender
+     * @return bool True if the route changed to the direct one
+     */
+    bool UpdateRouteToSource(NodeRoute& source, uint8_t direct_quality);
+
+    /**
+     * @brief Store the sender of a routing table message as a new direct
+     *        neighbour
+     *
+     * @param report What the message says about its sender
+     * @return bool False when the table has no room for it
+     */
+    bool AddSourceNeighbor(const SourceReport& report);
+
+    /**
+     * @brief Cap the quality of active multi-hop routes through a neighbour
+     *
+     * @param neighbor Next hop of the routes to cap
+     * @param link_quality Quality of the link to the neighbour
+     * @return bool True if any route quality was lowered
+     */
+    bool CapRouteQualityThroughNeighbor(AddressType neighbor,
+                                        uint8_t link_quality);
+
+    /**
+     * @brief Process one entry of a routing table message
+     *
+     * Skips entries that cannot be used, then adds the destination or
+     * applies the advertisement to its stored route and refreshes last_seen.
+     *
+     * @param entry The advertised entry
+     * @param source_address Sender of the message
+     * @param source_link_quality Quality of the link to the sender
+     * @param max_hops Longest accepted path through the sender
+     * @param reception_timestamp Time the message arrived
+     * @return bool True if the table changed
+     */
+    bool ApplyAdvertisedEntry(const RoutingTableEntry& entry,
+                              AddressType source_address,
+                              uint8_t source_link_quality, uint8_t max_hops,
+                              uint32_t reception_timestamp);
+
+    /**
+     * @brief Store an advertised destination that is not yet in the table
+     *
+     * @param entry The advertised entry, whose remaining fields are kept
+     * @param advertisement The advertised route through the sender
+     * @return bool False when the table has no room for it
+     */
+    bool AddAdvertisedNode(const RoutingTableEntry& entry,
+                           const RouteAdvertisement& advertisement);
+
+    /**
+     * @brief Apply an advertisement to the stored route of its destination
+     *
+     * Replaces the route, counts the advertisement towards the re-activation
+     * of an inactive route, or leaves the route as it is, and then lets the
+     * capabilities follow the advertisement. Leaves last_seen to the caller
+     * unless the route is replaced.
+     *
+     * @param node Stored route of the advertised destination
+     * @param advertisement The advertised route
+     * @return bool True if the stored route or its capabilities changed
+     */
+    bool ApplyAdvertisementToKnownRoute(
+        NodeRoute& node, const RouteAdvertisement& advertisement);
+
+    /**
+     * @brief Decide whether an advertisement replaces the stored route
+     *
+     * An active route is replaced by a better one. An inactive route is
+     * replaced by any route that is not longer.
+     *
+     * @param node Stored route of the advertised destination
+     * @param advertisement The advertised route
+     * @return bool True if the advertised route replaces the stored one
+     */
+    bool AdvertisementReplacesRoute(
+        const NodeRoute& node, const RouteAdvertisement& advertisement) const;
+
+    /**
+     * @brief Count a longer advertisement for an inactive route
+     *
+     * Once reactivation_threshold_ advertisements are counted the route is
+     * re-activated: as stored while its next hop is alive, otherwise through
+     * the advertising neighbour.
+     *
+     * @param node Stored inactive route of the advertised destination
+     * @param advertisement The advertised route
+     * @return bool True if the route was re-activated
+     */
+    bool CountAdvertisementForInactiveRoute(
+        NodeRoute& node, const RouteAdvertisement& advertisement);
+
+    /**
+     * @brief Replace the stored route by the advertised one
+     *
+     * Takes over next hop, hop count, link quality, data slots and trusted
+     * capabilities, and notifies the callback if anything changed.
+     *
+     * @param node Stored route of the advertised destination
+     * @param advertisement The advertised route
+     * @return bool True if anything changed
+     */
+    bool ReplaceRoute(NodeRoute& node, const RouteAdvertisement& advertisement);
+
+    /**
+     * @brief Whether advertised capabilities replace the stored ones
+     *
+     * @param node Stored route of the advertised destination
+     * @param advertisement The advertised route
+     * @return bool True if the stored capabilities should change
+     */
+    static bool TrustsAdvertisedCapabilities(
+        const NodeRoute& node, const RouteAdvertisement& advertisement);
+
+    /**
+     * @brief Store and remember the advertised capabilities
+     *
+     * @param node Stored route of the advertised destination
+     * @param advertisement The advertised route
+     */
+    void AdoptAdvertisedCapabilities(NodeRoute& node,
+                                     const RouteAdvertisement& advertisement);
+
+    /**
+     * @brief Capabilities to store for a destination not yet in the table
+     *
+     * Remembers advertised capabilities. Recalls the last-known ones when
+     * the advertisement carries none.
+     *
+     * @param advertisement The advertised route
+     * @return uint8_t Capabilities for the new node
+     */
+    uint8_t CapabilitiesForNewNode(const RouteAdvertisement& advertisement);
 
     /**
      * @brief Record the last-known non-zero capabilities for a destination
@@ -265,6 +509,8 @@ class DistanceVectorRoutingTable : public IRoutingTable {
     static constexpr uint8_t kMaxInactiveProbes = 32;
     /// Minimum quality to re-activate a probing neighbor (~25% PDR)
     static constexpr uint8_t kReactivationQualityThreshold = 64;
+    /// Link quality assumed for a node that is not in the table
+    static constexpr uint8_t kUnknownNodeLinkQuality = 128;
     /// Longest accepted route until SetMaxHops() is called
     static constexpr uint8_t kDefaultMaxHops = 10;
 
