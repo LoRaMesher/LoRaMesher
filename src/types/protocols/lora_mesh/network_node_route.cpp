@@ -375,6 +375,9 @@ RoutingTableEntry NetworkNodeRoute::ToRoutingTableEntry() const {
     RoutingTableEntry entry = routing_entry;
     entry.control_slot_index = control_slot_index;
     entry.next_hop = next_hop;
+    // Reception quality is this node's own measurement of the destination:
+    // 0 until enough frames have been received directly from it.
+    entry.reception_quality = 0;
     if (link_stats.messages_received >=
         LinkQualityStats::kMinSamplesForQuality) {
         entry.reception_quality = link_stats.window.IsReady()
