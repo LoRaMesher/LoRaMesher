@@ -405,6 +405,51 @@ TEST_F(LoRaMeshConfigTest, ValidateBoundaryGuardTimeMax) {
     EXPECT_EQ(config_.Validate(), "");
 }
 
+TEST_F(LoRaMeshConfigTest, ValidateDefaultDataSlotsZero) {
+    config_.setDefaultDataSlots(0);
+    EXPECT_FALSE(config_.IsValid());
+    EXPECT_EQ(config_.Validate(), "Default data slots must be at least 1");
+}
+
+TEST_F(LoRaMeshConfigTest, ValidateMaxNetworkNodesTooSmall) {
+    for (uint8_t nodes : {uint8_t{0}, uint8_t{1}}) {
+        config_.setMaxNetworkNodes(nodes);
+        EXPECT_FALSE(config_.IsValid()) << static_cast<int>(nodes);
+        EXPECT_EQ(config_.Validate(), "Max network nodes must be at least 2")
+            << static_cast<int>(nodes);
+    }
+}
+
+TEST_F(LoRaMeshConfigTest, ValidateMaxDataSlotsBelowOneNode) {
+    config_.setDefaultDataSlots(2);
+    for (uint8_t slots : {uint8_t{0}, uint8_t{1}}) {
+        config_.setMaxDataSlots(slots);
+        EXPECT_FALSE(config_.IsValid()) << static_cast<int>(slots);
+        EXPECT_EQ(config_.Validate(),
+                  "Max data slots must hold the data slots of one node")
+            << static_cast<int>(slots);
+    }
+}
+
+TEST_F(LoRaMeshConfigTest, ValidateMaxPacketSizeTooSmall) {
+    for (uint8_t size : {uint8_t{0}, uint8_t{22}}) {
+        config_.setMaxPacketSize(size);
+        EXPECT_FALSE(config_.IsValid()) << static_cast<int>(size);
+        EXPECT_EQ(config_.Validate(),
+                  "Max packet size too small (minimum 23 bytes)")
+            << static_cast<int>(size);
+    }
+}
+
+TEST_F(LoRaMeshConfigTest, ValidateBoundarySlotParametersMin) {
+    config_.setDefaultDataSlots(1);
+    config_.setMaxDataSlots(1);
+    config_.setMaxNetworkNodes(2);
+    config_.setMaxPacketSize(23);
+    EXPECT_TRUE(config_.IsValid());
+    EXPECT_EQ(config_.Validate(), "");
+}
+
 // ---- LoRaMeshProtocolConfig power callbacks ----
 
 TEST_F(LoRaMeshConfigTest, PrepareSleepCallbackNullByDefault) {
