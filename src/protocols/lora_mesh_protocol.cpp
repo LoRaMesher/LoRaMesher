@@ -829,11 +829,13 @@ LoRaMeshProtocol::StartMode LoRaMeshProtocol::RestoreState() {
         return StartMode::kCold;
     }
     auto blob = store->Load();
+    // The stored blob is for this start only: it is erased also when the
+    // store withholds it, so that no later start applies it
+    store->Clear();
     if (!blob) {
         LOG_INFO("No saved state: cold start");
         return StartMode::kCold;
     }
-    store->Clear();
 
     if (storage::ResumeSnapshotCodec::HasMagic(*blob)) {
         auto resume = storage::ResumeSnapshotCodec::Decode(*blob);
