@@ -1017,28 +1017,13 @@ bool DistanceVectorRoutingTable::ProcessRoutingTableMessage(
         uint8_t actual_link_quality =
             std::min(entry.link_quality, source_link_quality);
 
-        // Check if this node already exists
-        auto node_it = GetNode(dest);
-
-        // The next hop of a multi-hop route is the authority on the length
-        // of the path behind it.
-        bool from_next_hop = node_it != nodes_.end() &&
-                             dest != source_address &&
-                             node_it->next_hop == source_address;
-
-        // Don't consider routes that exceed max hops. A route whose own next
-        // hop reports such a path is no longer usable.
+        // Don't consider routes that exceed max hops
         if (hop_count_via_source > max_hops) {
-            if (from_next_hop && node_it->is_active) {
-                node_it->is_active = false;
-                node_it->link_stats.recovery_counter = 0;
-                routing_changed = true;
-                NotifyRouteUpdate(false, dest, 0, 0);
-                LogRouteEntry(*node_it);
-            }
             continue;
         }
 
+        // Check if this node already exists
+        auto node_it = GetNode(dest);
         if (node_it != nodes_.end()) {
             // Check if this is a better route
             types::protocols::lora_mesh::NetworkNodeRoute potential_route(
@@ -1053,12 +1038,7 @@ bool DistanceVectorRoutingTable::ProcessRoutingTableMessage(
                 should_update =
                     (hop_count_via_source <= node_it->routing_entry.hop_count);
             } else {
-                // A longer path reported by the route's own next hop
-                // replaces the stored one, as the shorter path is gone.
-                should_update =
-                    IsBetterRoute(*node_it, potential_route) ||
-                    (from_next_hop &&
-                     hop_count_via_source > node_it->routing_entry.hop_count);
+                should_update = IsBetterRoute(*node_it, potential_route);
             }
 
             if (!node_it->is_active && !should_update) {
@@ -1068,16 +1048,18 @@ bool DistanceVectorRoutingTable::ProcessRoutingTableMessage(
                     reactivation_threshold_) {
                     // Check if old next_hop is still active. If broken,
                     // accept the new route even though it has worse hops.
+                    // The next hop itself is the authority on its own path,
+                    // so its longer path replaces the stored one.
                     auto old_hop_it = GetNode(node_it->next_hop);
                     bool old_hop_alive =
                         old_hop_it != nodes_.end() && old_hop_it->is_active;
-                    if (!old_hop_alive && source_address != node_it->next_hop) {
+                    if (!old_hop_alive || source_address == node_it->next_hop) {
                         LOG_DEBUG(
                             "Demote 0x%04X hop=%d via 0x%04X -> hop=%d via "
-                            "0x%04X (relay advertisement, old hop dead)",
+                            "0x%04X (old hop %s)",
                             dest, node_it->routing_entry.hop_count,
                             node_it->next_hop, hop_count_via_source,
-                            source_address);
+                            source_address, old_hop_alive ? "alive" : "dead");
                         node_it->UpdateRouteInfo(
                             source_address, hop_count_via_source,
                             actual_link_quality, reception_timestamp);
@@ -1155,9 +1137,12 @@ bool DistanceVectorRoutingTable::ProcessRoutingTableMessage(
             }
 
             // A route stays fresh only while its own next hop keeps
-            // advertising the destination. A mention by any other neighbour
-            // may repeat a route learned through that same next hop.
-            if (node_it->next_hop == source_address) {
+            // advertising the destination with a path no longer than the
+            // stored one. A mention by any other neighbour may repeat a
+            // route learned through that same next hop, and a longer path
+            // from the next hop is not the path this route stands for.
+            if (node_it->next_hop == source_address &&
+                hop_count_via_source <= node_it->routing_entry.hop_count) {
                 node_it->UpdateLastSeen(reception_timestamp);
             }
         } else {

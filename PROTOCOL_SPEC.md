@@ -849,8 +849,6 @@ flowchart TB
     L --> M
 ```
 
-A longer path advertised by the route's current next hop is also applied (Section 4.2).
-
 #### 4.1.3 Metric Calculation
 
 **Primary Metric - Hop Count**:
@@ -950,12 +948,12 @@ routing_table_->GetRoutingEntries(node_address_);  // Excludes own address
 
 **Longer Path From the Current Next Hop**:
 
-Split horizon detects only a loop between two nodes. For a multi-hop route, the next hop is the authority on the length of the path behind it:
+Split horizon detects only a loop between two nodes. For a multi-hop route, an advertisement from the route's own next hop confirms the route only when the path through the next hop is no longer than the stored one:
 
-- When the route's own next hop advertises the destination with a longer path than the stored one, the stored hop count and link quality are replaced by the advertised ones.
-- When that advertised path would exceed `max_hops`, the route is marked inactive.
+- A longer path from the next hop, or one that would exceed `max_hops`, changes nothing in an active route and does not refresh it, so the route expires after `route_timeout_ms` (Section 4.3).
+- Once the route is inactive, the longer path from the same next hop replaces the stored hop count and link quality after the re-activation hysteresis.
 
-Advertisements from any other neighbor replace a route only when they are better (Section 4.1.3). In a loop among three or more nodes each node therefore adopts the growing hop count of its next hop until one of them passes `max_hops` and drops the route, after which the others expire (Section 4.3).
+Hop counts therefore grow only at the pace of the route timeout, never within a few superframes, so a short-lived inconsistency (for example while a node is joining) does not change the network depth. In a loop among three or more nodes at least one node sees its next hop advertise a longer path. That node's route expires and takes the longer path, then the next node's, until the path passes `max_hops` and the routes are removed.
 
 **Capability Update Loop Prevention**:
 
@@ -1031,7 +1029,7 @@ size_t RemoveInactiveNodes(uint32_t current_time,
 - `route_timeout_ms`: Default 60,000 ms (1 minute) — marks routes inactive
 - `node_timeout_ms`: Configurable — removes nodes entirely after extended inactivity
 
-**Route Freshness**: A route's `last_seen` is refreshed only through its own next hop: by a routing table received directly from the node for a direct neighbor, and by an advertisement of the destination from the route's next hop for a multi-hop route. A mention of the destination by any other neighbor does not refresh the route, whether it is active or inactive, since that neighbor may hold the same route through the same next hop. When a next hop stops advertising a destination, every route through it is marked inactive after `route_timeout_ms` and removed after `node_timeout_ms`.
+**Route Freshness**: A route's `last_seen` is refreshed only through its own next hop: by a routing table received directly from the node for a direct neighbor, and by an advertisement of the destination from the route's next hop, with a path no longer than the stored one, for a multi-hop route (Section 4.2). A mention of the destination by any other neighbor does not refresh the route, whether it is active or inactive, since that neighbor may hold the same route through the same next hop. When a next hop stops advertising a destination, every route through it is marked inactive after `route_timeout_ms` and removed after `node_timeout_ms`.
 
 **Rotation-Aware Timeout Scaling**: `NetworkService` scales the timeouts passed to `RemoveInactiveNodes()` so the aging window spans at least three full rotations (one superframe each without broadcast slicing, see §4.6): a node that misses one routing broadcast, such as a member that resumed from deep sleep after its beacon, keeps its route. The configured value is the floor.
 
@@ -1085,7 +1083,7 @@ Recovery is automatic once the peer starts listing us (`remote_link_quality > 0`
 
 When `UpdateRoute()` or `ProcessRoutingTableMessage()` is called for an inactive (`is_active=false`) node:
 - If the new advertisement is **genuinely better** (lower weighted cost), the route is updated normally and activated immediately.
-- If the new advertisement is **not better** (equal or worse hop count / quality), a `recovery_counter` is incremented. The node is only re-activated when the counter reaches `min_consecutive_for_reactivation` (default 2, configurable). The existing (better) route's hop_count and next_hop are preserved. A re-activation triggered by a neighbor other than the route's next hop leaves `last_seen` unchanged, so the route expires again at the next cleanup unless its next hop advertises the destination.
+- If the new advertisement is **not better** (equal or worse hop count / quality), a `recovery_counter` is incremented. The node is only re-activated when the counter reaches `min_consecutive_for_reactivation` (default 2, configurable). The existing (better) route's hop_count and next_hop are preserved, unless the advertisement comes from the route's own next hop, whose path then replaces the stored one. A re-activation triggered by a neighbor other than the route's next hop leaves `last_seen` unchanged, so the route expires again at the next cleanup unless its next hop advertises the destination.
 
 The hysteresis prevents oscillation on marginal links where a single lucky message would immediately re-activate a just-invalidated route, causing repeated slot table churn. The `recovery_counter` resets to 0 when a node is marked inactive.
 

@@ -214,6 +214,8 @@ constexpr AddressType kD = 0x0004;
 
 /// Superframes in the 20 minutes allowed for a withdrawal to complete
 constexpr size_t kWithdrawalFrames = 120;
+/// Superframes in the 40 minutes allowed for a loop to count up to max_hops
+constexpr size_t kLoopWithdrawalFrames = 240;
 /// Superframes in the 20 minutes watched after the withdrawal
 constexpr size_t kWatchedFrames = 120;
 
@@ -406,7 +408,7 @@ TEST(RoutingTableWithdrawalTest,
     ASSERT_EQ(mesh.Table(kC).FindNextHop(kD), kA) << mesh.Describe(kD);
 
     mesh.SwitchOff(kD);
-    mesh.RunSuperframes(kWithdrawalFrames);
+    mesh.RunSuperframes(kLoopWithdrawalFrames);
 
     EXPECT_EQ(mesh.CountSuperframesWithRouteTo(kD, kWatchedFrames), 0u)
         << mesh.Describe(kD);
@@ -417,6 +419,10 @@ TEST(RoutingTableWithdrawalTest,
 /**
  * @brief A triangle with one lossy side keeps no loop towards a node that
  *        left
+ *
+ * The routes first settle into a loop. Each node in turn finds its next hop
+ * advertising a longer path, lets its route expire and takes the longer
+ * path, until the path passes max_hops.
  */
 TEST(RoutingTableWithdrawalTest, LossyTriangleKeepsNoLoopAfterNodeLeaves) {
     RoutingMesh mesh;
@@ -431,7 +437,7 @@ TEST(RoutingTableWithdrawalTest, LossyTriangleKeepsNoLoopAfterNodeLeaves) {
     ASSERT_NE(mesh.Table(kC).FindNextHop(kD), 0) << mesh.Describe(kD);
 
     mesh.SwitchOff(kD);
-    mesh.RunSuperframes(kWithdrawalFrames);
+    mesh.RunSuperframes(kLoopWithdrawalFrames);
 
     EXPECT_EQ(mesh.CountSuperframesWithRouteTo(kD, kWatchedFrames), 0u)
         << mesh.Describe(kD);
@@ -440,13 +446,32 @@ TEST(RoutingTableWithdrawalTest, LossyTriangleKeepsNoLoopAfterNodeLeaves) {
 }
 
 /**
- * @brief A longer path advertised by the next hop replaces the stored one
+ * @brief A longer path advertised by the next hop does not keep the stored
+ *        route fresh, and replaces it once the route has expired
  */
-TEST_F(RoutingTableWithdrawalUnitTest, LongerPathFromNextHopIsAdopted) {
-    now_ += kRoundMs;
-    EXPECT_TRUE(Receive(kNextHop, {MakeEntry(kRemote, 3, kOther)}));
+TEST_F(RoutingTableWithdrawalUnitTest,
+       LongerPathFromNextHopReplacesRouteAfterExpiry) {
+    const std::vector<RoutingTableEntry> longer{MakeEntry(kRemote, 3, kOther)};
+    while (now_ - last_advertised_ <= kRouteTimeoutMs) {
+        now_ += kRoundMs;
+        EXPECT_FALSE(Receive(kNextHop, longer));
+    }
 
     auto route = RemoteRoute();
+    EXPECT_TRUE(route.is_active);
+    EXPECT_EQ(route.routing_entry.hop_count, 2);
+    EXPECT_EQ(route.last_seen, last_advertised_);
+
+    table_.RemoveInactiveNodes(now_, kRouteTimeoutMs, kNodeTimeoutMs);
+    ASSERT_EQ(table_.FindNextHop(kRemote), 0);
+
+    now_ += kRoundMs;
+    Receive(kNextHop, longer);
+    EXPECT_EQ(table_.FindNextHop(kRemote), 0);
+    now_ += kRoundMs;
+    EXPECT_TRUE(Receive(kNextHop, longer));
+
+    route = RemoteRoute();
     EXPECT_TRUE(route.is_active);
     EXPECT_EQ(route.next_hop, kNextHop);
     EXPECT_EQ(route.routing_entry.hop_count, 4);
@@ -467,44 +492,24 @@ TEST_F(RoutingTableWithdrawalUnitTest, LongerPathFromOtherNeighbourIsIgnored) {
 }
 
 /**
- * @brief A path beyond max_hops advertised by the next hop ends the route
+ * @brief A path beyond max_hops advertised by the next hop does not keep the
+ *        stored route fresh
  */
 TEST_F(RoutingTableWithdrawalUnitTest,
-       PathBeyondMaxHopsFromNextHopDeactivatesRoute) {
-    int removals = 0;
-    table_.SetRouteUpdateCallback(
-        [&removals](bool added, AddressType destination, AddressType, uint8_t) {
-            if (!added && destination == kRemote) {
-                ++removals;
-            }
-        });
+       PathBeyondMaxHopsFromNextHopDoesNotRefreshRoute) {
+    const std::vector<RoutingTableEntry> too_long{
+        MakeEntry(kRemote, kMaxHops, kOther)};
+    while (now_ - last_advertised_ <= kRouteTimeoutMs) {
+        now_ += kRoundMs;
+        Receive(kNextHop, too_long);
+    }
+    EXPECT_EQ(RemoteRoute().last_seen, last_advertised_);
 
-    now_ += kRoundMs;
-    EXPECT_TRUE(Receive(kNextHop, {MakeEntry(kRemote, kMaxHops, kOther)}));
-
+    table_.RemoveInactiveNodes(now_, kRouteTimeoutMs, kNodeTimeoutMs);
     EXPECT_EQ(table_.FindNextHop(kRemote), 0);
-    auto route = RemoteRoute();
-    EXPECT_FALSE(route.is_active);
-    EXPECT_EQ(route.last_seen, last_advertised_);
-    EXPECT_EQ(removals, 1);
 
     // The next hop itself stays a usable neighbour.
     EXPECT_EQ(table_.FindNextHop(kNextHop), kNextHop);
-}
-
-/**
- * @brief A path beyond max_hops advertised by another neighbour changes
- *        nothing
- */
-TEST_F(RoutingTableWithdrawalUnitTest,
-       PathBeyondMaxHopsFromOtherNeighbourKeepsRoute) {
-    now_ += kRoundMs;
-    Receive(kOther, {MakeEntry(kRemote, kMaxHops, 0x3000)});
-
-    auto route = RemoteRoute();
-    EXPECT_TRUE(route.is_active);
-    EXPECT_EQ(route.next_hop, kNextHop);
-    EXPECT_EQ(route.routing_entry.hop_count, 2);
 }
 
 }  // namespace test
