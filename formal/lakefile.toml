@@ -1,0 +1,12 @@
+name = "LoRaMesherFormal"
+defaultTargets = ["LoRaMesher"]
+
+# Exact LoRa time on air (Semtech formula), used by the timing model.
+[[lean_lib]]
+name = "LoRaSpec"
+
+# Model of the LoRaMesher firmware, one folder per component. Every module
+# under LoRaMesher/ is built.
+[[lean_lib]]
+name = "LoRaMesher"
+globs = ["LoRaMesher.+"]
