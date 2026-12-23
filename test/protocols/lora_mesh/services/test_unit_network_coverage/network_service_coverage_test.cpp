@@ -2393,6 +2393,44 @@ TEST_F(NetworkServiceCoverageTest, RoutingTableUsesConfiguredNodeLimit) {
         service_->GetRoutingTable()->SetControlSlotIndex(kOtherNode, 100));
 }
 
+/**
+ * @brief A broadcast is new when its sender has used every sequence number
+ *        since the cached broadcast with the same number.
+ */
+TEST_F(NetworkServiceCoverageTest, BroadcastAfterSequenceWrapIsDelivered) {
+    service_->SetState(INetworkService::ProtocolState::NORMAL_OPERATION);
+    int deliveries = 0;
+    service_->SetDataReceivedCallback(
+        [&deliveries](AddressType, const std::vector<uint8_t>&) {
+            deliveries++;
+        });
+
+    const std::vector<uint8_t> first = {0x01};
+    auto broadcast = BroadcastMessage::Create(kOtherNode, /*ttl=*/1, 5, first);
+    ASSERT_TRUE(broadcast.has_value());
+    ASSERT_TRUE(
+        service_->ProcessReceivedMessage(broadcast->ToBaseMessage(), 0));
+    ASSERT_EQ(deliveries, 1);
+
+    // The sender numbers 255 packets this node is not a next hop of, so they
+    // never reach its duplicate cache, and its counter is back at 5.
+    for (int i = 1; i <= 255; ++i) {
+        const std::vector<uint8_t> other = {0xEE};
+        auto data = DataMessage::Create(
+            /*dest=*/0x4004, kOtherNode, /*next_hop=*/0x4004, other,
+            /*ttl=*/3, static_cast<uint8_t>(5 + i), MessageType::DATA);
+        ASSERT_TRUE(data.has_value());
+        ASSERT_TRUE(service_->ProcessReceivedMessage(data->ToBaseMessage(), 0));
+    }
+
+    const std::vector<uint8_t> second = {0x02};
+    broadcast = BroadcastMessage::Create(kOtherNode, /*ttl=*/1, 5, second);
+    ASSERT_TRUE(broadcast.has_value());
+    ASSERT_TRUE(
+        service_->ProcessReceivedMessage(broadcast->ToBaseMessage(), 0));
+    EXPECT_EQ(deliveries, 2);
+}
+
 }  // namespace test
 }  // namespace lora_mesh
 }  // namespace protocols
