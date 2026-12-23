@@ -1044,21 +1044,22 @@ bool DistanceVectorRoutingTable::ProcessRoutingTableMessage(
             if (!node_it->is_active && !should_update) {
                 // Hysteresis: require multiple consecutive receptions
                 node_it->link_stats.recovery_counter++;
-                node_it->last_seen = reception_timestamp;
                 if (node_it->link_stats.recovery_counter >=
                     reactivation_threshold_) {
                     // Check if old next_hop is still active. If broken,
                     // accept the new route even though it has worse hops.
+                    // The next hop itself is the authority on its own path,
+                    // so its longer path replaces the stored one.
                     auto old_hop_it = GetNode(node_it->next_hop);
                     bool old_hop_alive =
                         old_hop_it != nodes_.end() && old_hop_it->is_active;
-                    if (!old_hop_alive && source_address != node_it->next_hop) {
+                    if (!old_hop_alive || source_address == node_it->next_hop) {
                         LOG_DEBUG(
                             "Demote 0x%04X hop=%d via 0x%04X -> hop=%d via "
-                            "0x%04X (relay advertisement, old hop dead)",
+                            "0x%04X (old hop %s)",
                             dest, node_it->routing_entry.hop_count,
                             node_it->next_hop, hop_count_via_source,
-                            source_address);
+                            source_address, old_hop_alive ? "alive" : "dead");
                         node_it->UpdateRouteInfo(
                             source_address, hop_count_via_source,
                             actual_link_quality, reception_timestamp);
@@ -1135,9 +1136,15 @@ bool DistanceVectorRoutingTable::ProcessRoutingTableMessage(
                 routing_changed = true;
             }
 
-            // Always refresh last_seen — receiving routing info about this
-            // node proves it's still alive in the network
-            node_it->UpdateLastSeen(reception_timestamp);
+            // A route stays fresh only while its own next hop keeps
+            // advertising the destination with a path no longer than the
+            // stored one. A mention by any other neighbour may repeat a
+            // route learned through that same next hop, and a longer path
+            // from the next hop is not the path this route stands for.
+            if (node_it->next_hop == source_address &&
+                hop_count_via_source <= node_it->routing_entry.hop_count) {
+                node_it->UpdateLastSeen(reception_timestamp);
+            }
         } else {
             // Add new node
             if (WouldExceedLimit()) {
@@ -1151,6 +1158,9 @@ bool DistanceVectorRoutingTable::ProcessRoutingTableMessage(
             new_node.next_hop = source_address;
             new_node.routing_entry.hop_count = hop_count_via_source;
             new_node.routing_entry.link_quality = actual_link_quality;
+            // The advertised reception quality is the sender's measurement,
+            // not this node's.
+            new_node.routing_entry.reception_quality = 0;
             new_node.last_updated = reception_timestamp;
             new_node.last_seen = reception_timestamp;
             new_node.is_active = true;
