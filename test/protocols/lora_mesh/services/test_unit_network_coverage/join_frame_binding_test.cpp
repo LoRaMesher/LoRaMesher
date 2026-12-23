@@ -164,6 +164,32 @@ TEST_F(JoinFrameBindingTest, ManagerIgnoresSponsoredRequestForAnotherManager) {
     EXPECT_FALSE(service_->IsNodeInNetwork(kJoiner));
 }
 
+TEST_F(JoinFrameBindingTest, ManagerThatYieldedToAClaimIgnoresJoinRequest) {
+    BecomeManager();
+    auto claim =
+        NMClaimMessage::Create(kForeignManager, 0, 1, kForeignNetworkId);
+    ASSERT_TRUE(claim.has_value());
+    ASSERT_TRUE(service_->ProcessReceivedMessage(claim->ToBaseMessage(), 0));
+    ASSERT_EQ(service_->GetState(), State::DISCOVERY);
+
+    ASSERT_TRUE(ReceiveJoinRequest(kNodeAddress, kNodeAddress, kNodeAddress));
+
+    EXPECT_FALSE(message_queue_->HasMessage(MessageType::JOIN_RESPONSE));
+    EXPECT_FALSE(service_->IsNodeInNetwork(kJoiner));
+    EXPECT_EQ(service_->GetState(), State::DISCOVERY);
+}
+
+TEST_F(JoinFrameBindingTest, DemotedManagerIgnoresJoinRequest) {
+    BecomeManager();
+    ASSERT_TRUE(service_->ApplyRoleChange(NodeRole::NODE_ONLY));
+    ASSERT_EQ(service_->GetState(), State::DISCOVERY);
+
+    ASSERT_TRUE(ReceiveJoinRequest(kNodeAddress, kNodeAddress, kNodeAddress));
+
+    EXPECT_FALSE(message_queue_->HasMessage(MessageType::JOIN_RESPONSE));
+    EXPECT_FALSE(service_->IsNodeInNetwork(kJoiner));
+}
+
 }  // namespace test
 }  // namespace lora_mesh
 }  // namespace protocols
