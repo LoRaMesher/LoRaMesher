@@ -4119,12 +4119,22 @@ Result NetworkService::ProcessNMClaim(const BaseMessage& message) {
     LOG_INFO("Received NM_CLAIM from 0x%04X, priority=%d (ours=%d)", claimant,
              their_priority, election_priority_);
 
+    // Claims are ordered by priority value, then by address: between two
+    // different nodes exactly one outranks the other
+    const bool same_priority = their_priority == election_priority_;
+    const bool claimant_outranks_us =
+        their_priority < election_priority_ ||
+        (same_priority && claimant < node_address_);
+    const bool we_outrank_claimant =
+        their_priority > election_priority_ ||
+        (same_priority && claimant > node_address_);
+
     // NETWORK_MANAGER state: cross-network merge path.
     // If the incoming claim has a better (lower) priority we yield; otherwise
     // we are the winner and the remote node will surrender when they hear our
     // own NM_CLAIM (queued by HandleForeignBeacon on the next beacon exchange).
     if (state_ == ProtocolState::NETWORK_MANAGER) {
-        if (their_priority < election_priority_) {
+        if (claimant_outranks_us) {
             LOG_INFO(
                 "Foreign NM 0x%04X priority 0x%02X beats ours 0x%02X — "
                 "yielding network 0x%04X",
@@ -4179,7 +4189,7 @@ Result NetworkService::ProcessNMClaim(const BaseMessage& message) {
     }
 
     // If their priority is lower (= higher priority), surrender
-    if (their_priority < election_priority_) {
+    if (claimant_outranks_us) {
         LOG_INFO(
             "Surrendering to higher-priority claimant 0x%04X (their=%d "
             "ours=%d)",
@@ -4200,7 +4210,7 @@ Result NetworkService::ProcessNMClaim(const BaseMessage& message) {
         discovery_start_time_ = GetRTOS().getTickCount();
         SetDiscoverySlots();
         SetState(ProtocolState::DISCOVERY);
-    } else if (their_priority > election_priority_ &&
+    } else if (we_outrank_claimant &&
                state_ == ProtocolState::FAULT_RECOVERY &&
                election_deadline_ms_) {
         // A weaker node claims while our backoff still runs: claim now, so it

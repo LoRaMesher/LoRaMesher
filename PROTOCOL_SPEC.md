@@ -2223,19 +2223,27 @@ hears an NM_CLAIM sent in any slot.
 2. Transitions to NM_ELECTION and waits `2 × slot_duration` for counter-claims
 
 **On receiving NM_CLAIM** (in FAULT_RECOVERY or NM_ELECTION):
-- If their `election_priority` < ours → surrender: cancel backoff, enter DISCOVERY and join the winner
-- If their `election_priority` > ours while our backoff still runs (FAULT_RECOVERY) → claim
+- If the claimant outranks us → surrender: cancel backoff, enter DISCOVERY and join the winner
+- If we outrank the claimant while our backoff still runs (FAULT_RECOVERY) → claim
   immediately (queue our NM_CLAIM and enter NM_ELECTION), so the weaker claimant surrenders within
   its election window instead of both nodes creating the network
 - Otherwise ignore
+
+A claimant outranks a node when its `election_priority` is lower, or when both priorities are equal
+and the claimant's 16-bit address (the NM_CLAIM source) is lower. Two different nodes never tie, so
+of two nodes that hear each other's claim exactly one yields. A node in NETWORK_MANAGER state
+applies the same order: it yields to a claimant that outranks it and answers any other claim with
+its own NM_CLAIM.
 
 **Election priority** (lower = wins):
 ```
 NETWORK_MANAGER role: base 0–63   (always beats AUTO)
 AUTO role:            base 64–191
 NODE_ONLY:            0xFF (never wins)
-+ addr_component = (node_address & 0xFF) >> 1  (lower address wins ties)
++ addr_component = (node_address & 0xFF) >> 1
 ```
+Equal `election_priority` values (same role, addresses that differ only in bit 0 or in the high
+byte) are ordered by the full 16-bit node address, lower wins.
 
 After `2 × slot_duration` with no surrender trigger → `CreateNetwork()` → NETWORK_MANAGER.
 Stable `network_id_` (set at `CreateNetwork()`, preserved from received beacons) ensures rejoining nodes recognise the new NM as the same logical network.
@@ -3362,6 +3370,7 @@ The merge reuses the existing NM_ELECTION / NM_CLAIM machinery:
 - `NETWORK_MANAGER` role: base 0–63 (always wins against `AUTO`)
 - `AUTO` role: base 64–191
 - Within the same role, lower address → lower priority value → wins
+- Equal priority values: the lower 16-bit node address wins
 
 ##### Implementation
 
