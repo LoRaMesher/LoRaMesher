@@ -1017,13 +1017,28 @@ bool DistanceVectorRoutingTable::ProcessRoutingTableMessage(
         uint8_t actual_link_quality =
             std::min(entry.link_quality, source_link_quality);
 
-        // Don't consider routes that exceed max hops
+        // Check if this node already exists
+        auto node_it = GetNode(dest);
+
+        // The next hop of a multi-hop route is the authority on the length
+        // of the path behind it.
+        bool from_next_hop = node_it != nodes_.end() &&
+                             dest != source_address &&
+                             node_it->next_hop == source_address;
+
+        // Don't consider routes that exceed max hops. A route whose own next
+        // hop reports such a path is no longer usable.
         if (hop_count_via_source > max_hops) {
+            if (from_next_hop && node_it->is_active) {
+                node_it->is_active = false;
+                node_it->link_stats.recovery_counter = 0;
+                routing_changed = true;
+                NotifyRouteUpdate(false, dest, 0, 0);
+                LogRouteEntry(*node_it);
+            }
             continue;
         }
 
-        // Check if this node already exists
-        auto node_it = GetNode(dest);
         if (node_it != nodes_.end()) {
             // Check if this is a better route
             types::protocols::lora_mesh::NetworkNodeRoute potential_route(
@@ -1038,7 +1053,12 @@ bool DistanceVectorRoutingTable::ProcessRoutingTableMessage(
                 should_update =
                     (hop_count_via_source <= node_it->routing_entry.hop_count);
             } else {
-                should_update = IsBetterRoute(*node_it, potential_route);
+                // A longer path reported by the route's own next hop
+                // replaces the stored one, as the shorter path is gone.
+                should_update =
+                    IsBetterRoute(*node_it, potential_route) ||
+                    (from_next_hop &&
+                     hop_count_via_source > node_it->routing_entry.hop_count);
             }
 
             if (!node_it->is_active && !should_update) {

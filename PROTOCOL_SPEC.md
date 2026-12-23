@@ -849,6 +849,8 @@ flowchart TB
     L --> M
 ```
 
+A longer path advertised by the route's current next hop is also applied (Section 4.2).
+
 #### 4.1.3 Metric Calculation
 
 **Primary Metric - Hop Count**:
@@ -945,6 +947,15 @@ The sender also excludes self-entries when broadcasting:
 ```cpp
 routing_table_->GetRoutingEntries(node_address_);  // Excludes own address
 ```
+
+**Longer Path From the Current Next Hop**:
+
+Split horizon detects only a loop between two nodes. For a multi-hop route, the next hop is the authority on the length of the path behind it:
+
+- When the route's own next hop advertises the destination with a longer path than the stored one, the stored hop count and link quality are replaced by the advertised ones.
+- When that advertised path would exceed `max_hops`, the route is marked inactive.
+
+Advertisements from any other neighbor replace a route only when they are better (Section 4.1.3). In a loop among three or more nodes each node therefore adopts the growing hop count of its next hop until one of them passes `max_hops` and drops the route, after which the others expire (Section 4.3).
 
 **Capability Update Loop Prevention**:
 
