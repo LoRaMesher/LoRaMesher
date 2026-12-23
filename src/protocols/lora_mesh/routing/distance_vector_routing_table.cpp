@@ -1044,7 +1044,6 @@ bool DistanceVectorRoutingTable::ProcessRoutingTableMessage(
             if (!node_it->is_active && !should_update) {
                 // Hysteresis: require multiple consecutive receptions
                 node_it->link_stats.recovery_counter++;
-                node_it->last_seen = reception_timestamp;
                 if (node_it->link_stats.recovery_counter >=
                     reactivation_threshold_) {
                     // Check if old next_hop is still active. If broken,
@@ -1135,9 +1134,12 @@ bool DistanceVectorRoutingTable::ProcessRoutingTableMessage(
                 routing_changed = true;
             }
 
-            // Always refresh last_seen — receiving routing info about this
-            // node proves it's still alive in the network
-            node_it->UpdateLastSeen(reception_timestamp);
+            // A route stays fresh only while its own next hop keeps
+            // advertising the destination. A mention by any other neighbour
+            // may repeat a route learned through that same next hop.
+            if (node_it->next_hop == source_address) {
+                node_it->UpdateLastSeen(reception_timestamp);
+            }
         } else {
             // Add new node
             if (WouldExceedLimit()) {
