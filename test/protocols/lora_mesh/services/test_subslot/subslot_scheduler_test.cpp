@@ -344,11 +344,9 @@ TEST(SubslotSchedulerTest, DefaultRadioSyncBeaconFitsEverySubslot) {
             SubslotScheduler::ComputeTiming(slot_ms, config, id, toa_ms);
         ASSERT_TRUE(timing.is_valid);
         EXPECT_GE(timing.tx_window_ms, toa_ms);
-        EXPECT_TRUE(
-            FitsInSlot(timing.tx_start_offset_ms, 0, toa_ms, slot_ms))
-            << "Subslot " << static_cast<int>(timing.assigned_subslot)
-            << " at " << timing.tx_start_offset_ms
-            << " ms leaves no processing margin";
+        EXPECT_TRUE(FitsInSlot(timing.tx_start_offset_ms, 0, toa_ms, slot_ms))
+            << "Subslot " << static_cast<int>(timing.assigned_subslot) << " at "
+            << timing.tx_start_offset_ms << " ms leaves no processing margin";
     }
 }
 
