@@ -71,146 +71,187 @@ bool DistanceVectorRoutingTable::UpdateRoute(
 
     // Get source link quality
     uint8_t source_link_quality = CalculateComprehensiveLinkQuality(source);
-    uint8_t actual_link_quality = std::min(link_quality, source_link_quality);
 
     if (hop_count > max_hops_) {
         return false;
     }
 
-    bool route_changed = false;
+    const RouteAdvertisement advertisement{
+        destination,
+        source,
+        hop_count,
+        std::min(link_quality, source_link_quality),
+        allocated_data_slots,
+        capabilities,
+        current_time,
+        /*from_routing_message=*/false};
 
-    // Find or create node
     auto node_it = GetNode(destination);
     if (node_it != nodes_.end()) {
-        // Update existing node if route is better
-        types::protocols::lora_mesh::NetworkNodeRoute potential_route(
-            destination, source, hop_count, actual_link_quality, current_time);
-
-        bool should_update;
-        if (!node_it->is_active) {
-            // For inactive routes: only accept if not degrading hop count.
-            // IsBetterRoute has active-beats-inactive semantics so it always
-            // returns true here — use hop count directly instead.
-            should_update = (hop_count <= node_it->routing_entry.hop_count);
-        } else {
-            should_update = IsBetterRoute(*node_it, potential_route);
-        }
-        if (!node_it->is_active && !should_update) {
-            // Hysteresis: require multiple consecutive receptions before re-activation
-            node_it->link_stats.recovery_counter++;
-            node_it->last_seen = current_time;
-            if (node_it->link_stats.recovery_counter >=
-                reactivation_threshold_) {
-                // Check if the old next_hop is still active. If not, accept
-                // the new (worse-hops) route since the old one is broken.
-                auto old_hop_it = GetNode(node_it->next_hop);
-                bool old_hop_alive =
-                    old_hop_it != nodes_.end() && old_hop_it->is_active;
-                if (!old_hop_alive && source != node_it->next_hop) {
-                    node_it->UpdateRouteInfo(source, hop_count,
-                                             actual_link_quality, current_time);
-                } else {
-                    node_it->is_active = true;
-                }
-                node_it->link_stats.recovery_counter = 0;
-                node_it->link_stats.inactive_probe_count = 0;
-                route_changed = true;
-                NotifyRouteUpdate(true, destination, node_it->next_hop,
-                                  node_it->routing_entry.hop_count);
-                LogRouteEntry(*node_it);
-            }
-        } else if (should_update) {
-            route_changed = node_it->UpdateRouteInfo(
-                source, hop_count, actual_link_quality, current_time);
-
-            if (allocated_data_slots !=
-                node_it->routing_entry.allocated_data_slots) {
-                node_it->routing_entry.allocated_data_slots =
-                    allocated_data_slots;
-                route_changed = true;
-            }
-
-            // Update capabilities ONLY if the source is our next hop to this destination
-            // Exception: Always accept if current capabilities are unknown (0x00)
-            bool should_update_capabilities = false;
-
-            if (node_it->routing_entry.capabilities == 0 && capabilities != 0) {
-                // Current unknown - accept any non-zero value
-                should_update_capabilities = true;
-            } else if (node_it->next_hop == source && capabilities != 0 &&
-                       capabilities != node_it->routing_entry.capabilities) {
-                // Trust capabilities only from our next hop to this destination
-                should_update_capabilities = true;
-            }
-
-            if (should_update_capabilities) {
-                LOG_DEBUG(
-                    "Updating capabilities for 0x%04X: 0x%02X → 0x%02X "
-                    "(via next hop 0x%04X)",
-                    destination, node_it->routing_entry.capabilities,
-                    capabilities, source);
-                node_it->routing_entry.capabilities = capabilities;
-                RememberCapabilities(destination, capabilities, hop_count);
-                route_changed = true;
-            }
-
-            if (route_changed) {
-                NotifyRouteUpdate(true, destination, source, hop_count);
-                LogRouteEntry(*node_it);
-            }
-        } else if (node_it->is_active) {
-            // Route cost unchanged but node is still reachable — refresh timestamp
-            node_it->last_seen = current_time;
-        }
-
-        // Capability propagation: update even when route cost hasn't
-        // changed, so a late-arriving GATEWAY flag isn't lost
-        if (node_it->is_active && capabilities != 0 &&
-            capabilities != node_it->routing_entry.capabilities &&
-            (node_it->routing_entry.capabilities == 0 ||
-             node_it->next_hop == source)) {
-            node_it->routing_entry.capabilities = capabilities;
-            RememberCapabilities(destination, capabilities, hop_count);
-            route_changed = true;
-        }
-    } else {
-        // Add new node
-        if (!MakeRoomForNode()) {
-            LOG_WARNING("Cannot add node 0x%04X: routing table full",
-                        destination);
-            return false;
-        }
-
-        types::protocols::lora_mesh::NetworkNodeRoute new_node(
-            destination, source, hop_count, actual_link_quality, current_time);
-        new_node.routing_entry.allocated_data_slots = allocated_data_slots;
-
-        // For new nodes, store capabilities only if non-zero, otherwise restore
-        // the last-known value so an aged-out node does not revert to unknown.
-        // Source becomes the next_hop, so future updates will only be accepted from this source
-        if (capabilities != 0) {
-            new_node.routing_entry.capabilities = capabilities;
-            RememberCapabilities(destination, capabilities, hop_count);
-            LOG_DEBUG("New node 0x%04X via 0x%04X: caps=0x%02X", destination,
-                      source, capabilities);
-        } else {
-            new_node.routing_entry.capabilities =
-                RecallCapabilities(destination);
-            LOG_DEBUG("New node 0x%04X via 0x%04X: capabilities unknown",
-                      destination, source);
-        }
-
-        nodes_.push_back(new_node);
-        route_changed = true;
-
-        LOG_INFO("Added node 0x%04X with route via 0x%04X, hop count %d",
-                 destination, source, hop_count);
-
-        NotifyRouteUpdate(true, destination, source, hop_count);
-        LogRouteEntry(nodes_.back());
+        bool route_changed =
+            ApplyAdvertisementToKnownRoute(*node_it, advertisement);
+        node_it->last_seen = current_time;
+        return route_changed;
     }
 
-    return route_changed;
+    // Add new node
+    if (!MakeRoomForNode()) {
+        LOG_WARNING("Cannot add node 0x%04X: routing table full", destination);
+        return false;
+    }
+
+    NodeRoute new_node(destination, source, hop_count,
+                       advertisement.link_quality, current_time);
+    new_node.routing_entry.allocated_data_slots = allocated_data_slots;
+    // Source becomes the next_hop, so future updates will only be accepted from this source
+    new_node.routing_entry.capabilities = CapabilitiesForNewNode(advertisement);
+
+    nodes_.push_back(new_node);
+
+    LOG_INFO("Added node 0x%04X with route via 0x%04X, hop count %d",
+             destination, source, hop_count);
+
+    NotifyRouteUpdate(true, destination, source, hop_count);
+    LogRouteEntry(nodes_.back());
+
+    return true;
+}
+
+bool DistanceVectorRoutingTable::ApplyAdvertisementToKnownRoute(
+    NodeRoute& node, const RouteAdvertisement& advertisement) {
+    bool changed = false;
+
+    const bool replaces = AdvertisementReplacesRoute(node, advertisement);
+    if (!node.is_active && !replaces) {
+        changed = CountAdvertisementForInactiveRoute(node, advertisement);
+    } else if (replaces) {
+        changed = ReplaceRoute(node, advertisement);
+    }
+
+    // Capability propagation: update even when route cost hasn't
+    // changed, so a late-arriving GATEWAY flag isn't lost
+    if (node.is_active && TrustsAdvertisedCapabilities(node, advertisement)) {
+        AdoptAdvertisedCapabilities(node, advertisement);
+        changed = true;
+    }
+
+    return changed;
+}
+
+bool DistanceVectorRoutingTable::AdvertisementReplacesRoute(
+    const NodeRoute& node, const RouteAdvertisement& advertisement) const {
+    if (!node.is_active) {
+        // For inactive routes: only accept if not degrading hop count.
+        // IsBetterRoute has active-beats-inactive semantics so it always
+        // returns true here — use hop count directly instead.
+        return advertisement.hop_count <= node.routing_entry.hop_count;
+    }
+
+    const NodeRoute potential_route(
+        advertisement.destination, advertisement.via, advertisement.hop_count,
+        advertisement.link_quality, advertisement.timestamp);
+    return IsBetterRoute(node, potential_route);
+}
+
+bool DistanceVectorRoutingTable::CountAdvertisementForInactiveRoute(
+    NodeRoute& node, const RouteAdvertisement& advertisement) {
+    // Hysteresis: require multiple consecutive receptions before re-activation
+    node.link_stats.recovery_counter++;
+    if (node.link_stats.recovery_counter < reactivation_threshold_) {
+        return false;
+    }
+
+    // Check if the old next_hop is still active. If not, accept the new
+    // (worse-hops) route since the old one is broken.
+    auto old_hop_it = GetNode(node.next_hop);
+    bool old_hop_alive = old_hop_it != nodes_.end() && old_hop_it->is_active;
+    if (!old_hop_alive && advertisement.via != node.next_hop) {
+        if (advertisement.from_routing_message) {
+            LOG_DEBUG(
+                "Demote 0x%04X hop=%d via 0x%04X -> hop=%d via "
+                "0x%04X (relay advertisement, old hop dead)",
+                advertisement.destination, node.routing_entry.hop_count,
+                node.next_hop, advertisement.hop_count, advertisement.via);
+        }
+        node.UpdateRouteInfo(advertisement.via, advertisement.hop_count,
+                             advertisement.link_quality,
+                             advertisement.timestamp);
+    } else {
+        node.is_active = true;
+    }
+    node.link_stats.recovery_counter = 0;
+    node.link_stats.inactive_probe_count = 0;
+    NotifyRouteUpdate(true, advertisement.destination, node.next_hop,
+                      node.routing_entry.hop_count);
+    LogRouteEntry(node);
+    return true;
+}
+
+bool DistanceVectorRoutingTable::ReplaceRoute(
+    NodeRoute& node, const RouteAdvertisement& advertisement) {
+    bool changed = node.UpdateRouteInfo(
+        advertisement.via, advertisement.hop_count, advertisement.link_quality,
+        advertisement.timestamp);
+
+    if (advertisement.allocated_data_slots !=
+        node.routing_entry.allocated_data_slots) {
+        node.routing_entry.allocated_data_slots =
+            advertisement.allocated_data_slots;
+        changed = true;
+    }
+
+    if (TrustsAdvertisedCapabilities(node, advertisement)) {
+        LOG_DEBUG(
+            "Updating capabilities for 0x%04X: 0x%02X → 0x%02X "
+            "(via next hop 0x%04X)",
+            advertisement.destination, node.routing_entry.capabilities,
+            advertisement.capabilities, advertisement.via);
+        AdoptAdvertisedCapabilities(node, advertisement);
+        changed = true;
+    }
+
+    if (changed) {
+        NotifyRouteUpdate(true, advertisement.destination, advertisement.via,
+                          advertisement.hop_count);
+        LogRouteEntry(node);
+    }
+    return changed;
+}
+
+bool DistanceVectorRoutingTable::TrustsAdvertisedCapabilities(
+    const NodeRoute& node, const RouteAdvertisement& advertisement) {
+    // Unknown capabilities (0x00) are learned from any source. Known ones
+    // change only on the word of the next hop to the destination, and an
+    // advertisement without capabilities never clears them.
+    return advertisement.capabilities != 0 &&
+           advertisement.capabilities != node.routing_entry.capabilities &&
+           (node.routing_entry.capabilities == 0 ||
+            node.next_hop == advertisement.via);
+}
+
+void DistanceVectorRoutingTable::AdoptAdvertisedCapabilities(
+    NodeRoute& node, const RouteAdvertisement& advertisement) {
+    node.routing_entry.capabilities = advertisement.capabilities;
+    RememberCapabilities(advertisement.destination, advertisement.capabilities,
+                         advertisement.hop_count);
+}
+
+uint8_t DistanceVectorRoutingTable::CapabilitiesForNewNode(
+    const RouteAdvertisement& advertisement) {
+    // Store capabilities only if non-zero, otherwise restore the last-known
+    // value so an aged-out node does not revert to unknown.
+    if (advertisement.capabilities == 0) {
+        LOG_DEBUG("New node 0x%04X via 0x%04X: capabilities unknown",
+                  advertisement.destination, advertisement.via);
+        return RecallCapabilities(advertisement.destination);
+    }
+
+    RememberCapabilities(advertisement.destination, advertisement.capabilities,
+                         advertisement.hop_count);
+    LOG_DEBUG("New node 0x%04X via 0x%04X: caps=0x%02X",
+              advertisement.destination, advertisement.via,
+              advertisement.capabilities);
+    return advertisement.capabilities;
 }
 
 bool DistanceVectorRoutingTable::AddNode(
@@ -1014,116 +1055,19 @@ bool DistanceVectorRoutingTable::ProcessRoutingTableMessage(
             continue;
         }
 
+        const RouteAdvertisement advertisement{dest,
+                                               source_address,
+                                               hop_count_via_source,
+                                               actual_link_quality,
+                                               entry.allocated_data_slots,
+                                               entry.capabilities,
+                                               reception_timestamp,
+                                               /*from_routing_message=*/true};
+
         // Check if this node already exists
         auto node_it = GetNode(dest);
         if (node_it != nodes_.end()) {
-            // Check if this is a better route
-            types::protocols::lora_mesh::NetworkNodeRoute potential_route(
-                dest, source_address, hop_count_via_source, actual_link_quality,
-                reception_timestamp);
-
-            bool should_update;
-            if (!node_it->is_active) {
-                // For inactive routes: only accept if not degrading hop count.
-                // IsBetterRoute has active-beats-inactive semantics so it
-                // always returns true here — use hop count directly instead.
-                should_update =
-                    (hop_count_via_source <= node_it->routing_entry.hop_count);
-            } else {
-                should_update = IsBetterRoute(*node_it, potential_route);
-            }
-
-            if (!node_it->is_active && !should_update) {
-                // Hysteresis: require multiple consecutive receptions
-                node_it->link_stats.recovery_counter++;
-                node_it->last_seen = reception_timestamp;
-                if (node_it->link_stats.recovery_counter >=
-                    reactivation_threshold_) {
-                    // Check if old next_hop is still active. If broken,
-                    // accept the new route even though it has worse hops.
-                    auto old_hop_it = GetNode(node_it->next_hop);
-                    bool old_hop_alive =
-                        old_hop_it != nodes_.end() && old_hop_it->is_active;
-                    if (!old_hop_alive && source_address != node_it->next_hop) {
-                        LOG_DEBUG(
-                            "Demote 0x%04X hop=%d via 0x%04X -> hop=%d via "
-                            "0x%04X (relay advertisement, old hop dead)",
-                            dest, node_it->routing_entry.hop_count,
-                            node_it->next_hop, hop_count_via_source,
-                            source_address);
-                        node_it->UpdateRouteInfo(
-                            source_address, hop_count_via_source,
-                            actual_link_quality, reception_timestamp);
-                    } else {
-                        node_it->is_active = true;
-                    }
-                    node_it->link_stats.recovery_counter = 0;
-                    node_it->link_stats.inactive_probe_count = 0;
-                    routing_changed = true;
-                    NotifyRouteUpdate(true, dest, node_it->next_hop,
-                                      node_it->routing_entry.hop_count);
-                    LogRouteEntry(*node_it);
-                }
-            } else if (should_update) {
-                // Update the existing route
-                bool changed = node_it->UpdateRouteInfo(
-                    source_address, hop_count_via_source, actual_link_quality,
-                    reception_timestamp);
-
-                // Update allocated data slots if available
-                if (entry.allocated_data_slots !=
-                    node_it->routing_entry.allocated_data_slots) {
-                    node_it->routing_entry.allocated_data_slots =
-                        entry.allocated_data_slots;
-                    changed = true;
-                }
-
-                // Update capabilities ONLY if the message source is our next hop to this node
-                // This ensures we only trust information from the optimal path
-                // Exception: Always accept if current capabilities are unknown (0x00)
-                bool should_update_capabilities = false;
-
-                if (node_it->routing_entry.capabilities == 0 &&
-                    entry.capabilities != 0) {
-                    // Current unknown - accept any non-zero value from any source
-                    should_update_capabilities = true;
-                } else if (node_it->next_hop == source_address &&
-                           entry.capabilities != 0 &&
-                           entry.capabilities !=
-                               node_it->routing_entry.capabilities) {
-                    // Trust capabilities only from our next hop to this destination
-                    should_update_capabilities = true;
-                }
-
-                if (should_update_capabilities) {
-                    LOG_DEBUG(
-                        "Updating capabilities for 0x%04X: 0x%02X → 0x%02X "
-                        "(via next hop 0x%04X)",
-                        dest, node_it->routing_entry.capabilities,
-                        entry.capabilities, source_address);
-                    node_it->routing_entry.capabilities = entry.capabilities;
-                    RememberCapabilities(dest, entry.capabilities,
-                                         hop_count_via_source);
-                    changed = true;
-                }
-
-                if (changed) {
-                    routing_changed = true;
-                    NotifyRouteUpdate(true, dest, source_address,
-                                      hop_count_via_source);
-                    LogRouteEntry(*node_it);
-                }
-            }
-
-            // Capability propagation: update even when route cost hasn't
-            // changed, so a late-arriving GATEWAY flag isn't lost
-            if (node_it->is_active && entry.capabilities != 0 &&
-                entry.capabilities != node_it->routing_entry.capabilities &&
-                (node_it->routing_entry.capabilities == 0 ||
-                 node_it->next_hop == source_address)) {
-                node_it->routing_entry.capabilities = entry.capabilities;
-                RememberCapabilities(dest, entry.capabilities,
-                                     hop_count_via_source);
+            if (ApplyAdvertisementToKnownRoute(*node_it, advertisement)) {
                 routing_changed = true;
             }
 
@@ -1147,19 +1091,8 @@ bool DistanceVectorRoutingTable::ProcessRoutingTableMessage(
 
             // For new nodes, we learn capabilities from whoever told us about them
             // Since source_address is the next_hop, this is consistent with our rule
-            // Only store non-zero capabilities; otherwise restore the last-known
-            // value so an aged-out node does not revert to unknown.
-            if (entry.capabilities == 0) {
-                new_node.routing_entry.capabilities = RecallCapabilities(dest);
-                LOG_DEBUG("New node 0x%04X via 0x%04X: capabilities unknown",
-                          dest, source_address);
-            } else {
-                // Keep the capability from the entry (already set above via entry assignment)
-                RememberCapabilities(dest, entry.capabilities,
-                                     hop_count_via_source);
-                LOG_DEBUG("New node 0x%04X via 0x%04X: caps=0x%02X", dest,
-                          source_address, entry.capabilities);
-            }
+            new_node.routing_entry.capabilities =
+                CapabilitiesForNewNode(advertisement);
 
             nodes_.push_back(new_node);
             routing_changed = true;

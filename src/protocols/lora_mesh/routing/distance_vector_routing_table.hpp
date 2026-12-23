@@ -158,6 +158,26 @@ class DistanceVectorRoutingTable : public IRoutingTable {
         float snr = 0.0f, uint8_t remote_absent_threshold = 1) override;
 
    private:
+    using NodeRoute = types::protocols::lora_mesh::NetworkNodeRoute;
+
+    /**
+     * @brief A route to a destination as advertised by a neighbour
+     *
+     * Hop count and link quality are those of the whole path through the
+     * advertising neighbour, which would be the next hop of the route.
+     */
+    struct RouteAdvertisement {
+        AddressType destination;       ///< Advertised destination
+        AddressType via;               ///< Advertising neighbour
+        uint8_t hop_count;             ///< Hops to the destination through via
+        uint8_t link_quality;          ///< Quality of the path through via
+        uint8_t allocated_data_slots;  ///< Data slots of the destination
+        uint8_t capabilities;          ///< Capabilities, 0 when unknown
+        uint32_t timestamp;            ///< Time the advertisement arrived
+        /// Whether it arrived as an entry of a routing table message
+        bool from_routing_message;
+    };
+
     // Internal helper methods
 
     /**
@@ -231,6 +251,90 @@ class DistanceVectorRoutingTable : public IRoutingTable {
 
     void LogRouteEntry(
         const types::protocols::lora_mesh::NetworkNodeRoute& node);
+
+    /**
+     * @brief Apply an advertisement to the stored route of its destination
+     *
+     * Replaces the route, counts the advertisement towards the re-activation
+     * of an inactive route, or leaves the route as it is, and then lets the
+     * capabilities follow the advertisement. Leaves last_seen to the caller
+     * unless the route is replaced.
+     *
+     * @param node Stored route of the advertised destination
+     * @param advertisement The advertised route
+     * @return bool True if the stored route or its capabilities changed
+     */
+    bool ApplyAdvertisementToKnownRoute(
+        NodeRoute& node, const RouteAdvertisement& advertisement);
+
+    /**
+     * @brief Decide whether an advertisement replaces the stored route
+     *
+     * An active route is replaced by a better one. An inactive route is
+     * replaced by any route that is not longer.
+     *
+     * @param node Stored route of the advertised destination
+     * @param advertisement The advertised route
+     * @return bool True if the advertised route replaces the stored one
+     */
+    bool AdvertisementReplacesRoute(
+        const NodeRoute& node, const RouteAdvertisement& advertisement) const;
+
+    /**
+     * @brief Count a longer advertisement for an inactive route
+     *
+     * Once reactivation_threshold_ advertisements are counted the route is
+     * re-activated: as stored while its next hop is alive, otherwise through
+     * the advertising neighbour.
+     *
+     * @param node Stored inactive route of the advertised destination
+     * @param advertisement The advertised route
+     * @return bool True if the route was re-activated
+     */
+    bool CountAdvertisementForInactiveRoute(
+        NodeRoute& node, const RouteAdvertisement& advertisement);
+
+    /**
+     * @brief Replace the stored route by the advertised one
+     *
+     * Takes over next hop, hop count, link quality, data slots and trusted
+     * capabilities, and notifies the callback if anything changed.
+     *
+     * @param node Stored route of the advertised destination
+     * @param advertisement The advertised route
+     * @return bool True if anything changed
+     */
+    bool ReplaceRoute(NodeRoute& node, const RouteAdvertisement& advertisement);
+
+    /**
+     * @brief Whether advertised capabilities replace the stored ones
+     *
+     * @param node Stored route of the advertised destination
+     * @param advertisement The advertised route
+     * @return bool True if the stored capabilities should change
+     */
+    static bool TrustsAdvertisedCapabilities(
+        const NodeRoute& node, const RouteAdvertisement& advertisement);
+
+    /**
+     * @brief Store and remember the advertised capabilities
+     *
+     * @param node Stored route of the advertised destination
+     * @param advertisement The advertised route
+     */
+    void AdoptAdvertisedCapabilities(NodeRoute& node,
+                                     const RouteAdvertisement& advertisement);
+
+    /**
+     * @brief Capabilities to store for a destination not yet in the table
+     *
+     * Remembers advertised capabilities. Recalls the last-known ones when
+     * the advertisement carries none.
+     *
+     * @param advertisement The advertised route
+     * @return uint8_t Capabilities for the new node
+     */
+    uint8_t CapabilitiesForNewNode(const RouteAdvertisement& advertisement);
 
     /**
      * @brief Record the last-known non-zero capabilities for a destination
