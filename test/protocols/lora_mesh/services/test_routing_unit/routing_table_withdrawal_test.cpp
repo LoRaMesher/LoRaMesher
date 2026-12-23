@@ -78,6 +78,25 @@ class RoutingMesh {
         }
     }
 
+    /// Follow next hops from `from` towards `destination`
+    std::vector<AddressType> Walk(AddressType from, AddressType destination,
+                                  size_t max_steps) {
+        std::vector<AddressType> path;
+        AddressType at = from;
+        for (size_t i = 0; i < max_steps && at != destination; ++i) {
+            auto it = nodes_.find(at);
+            if (it == nodes_.end() || !it->second.alive) {
+                break;
+            }
+            at = it->second.table->FindNextHop(destination);
+            if (at == 0) {
+                break;
+            }
+            path.push_back(at);
+        }
+        return path;
+    }
+
     /// Whether any live node holds an entry, active or not, for `destination`
     bool AnyEntryFor(AddressType destination) {
         for (auto& [address, node] : nodes_) {
@@ -206,6 +225,16 @@ bool Linked(AddressType a, AddressType b, AddressType x, AddressType y) {
 bool SharedNextHopLinks(AddressType from, AddressType to, size_t /*frame*/) {
     return Linked(from, to, kD, kA) || Linked(from, to, kA, kB) ||
            Linked(from, to, kA, kC) || Linked(from, to, kB, kC);
+}
+
+/// D hangs off A. A, B and C form a triangle whose A-C side delivers every
+/// second superframe.
+bool LossyTriangleLinks(AddressType from, AddressType to, size_t frame) {
+    if (Linked(from, to, kA, kC)) {
+        return frame % 2 == 0;
+    }
+    return Linked(from, to, kD, kA) || Linked(from, to, kA, kB) ||
+           Linked(from, to, kB, kC);
 }
 
 RoutingTableEntry MakeEntry(AddressType destination, uint8_t hop_count,
@@ -357,6 +386,125 @@ TEST_F(RoutingTableWithdrawalUnitTest,
 
     table_.RemoveInactiveNodes(now_, kRouteTimeoutMs, kNodeTimeoutMs);
     EXPECT_FALSE(table_.IsNodePresent(kRemote));
+}
+
+/**
+ * @brief The shared next hop topology with the cleanup timers of B and C
+ *        half an interval apart
+ */
+TEST(RoutingTableWithdrawalTest,
+     SharedNextHopRouteExpiresWithStaggeredCleanup) {
+    RoutingMesh mesh;
+    mesh.AddNode(kA);
+    mesh.AddNode(kB);
+    mesh.AddNode(kC, RoutingMesh::kCleanupIntervalMs / 2);
+    mesh.AddNode(kD);
+    mesh.SetHears(SharedNextHopLinks);
+
+    mesh.RunSuperframes(20);
+    ASSERT_EQ(mesh.Table(kB).FindNextHop(kD), kA) << mesh.Describe(kD);
+    ASSERT_EQ(mesh.Table(kC).FindNextHop(kD), kA) << mesh.Describe(kD);
+
+    mesh.SwitchOff(kD);
+    mesh.RunSuperframes(kWithdrawalFrames);
+
+    EXPECT_EQ(mesh.CountSuperframesWithRouteTo(kD, kWatchedFrames), 0u)
+        << mesh.Describe(kD);
+    EXPECT_TRUE(mesh.Walk(kA, kD, 6).empty()) << mesh.Describe(kD);
+    EXPECT_FALSE(mesh.AnyEntryFor(kD)) << mesh.Describe(kD);
+}
+
+/**
+ * @brief A triangle with one lossy side keeps no loop towards a node that
+ *        left
+ */
+TEST(RoutingTableWithdrawalTest, LossyTriangleKeepsNoLoopAfterNodeLeaves) {
+    RoutingMesh mesh;
+    for (AddressType address : {kA, kB, kC, kD}) {
+        mesh.AddNode(address);
+    }
+    mesh.SetHears(LossyTriangleLinks);
+
+    mesh.RunSuperframes(40);
+    ASSERT_EQ(mesh.Table(kA).FindNextHop(kD), kD) << mesh.Describe(kD);
+    ASSERT_EQ(mesh.Table(kB).FindNextHop(kD), kA) << mesh.Describe(kD);
+    ASSERT_NE(mesh.Table(kC).FindNextHop(kD), 0) << mesh.Describe(kD);
+
+    mesh.SwitchOff(kD);
+    mesh.RunSuperframes(kWithdrawalFrames);
+
+    EXPECT_EQ(mesh.CountSuperframesWithRouteTo(kD, kWatchedFrames), 0u)
+        << mesh.Describe(kD);
+    EXPECT_TRUE(mesh.Walk(kA, kD, 6).empty()) << mesh.Describe(kD);
+    EXPECT_FALSE(mesh.AnyEntryFor(kD)) << mesh.Describe(kD);
+}
+
+/**
+ * @brief A longer path advertised by the next hop replaces the stored one
+ */
+TEST_F(RoutingTableWithdrawalUnitTest, LongerPathFromNextHopIsAdopted) {
+    now_ += kRoundMs;
+    EXPECT_TRUE(Receive(kNextHop, {MakeEntry(kRemote, 3, kOther)}));
+
+    auto route = RemoteRoute();
+    EXPECT_TRUE(route.is_active);
+    EXPECT_EQ(route.next_hop, kNextHop);
+    EXPECT_EQ(route.routing_entry.hop_count, 4);
+    EXPECT_EQ(route.last_seen, now_);
+}
+
+/**
+ * @brief A longer path advertised by another neighbour changes nothing
+ */
+TEST_F(RoutingTableWithdrawalUnitTest, LongerPathFromOtherNeighbourIsIgnored) {
+    now_ += kRoundMs;
+    Receive(kOther, {MakeEntry(kRemote, 3, 0x3000)});
+
+    auto route = RemoteRoute();
+    EXPECT_TRUE(route.is_active);
+    EXPECT_EQ(route.next_hop, kNextHop);
+    EXPECT_EQ(route.routing_entry.hop_count, 2);
+}
+
+/**
+ * @brief A path beyond max_hops advertised by the next hop ends the route
+ */
+TEST_F(RoutingTableWithdrawalUnitTest,
+       PathBeyondMaxHopsFromNextHopDeactivatesRoute) {
+    int removals = 0;
+    table_.SetRouteUpdateCallback(
+        [&removals](bool added, AddressType destination, AddressType, uint8_t) {
+            if (!added && destination == kRemote) {
+                ++removals;
+            }
+        });
+
+    now_ += kRoundMs;
+    EXPECT_TRUE(Receive(kNextHop, {MakeEntry(kRemote, kMaxHops, kOther)}));
+
+    EXPECT_EQ(table_.FindNextHop(kRemote), 0);
+    auto route = RemoteRoute();
+    EXPECT_FALSE(route.is_active);
+    EXPECT_EQ(route.last_seen, last_advertised_);
+    EXPECT_EQ(removals, 1);
+
+    // The next hop itself stays a usable neighbour.
+    EXPECT_EQ(table_.FindNextHop(kNextHop), kNextHop);
+}
+
+/**
+ * @brief A path beyond max_hops advertised by another neighbour changes
+ *        nothing
+ */
+TEST_F(RoutingTableWithdrawalUnitTest,
+       PathBeyondMaxHopsFromOtherNeighbourKeepsRoute) {
+    now_ += kRoundMs;
+    Receive(kOther, {MakeEntry(kRemote, kMaxHops, 0x3000)});
+
+    auto route = RemoteRoute();
+    EXPECT_TRUE(route.is_active);
+    EXPECT_EQ(route.next_hop, kNextHop);
+    EXPECT_EQ(route.routing_entry.hop_count, 2);
 }
 
 }  // namespace test
