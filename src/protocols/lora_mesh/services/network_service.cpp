@@ -4212,8 +4212,7 @@ Result NetworkService::ProcessNMClaim(const BaseMessage& message) {
         discovery_start_time_ = GetRTOS().getTickCount();
         SetDiscoverySlots();
         SetState(ProtocolState::DISCOVERY);
-    } else if (we_outrank_claimant &&
-               state_ == ProtocolState::FAULT_RECOVERY &&
+    } else if (we_outrank_claimant && state_ == ProtocolState::FAULT_RECOVERY &&
                election_deadline_ms_) {
         // A weaker node claims while our backoff still runs: claim now, so it
         // surrenders within its election window instead of both nodes
