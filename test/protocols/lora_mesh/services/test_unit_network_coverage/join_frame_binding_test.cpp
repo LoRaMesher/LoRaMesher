@@ -145,8 +145,8 @@ TEST_F(JoinFrameBindingTest, ManagerAnswersSponsoredRequestAddressedToIt) {
 TEST_F(JoinFrameBindingTest, ManagerIgnoresDirectRequestForAnotherManager) {
     BecomeManager();
 
-    ASSERT_TRUE(ReceiveJoinRequest(kForeignManager, kForeignManager,
-                                   kForeignManager));
+    ASSERT_TRUE(
+        ReceiveJoinRequest(kForeignManager, kForeignManager, kForeignManager));
 
     EXPECT_FALSE(message_queue_->HasMessage(MessageType::JOIN_RESPONSE));
     EXPECT_FALSE(service_->IsNodeInNetwork(kJoiner));
