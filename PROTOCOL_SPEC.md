@@ -2240,10 +2240,11 @@ its own NM_CLAIM.
 NETWORK_MANAGER role: base 0–63   (always beats AUTO)
 AUTO role:            base 64–191
 NODE_ONLY:            0xFF (never wins)
-+ addr_component = (node_address & 0xFF) >> 1
++ addr_component = (node_address & 0xFF) >> 2  for the NETWORK_MANAGER role (0–63)
+                   (node_address & 0xFF) >> 1  for the AUTO role (0–127)
 ```
-Equal `election_priority` values (same role, addresses that differ only in bit 0 or in the high
-byte) are ordered by the full 16-bit node address, lower wins.
+Equal `election_priority` values (same role, addresses that differ only in the bits dropped
+above or in the high byte) are ordered by the full 16-bit node address, lower wins.
 
 After `2 × slot_duration` with no surrender trigger → `CreateNetwork()` → NETWORK_MANAGER.
 Stable `network_id_` (set at `CreateNetwork()`, preserved from received beacons) ensures rejoining nodes recognise the new NM as the same logical network.

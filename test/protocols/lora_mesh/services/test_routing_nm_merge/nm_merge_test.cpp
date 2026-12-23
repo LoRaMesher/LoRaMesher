@@ -17,7 +17,7 @@
  *      Within the same role, lower node address → lower priority value → wins.
  *
  * Priority formula (ComputeElectionPriority()):
- *   NETWORK_MANAGER role: base = 0,  addr_component = (addr & 0xFF) >> 1
+ *   NETWORK_MANAGER role: base = 0,  addr_component = (addr & 0xFF) >> 2
  *   AUTO role:            base = 64, addr_component = (addr & 0xFF) >> 1
  *   priority = min(base + addr_component, 0xFE)
  *
@@ -162,8 +162,8 @@ class NMMergeTests : public RoutingTestFixture {
 // mesh) the lower-priority NM yields and all 4 nodes converge in one network.
 //
 // Priority design:
-//   NM_A (0x0001, NETWORK_MANAGER role): priority = 0 + (0x01>>1) = 0  (wins)
-//   NM_B (0x0080, NETWORK_MANAGER role): priority = 0 + (0x80>>1) = 64 (yields)
+//   NM_A (0x0001, NETWORK_MANAGER role): priority = 0 + (0x01>>2) = 0  (wins)
+//   NM_B (0x0080, NETWORK_MANAGER role): priority = 0 + (0x80>>2) = 32 (yields)
 // ---------------------------------------------------------------------------
 
 /**
@@ -171,8 +171,8 @@ class NMMergeTests : public RoutingTestFixture {
  *
  * Verifies:
  * - NM_A detects NM_B's foreign beacon → broadcasts NM_CLAIM (priority 0)
- * - NM_B detects NM_A's foreign beacon → broadcasts NM_CLAIM (priority 64)
- * - NM_B receives NM_A's NM_CLAIM (priority 0 < 64) → yields → StartDiscovery
+ * - NM_B detects NM_A's foreign beacon → broadcasts NM_CLAIM (priority 32)
+ * - NM_B receives NM_A's NM_CLAIM (priority 0 < 32) → yields → StartDiscovery
  * - NM_B rejoins NM_A as NORMAL_OPERATION
  * - NodeB loses sync beacon → FAULT_RECOVERY → DISCOVERY → rejoins NM_A
  * - Final state: NM_A is NETWORK_MANAGER, others are NORMAL_OPERATION
@@ -239,8 +239,8 @@ TEST_F(NMMergeTests, BasicNetworkMerge) {
     std::cout << "=== Both networks formed. Enabling bridge (full mesh). ==="
               << std::endl;
 
-    // NM_A: role_base=0, addr_component=(0x01>>1)=0 → priority=0
-    // NM_B: role_base=0, addr_component=(0x80>>1)=64 → priority=64
+    // NM_A: role_base=0, addr_component=(0x01>>2)=0 → priority=0
+    // NM_B: role_base=0, addr_component=(0x80>>2)=32 → priority=32
     // NM_A wins (0 < 64)
 
     // Phase 3: Enable bridge — full mesh so all nodes can hear each other
@@ -276,7 +276,7 @@ TEST_F(NMMergeTests, BasicNetworkMerge) {
     EXPECT_EQ(node_a.protocol->GetState(), ProtocolState::NORMAL_OPERATION)
         << "NodeA must be NORMAL_OPERATION in merged network";
     EXPECT_EQ(nm_b.protocol->GetState(), ProtocolState::NORMAL_OPERATION)
-        << "NM_B (priority 64) must have yielded to NORMAL_OPERATION";
+        << "NM_B (priority 32) must have yielded to NORMAL_OPERATION";
     EXPECT_EQ(node_b.protocol->GetState(), ProtocolState::NORMAL_OPERATION)
         << "NodeB must have rejoined merged network";
 
@@ -295,9 +295,9 @@ TEST_F(NMMergeTests, BasicNetworkMerge) {
 // Secondary: AUTO role node that created its own network (priority 64–191).
 //
 // Priority design:
-//   NM_A (0x0001, NETWORK_MANAGER role): priority = 0 + (0x01>>1) = 0  (wins)
+//   NM_A (0x0001, NETWORK_MANAGER role): priority = 0 + (0x01>>2) = 0  (wins)
 //   NM_B (0x0001, AUTO role)  — wait, addresses must differ
-//   NM_A (0x0002, NETWORK_MANAGER role): priority = 0 + (0x02>>1) = 1  (wins)
+//   NM_A (0x0002, NETWORK_MANAGER role): priority = 0 + (0x02>>2) = 0  (wins)
 //   NM_B (0x0001, AUTO role):            priority = 64 + (0x01>>1) = 64 (yields)
 // ---------------------------------------------------------------------------
 
@@ -309,7 +309,7 @@ TEST_F(NMMergeTests, BasicNetworkMerge) {
  * the NETWORK_MANAGER-role primary wins regardless of address ordering.
  *
  * Verifies:
- * - NM_A (NETWORK_MANAGER role, address 0x0002, priority 1) wins
+ * - NM_A (NETWORK_MANAGER role, address 0x0002, priority 0) wins
  * - NM_B (AUTO role, address 0x0001, priority 64) yields even though its address
  *   is numerically lower (demonstrates role beats address)
  * - All nodes end up under NM_A after merge
@@ -317,7 +317,7 @@ TEST_F(NMMergeTests, BasicNetworkMerge) {
 TEST_F(NMMergeTests, AutoRoleNMYieldsToConfiguredNM) {
     GTEST_SKIP() << "Network merge disabled — see docs/todo_network_merge.md";
     // NM_A: configured NETWORK_MANAGER role, higher address
-    // NM_A priority = 0 + (0x02>>1) = 1
+    // NM_A priority = 0 + (0x02>>2) = 0
     auto& nm_a = CreateNode("NM_A", 0x0002, NodeRole::NETWORK_MANAGER);
     auto& node_a = CreateNode("NodeA", 0x0003, NodeRole::NODE_ONLY);
 
@@ -378,7 +378,7 @@ TEST_F(NMMergeTests, AutoRoleNMYieldsToConfiguredNM) {
     std::cout << "=== Both networks formed. Enabling bridge (full mesh). ==="
               << std::endl;
     std::cout << "  NM_A addr=0x" << std::hex << nm_a.address
-              << " (NETWORK_MANAGER role, priority≈1)" << std::dec << std::endl;
+              << " (NETWORK_MANAGER role, priority≈0)" << std::dec << std::endl;
     std::cout << "  NM_B addr=0x" << std::hex << nm_b.address
               << " (AUTO role, priority≈64)" << std::dec << std::endl;
 
@@ -388,7 +388,7 @@ TEST_F(NMMergeTests, AutoRoleNMYieldsToConfiguredNM) {
     SetLinkStatus(node_a, nm_b, true);
     SetLinkStatus(node_a, node_b, true);
 
-    // Phase 4: Wait for merge — NM_A (role priority 1) must win over NM_B (64)
+    // Phase 4: Wait for merge — NM_A (role priority 0) must win over NM_B (64)
     std::vector<TestNode*> all_nodes = {&nm_a, &node_a, &nm_b, &node_b};
     bool merged = WaitForMerge(all_nodes, nm_a.address);
 
@@ -410,7 +410,7 @@ TEST_F(NMMergeTests, AutoRoleNMYieldsToConfiguredNM) {
         << " NodeB=" << static_cast<int>(node_b.protocol->GetState());
 
     EXPECT_EQ(nm_a.protocol->GetState(), ProtocolState::NETWORK_MANAGER)
-        << "NM_A (NETWORK_MANAGER role, priority 1) must remain NM";
+        << "NM_A (NETWORK_MANAGER role, priority 0) must remain NM";
     EXPECT_EQ(nm_b.protocol->GetState(), ProtocolState::NORMAL_OPERATION)
         << "NM_B (AUTO role, priority 64) must yield even with lower address";
     EXPECT_EQ(node_a.protocol->GetState(), ProtocolState::NORMAL_OPERATION)

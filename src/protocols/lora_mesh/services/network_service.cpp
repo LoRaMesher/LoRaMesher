@@ -3991,10 +3991,12 @@ uint8_t NetworkService::ComputeElectionPriority() const {
     if (node_role_ == NodeRole::NODE_ONLY)
         return 0xFF;
 
-    uint8_t role_base = (node_role_ == NodeRole::NETWORK_MANAGER) ? 0 : 64;
-    // Lower address → lower priority value → wins ties
+    const bool manager_role = node_role_ == NodeRole::NETWORK_MANAGER;
+    uint8_t role_base = manager_role ? 0 : 64;
+    // Lower address → lower priority value. The low address byte gives
+    // 0–63 for the NETWORK_MANAGER role and 0–127 for AUTO.
     uint8_t addr_component =
-        static_cast<uint8_t>((node_address_ & 0xFF) >> 1);  // 0–127
+        static_cast<uint8_t>((node_address_ & 0xFF) >> (manager_role ? 2 : 1));
     return static_cast<uint8_t>(
         std::min(static_cast<uint16_t>(role_base + addr_component),
                  static_cast<uint16_t>(0xFE)));

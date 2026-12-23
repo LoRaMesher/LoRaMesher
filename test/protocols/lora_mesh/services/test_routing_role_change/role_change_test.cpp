@@ -266,9 +266,9 @@ TEST_F(RoleChangeTests, SameRoleRequestIsNoOp) {
 // standard NM-merge path. The former NODE_ONLY ends up NETWORK_MANAGER.
 //
 // Address design:
-//   incumbent=0x0080 (NETWORK_MANAGER role) -> priority = 0 + (0x80>>1) = 64
+//   incumbent=0x0080 (NETWORK_MANAGER role) -> priority = 0 + (0x80>>2) = 32
 //   challenger=0x0010 (NODE_ONLY at boot)   -> priority after promotion =
-//       0 + (0x10>>1) = 8  (beats 64)
+//       0 + (0x10>>2) = 4  (beats 32)
 // ---------------------------------------------------------------------------
 
 TEST_F(RoleChangeTests, ForcedPromotionInNormalOperationUnseatsIncumbent) {
