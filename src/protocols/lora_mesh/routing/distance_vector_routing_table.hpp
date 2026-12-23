@@ -188,9 +188,11 @@ class DistanceVectorRoutingTable : public IRoutingTable {
     /**
      * @brief Remove the oldest non-manager node to make space
      * 
+     * @param keep_address Address of a node that must stay in the table
+     *        (0 = none)
      * @return bool True if a node was removed
      */
-    bool RemoveOldestNode();
+    bool RemoveOldestNode(AddressType keep_address = 0);
 
     /**
      * @brief Calculate comprehensive link quality for a node
