@@ -1937,16 +1937,24 @@ Result NetworkService::ProcessJoinRequest(const BaseMessage& message,
 
     uint8_t routing_hop_count = hop_count + 1;
 
-    // Account for slots already committed to pending joins
+    // A pending join is stored in the routing table when it is accepted, so
+    // only one that is missing there adds to the committed nodes and slots
+    size_t pending_node_count = 0;
     uint8_t pending_slot_count = 0;
     for (const auto& p : pending_joins_) {
-        pending_slot_count += p.GetRequestedSlots();
+        auto pending_node = routing_table_->FindNode(p.GetSource());
+        if (!pending_node) {
+            pending_node_count++;
+        }
+        if (!pending_node || !pending_node->is_active) {
+            pending_slot_count += p.GetRequestedSlots();
+        }
     }
 
     // Determine if node should be accepted
     auto [accepted, allocated_slots] =
         ShouldAcceptJoin(source, requested_slots, routing_hop_count,
-                         pending_joins_.size(), pending_slot_count);
+                         pending_node_count, pending_slot_count);
 
     if (!accepted) {
         LOG_INFO("Join request from 0x%04X rejected - network constraints",
@@ -3050,9 +3058,13 @@ std::pair<bool, uint8_t> NetworkService::ShouldAcceptJoin(
     AddressType node_address, uint8_t requested_slots, uint8_t hops,
     size_t pending_node_count, uint8_t pending_slot_count) {
 
+    // The requesting node's own entry (a repeated request or a re-join) is
+    // not counted against it
+    const auto existing = routing_table_->FindNode(node_address);
+    const size_t other_nodes = routing_table_->GetSize() - (existing ? 1 : 0);
+
     // Check network capacity including already-pending joins
-    if (routing_table_->GetSize() + pending_node_count >=
-        config_.max_network_nodes) {
+    if (other_nodes + pending_node_count >= config_.max_network_nodes) {
         LOG_WARNING("Network at capacity, rejecting node 0x%04X", node_address);
         return {false, 0};
     }
@@ -3065,6 +3077,10 @@ std::pair<bool, uint8_t> NetworkService::ShouldAcceptJoin(
 
     // Check available slots accounting for pending joins
     uint8_t allocated_data_slots = GetAllocatedDataSlots();
+    if (existing && existing->is_active) {
+        allocated_data_slots -= std::min<uint8_t>(
+            allocated_data_slots, existing->GetAllocatedDataSlots());
+    }
     uint8_t total_committed =
         (allocated_data_slots + pending_slot_count > config_.max_data_slots)
             ? config_.max_data_slots
