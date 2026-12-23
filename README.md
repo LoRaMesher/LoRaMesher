@@ -546,6 +546,15 @@ pio test -e test_native --list-tests
 
 > Run as a background task — integration tests take several minutes.
 
+To check that the library also compiles and links for ESP32, without hardware:
+
+```bash
+pio run -e esp32
+```
+
+This builds the library sources together with `examples/simple_example`, so it also keeps
+that example compiling against the current sources.
+
 #### Faster local runs (optional)
 
 The commands above work unchanged. Most of the time goes into building, not running: each of
