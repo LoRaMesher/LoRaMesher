@@ -149,6 +149,24 @@ TEST_F(NetworkServiceTickWrapTest, SecondBeaconOfASuperframeIsStillIgnored) {
     EXPECT_TRUE(service_->ReceivedSyncBeaconWithin(0));
 }
 
+TEST_F(NetworkServiceTickWrapTest, JoinTimeoutSpanningTheTickWrapStillWaits) {
+    constexpr uint32_t kJoinTimeoutMs = 10000;
+    MoveClockBeforeWrap(3000);
+    ASSERT_TRUE(service_->StartJoining(kManager, kJoinTimeoutMs));
+    ASSERT_EQ(service_->GetState(), ProtocolState::JOINING);
+
+    ASSERT_TRUE(service_->PerformJoining(kJoinTimeoutMs));
+    EXPECT_EQ(service_->GetState(), ProtocolState::JOINING);
+
+    mock_->advanceTime(kJoinTimeoutMs - 1);
+    ASSERT_TRUE(service_->PerformJoining(kJoinTimeoutMs));
+    EXPECT_EQ(service_->GetState(), ProtocolState::JOINING);
+
+    mock_->advanceTime(1);
+    ASSERT_TRUE(service_->PerformJoining(kJoinTimeoutMs));
+    EXPECT_EQ(service_->GetState(), ProtocolState::FAULT_RECOVERY);
+}
+
 }  // namespace test
 }  // namespace lora_mesh
 }  // namespace protocols

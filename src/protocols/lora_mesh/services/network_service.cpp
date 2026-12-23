@@ -2944,7 +2944,7 @@ Result NetworkService::PerformJoining(uint32_t timeout_ms) {
     // If we're already in JOINING state, just wait for join response or timeout
     if (GetState() == ProtocolState::JOINING) {
         // Check if join timeout has elapsed
-        if (current_time >= end_time) {
+        if (utils::TimeReached(current_time, end_time)) {
             LOG_INFO("Join timeout - Fault recovery state");
             SetState(ProtocolState::FAULT_RECOVERY);
             return Result::Success();
