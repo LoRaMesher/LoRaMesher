@@ -450,6 +450,38 @@ TEST_F(LoRaMeshConfigTest, ValidateBoundarySlotParametersMin) {
     EXPECT_EQ(config_.Validate(), "");
 }
 
+TEST_F(LoRaMeshConfigTest, ValidateSlotBandsLargerThanSuperframe) {
+    // One hop: 3 * 2 sync and discovery slots, 120 control slots and 240
+    // data slots
+    config_.setMaxHops(1);
+    config_.setMaxNetworkNodes(120);
+    config_.setDefaultDataSlots(2);
+    config_.setMaxDataSlots(240);
+    EXPECT_FALSE(config_.IsValid());
+    EXPECT_EQ(config_.Validate(),
+              "Slot parameters need more than 255 slots per superframe");
+}
+
+TEST_F(LoRaMeshConfigTest, ValidateBoundarySlotBandsFillSuperframe) {
+    // 3 * (16 + 1) sync and discovery slots, 68 control and 136 data slots
+    config_.setMaxHops(16);
+    config_.setMaxNetworkNodes(68);
+    config_.setDefaultDataSlots(2);
+    config_.setMaxDataSlots(136);
+    EXPECT_EQ(config_.Validate(), "");
+
+    config_.setMaxDataSlots(137);
+    config_.setMaxNetworkNodes(69);
+    EXPECT_EQ(config_.Validate(),
+              "Slot parameters need more than 255 slots per superframe");
+}
+
+TEST_F(LoRaMeshConfigTest, ValidateDefaultSlotParametersFitAtAnyHopLimit) {
+    LoRaMeshProtocolConfig config;
+    config.setMaxHops(LoRaMeshProtocolConfig::kMaxHopsLimit);
+    EXPECT_EQ(config.Validate(), "");
+}
+
 // ---- LoRaMeshProtocolConfig power callbacks ----
 
 TEST_F(LoRaMeshConfigTest, PrepareSleepCallbackNullByDefault) {
