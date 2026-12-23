@@ -3164,9 +3164,9 @@ Result NetworkService::ProcessSyncBeacon(const BaseMessage& message,
     }
 
     uint32_t current_time = GetRTOS().getTickCount();
-    if (current_time < last_sync_beacon_received_ +
-                           superframe_service_->GetSuperframeDuration() / 2 &&
-        last_sync_beacon_received_ != 0) {
+    if (last_sync_beacon_received_ != 0 &&
+        current_time - last_sync_beacon_received_ <
+            superframe_service_->GetSuperframeDuration() / 2) {
         LOG_DEBUG("Received sync beacon too soon after previous one, ignoring");
         return Result::Success();
     }
