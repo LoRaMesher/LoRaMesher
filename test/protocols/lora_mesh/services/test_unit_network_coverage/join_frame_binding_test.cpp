@@ -190,6 +190,56 @@ TEST_F(JoinFrameBindingTest, DemotedManagerIgnoresJoinRequest) {
     EXPECT_FALSE(service_->IsNodeInNetwork(kJoiner));
 }
 
+// --- JOIN_RESPONSE: whose answer the joining node acts on ------------------
+
+TEST_F(JoinFrameBindingTest, JoinerAcceptsDirectAnswerOfItsManager) {
+    EnterJoining(kManager);
+
+    ASSERT_TRUE(ReceiveJoinResponse(kManager, kNetworkId, Status::ACCEPTED));
+
+    EXPECT_EQ(service_->GetState(), State::NORMAL_OPERATION);
+    EXPECT_EQ(service_->GetNetworkManagerAddress(), kManager);
+    EXPECT_EQ(service_->GetMyControlSlotIndex(), kControlSlot);
+}
+
+TEST_F(JoinFrameBindingTest, JoinerAcceptsSponsoredAnswerOfItsManager) {
+    EnterJoining(kSponsor);
+
+    ASSERT_TRUE(ReceiveJoinResponse(kManager, kNetworkId, Status::ACCEPTED));
+
+    EXPECT_EQ(service_->GetState(), State::NORMAL_OPERATION);
+    EXPECT_EQ(service_->GetNetworkManagerAddress(), kManager);
+    EXPECT_EQ(service_->GetMyControlSlotIndex(), kControlSlot);
+}
+
+TEST_F(JoinFrameBindingTest, JoinerIgnoresAcceptanceFromAnotherManager) {
+    EnterJoining(kSponsor);
+    const uint8_t control_slot_before = service_->GetMyControlSlotIndex();
+
+    ASSERT_TRUE(ReceiveJoinResponse(kForeignManager, kForeignNetworkId,
+                                    Status::ACCEPTED));
+
+    EXPECT_EQ(service_->GetState(), State::JOINING);
+    EXPECT_EQ(service_->GetNetworkManagerAddress(), kManager);
+    EXPECT_EQ(service_->GetNetworkId(), kNetworkId);
+    EXPECT_EQ(service_->GetMyControlSlotIndex(), control_slot_before);
+
+    // The answer of the manager that was asked still completes the join
+    ASSERT_TRUE(ReceiveJoinResponse(kManager, kNetworkId, Status::ACCEPTED));
+    EXPECT_EQ(service_->GetState(), State::NORMAL_OPERATION);
+    EXPECT_EQ(service_->GetMyControlSlotIndex(), kControlSlot);
+}
+
+TEST_F(JoinFrameBindingTest, JoinerIgnoresRejectionFromAnotherManager) {
+    EnterJoining(kManager);
+
+    ASSERT_TRUE(ReceiveJoinResponse(kForeignManager, kForeignNetworkId,
+                                    Status::REJECTED));
+
+    EXPECT_EQ(service_->GetState(), State::JOINING);
+    EXPECT_EQ(service_->GetNetworkManagerAddress(), kManager);
+}
+
 }  // namespace test
 }  // namespace lora_mesh
 }  // namespace protocols
