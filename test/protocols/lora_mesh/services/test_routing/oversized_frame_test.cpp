@@ -47,8 +47,8 @@ class OversizedFrameTests : public RoutingTestFixture {
 
         superframe_ms_ = GetSuperframeDuration(*member_);
         ASSERT_GT(superframe_ms_, 0u);
-        bool ready =
-            AdvanceTime(superframe_ms_ * 10, superframe_ms_ * 10, 50u, 0, [&]() {
+        bool ready = AdvanceTime(
+            superframe_ms_ * 10, superframe_ms_ * 10, 50u, 0, [&]() {
                 return static_cast<bool>(member_->protocol->IsReadyToSend());
             });
         ASSERT_TRUE(ready) << "Member never became ready to send";
@@ -128,10 +128,9 @@ TEST_F(OversizedFrameTests, ReceivedBroadcastAboveSlotIsNotKeptInTxQueue) {
     bool delivered = false;
     for (int attempt = 0; attempt < 40 && !delivered; ++attempt) {
         virtual_network_.TransmitMessage(manager_->address, *frame);
-        delivered =
-            AdvanceTime(slot_ms * 3 / 2, slot_ms * 3 / 2, 50u, 0, [&]() {
-                return HasReceivedMessageFrom(*member_, kForeignSource);
-            });
+        delivered = AdvanceTime(
+            slot_ms * 3 / 2, slot_ms * 3 / 2, 50u, 0,
+            [&]() { return HasReceivedMessageFrom(*member_, kForeignSource); });
     }
     ASSERT_TRUE(delivered) << "Member never received the injected broadcast";
 

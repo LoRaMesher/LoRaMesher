@@ -1725,8 +1725,7 @@ TEST_F(NetworkServiceCoverageTest, SendBroadcastRejectsPayloadAboveMtu) {
     EXPECT_FALSE(rejected.IsSuccess());
     EXPECT_EQ(rejected.getErrorCode(), LoraMesherErrorCode::kInvalidParameter);
     EXPECT_EQ(message_queue_->GetQueueSize(SlotType::TX), 0u);
-    while (message_queue_->ExtractMessageOfType(SlotType::TX)) {
-    }
+    while (message_queue_->ExtractMessageOfType(SlotType::TX)) {}
 
     std::vector<uint8_t> at_mtu(mtu, 0xCD);
     Result ok = svc->SendBroadcast(at_mtu);
@@ -1765,8 +1764,7 @@ TEST_F(NetworkServiceCoverageTest, SendBroadcastRejectsFrameAbove255Bytes) {
         EXPECT_FALSE(rejected.IsSuccess()) << "payload of " << size << " B";
         EXPECT_EQ(message_queue_->GetQueueSize(SlotType::TX), 0u)
             << "payload of " << size << " B";
-        while (message_queue_->ExtractMessageOfType(SlotType::TX)) {
-        }
+        while (message_queue_->ExtractMessageOfType(SlotType::TX)) {}
     }
 
     std::vector<uint8_t> largest(largest_payload, 0xCD);
