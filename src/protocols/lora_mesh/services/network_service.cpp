@@ -3092,10 +3092,13 @@ namespace {
  * @brief Whether a sync beacon's schedule parameters are internally consistent
  *
  * Every node lays out its superframe from the beacon, so a beacon announcing a
- * depth beyond the protocol limit, or a sync band that cannot fit in the
- * announced superframe, is discarded as a whole.
+ * depth beyond the protocol limit, a sync band that cannot fit in the
+ * announced superframe, or slots of no duration, is discarded as a whole.
  */
 bool IsPlausibleSyncBeacon(const SyncBeaconMessage& beacon) {
+    if (beacon.GetSlotDuration() == 0) {
+        return false;
+    }
     const uint8_t depth = beacon.GetMaxHops();
     if (depth > LoRaMeshProtocolConfig::kMaxHopsLimit) {
         return false;
@@ -3157,9 +3160,10 @@ Result NetworkService::ProcessSyncBeacon(const BaseMessage& message,
 
     if (!IsPlausibleSyncBeacon(sync_beacon)) {
         LOG_WARNING(
-            "Discarding sync beacon from 0x%04X: depth %u, %u total slots",
+            "Discarding sync beacon from 0x%04X: depth %u, %u total slots, "
+            "slot duration %u ms",
             sync_beacon.GetSource(), sync_beacon.GetMaxHops(),
-            sync_beacon.GetTotalSlots());
+            sync_beacon.GetTotalSlots(), sync_beacon.GetSlotDuration());
         return Result::Success();
     }
 
