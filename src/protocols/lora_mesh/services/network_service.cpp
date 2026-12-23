@@ -725,8 +725,7 @@ storage::NetworkSnapshot NetworkService::CaptureSnapshot() const {
     std::bitset<256> used_indices;
     used_indices.set(0);
     auto add_member = [&](AddressType address, uint8_t index) {
-        if (address == node_address_ || address == 0 ||
-            address == kBroadcastAddress ||
+        if (address == node_address_ || !IsUnicastAddress(address) ||
             index >= config_.max_network_nodes || used_indices.test(index)) {
             return;
         }
