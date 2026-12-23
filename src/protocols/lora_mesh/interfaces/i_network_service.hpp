@@ -56,7 +56,7 @@ class INetworkService {
         uint32_t node_timeout_ms = 300000;    ///< Node expiration timeout
         uint8_t max_hops = 5;                 ///< Maximum hops for routing
         uint8_t max_packet_size = 255;        ///< Maximum packet size
-        uint8_t max_network_nodes = 50;       ///< Maximum network nodes
+        uint8_t max_network_nodes = 50;       ///< Maximum nodes, NM included
         uint8_t max_data_slots = 100;         ///< Ceiling on total data slots
         uint8_t default_data_slots = 2;       ///< Data slots per node
         uint8_t default_control_slots = 1;    ///< Default control slots
