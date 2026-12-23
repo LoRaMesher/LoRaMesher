@@ -2385,8 +2385,8 @@ TEST_F(RoutingTableUnitTest,
     auto exchange = [&]() {
         // B receives the table of A, which lists D as heard directly.
         table_b.ProcessRoutingTableMessage(
-            kNodeA, std::vector<RoutingTableEntry>{a_hears_d}, t,
-            kGoodQuality, kMaxHops);
+            kNodeA, std::vector<RoutingTableEntry>{a_hears_d}, t, kGoodQuality,
+            kMaxHops);
         table_b.UpdateLinkStatistics();
 
         // B broadcasts its table. D receives it, B receives nothing from D.
