@@ -1896,6 +1896,14 @@ Result NetworkService::ProcessJoinRequest(const BaseMessage& message,
         }
     }
 
+    // A manager only answers the requests addressed to it; a request for
+    // the manager of another network in range is left to that manager
+    if (message.GetDestination() != node_address_) {
+        LOG_DEBUG("Ignoring join request addressed to manager 0x%04X",
+                  message.GetDestination());
+        return Result::Success();
+    }
+
     // sponsor_address = sponsor_address == node_address_ ? 0 : sponsor_address;
 
     // Now we're the network manager, process the join request
