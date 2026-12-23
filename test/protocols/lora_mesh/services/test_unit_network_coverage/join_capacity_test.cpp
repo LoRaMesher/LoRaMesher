@@ -46,6 +46,7 @@ class JoinCapacityTest : public ::testing::Test {
     static constexpr AddressType kManager = 0x1000;
     static constexpr uint8_t kMaxNetworkNodes = 3;
     static constexpr uint8_t kDataSlots = 2;
+    static constexpr uint8_t kMaxDataSlots = 100;
     static constexpr uint8_t kMaxHops = 5;
     static constexpr uint8_t kDiscoverySlots = 2 * (kMaxHops + 1);
 
@@ -59,6 +60,7 @@ class JoinCapacityTest : public ::testing::Test {
     struct Answer {
         ResponseStatus status;
         uint8_t control_slot_index;
+        uint8_t allocated_slots;
     };
 
     void SetUp() override {
@@ -73,7 +75,9 @@ class JoinCapacityTest : public ::testing::Test {
         mock_->setTimeMode(os::RTOSMock::TimeMode::kRealTime);
     }
 
-    Node& MakeNode(AddressType address) {
+    Node& MakeNode(AddressType address,
+                   uint8_t max_network_nodes = kMaxNetworkNodes,
+                   uint8_t max_data_slots = kMaxDataSlots) {
         auto node = std::make_unique<Node>();
         node->address = address;
         node->queue = std::make_shared<MessageQueueService>(10);
@@ -85,15 +89,17 @@ class JoinCapacityTest : public ::testing::Test {
         cfg.max_hops = kMaxHops;
         cfg.max_packet_size = 255;
         cfg.default_data_slots = kDataSlots;
-        cfg.max_network_nodes = kMaxNetworkNodes;
+        cfg.max_network_nodes = max_network_nodes;
+        cfg.max_data_slots = max_data_slots;
         EXPECT_TRUE(node->service->Configure(cfg));
         EXPECT_TRUE(node->superframe->StartSuperframe());
         nodes_.push_back(std::move(node));
         return *nodes_.back();
     }
 
-    Node& MakeManager() {
-        Node& manager = MakeNode(kManager);
+    Node& MakeManager(uint8_t max_network_nodes = kMaxNetworkNodes,
+                      uint8_t max_data_slots = kMaxDataSlots) {
+        Node& manager = MakeNode(kManager, max_network_nodes, max_data_slots);
         EXPECT_TRUE(manager.service->CreateNetwork());
         EXPECT_EQ(manager.service->GetState(), ProtocolState::NETWORK_MANAGER);
         return manager;
@@ -109,20 +115,23 @@ class JoinCapacityTest : public ::testing::Test {
         return JoinResponseMessage::CreateFromBaseMessage(*queued);
     }
 
-    /// A direct JOIN_REQUEST from @p source, answered by the manager and
-    /// applied at its next superframe boundary
-    Answer RequestJoin(Node& manager, AddressType source) {
+    /// A direct JOIN_REQUEST from @p source, answered by the manager and,
+    /// unless @p apply is false, applied at its next superframe boundary
+    Answer RequestJoin(Node& manager, AddressType source, bool apply = true) {
         auto request = JoinRequestMessage::Create(kManager, source, kDataSlots);
         EXPECT_TRUE(request.has_value());
         EXPECT_TRUE(manager.service->ProcessReceivedMessage(
             request->ToBaseMessage(), 0));
         auto response = TakeJoinResponse(manager);
         EXPECT_TRUE(response.has_value());
-        EXPECT_TRUE(manager.service->ApplyPendingJoin());
-        if (!response) {
-            return {ResponseStatus::REJECTED, 0xFF};
+        if (apply) {
+            EXPECT_TRUE(manager.service->ApplyPendingJoin());
         }
-        return {response->GetStatus(), response->GetControlSlotIndex()};
+        if (!response) {
+            return {ResponseStatus::REJECTED, 0xFF, 0};
+        }
+        return {response->GetStatus(), response->GetControlSlotIndex(),
+                response->GetAllocatedSlots()};
     }
 
     /// The manager transmits its sync beacon; @p listeners receive it
@@ -272,6 +281,51 @@ TEST_F(JoinCapacityTest, EveryNodeInNormalOperationOwnsTxSlots) {
     // The node beyond the limit is told so and leaves the join attempt
     EXPECT_EQ(joiners[2]->service->GetState(), ProtocolState::FAULT_RECOVERY);
     EXPECT_FALSE(joiners[2]->queue->HasMessage(MessageType::JOIN_REQUEST));
+}
+
+TEST_F(JoinCapacityTest, RepeatedRequestKeepsTheLastDataSlots) {
+    // Six data slots: two for the manager and two for each of two members
+    Node& manager = MakeManager(10, 6);
+    ASSERT_EQ(RequestJoin(manager, 0x2001).status, ResponseStatus::ACCEPTED);
+    const Answer first = RequestJoin(manager, 0x2002);
+    ASSERT_EQ(first.status, ResponseStatus::ACCEPTED);
+    ASSERT_EQ(first.allocated_slots, kDataSlots);
+
+    // The node asks again in a later superframe, as after a lost response
+    const Answer repeated = RequestJoin(manager, 0x2002);
+
+    EXPECT_EQ(repeated.status, ResponseStatus::ACCEPTED);
+    EXPECT_EQ(repeated.allocated_slots, kDataSlots);
+    EXPECT_EQ(repeated.control_slot_index, first.control_slot_index);
+}
+
+TEST_F(JoinCapacityTest, JoinsOfOneSuperframeShareTheFreeDataSlots) {
+    // Eight data slots: the manager and one member leave room for two nodes
+    Node& manager = MakeManager(10, 8);
+    ASSERT_EQ(RequestJoin(manager, 0x2001).status, ResponseStatus::ACCEPTED);
+
+    const Answer first = RequestJoin(manager, 0x2002, false);
+    const Answer second = RequestJoin(manager, 0x2003, false);
+
+    EXPECT_EQ(first.status, ResponseStatus::ACCEPTED);
+    EXPECT_EQ(first.allocated_slots, kDataSlots);
+    EXPECT_EQ(second.status, ResponseStatus::ACCEPTED);
+    EXPECT_EQ(second.allocated_slots, kDataSlots);
+}
+
+TEST_F(JoinCapacityTest, JoinsOfOneSuperframeFillTheNodeLimit) {
+    // Five nodes: the manager, one member and three joiners in one superframe
+    Node& manager = MakeManager(5);
+    ASSERT_EQ(RequestJoin(manager, 0x2001).status, ResponseStatus::ACCEPTED);
+
+    const Answer first = RequestJoin(manager, 0x2002, false);
+    const Answer second = RequestJoin(manager, 0x2003, false);
+    const Answer third = RequestJoin(manager, 0x2004, false);
+
+    EXPECT_EQ(first.status, ResponseStatus::ACCEPTED);
+    EXPECT_EQ(second.status, ResponseStatus::ACCEPTED);
+    EXPECT_EQ(third.status, ResponseStatus::ACCEPTED);
+    EXPECT_EQ(third.control_slot_index, 4);
 }
 
 }  // namespace test
