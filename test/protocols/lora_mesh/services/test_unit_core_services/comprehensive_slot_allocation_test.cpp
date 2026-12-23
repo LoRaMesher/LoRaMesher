@@ -1075,7 +1075,8 @@ TEST_F(ComprehensiveSlotAllocationTest,
 
 TEST_F(ComprehensiveSlotAllocationTest,
        ProcessNMClaimNetworkManagerWinsOnLowerPriority) {
-    // election_priority_ = 0xFF; claim with 0xFF is not strictly less → we win
+    // election_priority_ = 0xFF; a claim with 0xFF from a higher address
+    // does not outrank us → we win
     network_service_->SetState(ProtocolState::NETWORK_MANAGER);
 
     auto claim = NMClaimMessage::Create(0x2000, /*priority=*/0xFF, 3, 0xBEEF);
