@@ -92,7 +92,7 @@ TEST_F(OversizedFrameTests, BroadcastAboveSf12PacketLimitIsRefused) {
     EXPECT_FALSE(result.IsSuccess())
         << "A 70-byte frame was accepted with a 51-byte packet limit";
     EXPECT_EQ(result.getErrorCode(), LoraMesherErrorCode::kInvalidParameter);
-    // A second one fills every data slot of the member's superframe
+    // A second call is refused the same way and leaves nothing queued
     (void)member_->protocol->SendBroadcast(payload);
 
     RunSuperframes(3);
