@@ -70,7 +70,7 @@ Issues and pull requests are those of the repository `LoRaMesher/LoRaMesher`.
 | Broadcast above max_packet_size blocks the queue | Codec/Reliab | confirmed, fixed. Wider than the modelled 256-byte case | #179 | #180 |
 | Ghost route kept alive by neighbours | Routing | confirmed, fixed. The model's suggested fix was not enough on real cleanup timing | #181 | #183 |
 | Routing loop towards a node that left | Routing | confirmed, fixed by expiry. Adopting the longer path at once inflated the network depth at join time | #182 | #183 |
-| Group acknowledged without delivery | Reliab | confirmed by failing tests, no fix yet, needs a design decision | none yet | none |
+| Group acknowledged without delivery | Reliab | confirmed by failing tests, no fix yet, needs a design decision | #186 | none |
 
 Each component report has a section "Verification against the firmware" that says what the check
 confirmed and where the model or the report was inaccurate.
