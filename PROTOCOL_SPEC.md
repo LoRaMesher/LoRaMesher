@@ -1420,8 +1420,14 @@ An index whose slots would exceed `max_data_slots` gets no data slots.
 `max_data_slots` defaults to 100.
 
 `LoRaMeshProtocolConfig::Validate()` rejects slot parameters no network can
-use: `default_data_slots = 0`, `max_network_nodes < 2` and
-`max_data_slots < default_data_slots`.
+use: `default_data_slots = 0`, `max_network_nodes < 2`,
+`max_data_slots < default_data_slots`, and any combination whose full network
+at the hop limit does not fit in the 255 slots a sync beacon can announce:
+
+```
+3 × (max_hops + 1) + max_network_nodes
+  + min(max_network_nodes × default_data_slots, max_data_slots) ≤ 255
+```
 
 ### 5.2 Timing Parameters
 

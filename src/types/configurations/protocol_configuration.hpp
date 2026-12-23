@@ -201,6 +201,9 @@ class LoRaMeshProtocolConfig : public BaseProtocolConfig {
     /// largest frame a node must be able to send
     static constexpr uint8_t kMinPacketSize = 23;
 
+    /// Largest superframe, in slots, the sync beacon can announce
+    static constexpr uint16_t kMaxSuperframeSlots = 255;
+
     /**
      * @brief Constructor with LoRaMesh-specific parameters
      * 
@@ -717,6 +720,15 @@ class LoRaMeshProtocolConfig : public BaseProtocolConfig {
         }
         if (max_data_slots < node_data_slots) {
             return "Max data slots must hold the data slots of one node";
+        }
+        // A full network at the hop limit: one sync beacon and two discovery
+        // slots per hop layer, one control slot per node and the data band
+        const uint32_t hop_layers = static_cast<uint32_t>(max_hops_) + 1;
+        const uint32_t active_slots =
+            3 * hop_layers + nodes +
+            std::min(nodes * node_data_slots, max_data_slots);
+        if (active_slots > kMaxSuperframeSlots) {
+            return "Slot parameters need more than 255 slots per superframe";
         }
         return "";
     }
