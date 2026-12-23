@@ -47,13 +47,14 @@ SubslotTiming SubslotScheduler::ComputeTiming(uint32_t slot_duration_ms,
         return true;
     };
 
-    // Pick the largest subslot count (up to the configured value) whose last
-    // subslot still completes a transmission of the given ToA within the slot.
-    // When ToA is small relative to the slot (low spreading factors) the full
-    // configured count fits and behaviour is unchanged; when ToA approaches the
-    // slot duration (high spreading factors) the count collapses toward a
-    // single subslot rather than scheduling TX past the slot boundary. With ToA
-    // unknown (0) the configured count is kept.
+    // Pick the largest subslot count (up to the configured value) whose TX
+    // window holds a transmission of the given ToA, so that a transmission
+    // ends before the next subslot's guard and the last one ends before the
+    // trailing guard. When ToA is small relative to the slot (low spreading
+    // factors) the full configured count fits and behaviour is unchanged; when
+    // ToA approaches the slot duration (high spreading factors) the count
+    // collapses toward a single subslot rather than scheduling TX past the
+    // slot boundary. With ToA unknown (0) the configured count is kept.
     uint8_t effective_subslots = config.num_subslots;
     uint32_t subslot_duration = 0;
     uint32_t tx_window = 0;
@@ -62,13 +63,9 @@ SubslotTiming SubslotScheduler::ComputeTiming(uint32_t slot_duration_ms,
         for (uint8_t n = config.num_subslots; n >= 1; --n) {
             uint32_t sd = 0;
             uint32_t txw = 0;
-            if (compute_layout(n, sd, txw)) {
-                uint32_t last_offset =
-                    static_cast<uint32_t>(n - 1) * sd + config.guard_time_ms;
-                if (last_offset + toa_ms <= slot_duration_ms) {
-                    effective_subslots = n;
-                    break;
-                }
+            if (compute_layout(n, sd, txw) && toa_ms <= txw) {
+                effective_subslots = n;
+                break;
             }
             if (n == 1)
                 break;
