@@ -327,9 +327,8 @@ TEST_F(NMElectionPriorityTest, NetworkManagerRoleNeverYieldsToAutoClaim) {
 
         const bool all_auto = low_byte == 0xC8 || low_byte >= 0xFE;
         for (uint16_t auto_low = 0; auto_low <= 0xFF; ++auto_low) {
-            if (!all_auto &&
-                std::find(sampled_auto.begin(), sampled_auto.end(),
-                          auto_low) == sampled_auto.end()) {
+            if (!all_auto && std::find(sampled_auto.begin(), sampled_auto.end(),
+                                       auto_low) == sampled_auto.end()) {
                 continue;
             }
             const BaseMessage& claim = auto_claims[auto_low];
