@@ -2151,6 +2151,60 @@ TEST_F(NetworkServiceCoverageTest, ImplausibleSyncBeaconIsIgnoredWhole) {
     EXPECT_EQ(service_->GetNetworkManagerAddress(), kNMAddress);
 }
 
+// A received sync beacon frame announcing a slot duration of 0 ms
+class ZeroSlotDurationSyncBeaconTest
+    : public NetworkServiceCoverageTest,
+      public ::testing::WithParamInterface<INetworkService::ProtocolState> {
+   protected:
+    static constexpr AddressType kFrameSource = 0x0002;
+
+    static std::vector<uint8_t> Frame() {
+        return {
+            0xFF, 0xFF,              // destination: broadcast
+            0x02, 0x00,              // source
+            0x46,                    // type: SYNC_BEACON
+            0x0E,                    // payload size
+            0x00, 0x00,              // network id
+            0x14,                    // total slots
+            0x00, 0x00,              // slot duration (ms)
+            0x02, 0x00,              // network manager
+            0x00,                    // hop count
+            0x00, 0x00, 0x00, 0x00,  // propagation delay (ms)
+            0x01,                    // max hops
+            0x01,                    // node count
+        };
+    }
+};
+
+TEST_P(ZeroSlotDurationSyncBeaconTest, IsIgnoredWhole) {
+    service_->SetState(GetParam());
+    ASSERT_NE(service_->GetNetworkManagerAddress(), kFrameSource);
+    const uint32_t slot_duration = superframe_->GetSlotDuration();
+    ASSERT_NE(slot_duration, 0u);
+
+    const std::vector<uint8_t> frame = Frame();
+    auto message = BaseMessage::CreateFromSerialized(frame);
+    ASSERT_TRUE(message.has_value());
+    ASSERT_EQ(message->GetType(), MessageType::SYNC_BEACON);
+
+    service_->ProcessReceivedMessage(*message, 100);
+
+    EXPECT_NE(service_->GetNetworkManagerAddress(), kFrameSource);
+    EXPECT_EQ(service_->GetState(), GetParam());
+    EXPECT_EQ(superframe_->GetSlotDuration(), slot_duration);
+
+    // A well-formed beacon is still followed afterwards.
+    service_->ProcessReceivedMessage(MakeSyncBeacon(kNMAddress), 100);
+    EXPECT_EQ(service_->GetNetworkManagerAddress(), kNMAddress);
+}
+
+INSTANTIATE_TEST_SUITE_P(
+    ReceivingStates, ZeroSlotDurationSyncBeaconTest,
+    ::testing::Values(INetworkService::ProtocolState::DISCOVERY,
+                      INetworkService::ProtocolState::JOINING,
+                      INetworkService::ProtocolState::NORMAL_OPERATION,
+                      INetworkService::ProtocolState::FAULT_RECOVERY));
+
 TEST_F(NetworkServiceCoverageTest, RoutingTableUsesConfiguredNodeLimit) {
     INetworkService::NetworkConfig cfg;
     cfg.node_address = kNodeAddress;
