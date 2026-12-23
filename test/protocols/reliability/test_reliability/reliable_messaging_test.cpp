@@ -433,6 +433,32 @@ TEST_F(ReliableMessagingTest, HugeExplicitGroupWindowDoesNotCloseAtOnce) {
     EXPECT_EQ(messaging_->GetReliablePendingCount(), 1u);
 }
 
+/**
+ * @brief The first messages of a sender that restarted from scratch are new,
+ *        whatever sequence its new stream starts at.
+ */
+TEST_F(ReliableMessagingTest, MessagesOfARestartedSenderAreDelivered) {
+    // First run of the sender: a busy stream up to sequence 100
+    uint32_t sender_uptime_ms = 30000;
+    for (uint8_t seq = 69; seq <= 100; ++seq) {
+        ASSERT_TRUE(messaging_->AcceptReliable(
+            kPeer, reliability::StreamKind::kUnicast, seq, sender_uptime_ms));
+        sender_uptime_ms += 1000;
+    }
+
+    // The sender restarts, draws a new first sequence and sends again once
+    // it has been up for longer than in its first run
+    int delivered = 0;
+    for (uint8_t seq = 80; seq <= 100; ++seq) {
+        if (messaging_->AcceptReliable(kPeer, reliability::StreamKind::kUnicast,
+                                       seq, sender_uptime_ms)) {
+            delivered++;
+        }
+        sender_uptime_ms += 1000;
+    }
+    EXPECT_EQ(delivered, 21);
+}
+
 }  // namespace test
 }  // namespace lora_mesh
 }  // namespace protocols
