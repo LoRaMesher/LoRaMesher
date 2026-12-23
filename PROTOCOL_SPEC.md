@@ -2532,6 +2532,8 @@ void ApplyPendingJoin() {
 
 #### 6.3.2 Join Response Processing
 
+A joining node acts on a JOIN_RESPONSE only when its source is the Network Manager it is joining, the one announced in the sync beacon it heard. A sponsor relays the response with the manager as source (Section 6.4.3). A response from any other source is ignored, whatever its status, and the node stays in JOINING.
+
 ```cpp
 void ProcessJoinResponse(const JoinResponse& response) {
     switch (response.status) {

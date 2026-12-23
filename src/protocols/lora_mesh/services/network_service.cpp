@@ -2141,6 +2141,14 @@ Result NetworkService::ProcessJoinResponse(const BaseMessage& message,
     LOG_INFO("Join response from 0x%04X: status=%d, network=0x%04X, slots=%d",
              source, static_cast<int>(status), network_id, allocated_slots);
 
+    // Only the manager this node asked can answer; a sponsor relays the
+    // response with the manager as source
+    if (source != network_manager_) {
+        LOG_DEBUG("Ignoring join response - not from manager 0x%04X",
+                  network_manager_.load());
+        return Result::Success();
+    }
+
     if (status == JoinResponseStatus::ACCEPTED) {
         // Store the assigned control slot index
         my_control_slot_index_ = join_response_opt->GetControlSlotIndex();
