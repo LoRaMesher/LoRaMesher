@@ -8,6 +8,7 @@
 #include <cmath>
 #include <tuple>
 #include "types/error_codes/loramesher_error_codes.hpp"
+#include "utils/time_utils.hpp"
 
 namespace loramesher {
 namespace types {
@@ -42,7 +43,7 @@ uint32_t Superframe::GetSuperframeDuration() const {
 }
 
 uint16_t Superframe::GetCurrentSlot(uint32_t current_time) const {
-    if (current_time < superframe_start_time) {
+    if (!utils::TimeReached(current_time, superframe_start_time)) {
         return 0;  // Before superframe started
     }
 
@@ -65,7 +66,7 @@ uint32_t Superframe::GetSlotEndTime(uint16_t slot_number) const {
 }
 
 bool Superframe::IsNewSuperframe(uint32_t current_time) const {
-    if (current_time < superframe_start_time) {
+    if (!utils::TimeReached(current_time, superframe_start_time)) {
         return false;
     }
 

@@ -1117,16 +1117,19 @@ TEST(SuperframeServiceGetCurrentSlotTest, ReturnsZeroBeforeStart) {
  * @brief GetCurrentSlot() returns 0 when current time is before superframe start.
  *
  * We set superframe_start_time_ to a future value by calling SynchronizeWith
- * with a very large future slot start time.
+ * with a slot start time half a superframe ahead.
  */
 TEST_F(SuperframeServiceSynchronizeWithTest,
        GetCurrentSlotBeforeStartTimeReturnsZero) {
     ASSERT_TRUE(service_->StartSuperframe().IsSuccess());
 
-    // Synchronize with a far-future time so superframe_start_time_ > tick count
-    service_->SynchronizeWith(0xFFFFFFF0u, 0u);
+    // Synchronize with a future time so the superframe has not started yet
+    const uint32_t future_start =
+        GetRTOS().getTickCount() + service_->GetSuperframeDuration() / 2;
+    service_->SynchronizeWith(future_start, 0u);
+    ASSERT_EQ(service_->GetSlotStartTime(0), future_start);
 
-    // GetCurrentSlot should return 0 because current_time < superframe_start_time_
+    // GetCurrentSlot should return 0 because the start lies ahead
     uint16_t slot = service_->GetCurrentSlot();
     EXPECT_EQ(slot, 0u);
 }
