@@ -57,7 +57,10 @@ binary before building another suite if a run is still using it.
 pio run -e esp32
 ```
 
-Verifies the library compiles for ESP32 (catches errors in Arduino/RadioLib-specific code paths).
+Compiles the library for ESP32 and links it with `examples/simple_example/src/main.cpp`,
+which provides `setup()`/`loop()` (the root project has no sketch of its own). It exits 0
+only when the library and that example compile and every symbol resolves, and catches
+errors in Arduino/RadioLib-specific code paths.
 
 ### CMake (Desktop Testing)
 ```bash
