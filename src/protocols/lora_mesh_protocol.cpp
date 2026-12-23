@@ -8,6 +8,7 @@
 #include "os/os_port.hpp"
 #include "protocols/lora_mesh/routing/distance_vector_routing_table.hpp"
 #include "protocols/lora_mesh/services/slot_tx_budget.hpp"
+#include "types/messages/loramesher/join_request_header.hpp"
 #include "types/messages/message_type.hpp"
 #include "types/radio/radio_event.hpp"
 #include "types/storage/resume_snapshot_codec.hpp"
@@ -17,6 +18,14 @@
 
 namespace {
 using namespace loramesher::types::protocols::lora_mesh;
+
+/// Size of the frame a discovery slot is laid out for. Join requests are the
+/// frames that contend in a discovery slot, so every sender sizes the subslot
+/// layout by a join request and all of them divide the slot the same way
+/// whatever message each one sends.
+constexpr uint8_t kDiscoveryLayoutFrameSize = static_cast<uint8_t>(
+    loramesher::BaseHeader::Size() +
+    loramesher::JoinRequestHeader::JoinRequestFieldsSize());
 }  // namespace
 
 namespace loramesher {
@@ -1476,8 +1485,18 @@ Result LoRaMeshProtocol::TrySendSubslottedMessage(
     uint8_t msg_size = static_cast<uint8_t>(message->GetTotalSize());
     uint32_t msg_toa_ms = hardware_->getTimeOnAir(msg_size);
 
+    // The subslot count depends on the time on air, so senders that share a
+    // slot lay it out for the same frame: discovery slots carry frames of
+    // several sizes and are laid out for a join request, sync beacons all
+    // have one size.
+    uint32_t layout_toa_ms = msg_toa_ms;
+    if (slot_type == SlotAllocation::SlotType::DISCOVERY_TX) {
+        layout_toa_ms = hardware_->getTimeOnAir(kDiscoveryLayoutFrameSize);
+    }
+
     auto subslot_timing = lora_mesh::SubslotScheduler::ComputeTiming(
-        superframe_service_->GetSlotDuration(), config, identifier, msg_toa_ms);
+        superframe_service_->GetSlotDuration(), config, identifier,
+        layout_toa_ms, msg_toa_ms);
 
     bool use_subslot = false;
     if (subslot_timing.is_valid) {
