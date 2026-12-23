@@ -1151,6 +1151,9 @@ bool DistanceVectorRoutingTable::ProcessRoutingTableMessage(
             new_node.next_hop = source_address;
             new_node.routing_entry.hop_count = hop_count_via_source;
             new_node.routing_entry.link_quality = actual_link_quality;
+            // The advertised reception quality is the sender's measurement,
+            // not this node's.
+            new_node.routing_entry.reception_quality = 0;
             new_node.last_updated = reception_timestamp;
             new_node.last_seen = reception_timestamp;
             new_node.is_active = true;
