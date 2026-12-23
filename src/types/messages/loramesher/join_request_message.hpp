@@ -28,6 +28,7 @@ class JoinRequestMessage : public IConvertibleToBaseMessage {
       * @param src Source address of the message
       * @param requested_slots Number of data slots requested
       * @param additional_info Optional additional information to include
+      *        (at most 249 bytes)
       * @param next_hop Next hop for message forwarding (0 for direct)
       * @param sponsor_address Sponsor node address (0 for no sponsor)
       * @param hop_count Number of hops from joining node (0 for direct)
