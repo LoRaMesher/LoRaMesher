@@ -411,8 +411,10 @@ bool ResumeSnapshotCodec::IsValid(const ResumeSnapshot& snapshot) {
     if (snapshot.schedule.slots.size() > kMaxSlots) {
         return false;
     }
-    for (const auto& slot : snapshot.schedule.slots) {
-        if (!IsKnownSlotType(slot.type)) {
+    // The slot table is saved in slot order
+    for (size_t i = 0; i < snapshot.schedule.slots.size(); ++i) {
+        const auto& slot = snapshot.schedule.slots[i];
+        if (slot.slot_number != i || !IsKnownSlotType(slot.type)) {
             return false;
         }
     }
