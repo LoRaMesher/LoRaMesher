@@ -258,6 +258,104 @@ TEST_F(NMElectionPriorityTest, TiedClaimDuringBackoffHigherAddressSurrenders) {
     EXPECT_FALSE(TakeClaim(*y).has_value());
 }
 
+TEST_F(NMElectionPriorityTest, ConfiguredManagerKeepsNetworkOnAutoMemberClaim) {
+    UseVirtualTime();
+    auto manager = MakeNode(0x10C8, NodeRole::NETWORK_MANAGER);
+    auto member = MakeNode(0x1002, NodeRole::AUTO);
+    BecomeManager(*manager);
+    manager->queue->ClearAllQueues();
+
+    // The member stops hearing beacons and runs for manager
+    EnterFaultRecovery(*member);
+    ExpireBackoff(*member);
+    auto member_claim = TakeClaim(*member);
+    ASSERT_TRUE(member_claim.has_value());
+
+    Deliver(*manager, *member_claim);
+    EXPECT_EQ(manager->service->GetState(), State::NETWORK_MANAGER);
+
+    // The manager answers with its own claim and the member gives up
+    auto manager_claim = TakeClaim(*manager);
+    ASSERT_TRUE(manager_claim.has_value());
+    Deliver(*member, *manager_claim);
+    EXPECT_EQ(member->service->GetState(), State::DISCOVERY);
+}
+
+TEST_F(NMElectionPriorityTest, AutoManagerYieldsToNetworkManagerRoleClaim) {
+    const std::vector<std::pair<AddressType, AddressType>> pairs = {
+        {0x10C8, 0x1002}, {0x10FF, 0x1000}, {0x1080, 0x1001}};
+    for (const auto& [configured_address, auto_address] : pairs) {
+        SCOPED_TRACE(testing::Message()
+                     << "NETWORK_MANAGER role 0x" << std::hex
+                     << configured_address << ", AUTO 0x" << auto_address);
+        auto configured =
+            MakeNode(configured_address, NodeRole::NETWORK_MANAGER);
+        auto incumbent = MakeNode(auto_address, NodeRole::AUTO);
+        BecomeManager(*configured);
+        BecomeManager(*incumbent);
+
+        Deliver(*incumbent, Claim(*configured));
+        EXPECT_EQ(incumbent->service->GetState(), State::DISCOVERY);
+    }
+}
+
+TEST_F(NMElectionPriorityTest, NetworkManagerRoleNeverYieldsToAutoClaim) {
+    // Claims of AUTO nodes for every low address byte
+    std::vector<BaseMessage> auto_claims;
+    for (uint16_t low_byte = 0; low_byte <= 0xFF; ++low_byte) {
+        auto node = MakeNode(static_cast<AddressType>(0x2000 | low_byte),
+                             NodeRole::AUTO);
+        node->service->SetState(State::FAULT_RECOVERY);
+        node->service->StartElectionBackoff();
+        auto_claims.push_back(Claim(*node));
+    }
+
+    // AUTO low bytes every configured manager is checked against; the
+    // managers with the weakest priorities are checked against all of them
+    const std::vector<uint8_t> sampled_auto = {0x00, 0x01, 0x02, 0x7F,
+                                               0x80, 0xFE, 0xFF};
+    constexpr int kReportedFailures = 5;
+    int failures = 0;
+
+    for (uint16_t low_byte = 0; low_byte <= 0xFF; ++low_byte) {
+        auto manager = MakeNode(static_cast<AddressType>(0x1000 | low_byte),
+                                NodeRole::NETWORK_MANAGER);
+        manager->service->SetState(State::FAULT_RECOVERY);
+        manager->service->StartElectionBackoff();
+        manager->service->SetState(State::NETWORK_MANAGER);
+        const uint8_t manager_priority = PriorityOf(Claim(*manager));
+
+        const bool all_auto = low_byte == 0xC8 || low_byte >= 0xFE;
+        for (uint16_t auto_low = 0; auto_low <= 0xFF; ++auto_low) {
+            if (!all_auto &&
+                std::find(sampled_auto.begin(), sampled_auto.end(),
+                          auto_low) == sampled_auto.end()) {
+                continue;
+            }
+            const BaseMessage& claim = auto_claims[auto_low];
+            manager->queue->ClearAllQueues();
+            Deliver(*manager, claim);
+            if (manager->service->GetState() == State::NETWORK_MANAGER &&
+                manager_priority < PriorityOf(claim)) {
+                continue;
+            }
+            if (++failures <= kReportedFailures) {
+                ADD_FAILURE()
+                    << "NETWORK_MANAGER role node 0x" << std::hex
+                    << manager->address << " (priority " << std::dec
+                    << static_cast<int>(manager_priority)
+                    << ") against AUTO claim from 0x" << std::hex
+                    << claim.GetSource() << " (priority " << std::dec
+                    << static_cast<int>(PriorityOf(claim)) << "): state "
+                    << static_cast<int>(manager->service->GetState());
+            }
+            manager->service->SetState(State::NETWORK_MANAGER);
+        }
+    }
+    EXPECT_EQ(failures, 0) << "pairs where the configured manager yielded "
+                              "or did not have the lower priority value";
+}
+
 }  // namespace test
 }  // namespace lora_mesh
 }  // namespace protocols
