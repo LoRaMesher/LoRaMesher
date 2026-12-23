@@ -1872,8 +1872,11 @@ Result NetworkService::ProcessJoinRequest(const BaseMessage& message,
     auto next_hop = join_request_opt->GetHeader().GetNextHop();
     auto sponsor_address = join_request_opt->GetHeader().GetSponsorAddress();
 
-    // Handle sponsor-based join request forwarding
-    if (network_manager_ != node_address_) {
+    // Handle sponsor-based join request forwarding. A node that gave up the
+    // manager role still holds its own address as manager until it hears the
+    // beacon of another one, so the state decides as well.
+    if (state_ != ProtocolState::NETWORK_MANAGER ||
+        network_manager_ != node_address_) {
         // If we are the designated sponsor, forward to network manager via routing table
         if (sponsor_address != 0 && sponsor_address == node_address_ &&
             next_hop == node_address_) {

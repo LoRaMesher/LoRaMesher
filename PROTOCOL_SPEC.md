@@ -2473,7 +2473,7 @@ sequenceDiagram
 
 The protocol implements a coordinated join process to ensure network stability and proper synchronization. Up to 3 nodes can join per superframe cycle; additional requests receive `RETRY_LATER`. All accepted joins are applied atomically at the superframe boundary with a single slot table rebuild.
 
-**Addressing**: the destination of a JOIN_REQUEST is the Network Manager announced in the sync beacon the joining node heard. A Network Manager processes a request only when that destination is its own address, so a request for the manager of another network in range is ignored.
+**Addressing**: the destination of a JOIN_REQUEST is the Network Manager announced in the sync beacon the joining node heard. Only a node in the NETWORK_MANAGER state processes a request, and only when that destination is its own address, so a request for the manager of another network in range is ignored. A node that has left the NETWORK_MANAGER state (it yielded to another manager or its role changed) no longer answers.
 
 **Join Request Buffering Process**:
 
