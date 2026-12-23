@@ -279,7 +279,9 @@ Messages use a bit-field organization for systematic categorization and efficien
  * - Bits 7-4 (high nibble): Main message category
  * - Bits 3-0 (low nibble): Subtype within the category
  *
- * This allows for 16 main categories with 16 subtypes each = 256 possible message types
+ * The byte has room for 16 main categories with 16 subtypes each. A node accepts
+ * the four categories below with subtypes 1 to 15 and discards a frame with any
+ * other type value
  */
 enum class MessageType : uint8_t {
     // Main categories (high nibble)
@@ -327,7 +329,7 @@ if (main_type == MessageType::SYSTEM_MSG) {
 
 **Systematic Extension**: New message types can be added systematically within existing categories or by creating new categories.
 
-**Protocol Evolution**: The 4+4 bit structure provides room for 240+ additional message types while maintaining backward compatibility.
+**Protocol Evolution**: Of the 256 values of the type byte, 16 are defined. The validity check (`message_type::IsValidType`) accepts 60: the four categories `0x1x` to `0x4x` with subtypes 1 to 15. A new subtype in one of these categories passes the check as it is and is dropped by nodes that have no handler for it. A new category, or subtype 0, needs a change of the check on every node.
 
 ### 3.2 Core Message Types
 
@@ -536,7 +538,7 @@ struct SyncBeaconHeader {
     AddressType destination = 0xFFFF;    // Broadcast to all nodes (2 bytes)
     AddressType source;                  // Current transmitter address (2 bytes)
     MessageType type = SYNC_BEACON;      // Message type 0x46 (1 byte)
-    uint8_t payload_size = 0;            // No payload data (1 byte)
+    uint8_t payload_size;                // Size of the sync fields below (1 byte)
 
     // Core synchronization fields (7 bytes)
     uint16_t network_id;                 // Network identifier (2 bytes)
@@ -710,9 +712,9 @@ ACK payload (6 bytes):
 
 All messages use little-endian byte order and are serialized using the following process:
 
-1. **Header Creation**: Message type and routing information
-2. **Payload Serialization**: Application data with length prefix
-3. **Checksum Calculation**: Simple XOR checksum of all bytes
+1. **Header Creation**: The 6-byte BaseHeader (destination, source, message type, payload size)
+2. **Payload Serialization**: The message-specific fields followed by the application data. The `payload_size` byte of the BaseHeader is the only length field and counts both
+3. **Integrity**: The frame carries no checksum of its own. It relies on the CRC of the LoRa physical layer (enabled by default in `RadioConfig`)
 4. **Size Validation**: Ensure total size ≤ 255 bytes (LoRa constraint)
 
 ---
@@ -1477,7 +1479,7 @@ struct SyncBeaconHeader {
     AddressType destination = 0xFFFF;    // Broadcast to all nodes (2 bytes)
     AddressType source;                  // Current transmitter address (2 bytes)
     MessageType type = SYNC_BEACON;      // Message type 0x46 (1 byte)
-    uint8_t payload_size = 0;            // No payload data (1 byte)
+    uint8_t payload_size;                // Size of the sync fields below (1 byte)
 
     // Core synchronization fields (7 bytes)
     uint16_t network_id;                 // Network identifier (2 bytes)
@@ -2315,7 +2317,7 @@ while (true) {
 
 #### 5.10.4 Interaction with the TX Guard Time (Section 5.7)
 
-The **protocol-level** TX guard time (section 5.6) is a separate delay applied
+The **protocol-level** TX guard time (section 5.7) is a separate delay applied
 *inside* the TX slot to ensure RX nodes are ready. The **application guard time**
 used by `GetTimeUntilNextDataSlot()` is an *additional, earlier* offset applied
 *outside* the TX slot to give the application itself time to wake up and queue
@@ -3025,13 +3027,13 @@ Recovery flow when sync is lost:
 
 | Frame Size | SF7 | SF8 | SF9 | SF10 | SF11 | SF12 |
 |------------|-----|-----|-----|------|------|------|
-| 20 bytes (Sync Beacon) | 25ms | 46ms | 82ms | 164ms | 329ms | 658ms |
-| 50 bytes | 51ms | 103ms | 185ms | 371ms | 741ms | 1.4s |
-| 100 bytes | 82ms | 144ms | 267ms | 535ms | 1.0s | 2.1s |
-| 200 bytes | 144ms | 267ms | 493ms | 989ms | 1.9s | 3.9s |
-| 255 bytes | 185ms | 329ms | 616ms | 1.2s | 2.4s | 4.9s |
+| 20 bytes (Sync Beacon) | 57ms | 103ms | 185ms | 371ms | 741ms | 1319ms |
+| 50 bytes | 98ms | 175ms | 329ms | 616ms | 1315ms | 2302ms |
+| 100 bytes | 174ms | 308ms | 554ms | 1026ms | 2216ms | 3940ms |
+| 200 bytes | 318ms | 564ms | 1005ms | 1845ms | 4018ms | 7217ms |
+| 255 bytes | 400ms | 707ms | 1250ms | 2296ms | 5001ms | 9019ms |
 
-*Calculated for BW=125kHz, CR=4/5, with 8-byte preamble. Optimized sync beacons significantly reduce air time and power consumption.*
+*Calculated with `airtime::CalculateTimeOnAirMs` (`utils/lora_airtime.hpp`) for BW=125kHz, CR=4/5, an 8-symbol preamble, CRC on, explicit header, and Low Data Rate Optimization on at SF11 and SF12. Frames above the SF-derived `max_packet_size` (Section 7.4) are not sent with the default configuration. Optimized sync beacons significantly reduce air time and power consumption.*
 
 ### 9.4 Memory Usage
 
