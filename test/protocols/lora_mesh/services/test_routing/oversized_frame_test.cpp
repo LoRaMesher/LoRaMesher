@@ -11,6 +11,7 @@
 #include <gtest/gtest.h>
 
 #include <algorithm>
+#include <string>
 #include <vector>
 
 #include "routing_test_fixture.hpp"
@@ -171,6 +172,50 @@ TEST_F(OversizedFrameTests, FrameAbove255BytesIsNeverTransmitted) {
     EXPECT_FALSE(HasReceivedMessageFrom(*manager_, member_->address));
     EXPECT_EQ(member_->protocol->GetTxQueueSize(), 0u);
 }
+
+class FrameAtPacketLimitTests : public OversizedFrameTests,
+                                public ::testing::WithParamInterface<uint8_t> {
+};
+
+/**
+ * @brief A broadcast whose frame is exactly max_packet_size is delivered
+ *
+ * For each spreading factor the member broadcasts the largest payload the API
+ * accepts. The frame has to leave the member's TX queue through the radio and
+ * reach the manager unchanged.
+ */
+TEST_P(FrameAtPacketLimitTests, BroadcastAtPacketLimitIsDelivered) {
+    const uint8_t sf = GetParam();
+    ASSERT_NO_FATAL_FAILURE(FormPair(sf));
+
+    const size_t packet_limit = RadioConfig::GetMaxPacketSizeForSf(sf, 125.0F);
+    const size_t header =
+        BaseHeader::Size() + BroadcastMessage::kBroadcastFieldsSize;
+    ASSERT_GT(packet_limit, header);
+    const std::vector<uint8_t> payload(packet_limit - header, 0x3C);
+
+    Result result = member_->protocol->SendBroadcast(payload);
+    ASSERT_TRUE(result.IsSuccess()) << result.GetErrorMessage();
+
+    bool received = AdvanceTime(
+        superframe_ms_ * 4, superframe_ms_ * 4, 50u, 0,
+        [&]() { return HasReceivedMessageFrom(*manager_, member_->address); });
+    ASSERT_TRUE(received) << "Manager did not receive the " << packet_limit
+                          << "-byte frame at SF" << static_cast<int>(sf);
+    auto messages = GetReceivedMessages(*manager_, member_->address);
+    ASSERT_EQ(messages.size(), 1u);
+    EXPECT_TRUE(std::ranges::equal(messages[0].GetPayload(), payload));
+
+    EXPECT_EQ(LongestFrameSentByMember(), packet_limit);
+    EXPECT_EQ(member_->protocol->GetTxQueueSize(), 0u);
+}
+
+INSTANTIATE_TEST_SUITE_P(AllSpreadingFactors, FrameAtPacketLimitTests,
+                         ::testing::Values<uint8_t>(7, 8, 9, 10, 11, 12),
+                         [](const ::testing::TestParamInfo<uint8_t>& info) {
+                             return "SF" + std::to_string(
+                                               static_cast<int>(info.param));
+                         });
 
 }  // namespace test
 }  // namespace loramesher
