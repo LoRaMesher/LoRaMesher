@@ -175,12 +175,10 @@ bool DistanceVectorRoutingTable::UpdateRoute(
         }
     } else {
         // Add new node
-        if (WouldExceedLimit()) {
-            if (!RemoveOldestNode()) {
-                LOG_WARNING("Cannot add node 0x%04X: routing table full",
-                            destination);
-                return false;
-            }
+        if (!MakeRoomForNode()) {
+            LOG_WARNING("Cannot add node 0x%04X: routing table full",
+                        destination);
+            return false;
         }
 
         types::protocols::lora_mesh::NetworkNodeRoute new_node(
@@ -237,12 +235,10 @@ bool DistanceVectorRoutingTable::AddNode(
         return true;
     } else {
         // Add new node
-        if (WouldExceedLimit()) {
-            if (!RemoveOldestNode()) {
-                LOG_WARNING("Cannot add node 0x%04X: routing table full",
-                            node.routing_entry.destination);
-                return false;
-            }
+        if (!MakeRoomForNode()) {
+            LOG_WARNING("Cannot add node 0x%04X: routing table full",
+                        node.routing_entry.destination);
+            return false;
         }
 
         nodes_.push_back(node);
@@ -277,12 +273,10 @@ bool DistanceVectorRoutingTable::UpdateNode(AddressType node_address,
         return changed;
     } else {
         // Add new node if it doesn't exist
-        if (WouldExceedLimit()) {
-            if (!RemoveOldestNode()) {
-                LOG_WARNING("Cannot add node 0x%04X: routing table full",
-                            node_address);
-                return false;
-            }
+        if (!MakeRoomForNode()) {
+            LOG_WARNING("Cannot add node 0x%04X: routing table full",
+                        node_address);
+            return false;
         }
 
         // Create new node with NetworkNodeRoute
@@ -928,12 +922,10 @@ bool DistanceVectorRoutingTable::ProcessRoutingTableMessage(
         }
     } else {
         // Add source as new direct neighbor
-        if (WouldExceedLimit()) {
-            if (!RemoveOldestNode()) {
-                // Can't make space, but continue processing other entries
-                LOG_WARNING("Cannot add source node 0x%04X: routing table full",
-                            source_address);
-            }
+        if (!MakeRoomForNode()) {
+            // Can't make space, but continue processing other entries
+            LOG_WARNING("Cannot add source node 0x%04X: routing table full",
+                        source_address);
         }
 
         if (!WouldExceedLimit()) {  // Check again after potential removal
@@ -1140,10 +1132,8 @@ bool DistanceVectorRoutingTable::ProcessRoutingTableMessage(
             node_it->UpdateLastSeen(reception_timestamp);
         } else {
             // Add new node
-            if (WouldExceedLimit()) {
-                if (!RemoveOldestNode()) {
-                    continue;  // Skip this entry if we can't make space
-                }
+            if (!MakeRoomForNode()) {
+                continue;  // Skip this entry if we can't make space
             }
 
             types::protocols::lora_mesh::NetworkNodeRoute new_node;
@@ -1256,6 +1246,10 @@ uint8_t DistanceVectorRoutingTable::RecallCapabilities(
 
 bool DistanceVectorRoutingTable::WouldExceedLimit() const {
     return max_nodes_ > 0 && nodes_.size() >= max_nodes_;
+}
+
+bool DistanceVectorRoutingTable::MakeRoomForNode() {
+    return !WouldExceedLimit() || RemoveOldestNode();
 }
 
 bool DistanceVectorRoutingTable::RemoveOldestNode() {

@@ -186,6 +186,13 @@ class DistanceVectorRoutingTable : public IRoutingTable {
     bool WouldExceedLimit() const;
 
     /**
+     * @brief Evict the oldest non-manager node when the table is full
+     *
+     * @return bool False when the table is full and no node can be evicted
+     */
+    bool MakeRoomForNode();
+
+    /**
      * @brief Remove the oldest non-manager node to make space
      * 
      * @return bool True if a node was removed
