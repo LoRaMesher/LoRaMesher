@@ -1333,6 +1333,9 @@ uint8_t NetworkService::CalculateLinkQuality(AddressType node_address) const {
 size_t NetworkService::ComputeBroadcastSliceCapacity() const {
     constexpr size_t header_overhead =
         BaseHeader::Size() + RoutingTableHeader::RoutingTableFieldsSize();
+    static_assert(LoRaMeshProtocolConfig::kMinPacketSize ==
+                      header_overhead + RoutingTableEntry::Size(),
+                  "kMinPacketSize must hold a routing frame with one entry");
     if (config_.max_packet_size <= header_overhead) {
         return 0;
     }

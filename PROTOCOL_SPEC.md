@@ -1419,6 +1419,10 @@ An index whose slots would exceed `max_data_slots` gets no data slots.
 `default_data_slots` (default 2) must be configured identically on every node;
 `max_data_slots` defaults to 100.
 
+`LoRaMeshProtocolConfig::Validate()` rejects slot parameters no network can
+use: `default_data_slots = 0`, `max_network_nodes < 2` and
+`max_data_slots < default_data_slots`.
+
 ### 5.2 Timing Parameters
 
 The TDMA timing is configured through two separate structures:
@@ -2879,7 +2883,7 @@ The LoRa PHY ceiling is 255 bytes. LoRaMesher additionally selects an **SF-deriv
 
 **Authoritative helper:** `RadioConfig::GetMaxPacketSizeForSf(sf, bw_khz)` is the single source of truth and is usable by library code, tests, and downstream applications.
 
-**Override semantics:** `max_packet_size` is an upper bound that is itself capped by the SF-derived limit: `LoRaMeshProtocol::Configure()` applies `min(max_packet_size, GetMaxPacketSizeForSf(sf, bw_khz))` for the live radio settings. A value below the cap is kept; a value above it (including the 255 default) is reduced to the cap. When the value was set with `LoRaMeshProtocolConfig::setMaxPacketSize()` and exceeds the cap, `Configure()` also logs a warning; values from the constructor are treated as defaults and are clamped silently.
+**Override semantics:** `max_packet_size` is an upper bound that is itself capped by the SF-derived limit: `LoRaMeshProtocol::Configure()` applies `min(max_packet_size, GetMaxPacketSizeForSf(sf, bw_khz))` for the live radio settings. A value below the cap is kept; a value above it (including the 255 default) is reduced to the cap. When the value was set with `LoRaMeshProtocolConfig::setMaxPacketSize()` and exceeds the cap, `Configure()` also logs a warning; values from the constructor are treated as defaults and are clamped silently. A value below 23 bytes, the size of a routing table frame with one entry, is rejected by `LoRaMeshProtocolConfig::Validate()`.
 
 **Frame overheads (unchanged):** BaseHeader is 6 bytes. Sync beacons are 20 bytes total (6 base + 14 sync-specific) and always fit regardless of SF. DATA/DATA_BROADCAST messages carry an additional 4-byte DataHeader, so the maximum data payload for a given SF is `max_packet_size - 6 (BaseHeader) - 4 (DataHeader)`. Example: at SF10/BW125 the data payload is capped at 41 bytes. DATA_RELIABLE and acknowledged DATA_GROUP carry an extra 5-byte reliable prefix (reducing the payload cap by 5); DATA_GROUP uses a 5-byte extension (one extra flags byte versus broadcast).
 
