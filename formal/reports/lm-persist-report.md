@@ -276,3 +276,8 @@ Observations that are not defects but worth knowing:
 ### Not proposed
 
 A further saving would be to skip the 33 statistics bytes for neighbours that are not on any used route. The model does not say which statistics the routing needs after resume, so this is not claimed.
+
+## 7. Verification against the firmware
+
+None of the findings of this report has been checked on the C++ yet. No failing test on the
+real code exists for D1 to D5. Until one exists, each of them is a statement about the model.

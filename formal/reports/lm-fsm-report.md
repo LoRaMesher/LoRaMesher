@@ -368,3 +368,31 @@ are events, not clocks.
   shows that the result does not depend on who expires first when the comparison is total. In
   the firmware variant the same check fails exactly when the expiries are close, which is what
   the stagger tries to avoid by timing alone.
+
+## 7. Verification against the firmware
+
+After this report was written, its findings were checked on the C++ of the repository
+`LoRaMesher/LoRaMesher`. A finding counts as confirmed once a GoogleTest fails on the real code
+for the reason the report gives. The text above is kept as it was written. This section says
+what the check confirmed and where the model or the report was inaccurate.
+
+| Finding | Result on the C++ | Issue | Pull request |
+|---|---|---|---|
+| 3.1, election priority ties never resolve | confirmed, fixed | #166 | #168 |
+| 3.2, the NETWORK_MANAGER role can lose to AUTO | confirmed, fixed | #167 | #168 |
+| 3.3, join frames are not bound to the manager | confirmed, fixed | #171 | #172 |
+| 3.5, join admission counts a joiner twice | confirmed, fixed | #175 | #176 |
+| Sync beacon with slot duration 0 (timing report, D3) | confirmed, fixed | #162 | #164 |
+| 3.4 (NODE_ONLY creates a network after a role change), 3.6 (transitions against the specification), 3.7 | not checked yet | | |
+
+Where the report was inaccurate:
+
+- 3.3. The check on the code found one more case that the model does not have. A joiner also
+  acted on a REJECTED response that came from a foreign manager.
+- 3.3. The report calls the missing network id check a mismatch with PROTOCOL_SPEC.md 6.3.2.
+  That section does not require the join checks, so the spec mismatch part of the finding
+  does not hold. The bug does.
+- 3.5. The slot report lists the same double count as harmless. That was wrong. The retry of
+  a joiner at the edge of capacity is rejected, as this report says.
+- Where this report or the timing report says that a beacon with network id 0 passes, the
+  statement is slightly too strong. It does not pass in every state.

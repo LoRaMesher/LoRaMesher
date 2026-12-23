@@ -165,3 +165,26 @@ Slicing (`Slice.lean`)
 - How the model led to it: after repairing D1 the ghost route no longer lives for ever, but running the repaired network showed B still routing to the dead node for six more superframes. The only thing B waits for is silence, because A simply stops mentioning D. The repaired entries loop already had to handle "my next hop now says the destination is too far", and an advertisement with 255 hops is the extreme case of that. So the receiver side comes for free with the repair and only the sender side is new.
 
 No other improvement is claimed. The model gave no evidence for smaller broadcasts or shorter paths.
+
+## 7. Verification against the firmware
+
+After this report was written, its findings were checked on the C++ of the repository
+`LoRaMesher/LoRaMesher`. A finding counts as confirmed once a GoogleTest fails on the real code
+for the reason the report gives. The text above is kept as it was written. This section says
+what the check confirmed and where the model or the report was inaccurate.
+
+| Finding | Result on the C++ | Issue | Pull request |
+|---|---|---|---|
+| D1, ghost route kept alive by neighbours | confirmed, fixed | #181 | #183 |
+| D2, a neighbour's reception quality is relayed | confirmed, fixed | #163 | #165 |
+| D3, routing loop towards a node that left | confirmed, fixed by expiry | #182 | #183 |
+| D4, D5, D6 and the fragile assumptions | not checked yet | | |
+
+Where the report was inaccurate:
+
+- D1. The suggested fix refreshes `last_seen` only through the route's own next hop. On the
+  real cleanup timing that change alone was not enough, and the pull request had to do more.
+- D2. The copy of the advertised reception quality happens only in the branch that adds a new
+  node to the table. An entry for a node that is already known does not take the value.
+- D3. Part 1 of the suggested fix adopts the longer path from the next hop at once. On the
+  code this inflated the network depth at join time. The merged fix expires such a route.

@@ -417,3 +417,26 @@ guard, it is 5.7.
 - Cost and risk: needs the D2 fix as well.
 - How the model led here: the concrete case of D4 was computed with the fixed
   functions and gave slot 2 at 123 ms, the true position.
+
+## 7. Verification against the firmware
+
+After this report was written, its findings were checked on the C++ of the repository
+`LoRaMesher/LoRaMesher`. A finding counts as confirmed once a GoogleTest fails on the real code
+for the reason the report gives. The text above is kept as it was written. This section says
+what the check confirmed and where the model or the report was inaccurate.
+
+| Finding | Result on the C++ | Issue | Pull request |
+|---|---|---|---|
+| D1, D2 and D4, the tick counter wrap breaks the schedule and the synchronisation | confirmed, fixed | #177 | #178 |
+| D3, a sync beacon with slot duration 0 divides by zero | confirmed, fixed | #162 | #164 |
+| F1, F2, S1 (the air time table of the specification) and the ideas of section 6 | not checked yet | | |
+
+Where the report was inaccurate:
+
+- Tick counter wrap. The model missed one comparison site. It also missed the join timeout,
+  which compared the tick with its deadline in the same unsafe way. A join started shortly
+  before the wrap timed out at once. Both are part of the fix.
+- Tick counter wrap. One numeric sketch of the wrap cases (called W3 during the check) reaches
+  the bad branch only under an extra condition that the sketch does not state.
+- D3. The sentence about which receiver states accept the beacon is slightly too strong where
+  it says that network id 0 passes. It does not pass in every state.

@@ -6,6 +6,10 @@ commit, `6f8ef0a`). Integer widths, wraparound, casts and comparisons are kept e
 the C++, because that is where most defects hide. Each property of a component is a theorem
 checked by the Lean kernel.
 
+## Components
+
+Seven folders mirror the firmware as it is.
+
 | Folder | Component | C++ mirrored |
 |---|---|---|
 | `LoRaMesher/Routing` | distance-vector routing, link quality, table slicing | `distance_vector_routing_table.cpp`, `network_node_route.cpp` |
@@ -15,6 +19,15 @@ checked by the Lean kernel.
 | `LoRaMesher/Codec` | wire formats and parsers | `types/messages/**`, `byte_operations.h` |
 | `LoRaMesher/Fsm` | state machine, join, network manager election | `lora_mesh_protocol.cpp`, parts of `network_service.cpp` |
 | `LoRaMesher/Persist` | snapshots, warm restart, deep sleep resume, addresses, configuration | `types/storage/**`, `address_generator.cpp` |
+
+Four folders are design studies built on top of them.
+
+| Folder | Study | Builds on |
+|---|---|---|
+| `LoRaMesher/Election` | the network manager election in a multi-hop network, and a succession design | `Fsm`, `Timing` |
+| `LoRaMesher/SlotOpt` | simple optimisations of the slot table: order of the data band, selective listening, direct lookup | `Slots`, `Timing` |
+| `LoRaMesher/Sleep` | the time a node spends awake, and ways to sleep more | `Slots`, `SlotOpt`, `Election`, `Timing` |
+| `LoRaMesher/Config` | cost model of the configuration settings: throughput, delay, sleep, duty cycle | `Election`, and the slot plan of pull request #161 |
 
 `LoRaSpec/Airtime.lean` is the exact Semtech time on air formula that the timing model
 compares the firmware against.
@@ -27,10 +40,98 @@ compares the firmware against.
   corrected variant of the same function. It is the test the fix has to pass.
 - `fragile_<name>`: an input that breaks a property but that no caller produces today.
 - `gain_<name>`: a proven gain of a proposed improvement.
+- `safe_<name>`, `risk_<name>`, `cost_<name>`: in the design studies, what a proposed change
+  keeps, what it can break and what it costs.
 - every other theorem is a property proven for the firmware as it is.
 
 The reports in `reports/` list, per component, what was modelled, what is proven, the
 defects with their call paths, the candidates that were refuted, and the limits.
+
+## Status
+
+A theorem here is about the model. A defect counts only once a failing test on the real code
+reproduces it. The model cannot show that the firmware has no defects.
+
+### Findings checked on the C++
+
+Issues and pull requests are those of the repository `LoRaMesher/LoRaMesher`.
+
+| Finding | Component | Status on the C++ | Issue | Pull request |
+|---|---|---|---|---|
+| Sync beacon with slot duration 0 divides by zero | Timing/Fsm | confirmed, fixed | #162 | #164 |
+| A neighbour's reception quality is relayed | Routing | confirmed, fixed | #163 | #165 |
+| Election priority ties never resolve | Fsm | confirmed, fixed | #166 | #168 |
+| NETWORK_MANAGER role can lose to AUTO | Fsm | confirmed, fixed | #167 | #168 |
+| Subslot count ignores the TX window | Slots | confirmed, fixed. The first fix exposed that senders of one slot must share the layout | #169 | #170 |
+| Join frames not bound to the manager | Fsm | confirmed, fixed. A REJECTED from a foreign manager was found on the code only | #171 | #172 |
+| Manager admits one node more than the control band holds | Slots | confirmed, fixed | #174 | #176 |
+| Join admission counts a joiner twice | Fsm | confirmed, fixed. The slot model called it harmless, which was wrong | #175 | #176 |
+| Tick counter wrap breaks schedule, sync and join | Timing | confirmed, fixed. The model missed one comparison site and the join timeout | #177 | #178 |
+| Broadcast above max_packet_size blocks the queue | Codec/Reliab | confirmed, fixed. Wider than the modelled 256-byte case | #179 | #180 |
+| Ghost route kept alive by neighbours | Routing | confirmed, fixed. The model's suggested fix was not enough on real cleanup timing | #181 | #183 |
+| Routing loop towards a node that left | Routing | confirmed, fixed by expiry. Adopting the longer path at once inflated the network depth at join time | #182 | #183 |
+| Group acknowledged without delivery | Reliab | confirmed by failing tests, no fix yet, needs a design decision | none yet | none |
+
+Each component report has a section "Verification against the firmware" that says what the check
+confirmed and where the model or the report was inaccurate.
+
+### Model findings not yet checked on the C++
+
+No failing test on the real code exists for the items below. Each one is a statement about
+the model until such a test exists.
+
+- Routing ([report](reports/lm-routing-report.md)): a neighbour that times out leaves the
+  routes through it active, with no cascade (D4). Eviction at capacity picks the wrong node
+  after the tick wrap, and it can evict the source of the message being processed (D5). With
+  a slice capacity of 1, priority routes are never broadcast (D6).
+- Reliability ([report](reports/lm-reliab-report.md)): a packet destroyed when the requeue
+  races with a send (D3). A new message dropped as a duplicate after a gap or a sender
+  restart (D4). A new best-effort packet dropped as a duplicate (D5). Double delivery (D6).
+  A timeout above 2^31 ms that expires at once (D7).
+- Codec ([report](reports/lm-codec-report.md)): the group parser accepts a frame whose
+  destination is no group address (defect 3). The fragile assumptions and the mismatches
+  with PROTOCOL_SPEC.md.
+- Slots ([report](reports/lm-slots-report.md)): `Validate()` accepts slot configurations
+  whose network does not fit in the superframe (3.3). Exclusion rests on every node holding
+  the same three beacon values (3.4).
+- State machine ([report](reports/lm-fsm-report.md)): a NODE_ONLY node creates a network
+  after a role change (3.4). The transitions of the code and of section 2 of the
+  specification disagree (3.6).
+- Persistence ([report](reports/lm-persist-report.md)): all five items. A frame with a
+  non-unicast source keeps a member out of deep sleep (D1). The documented deep sleep
+  capacity does not hold with a real slot table (D2). A refused blob stays in RTC memory
+  (D3). `Validate()` skips five fields (D4). The warm restart codec accepts group addresses
+  (D5).
+- Timing ([report](reports/lm-timing-report.md)): the slot is sized for 30 ms of start
+  latency where the code budgets 100 ms (F1). The resync threshold is larger than the margin
+  after a frame (F2). The air time table of PROTOCOL_SPEC 9.3 is too low by about a factor
+  2 (S1).
+- Election ([report](reports/lm-election-report.md)): the three multi-hop scenarios that end
+  with two managers. Two claimants that do not hear each other, a one-way link, and a listen
+  window that ends before the relay has rejoined.
+- The candidate lists at the end of the [slot optimisation](reports/lm-slotopt-report.md)
+  (section 7), [sleep](reports/lm-sleep-report.md) (section 6) and
+  [configuration](reports/lm-config-report.md) (section 8) reports.
+
+### Design studies
+
+These are studies on the model. Nothing in them was measured on hardware.
+
+- [Election](reports/lm-election-report.md): how the election works today, where it fails
+  in a multi-hop network, and a ranked succession design with its proofs.
+- [Slot optimisations](reports/lm-slotopt-report.md): three simple changes to the slot table.
+  The valley order of the data band was replaced by the interleaved order after the
+  robustness check.
+- [Sleep](reports/lm-sleep-report.md): where the receive time goes and which changes let
+  the radio sleep more.
+- [Configuration](reports/lm-config-report.md): which settings to choose for a given
+  application, with recipes.
+- [Wire versioning](reports/lm-wire-versioning-proposal.md): a proposal for a version field
+  in the sync beacon and the cost of a bigger beacon. The tables come from
+  [beacon_cost.py](reports/beacon_cost.py).
+
+The numbers of the election, slot optimisation, sleep and configuration studies for SF9 to
+SF12 change with pull request #161 (512-slot cap, 21-byte beacon).
 
 ## Build
 
@@ -39,20 +140,20 @@ core library only.
 
 ```
 cd formal
-lake build
+lake build LoRaMesher
 ```
 
 The build prints no warning. No `sorry`, no `native_decide`, no added axiom: each component
-has an `Audit.lean` that fails the build when a declaration depends on anything other than
-`propext`, `Classical.choice` and `Quot.sound`. `LoRaMesher/Timing/Airtime.lean` takes a few
-minutes (the kernel checks 18,432 radio settings).
+has an `Audit.lean` that fails the build or prints the axioms when a declaration depends on
+anything other than `propext`, `Classical.choice` and `Quot.sound`. A full build takes
+several minutes. The slow parts are `LoRaMesher/Timing/Airtime.lean` (the kernel checks
+18,432 radio settings) and the grid checks of `LoRaMesher/Config`.
 
 ## Limits
 
 A proof here is a statement about the model. The model was written by reading the C++, so a
-property of the firmware follows only as far as the model is faithful. A defect from this
-model is filed as an issue only after a GoogleTest reproduces it on the real code. The reports
-also list candidates that were not checked that way, and they say so. The model
-has no concurrency (tasks, mutexes), no radio physics beyond time on air, and floats only in
-the time on air check. Network-level theorems cover small networks. The reports say, for
-each component, what was left out.
+property of the firmware follows only as far as the model is faithful. The check on the C++
+found several places where the model or a report was inaccurate, and the reports now list
+them. The model has no concurrency (tasks, mutexes), no radio physics beyond time on air, and
+floats only in the time on air check and in the superframe sizing. Network-level theorems
+cover small networks. The reports say, for each component, what was left out.

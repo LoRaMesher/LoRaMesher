@@ -497,3 +497,27 @@ in each layer". Writing the listening condition for the last layer gave `hop = d
 set that is empty by the definition of depth. The theorem records that fact. The value of the
 slot for joiners comes from reading `SetJoiningSlots` and `ExpandSyncBeaconListening`, which
 the model does not cover in detail.
+
+## 7. Verification against the firmware
+
+After this report was written, its findings were checked on the C++ of the repository
+`LoRaMesher/LoRaMesher`. A finding counts as confirmed once a GoogleTest fails on the real code
+for the reason the report gives. The text above is kept as it was written. This section says
+what the check confirmed and where the model or the report was inaccurate.
+
+| Finding | Result on the C++ | Issue | Pull request |
+|---|---|---|---|
+| 3.1, the manager admits one node more than the control band holds | confirmed, fixed | #174 | #176 |
+| 3.2, the subslot count ignores the TX window | confirmed, fixed | #169 | #170 |
+| 3.5, third item, a pending join is counted twice | confirmed, fixed | #175 | #176 |
+| 3.3 (validation of the slot configuration), 3.4 and the other items of 3.5 | not checked yet | | |
+
+Where the report was inaccurate:
+
+- 3.2. The report gives the likelihood as narrow. That was wrong. The band is hit by the
+  default configuration at SF7 with 125 kHz, where the fifth subslot of a sync beacon slot
+  fails the fit check.
+- 3.2. The first fix showed a condition that the model does not state. All senders of one slot
+  must compute the same subslot layout. The pull request makes them share it.
+- 3.5. The report calls the double count of a pending join harmless. That was wrong. A joiner
+  that retries at the edge of capacity is rejected for minutes (FSM report, 3.5).

@@ -391,3 +391,22 @@ one whole block (5 symbols: 5 ms at SF7, 164 ms at SF12).
 Not proposed: narrowing `propagation_delay_ms` (4 bytes) or `slot_duration_ms`. The codec
 model says nothing about the range of values these carry, so it does not support a claim
 that they are wider than needed.
+
+## 7. Verification against the firmware
+
+After this report was written, its findings were checked on the C++ of the repository
+`LoRaMesher/LoRaMesher`. A finding counts as confirmed once a GoogleTest fails on the real code
+for the reason the report gives. The text above is kept as it was written. This section says
+what the check confirmed and where the model or the report was inaccurate.
+
+| Finding | Result on the C++ | Issue | Pull request |
+|---|---|---|---|
+| Defect 1, a sync beacon with slot duration 0 divides by zero | confirmed, fixed | #162 | #164 |
+| Defect 2, a broadcast above `max_packet_size` blocks the queue | confirmed, fixed | #179 | #180 |
+| Defect 3 (a group frame with a non-group destination), the fragile assumptions and the spec mismatches | not checked yet | | |
+
+Where the report was inaccurate:
+
+- Defect 2. The problem on the code is wider than the 256-byte case modelled here (trigger B).
+- Defect 1. Where the trigger relies on network id 0 being accepted, the statement is slightly
+  too strong. Network id 0 does not pass in every receiver state.

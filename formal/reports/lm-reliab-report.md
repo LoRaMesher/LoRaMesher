@@ -345,3 +345,23 @@ Forwarding (Forward.lean)
   third one (head put back, nothing sent) is pure loss, and the D3 defects come from the
   same branch. Writing the fixed variant showed that a peek solves both, and that the
   same scan can pick a packet that fits.
+
+## 7. Verification against the firmware
+
+After this report was written, its findings were checked on the C++ of the repository
+`LoRaMesher/LoRaMesher`. A finding counts as confirmed once a GoogleTest fails on the real code
+for the reason the report gives. The text above is kept as it was written. This section says
+what the check confirmed and where the model or the report was inaccurate.
+
+| Finding | Result on the C++ | Issue | Pull request |
+|---|---|---|---|
+| D1, a broadcast above `max_packet_size` blocks the queue | confirmed, fixed | #179 | #180 |
+| D2, a group message is acknowledged without delivery | confirmed by failing tests, no fix yet, needs a design decision | none yet | none |
+| D3 (requeue race), D4, D5, D6, D7 and the ideas of section 6 | not checked yet | | |
+
+Where the report was inaccurate:
+
+- D1. The problem on the code is wider than the case the model states. The codec report has
+  the detail.
+- D2. The trigger as written, with exactly 256 frames, does not reach the defect on the code.
+  The duplicate cache blocks it first. The defect appears when the counters misalign.
