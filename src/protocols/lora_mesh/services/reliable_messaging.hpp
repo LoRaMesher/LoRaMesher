@@ -137,13 +137,15 @@ class ReliableMessaging {
     uint32_t MaxReliableTimeout() const;
 
     /// Track a reliable unicast send; returns the message id (or {0,0} on error).
+    /// A @p timeout_override_ms above kMaxDelayMs is capped to it.
     reliability::MessageId SendReliable(AddressType destination,
                                         const std::vector<uint8_t>& data,
                                         uint8_t max_retries,
                                         uint32_t timeout_override_ms);
 
     /// Track a reliable group send with an acknowledgement-collection window.
-    /// A @p window_ms of 0 uses ComputeGroupWindow().
+    /// A @p window_ms of 0 uses ComputeGroupWindow(); one above kMaxDelayMs
+    /// is capped to it.
     reliability::MessageId SendGroupReliable(AddressType group,
                                              std::span<const uint8_t> data,
                                              uint8_t max_retries,
@@ -263,6 +265,8 @@ class ReliableMessaging {
 
     static constexpr uint8_t kDefaultTTL = 10;
     static constexpr uint32_t kTimeoutFloorMs = 500;
+    /// Longest delay (ms) a deadline on the wrapping tick counter can hold.
+    static constexpr uint32_t kMaxDelayMs = INT32_MAX;
     /// Retransmit timeouts never exceed this many superframes per hop limit.
     static constexpr uint32_t kMaxTimeoutSuperframesPerHop = 4;
 
