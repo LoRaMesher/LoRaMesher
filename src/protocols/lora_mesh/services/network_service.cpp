@@ -4293,6 +4293,25 @@ Result NetworkService::ApplyRoleChange(NodeRole new_role) {
     if (state_ == ProtocolState::DISCOVERY && new_role == NodeRole::AUTO) {
         discovery_start_time_ = GetRTOS().getTickCount();
     }
+    if (new_role == NodeRole::NODE_ONLY) {
+        // A NODE_ONLY node never elects: drop a running backoff, and leave
+        // an open election window to look for a network to join
+        election_deadline_ms_.reset();
+        if (state_ == ProtocolState::NM_ELECTION) {
+            LOG_INFO("Role is NODE_ONLY: leaving NM_ELECTION for DISCOVERY");
+            network_found_ = false;
+            network_creator_ = false;
+            selected_sponsor_ = 0;
+            discovery_start_time_ = GetRTOS().getTickCount();
+            Result r = SetDiscoverySlots();
+            if (!r) {
+                LOG_ERROR("Failed to set discovery slots: %s",
+                          r.GetErrorMessage().c_str());
+                return r;
+            }
+            SetState(ProtocolState::DISCOVERY);
+        }
+    }
     return Result::Success();
 }
 
