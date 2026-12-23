@@ -186,6 +186,9 @@ std::vector<InvalidSnapshotCase> InvalidSnapshots() {
     cases.push_back({"NodeAddressBroadcast", with([](NetworkSnapshot& s) {
                          s.node_address = kBroadcastAddress;
                      })});
+    cases.push_back({"NodeAddressInGroupRange", with([](NetworkSnapshot& s) {
+                         s.node_address = 0x8000;
+                     })});
     cases.push_back({"MemberWithReservations", with([](NetworkSnapshot& s) {
                          s.was_network_manager = false;
                      })});
@@ -197,6 +200,9 @@ std::vector<InvalidSnapshotCase> InvalidSnapshots() {
                      })});
     cases.push_back({"ReservationForBroadcast", with([](NetworkSnapshot& s) {
                          s.reservations.push_back({kBroadcastAddress, 9});
+                     })});
+    cases.push_back({"ReservationForGroupAddress", with([](NetworkSnapshot& s) {
+                         s.reservations.push_back({0x9000, 9});
                      })});
     cases.push_back({"ReservationOfManagerSlot", with([](NetworkSnapshot& s) {
                          s.reservations.push_back({0x1009, 0});
