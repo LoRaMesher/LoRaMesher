@@ -382,6 +382,7 @@ The Network Manager assigns each joining node a unique `control_slot_index` trac
 - New joining nodes get the **lowest available** index not currently assigned
 - **Re-joining nodes** reuse their previously assigned index (looked up from NM's routing table)
 - Departed nodes' indices are recycled for future joiners
+- Valid indices are `0 .. max_network_nodes - 1`, so a network holds at most `max_network_nodes` nodes, the NM included. When no index is free the NM answers `REJECTED`
 - Value `0xFF` indicates unassigned (used for non-ACCEPTED responses)
 
 This ensures collision-free CONTROL slot allocation, prevents index inflation on re-join, and recycles indices from departed nodes. Each node's CONTROL_TX slot position is: `sync_beacon_slots + control_slot_index`.

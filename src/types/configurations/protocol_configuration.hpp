@@ -207,7 +207,8 @@ class LoRaMeshProtocolConfig : public BaseProtocolConfig {
      * @param max_packet_size Maximum packet size for messages
      * @param data_slots Number of data slots in the superframe
      * @param joining_timeout_ms Timeout for joining the network in milliseconds
-     * @param max_network_nodes Maximum number of nodes in the network
+     * @param max_network_nodes Maximum number of nodes in the network,
+     *        the network manager included
      * @param guard_time_ms TX guard time for RX readiness in milliseconds
      * @param wake_up_guard_ms Guard time before slot boundary for MCU wake-up in ms
      * @param max_data_slots Maximum total data slots allocatable in the superframe
@@ -368,14 +369,17 @@ class LoRaMeshProtocolConfig : public BaseProtocolConfig {
     /**
      * @brief Get the maximum number of nodes in the network
      * 
-     * @return uint8_t Maximum number of nodes
+     * @return uint8_t Maximum number of nodes, the network manager included
      */
     uint8_t getMaxNetworkNodes() const { return max_network_nodes_; }
 
     /**
      * @brief Set the maximum number of nodes in the network
-     * 
-     * @param max_nodes Maximum number of nodes
+     *
+     * The network manager counts as one node, so it admits up to
+     * max_nodes - 1 members. A join request beyond that is rejected.
+     *
+     * @param max_nodes Maximum number of nodes, the network manager included
      */
     void setMaxNetworkNodes(uint8_t max_nodes) {
         max_network_nodes_ = max_nodes;
@@ -726,7 +730,7 @@ class LoRaMeshProtocolConfig : public BaseProtocolConfig {
     uint32_t joining_timeout_ms_ =
         hello_interval_ * 3;  ///< Joining timeout in ms
     uint8_t max_network_nodes_ =
-        50;  ///< Maximum number of nodes in the network
+        50;  ///< Maximum nodes in the network, manager included
     uint8_t max_data_slots_ =
         100;  ///< Ceiling on total data slots allocatable in the superframe
     uint32_t guard_time_ms_ = 50;  ///< TX guard time for RX readiness in ms

@@ -2021,6 +2021,17 @@ Result NetworkService::ProcessJoinRequest(const BaseMessage& message,
         }
     }
 
+    // The manager and its members share max_network_nodes control slot
+    // indices; a node without one of them cannot be scheduled
+    if (control_slot_index >= config_.max_network_nodes) {
+        LOG_WARNING(
+            "No control slot index left for 0x%04X (%d nodes max), rejecting",
+            source, config_.max_network_nodes);
+        pending_joins_.pop_back();
+        return SendJoinResponse(source, JoinResponseHeader::REJECTED, 0,
+                                sponsor_address);
+    }
+
     // Send immediate acceptance response
     Result result =
         SendJoinResponse(source, JoinResponseHeader::ACCEPTED, allocated_slots,
