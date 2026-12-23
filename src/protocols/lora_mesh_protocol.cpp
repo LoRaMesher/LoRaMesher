@@ -4,16 +4,11 @@
  */
 
 #include "protocols/lora_mesh_protocol.hpp"
-
-#include <algorithm>
-
 #include "lora_mesh_protocol.hpp"
 #include "os/os_port.hpp"
 #include "protocols/lora_mesh/routing/distance_vector_routing_table.hpp"
 #include "protocols/lora_mesh/services/slot_tx_budget.hpp"
 #include "types/messages/loramesher/join_request_header.hpp"
-#include "types/messages/loramesher/join_response_header.hpp"
-#include "types/messages/loramesher/nm_claim_header.hpp"
 #include "types/messages/message_type.hpp"
 #include "types/radio/radio_event.hpp"
 #include "types/storage/resume_snapshot_codec.hpp"
@@ -24,14 +19,13 @@
 namespace {
 using namespace loramesher::types::protocols::lora_mesh;
 
-/// Size of the largest frame sent in a discovery slot. Every sender sizes the
-/// subslot layout of a discovery slot by this frame, so that all of them
-/// divide the slot the same way whatever message each one sends.
-constexpr uint8_t kMaxDiscoveryFrameSize = static_cast<uint8_t>(
+/// Size of the frame a discovery slot is laid out for. Join requests are the
+/// frames that contend in a discovery slot, so every sender sizes the subslot
+/// layout by a join request and all of them divide the slot the same way
+/// whatever message each one sends.
+constexpr uint8_t kDiscoveryLayoutFrameSize = static_cast<uint8_t>(
     loramesher::BaseHeader::Size() +
-    std::max({loramesher::JoinRequestHeader::JoinRequestFieldsSize(),
-              loramesher::JoinResponseHeader::JoinResponseFieldsSize(),
-              loramesher::NMClaimHeader::NMClaimFieldsSize()}));
+    loramesher::JoinRequestHeader::JoinRequestFieldsSize());
 }  // namespace
 
 namespace loramesher {
@@ -1489,20 +1483,20 @@ Result LoRaMeshProtocol::TrySendSubslottedMessage(
         return Result::Success();
 
     uint8_t msg_size = static_cast<uint8_t>(message->GetTotalSize());
+    uint32_t msg_toa_ms = hardware_->getTimeOnAir(msg_size);
 
     // The subslot count depends on the time on air, so senders that share a
-    // slot use the time on air of the same frame: discovery slots carry
-    // frames of several sizes and are laid out for the largest one, sync
-    // beacons all have one size.
-    uint8_t layout_size = msg_size;
+    // slot lay it out for the same frame: discovery slots carry frames of
+    // several sizes and are laid out for a join request, sync beacons all
+    // have one size.
+    uint32_t layout_toa_ms = msg_toa_ms;
     if (slot_type == SlotAllocation::SlotType::DISCOVERY_TX) {
-        layout_size = std::max(msg_size, kMaxDiscoveryFrameSize);
+        layout_toa_ms = hardware_->getTimeOnAir(kDiscoveryLayoutFrameSize);
     }
-    uint32_t layout_toa_ms = hardware_->getTimeOnAir(layout_size);
 
     auto subslot_timing = lora_mesh::SubslotScheduler::ComputeTiming(
         superframe_service_->GetSlotDuration(), config, identifier,
-        layout_toa_ms);
+        layout_toa_ms, msg_toa_ms);
 
     bool use_subslot = false;
     if (subslot_timing.is_valid) {

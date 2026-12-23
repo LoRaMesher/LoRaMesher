@@ -350,6 +350,70 @@ TEST(SubslotSchedulerTest, DefaultRadioSyncBeaconFitsEverySubslot) {
     }
 }
 
+TEST(SubslotSchedulerTest, LongerMessageKeepsTheSharedLayout) {
+    // SF7, 125 kHz: a 500 ms discovery slot is laid out for a 41 ms join
+    // request. A 46 ms join response is longer than the 44 ms window but
+    // fits every subslot, so it starts where a join request would.
+    SubslotConfig config;
+    config.num_subslots = 5;
+    config.guard_time_ms = 50;
+    config.strategy = SubslotAssignment::ADDRESS_MODULO;
+
+    const uint32_t slot_ms = 500;
+    const uint32_t layout_toa_ms = 41;
+    const uint32_t message_toa_ms = 46;
+
+    for (uint16_t id = 0; id < config.num_subslots; ++id) {
+        auto request =
+            SubslotScheduler::ComputeTiming(slot_ms, config, id, layout_toa_ms);
+        auto response = SubslotScheduler::ComputeTiming(
+            slot_ms, config, id, layout_toa_ms, message_toa_ms);
+        ASSERT_TRUE(request.is_valid);
+        ASSERT_TRUE(response.is_valid);
+        EXPECT_EQ(response.assigned_subslot, id);
+        EXPECT_EQ(response.tx_start_offset_ms, request.tx_start_offset_ms);
+        EXPECT_EQ(response.subslot_duration_ms, request.subslot_duration_ms);
+        EXPECT_TRUE(FitsInSlot(response.tx_start_offset_ms, 0, message_toa_ms,
+                               slot_ms));
+    }
+}
+
+TEST(SubslotSchedulerTest, LongerMessageUsesOnlySubslotsItFits) {
+    // SF10, 125 kHz: a 750 ms discovery slot holds two 289 ms join requests.
+    // A 330 ms join response does not fit the second subslot, so it always
+    // takes the first one and ends before the second one starts.
+    SubslotConfig config;
+    config.num_subslots = 5;
+    config.guard_time_ms = 50;
+    config.strategy = SubslotAssignment::ADDRESS_MODULO;
+
+    const uint32_t slot_ms = 750;
+    const uint32_t layout_toa_ms = 289;
+    const uint32_t message_toa_ms = 330;
+
+    auto first =
+        SubslotScheduler::ComputeTiming(slot_ms, config, 0, layout_toa_ms);
+    auto second =
+        SubslotScheduler::ComputeTiming(slot_ms, config, 1, layout_toa_ms);
+    ASSERT_TRUE(first.is_valid);
+    ASSERT_TRUE(second.is_valid);
+    EXPECT_EQ(first.assigned_subslot, 0);
+    EXPECT_EQ(second.assigned_subslot, 1);
+    EXPECT_GE(first.tx_window_ms, layout_toa_ms);
+
+    for (uint16_t id = 0; id < config.num_subslots; ++id) {
+        auto response = SubslotScheduler::ComputeTiming(
+            slot_ms, config, id, layout_toa_ms, message_toa_ms);
+        ASSERT_TRUE(response.is_valid);
+        EXPECT_EQ(response.assigned_subslot, 0);
+        EXPECT_EQ(response.tx_start_offset_ms, first.tx_start_offset_ms);
+        EXPECT_TRUE(FitsInSlot(response.tx_start_offset_ms, 0, message_toa_ms,
+                               slot_ms));
+        EXPECT_LE(response.tx_start_offset_ms + message_toa_ms,
+                  second.tx_start_offset_ms);
+    }
+}
+
 // ============================================================================
 // ValidateConfig
 // ============================================================================

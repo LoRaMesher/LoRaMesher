@@ -7,6 +7,7 @@
 
 #include <algorithm>
 
+#include "protocols/lora_mesh/services/slot_tx_budget.hpp"
 #include "utils/logger.hpp"
 
 namespace loramesher {
@@ -16,7 +17,8 @@ namespace lora_mesh {
 SubslotTiming SubslotScheduler::ComputeTiming(uint32_t slot_duration_ms,
                                               const SubslotConfig& config,
                                               uint16_t node_identifier,
-                                              uint32_t toa_ms) {
+                                              uint32_t toa_ms,
+                                              uint32_t message_toa_ms) {
     SubslotTiming timing;
 
     if (config.num_subslots == 0 || slot_duration_ms == 0) {
@@ -80,9 +82,24 @@ SubslotTiming SubslotScheduler::ComputeTiming(uint32_t slot_duration_ms,
     timing.tx_window_ms = tx_window;
     timing.subslot_duration_ms = subslot_duration;
 
-    // All assignment strategies map the identifier onto the feasible subslots.
+    // A message longer than the TX window cannot use every subslot: keep the
+    // leading ones in which it ends, with the processing margin, inside the
+    // slot.
+    const uint32_t own_toa_ms = message_toa_ms > 0 ? message_toa_ms : toa_ms;
+    uint8_t usable_subslots = effective_subslots;
+    if (own_toa_ms > tx_window) {
+        while (usable_subslots > 1 &&
+               !FitsInSlot(static_cast<uint32_t>(usable_subslots - 1) *
+                                   subslot_duration +
+                               config.guard_time_ms,
+                           0, own_toa_ms, slot_duration_ms)) {
+            --usable_subslots;
+        }
+    }
+
+    // All assignment strategies map the identifier onto the usable subslots.
     timing.assigned_subslot =
-        static_cast<uint8_t>(node_identifier % effective_subslots);
+        static_cast<uint8_t>(node_identifier % usable_subslots);
 
     // TX start = subslot_index * subslot_duration + guard_time
     timing.tx_start_offset_ms = static_cast<uint32_t>(timing.assigned_subslot) *
@@ -90,9 +107,10 @@ SubslotTiming SubslotScheduler::ComputeTiming(uint32_t slot_duration_ms,
                                 config.guard_time_ms;
 
     // With a known ToA, confirm the transmission completes within the slot.
-    if (toa_ms > 0 && timing.tx_start_offset_ms + toa_ms > slot_duration_ms) {
+    if (own_toa_ms > 0 &&
+        timing.tx_start_offset_ms + own_toa_ms > slot_duration_ms) {
         LOG_WARNING("Subslot infeasible: offset=%u + ToA=%u > slot=%u",
-                    timing.tx_start_offset_ms, toa_ms, slot_duration_ms);
+                    timing.tx_start_offset_ms, own_toa_ms, slot_duration_ms);
         return timing;  // is_valid = false
     }
 
@@ -101,7 +119,7 @@ SubslotTiming SubslotScheduler::ComputeTiming(uint32_t slot_duration_ms,
     LOG_DEBUG(
         "Subslot timing: node_id=%u, subslot=%d/%d, tx_start=%u ms, "
         "tx_window=%u ms",
-        node_identifier, timing.assigned_subslot, effective_subslots,
+        node_identifier, timing.assigned_subslot, usable_subslots,
         timing.tx_start_offset_ms, timing.tx_window_ms);
 
     return timing;
