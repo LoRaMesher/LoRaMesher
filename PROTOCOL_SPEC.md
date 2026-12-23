@@ -1467,7 +1467,7 @@ Where `ceil_50` rounds up to the nearest 50 ms and the 50 ms margin covers super
 
 **Tick Counter Wrap:**
 
-Timestamps are 32-bit millisecond tick counts, which wrap every 2^32 ms (about 49.7 days). Elapsed times are unsigned differences of two timestamps, and a timestamp counts as reached when its signed 32-bit distance to the current time is zero or negative, so the schedule keeps running across the wrap. Two timestamps compared this way lie less than 2^31 ms (about 24.8 days) apart.
+Timestamps are 32-bit millisecond tick counts, which wrap every 2^32 ms (about 49.7 days). Elapsed times are unsigned differences of two timestamps, and a timestamp counts as reached when its signed 32-bit distance to the current time is zero or negative, so the schedule keeps running across the wrap. A synchronization may set the superframe start up to one superframe ahead of the current time, and the node reports slot 0 until that start is reached. Two timestamps compared this way lie less than 2^31 ms (about 24.8 days) apart.
 
 ### 5.3 Synchronization Protocol
 

@@ -524,8 +524,11 @@ Result SuperframeService::SynchronizeWith(uint32_t external_slot_start_time,
     uint32_t superframe_duration = slot_duration * total_slots_;
 
     // Additional validation: ensure calculated time is reasonable
-    // Superframe start should be in the past but not too far in the future
-    if (external_slot_start_time > current_time + superframe_duration) {
+    // Superframe start should be in the past but not too far in the future.
+    // The signed distance on the wrapping tick counter decides which side of
+    // the current time a start lies on.
+    if (!utils::TimeReached(current_time + superframe_duration,
+                            external_slot_start_time)) {
         LOG_ERROR(
             "[TIMING_SYNC] Invalid calculated_superframe_start (%u) > "
             "reasonable future time (%u)",

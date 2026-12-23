@@ -157,6 +157,45 @@ TEST_F(SuperframeTickWrapTest, EarlyNewSuperframeKeepsAStartWhoseEndIsWrapped) {
     EXPECT_EQ(service_->GetSlotStartTime(0), start);
 }
 
+TEST_F(SuperframeTickWrapTest, SynchronizeWithAdoptsAStartBeforeTheWrap) {
+    // The schedule heard 300 ms after the wrap started 723 ms earlier, in
+    // slot 7
+    MoveClockTo(300);
+    const uint32_t start = BeforeWrap(423);
+
+    ASSERT_TRUE(service_->SynchronizeWith(start, 7));
+    service_->DoNotUpdateStartTimeOnNewSuperframe();
+    ASSERT_TRUE(service_->StartSuperframe());
+
+    EXPECT_EQ(service_->GetSlotStartTime(0), start);
+    EXPECT_EQ(service_->GetTimeSinceSuperframeStart(), 723u);
+    EXPECT_EQ(service_->GetCurrentSlot(), 7u);
+
+    mock_->advanceTime(100);
+    const auto transitions = Transitions();
+    ASSERT_FALSE(transitions.empty()) << "no slot transition";
+    EXPECT_EQ(transitions.back().slot, 8u);
+    EXPECT_EQ(transitions.back().time_ms, start + 8 * kSlotMs);
+}
+
+TEST_F(SuperframeTickWrapTest, SynchronizeWithAdoptsAFutureStartNearTheWrap) {
+    const uint32_t now = BeforeWrap(500);
+    MoveClockTo(now);
+
+    // 400 ms ahead, before the wrap
+    ASSERT_TRUE(service_->SynchronizeWith(BeforeWrap(100), 0));
+    EXPECT_EQ(service_->GetSlotStartTime(0), BeforeWrap(100));
+
+    // One superframe ahead, after the wrap
+    ASSERT_TRUE(service_->SynchronizeWith(now + kSuperframeMs, 0));
+    EXPECT_EQ(service_->GetSlotStartTime(0), now + kSuperframeMs);
+
+    // A start further ahead than one superframe is replaced by the current
+    // time
+    ASSERT_TRUE(service_->SynchronizeWith(now + kSuperframeMs + 1, 0));
+    EXPECT_EQ(service_->GetSlotStartTime(0), now);
+}
+
 }  // namespace test
 }  // namespace lora_mesh
 }  // namespace protocols
