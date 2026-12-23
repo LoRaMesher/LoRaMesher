@@ -395,7 +395,8 @@ This ensures collision-free CONTROL slot allocation, prevents index inflation on
 - `RESERVED = 0x05`: Reserved for future use
 
 **Key Routing Semantics**:
-- **destination**: Immediate next hop for message routing
+- **destination**: the Network Manager in a JOIN_REQUEST; the sponsor, then the joining node, in a JOIN_RESPONSE
+- **next_hop**: Immediate next hop for message routing
 - **target_address**: Final recipient for end-to-end delivery
 - **sponsor_address**: Intermediate node facilitating join for nodes beyond Network Manager range
 
@@ -2472,6 +2473,8 @@ sequenceDiagram
 
 The protocol implements a coordinated join process to ensure network stability and proper synchronization. Up to 3 nodes can join per superframe cycle; additional requests receive `RETRY_LATER`. All accepted joins are applied atomically at the superframe boundary with a single slot table rebuild.
 
+**Addressing**: the destination of a JOIN_REQUEST is the Network Manager announced in the sync beacon the joining node heard. A Network Manager processes a request only when that destination is its own address, so a request for the manager of another network in range is ignored.
+
 **Join Request Buffering Process**:
 
 ```cpp
@@ -2638,8 +2641,8 @@ sequenceDiagram
     J->>J: Select S as sponsor (first beacon received)
 
     Note over J,M: Phase 2: Sponsored Join Request
-    J->>S: JOIN_REQUEST (destination=S, sponsor_address=S)
-    S->>M: JOIN_REQUEST (forwarded, preserve source=J, sponsor_address=S)
+    J->>S: JOIN_REQUEST (destination=M, next_hop=S, sponsor_address=S)
+    S->>M: JOIN_REQUEST (forwarded, preserve source=J, destination=M, sponsor_address=S)
 
     Note over J,M: Phase 3: Sponsored Join Response
     M->>S: JOIN_RESPONSE (destination=S, target_address=J)
@@ -2655,7 +2658,8 @@ A sponsored JOIN_REQUEST is sent in the first discovery slot `d0`. Each relay fo
 #### 6.4.3 Message Routing Semantics
 
 **Key Routing Distinctions**:
-- **destination**: Immediate next hop for message routing
+- **destination**: the Network Manager in a JOIN_REQUEST; the sponsor, then the joining node, in a JOIN_RESPONSE
+- **next_hop**: Immediate next hop for message routing
 - **target_address**: Final recipient for end-to-end delivery
 - **sponsor_address**: Intermediate node facilitating join
 
@@ -2663,15 +2667,17 @@ A sponsored JOIN_REQUEST is sent in the first discovery slot `d0`. Each relay fo
 ```cpp
 // Joining node creates request
 JOIN_REQUEST msg = {
-    .destination = selected_sponsor_,     // Route to sponsor first
+    .destination = network_manager_,      // Manager being joined
     .source = node_address_,              // Original requester
+    .next_hop = selected_sponsor_,        // Route to sponsor first
     .sponsor_address = selected_sponsor_  // Sponsor identification
 };
 
 // Sponsor forwards to Network Manager
 JOIN_REQUEST forwarded = {
-    .destination = network_manager_,      // Route to NM
+    .destination = msg.destination,       // Preserve the manager
     .source = msg.source,                 // Preserve original source
+    .next_hop = next_hop_to_manager,      // From the routing table
     .sponsor_address = msg.sponsor_address // Preserve sponsor info
 };
 ```

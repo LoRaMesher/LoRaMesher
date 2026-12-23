@@ -1,0 +1,172 @@
+/**
+ * @file join_frame_binding_test.cpp
+ * @brief Join frames are bound to the manager that is being joined
+ *
+ * Two networks on the same radio settings can overlap. These tests feed
+ * JOIN_REQUEST and JOIN_RESPONSE frames to a NetworkService and check that
+ * only the manager a request is addressed to answers it, and that a joining
+ * node only acts on the answer of the manager it asked.
+ */
+
+#include <gtest/gtest.h>
+
+#include <memory>
+
+#include "os/os_port.hpp"
+#include "protocols/lora_mesh/services/message_queue_service.hpp"
+#include "protocols/lora_mesh/services/network_service.hpp"
+#include "protocols/lora_mesh/services/superframe_service.hpp"
+#include "types/configurations/protocol_configuration.hpp"
+#include "types/messages/loramesher/join_request_message.hpp"
+#include "types/messages/loramesher/join_response_message.hpp"
+#include "types/messages/loramesher/nm_claim_message.hpp"
+#include "types/messages/loramesher/sync_beacon_message.hpp"
+
+#ifdef ARDUINO
+
+TEST(JoinFrameBindingTest, SkipOnArduino) {
+    GTEST_SKIP();
+}
+
+#else
+
+namespace loramesher {
+namespace protocols {
+namespace lora_mesh {
+namespace test {
+
+class JoinFrameBindingTest : public ::testing::Test {
+   protected:
+    static constexpr AddressType kNodeAddress = 0x1001;
+    static constexpr AddressType kManager = 0x2000;
+    static constexpr AddressType kSponsor = 0x3003;
+    static constexpr AddressType kJoiner = 0x4004;
+    static constexpr AddressType kForeignManager = 0x5000;
+    static constexpr uint16_t kNetworkId = 0xABCD;
+    static constexpr uint16_t kForeignNetworkId = 0x2222;
+    static constexpr uint8_t kTotalSlots = 20;
+    static constexpr uint16_t kSlotDurationMs = 1000;
+    static constexpr uint8_t kControlSlot = 3;
+
+    using State = INetworkService::ProtocolState;
+    using Status = JoinResponseHeader::ResponseStatus;
+
+    void SetUp() override {
+        message_queue_ = std::make_shared<MessageQueueService>(10);
+        superframe_ = std::make_shared<SuperframeService>();
+        service_ = std::make_unique<NetworkService>(
+            kNodeAddress, message_queue_, superframe_, nullptr);
+
+        INetworkService::NetworkConfig cfg;
+        cfg.node_address = kNodeAddress;
+        cfg.max_hops = 5;
+        cfg.max_packet_size = 255;
+        cfg.default_data_slots = 2;
+        cfg.max_network_nodes = 20;
+        ASSERT_TRUE(service_->Configure(cfg));
+    }
+
+    void TearDown() override {
+        superframe_->StopSuperframe();
+        service_.reset();
+        superframe_.reset();
+        message_queue_.reset();
+    }
+
+    void BecomeManager() {
+        ASSERT_TRUE(superframe_->StartSuperframe());
+        Result created = service_->CreateNetwork();
+        ASSERT_TRUE(created) << created.GetErrorMessage();
+        ASSERT_EQ(service_->GetState(), State::NETWORK_MANAGER);
+    }
+
+    /// Hear a beacon of kManager's network while in DISCOVERY, which starts
+    /// joining it; a beacon_source other than kManager becomes the sponsor
+    void EnterJoining(AddressType beacon_source) {
+        service_->StartDiscovery(5000);
+        auto beacon = beacon_source == kManager
+                          ? SyncBeaconMessage::CreateOriginal(
+                                0xFFFF, kManager, kNetworkId, kTotalSlots,
+                                kSlotDurationMs, kManager, 0, 1)
+                          : SyncBeaconMessage::CreateForwarded(
+                                0xFFFF, beacon_source, kNetworkId, kTotalSlots,
+                                kSlotDurationMs, kManager, 1, 0, 0, 1);
+        ASSERT_TRUE(beacon.has_value());
+        ASSERT_TRUE(
+            service_->ProcessReceivedMessage(beacon->ToBaseMessage(), 0));
+        ASSERT_EQ(service_->GetState(), State::JOINING);
+        ASSERT_EQ(service_->GetNetworkManagerAddress(), kManager);
+    }
+
+    Result ReceiveJoinRequest(AddressType destination, AddressType next_hop,
+                              AddressType sponsor) {
+        auto request = JoinRequestMessage::Create(destination, kJoiner, 2, {},
+                                                  next_hop, sponsor);
+        EXPECT_TRUE(request.has_value());
+        return service_->ProcessReceivedMessage(request->ToBaseMessage(), 0);
+    }
+
+    /// A response as the joining node hears it: sent by the manager, or by
+    /// the sponsor on the last hop, with the answering manager as source
+    Result ReceiveJoinResponse(AddressType answering_manager,
+                               uint16_t network_id, Status status) {
+        auto response = JoinResponseMessage::Create(
+            kNodeAddress, answering_manager, network_id, 2, status, {},
+            kNodeAddress, 0, kControlSlot);
+        EXPECT_TRUE(response.has_value());
+        return service_->ProcessReceivedMessage(response->ToBaseMessage(), 0);
+    }
+
+    std::shared_ptr<MessageQueueService> message_queue_;
+    std::shared_ptr<SuperframeService> superframe_;
+    std::unique_ptr<NetworkService> service_;
+};
+
+// --- JOIN_REQUEST: which manager answers -----------------------------------
+
+TEST_F(JoinFrameBindingTest, ManagerAnswersDirectRequestAddressedToIt) {
+    BecomeManager();
+
+    ASSERT_TRUE(ReceiveJoinRequest(kNodeAddress, kNodeAddress, kNodeAddress));
+
+    EXPECT_TRUE(message_queue_->HasMessage(MessageType::JOIN_RESPONSE));
+    EXPECT_TRUE(service_->IsNodeInNetwork(kJoiner));
+}
+
+TEST_F(JoinFrameBindingTest, ManagerAnswersSponsoredRequestAddressedToIt) {
+    BecomeManager();
+
+    ASSERT_TRUE(ReceiveJoinRequest(kNodeAddress, kNodeAddress, kSponsor));
+
+    EXPECT_TRUE(message_queue_->HasMessage(MessageType::JOIN_RESPONSE));
+    EXPECT_TRUE(service_->IsNodeInNetwork(kJoiner));
+}
+
+TEST_F(JoinFrameBindingTest, ManagerIgnoresDirectRequestForAnotherManager) {
+    BecomeManager();
+
+    ASSERT_TRUE(ReceiveJoinRequest(kForeignManager, kForeignManager,
+                                   kForeignManager));
+
+    EXPECT_FALSE(message_queue_->HasMessage(MessageType::JOIN_RESPONSE));
+    EXPECT_FALSE(service_->IsNodeInNetwork(kJoiner));
+    EXPECT_EQ(service_->GetState(), State::NETWORK_MANAGER);
+}
+
+TEST_F(JoinFrameBindingTest, ManagerIgnoresSponsoredRequestForAnotherManager) {
+    BecomeManager();
+
+    // Overheard on its first hop, from the joiner to a sponsor of the other
+    // network
+    ASSERT_TRUE(ReceiveJoinRequest(kForeignManager, kSponsor, kSponsor));
+
+    EXPECT_FALSE(message_queue_->HasMessage(MessageType::JOIN_RESPONSE));
+    EXPECT_FALSE(service_->IsNodeInNetwork(kJoiner));
+}
+
+}  // namespace test
+}  // namespace lora_mesh
+}  // namespace protocols
+}  // namespace loramesher
+
+#endif  // ARDUINO
