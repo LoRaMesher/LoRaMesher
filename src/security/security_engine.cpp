@@ -333,6 +333,8 @@ Result SecurityEngine::ManagerSuperframeStart(const Schedule& schedule,
     const uint32_t time = static_cast<uint32_t>(net_time);
     member_.seen = time;
     gate_.set_seen(time);
+    // A manager that was silent for want of a term sends again
+    gate_.set_synced(true);
     SetAnchor(time, schedule);
     return Result::Success();
 }

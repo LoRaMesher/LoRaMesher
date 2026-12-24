@@ -1129,6 +1129,17 @@ TEST_F(SecurityEngineTest, ManagerWithoutTheNextTermIsSilent) {
         SealStatus::kSealed);
     EXPECT_NE(Send(manager_, PlainData(kNodeA, kManager), kSfMax + 1, 7).status,
               SealStatus::kSealed);
+
+    // The write works again at the next superframe: the manager takes the
+    // term and sends again
+    ASSERT_TRUE(manager_.engine->ManagerSuperframeStart(
+        Sched(kSfMax + 2), SuperframeStart(kSfMax + 2)));
+    EXPECT_TRUE(manager_.engine->gate().synced());
+    Sent beacon = Send(manager_, PlainBeacon(kManager, kManager), kSfMax + 2, 0);
+    ASSERT_EQ(beacon.status, SealStatus::kSealed);
+    EXPECT_EQ(BeaconNetTime(beacon.frame), MakeNetTime(2, 0));
+    EXPECT_EQ(Send(manager_, PlainData(kNodeA, kManager), kSfMax + 2, 7).status,
+              SealStatus::kSealed);
 }
 
 // Section 13 test 16, rule T4. Lean: safe_term_space_never_wraps,
