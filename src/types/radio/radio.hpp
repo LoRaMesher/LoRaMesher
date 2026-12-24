@@ -18,6 +18,15 @@ class MessagePool;
 namespace radio {
 
 /**
+ * @brief Counters of the transmissions started with IRadio::StartSend()
+ */
+struct TransmitStats {
+    uint32_t started = 0;    ///< Transmissions started
+    uint32_t completed = 0;  ///< Ended by the interrupt of the radio
+    uint32_t timed_out = 0;  ///< Ended by the timeout, no interrupt came
+};
+
+/**
  * @brief Interface for radio implementations
  * 
  * This interface defines the standard operations that any radio implementation
@@ -169,6 +178,73 @@ class IRadio {
     virtual void SetMessagePool(std::shared_ptr<MessagePool> pool) {
         (void)pool;
     }
+
+    /**
+     * @brief Start a transmission and return while the frame is in the air
+     *
+     * The frame is copied to the radio before the call returns. The end of
+     * the transmission is reported later: a radio module raises the action
+     * set with setActionSent(), a complete radio delivers a kTransmitted
+     * event to its event callback, or a kTransmittedTimeout event when the
+     * interrupt of the radio did not come in time.
+     *
+     * @param data Frame to send
+     * @param len Length of the frame in bytes
+     * @return Result Success when the transmission started, kBusyError while
+     *         another one is in the air, kNotImplemented for a radio that
+     *         can only send with Send()
+     */
+    virtual Result StartSend(const uint8_t* data, size_t len) {
+        (void)data;
+        (void)len;
+        return Result::Error(LoraMesherErrorCode::kNotImplemented);
+    }
+
+    /**
+     * @brief Whether the frame started with StartSend() has left the radio
+     *
+     * Reads the interrupt flags of the radio.
+     *
+     * @return bool True if the radio reports the end of the frame, or
+     *         cannot tell
+     */
+    virtual bool IsSendDone() { return true; }
+
+    /**
+     * @brief Leave the transmit mode after a transmission started with
+     *        StartSend()
+     *
+     * Clears the interrupt flags of the radio and puts it in standby.
+     *
+     * @return Result Success if the radio is in standby
+     */
+    virtual Result FinishSend() { return Result::Success(); }
+
+    /**
+     * @brief Set the function the radio module calls from its interrupt when
+     *        a frame has left
+     *
+     * @param callback Interrupt handler
+     * @return Result Success if the action was set
+     */
+    virtual Result setActionSent(void (*callback)(void)) {
+        (void)callback;
+        return Result::Success();
+    }
+
+    /**
+     * @brief Remove the action set with setActionSent()
+     *
+     * @return Result Success if the action was removed
+     */
+    virtual Result ClearActionSent() { return Result::Success(); }
+
+    /**
+     * @brief Counters of the transmissions started with StartSend()
+     *
+     * @return TransmitStats Started, completed and timed out transmissions
+     */
+    virtual TransmitStats GetTransmitStats() const { return {}; }
 
     /**
    * @brief Sets the callback function for packet reception

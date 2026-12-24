@@ -245,6 +245,52 @@ class RadioLibModuleBase : public IRadio {
         return Result::Success();
     }
 
+    Result StartSend(const uint8_t* data, size_t len) override {
+        if (!initialized_) {
+            return Result::Error(LoraMesherErrorCode::kNotInitialized);
+        }
+
+        int status = radio_module_->startTransmit(data, len);
+        if (status == RADIOLIB_ERR_NONE) {
+            return Result::Success();
+        }
+        return RadioLibCodeErrors::ConvertStatus(status);
+    }
+
+    bool IsSendDone() override {
+        // A radio that cannot report the flag counts as done
+        return !initialized_ ||
+               radio_module_->checkIrq(RADIOLIB_IRQ_TX_DONE) != 0;
+    }
+
+    Result FinishSend() override {
+        if (!initialized_) {
+            return Result::Error(LoraMesherErrorCode::kNotInitialized);
+        }
+
+        int status = radio_module_->finishTransmit();
+        if (status == RADIOLIB_ERR_NONE) {
+            return Result::Success();
+        }
+        return RadioLibCodeErrors::ConvertStatus(status);
+    }
+
+    Result setActionSent(void (*callback)(void)) override {
+        if (!initialized_) {
+            return Result::Error(LoraMesherErrorCode::kNotInitialized);
+        }
+        radio_module_->setPacketSentAction(callback);
+        return Result::Success();
+    }
+
+    Result ClearActionSent() override {
+        if (!initialized_) {
+            return Result::Error(LoraMesherErrorCode::kNotInitialized);
+        }
+        radio_module_->clearPacketSentAction();
+        return Result::Success();
+    }
+
     float getRSSI() override {
         return initialized_ ? radio_module_->getRSSI() : 0.0f;
     }

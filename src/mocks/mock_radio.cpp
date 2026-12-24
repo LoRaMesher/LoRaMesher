@@ -147,6 +147,26 @@ Result MockRadio::ClearActionReceive() {
     return pimpl_->mock.ClearActionReceive();
 }
 
+Result MockRadio::StartSend(const uint8_t* data, size_t len) {
+    return pimpl_->mock.StartSend(data, len);
+}
+
+bool MockRadio::IsSendDone() {
+    return pimpl_->mock.IsSendDone();
+}
+
+Result MockRadio::FinishSend() {
+    return pimpl_->mock.FinishSend();
+}
+
+Result MockRadio::setActionSent(void (*callback)(void)) {
+    return pimpl_->mock.setActionSent(callback);
+}
+
+Result MockRadio::ClearActionSent() {
+    return pimpl_->mock.ClearActionSent();
+}
+
 // Implementation of the test helper function
 test::MockRadio& GetMockForTesting(MockRadio& radio) {
     return radio.pimpl_->mock;
