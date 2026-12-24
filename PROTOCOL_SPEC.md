@@ -2490,7 +2490,7 @@ LoRaMeshProtocolConfig config(node_address);
 config.setNodeRole(NodeRole::NETWORK_MANAGER);  // or NODE_ONLY
 ```
 
-**NODE_ONLY Behavior**: Nodes with NODE_ONLY role will remain in DISCOVERY state indefinitely until a SYNC_BEACON is received. They will never call `CreateNetwork()` regardless of discovery timeout.
+**NODE_ONLY Behavior**: Nodes with NODE_ONLY role will remain in DISCOVERY state indefinitely until a SYNC_BEACON is received. They will never call `CreateNetwork()` regardless of discovery timeout. A node that becomes NODE_ONLY at run time while its election backoff runs or while it is in NM_ELECTION cancels the election and enters DISCOVERY.
 
 **NETWORK_MANAGER Behavior**: Nodes with NETWORK_MANAGER role will skip the discovery phase entirely and immediately create a new network, entering the NETWORK_MANAGER protocol state. If a NETWORK_MANAGER-role node later re-enters DISCOVERY after yielding in an NM election, it does not re-create a network on discovery timeout — it remains in DISCOVERY until a SYNC_BEACON is received, similar to NODE_ONLY behavior.
 

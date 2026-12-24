@@ -97,6 +97,55 @@ class RoleChangeTests : public RoutingTestFixture {
             return true;
         });
     }
+
+    /**
+     * @brief Form a two-node network, isolate the manager, wait until the
+     *        AUTO member reaches @p change_state, change its role to
+     *        NODE_ONLY and check that it never manages a network afterwards.
+     */
+    void ExpectNodeOnlyChangeStopsElection(ProtocolState change_state) {
+        auto& nm = CreateNode("NM", 0x1000, NodeRole::NETWORK_MANAGER);
+        auto& member = CreateNode("Member", 0x1001, NodeRole::AUTO);
+
+        SetLinkStatus(nm, member, true);
+
+        ASSERT_TRUE(StartNode(nm));
+        ASSERT_TRUE(StartNode(member));
+
+        std::vector<TestNode*> all = {&nm, &member};
+        ASSERT_TRUE(WaitForNetworkFormation(all, 1))
+            << "Initial network did not form";
+
+        SimulateNodeFailure(nm);
+
+        const uint32_t superframe_ms = GetSuperframeDuration(member);
+        const uint32_t election_ms =
+            (protocols::lora_mesh::kElectionListenSuperframes + 1) *
+                superframe_ms +
+            3 * protocols::lora_mesh::kElectionListenWindowMs;
+        ASSERT_TRUE(
+            WaitForState(member, change_state,
+                         (protocols::lora_mesh::kMaxNoReceivedSyncBeacons + 2) *
+                                 superframe_ms +
+                             election_ms))
+            << "Member did not reach state " << static_cast<int>(change_state);
+
+        ASSERT_TRUE(member.protocol->RequestNodeRoleChange(NodeRole::NODE_ONLY)
+                        .IsSuccess());
+
+        bool became_manager = false;
+        AdvanceTime(election_ms + 4 * superframe_ms, 0, 15u, 0, [&]() {
+            if (member.protocol->GetState() == ProtocolState::NETWORK_MANAGER) {
+                became_manager = true;
+            }
+            return became_manager;
+        });
+
+        EXPECT_EQ(member.protocol->GetNodeRole(), NodeRole::NODE_ONLY);
+        EXPECT_FALSE(became_manager)
+            << "A NODE_ONLY node must never manage a network";
+        EXPECT_NE(member.protocol->GetState(), ProtocolState::NM_ELECTION);
+    }
 };
 
 // ---------------------------------------------------------------------------
@@ -311,6 +360,19 @@ TEST_F(RoleChangeTests, ForcedPromotionInNormalOperationUnseatsIncumbent) {
     EXPECT_EQ(challenger.protocol->GetState(), ProtocolState::NETWORK_MANAGER);
     EXPECT_EQ(incumbent.protocol->GetState(), ProtocolState::NORMAL_OPERATION);
     EXPECT_EQ(challenger.protocol->GetNodeRole(), NodeRole::NETWORK_MANAGER);
+}
+
+// ---------------------------------------------------------------------------
+// Test 5: a member that becomes NODE_ONLY while its election backoff runs
+// or while its NM_ELECTION window is open never creates a network.
+// ---------------------------------------------------------------------------
+
+TEST_F(RoleChangeTests, NodeOnlyDuringElectionBackoffNeverCreatesNetwork) {
+    ExpectNodeOnlyChangeStopsElection(ProtocolState::FAULT_RECOVERY);
+}
+
+TEST_F(RoleChangeTests, NodeOnlyDuringElectionWindowNeverCreatesNetwork) {
+    ExpectNodeOnlyChangeStopsElection(ProtocolState::NM_ELECTION);
 }
 
 }  // namespace test
