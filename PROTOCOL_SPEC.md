@@ -2198,7 +2198,7 @@ routing broadcasts keep listing its neighbours with their link qualities.
 
 Implemented. When a node misses `kExpandListeningThreshold` (2) consecutive sync beacons, all sync beacon SLEEP and TX slots are temporarily converted to SYNC_BEACON_RX. This allows the node to hear beacons from any hop layer, recovering from cases where a hop-distance change left the slot table with wrong RX assignments (e.g., a node heard the NM directly, updated to hop=1, then lost the direct link). Normal slot allocation is restored automatically when the next beacon is received and triggers `UpdateSlotTable()`.
 
-If missed beacons reach `kMaxNoReceivedSyncBeacons` (5) the node enters FAULT_RECOVERY and starts a weighted staggered-backoff timer:
+If the missed-beacon counter reaches `kMaxNoReceivedSyncBeacons` (5) the node enters FAULT_RECOVERY and starts a weighted staggered-backoff timer. The counter is incremented at every superframe start, before the beacon of that superframe can arrive, and is cleared when a beacon is processed. It therefore reads 2 after one missed beacon (the listening expansion above) and 5 after four consecutive missed beacons:
 
 ```
 listen_window  = max(kElectionListenWindowMs (5 000 ms),
@@ -2992,8 +2992,8 @@ void ResetNetworkState();
 
 Recovery flow when sync is lost:
 1. Node detects sync beacon timeout
-2. After 2 missed beacons: expands all sync beacon slots to SYNC_BEACON_RX (may recover here)
-3. After 5 missed beacons: transitions to `FAULT_RECOVERY` state
+2. When the missed-beacon counter reaches 2 (one missed beacon, Section 5.9): expands all sync beacon slots to SYNC_BEACON_RX (may recover here)
+3. When the counter reaches 5 (four consecutive missed beacons): transitions to `FAULT_RECOVERY` state
 4. Clears stale routing information via `RemoveInactiveNodes()`
 5. Resets synchronization state
 6. Returns to `DISCOVERY` state to rejoin network
