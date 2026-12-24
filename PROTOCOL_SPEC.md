@@ -154,23 +154,38 @@ graph TB
 
 ### 2.1 Protocol States
 
-The LoRaMesher protocol operates in six distinct states:
+The LoRaMesher protocol operates in seven distinct states:
 
 ```mermaid
 stateDiagram-v2
     [*] --> INITIALIZING
-    INITIALIZING --> DISCOVERY : Hardware Ready
-    DISCOVERY --> JOINING : Network Found
-    DISCOVERY --> NETWORK_MANAGER : Create Network
-    JOINING --> NORMAL_OPERATION : Join Success
-    JOINING --> FAULT_RECOVERY : Join Timeout
-    NORMAL_OPERATION --> NETWORK_MANAGER : Manager Election
-    NORMAL_OPERATION --> FAULT_RECOVERY : Connection Lost
-    NETWORK_MANAGER --> NORMAL_OPERATION : Role Change
-    NETWORK_MANAGER --> FAULT_RECOVERY : Network Failure
-    FAULT_RECOVERY --> DISCOVERY : Recovery Success
-    FAULT_RECOVERY --> [*] : Recovery Failed
+    INITIALIZING --> DISCOVERY : Start
+    INITIALIZING --> NETWORK_MANAGER : Start (role NETWORK_MANAGER)
+    DISCOVERY --> JOINING : Sync beacon received
+    DISCOVERY --> NETWORK_MANAGER : Discovery timeout (role AUTO)
+    DISCOVERY --> FAULT_RECOVERY : Winner silent (role NETWORK_MANAGER)
+    JOINING --> NORMAL_OPERATION : Join accepted
+    JOINING --> FAULT_RECOVERY : Join rejected or timeout
+    NORMAL_OPERATION --> FAULT_RECOVERY : Sync beacons missed
+    NETWORK_MANAGER --> DISCOVERY : Yield or demotion
+    FAULT_RECOVERY --> NM_ELECTION : Election backoff expired
+    FAULT_RECOVERY --> DISCOVERY : No election or stronger claim
+    FAULT_RECOVERY --> NETWORK_MANAGER : No election (role NETWORK_MANAGER)
+    NM_ELECTION --> NETWORK_MANAGER : Window closed
+    NM_ELECTION --> DISCOVERY : Stronger claim
+    NM_ELECTION --> JOINING : Sync beacon received
 ```
+
+A member never becomes manager directly: it passes through `FAULT_RECOVERY` and `NM_ELECTION`.
+A manager never becomes a member directly: it passes through `DISCOVERY` and `JOINING`.
+No state ends the protocol. `Stop()` does, and it returns the node to `INITIALIZING`.
+
+Two events act from several states and are left out of the diagram:
+- **Promotion at run time** (`SetNodeRole(NETWORK_MANAGER)`, Section 6.1.2): from `INITIALIZING`,
+  `DISCOVERY`, `FAULT_RECOVERY` or `NM_ELECTION` the node creates a network and enters
+  `NETWORK_MANAGER`.
+- **Warm restart** (Section 6.5.2): a member resumes in `NORMAL_OPERATION`, a manager listens in
+  `DISCOVERY` before it resumes in `NETWORK_MANAGER`.
 
 ### 2.2 State Descriptions
 
@@ -182,8 +197,9 @@ stateDiagram-v2
   - Load configuration parameters
   - Start protocol services
 - **Transitions**: 
-  - Success → `DISCOVERY`
-  - Failure → Protocol termination
+  - Start, role AUTO or NODE_ONLY → `DISCOVERY`
+  - Start, role NETWORK_MANAGER → `NETWORK_MANAGER` (discovery is skipped, Section 6.1.2)
+  - Failure → `Start()` returns an error and the protocol does not run
 
 #### DISCOVERY
 - **Purpose**: Find existing networks or create new one
@@ -193,9 +209,12 @@ stateDiagram-v2
   - Broadcast discovery messages
   - Evaluate network options
 - **Transitions**:
-  - Network found → `JOINING`
-  - Timeout with no networks → `NETWORK_MANAGER`
-  - Critical error → `FAULT_RECOVERY`
+  - Sync beacon received → `JOINING`
+  - Timeout with no networks, role AUTO → `NETWORK_MANAGER`. A NODE_ONLY node stays in
+    `DISCOVERY`. A node that surrendered in an election first listens through
+    `kMaxSurrenderDiscoveryRetries` further discovery windows.
+  - Role NETWORK_MANAGER, surrendered, winner silent through all those windows → `FAULT_RECOVERY`
+    (a new election backoff starts)
 
 #### JOINING
 - **Purpose**: Connect to discovered network
@@ -216,8 +235,7 @@ stateDiagram-v2
   - Maintain routing tables
   - Participate in network synchronization
 - **Transitions**:
-  - Elected as manager → `NETWORK_MANAGER`
-  - Connection loss → `FAULT_RECOVERY`
+  - `kMaxNoReceivedSyncBeacons` (5) superframes without a sync beacon → `FAULT_RECOVERY`
 
 #### NETWORK_MANAGER
 - **Purpose**: Coordinate network timing and topology
@@ -228,8 +246,9 @@ stateDiagram-v2
   - Handle join requests
   - Coordinate routing updates
 - **Transitions**:
-  - Role transferred → `NORMAL_OPERATION`
-  - Network failure → `FAULT_RECOVERY`
+  - NM_CLAIM with a stronger priority received, or demotion at run time
+    (`SetNodeRole(NODE_ONLY)` or `SetNodeRole(AUTO)`) → `DISCOVERY`. The node stops sending
+    beacons and joins the next network it hears like any other node.
 
 #### FAULT_RECOVERY
 - **Purpose**: Handle connection loss and network failures
@@ -239,29 +258,40 @@ stateDiagram-v2
   - Clear stale routing information
   - Reset synchronization state
 - **Transitions**:
-  - Recovery successful → `DISCOVERY`
-  - Election backoff expires → `NM_ELECTION`
-  - Recovery failed → Protocol termination
+  - Election backoff expires (role AUTO or NETWORK_MANAGER, Section 5.9) → `NM_ELECTION`
+  - NM_CLAIM with a stronger priority received → `DISCOVERY`
+  - No election pending (NODE_ONLY node, sync beacon heard during the backoff, or entry from
+    `JOINING`) → discovery restarts: `DISCOVERY`, or `NETWORK_MANAGER` for the NETWORK_MANAGER
+    role
 
 #### NM_ELECTION
 - **Purpose**: Election backoff expired; node has broadcast NM_CLAIM and is waiting for counter-claims before calling CreateNetwork().
 - **Transitions**:
   - → `NETWORK_MANAGER` : timeout (2 × slot_duration) expires with no higher-priority claim received
   - → `DISCOVERY` : higher-priority NM_CLAIM received; surrender and seek to join winner
+  - → `JOINING` : sync beacon received, so a manager is alive and the node joins its network
 
 ### 2.3 State Transition Triggers
 
 | From State | To State | Trigger | Condition |
 |------------|----------|---------|-----------|
-| INITIALIZING | DISCOVERY | Hardware Ready | Radio initialized successfully |
-| DISCOVERY | JOINING | Network Found | Valid beacon received |
-| DISCOVERY | NETWORK_MANAGER | Timeout | No networks found after timeout |
-| JOINING | NORMAL_OPERATION | Join Success | JOIN_RESPONSE received |
-| JOINING | FAULT_RECOVERY | Join Timeout | No response to JOIN_REQUEST |
-| NORMAL_OPERATION | NETWORK_MANAGER | Manager Election | Current manager lost |
-| NORMAL_OPERATION | FAULT_RECOVERY | Connection Lost | No valid messages for timeout period |
-| NETWORK_MANAGER | NORMAL_OPERATION | Role Change | Another node elected manager |
-| FAULT_RECOVERY | DISCOVERY | Recovery Success | Ready to rejoin network |
+| INITIALIZING | DISCOVERY | Start | Role AUTO or NODE_ONLY |
+| INITIALIZING | NETWORK_MANAGER | Start | Role NETWORK_MANAGER |
+| DISCOVERY | JOINING | Network Found | Valid sync beacon received |
+| DISCOVERY | NETWORK_MANAGER | Timeout | Role AUTO, no network found after the timeout (after the surrender windows if the node surrendered) |
+| DISCOVERY | FAULT_RECOVERY | Winner Silent | Role NETWORK_MANAGER, surrendered, no beacon through the surrender windows |
+| JOINING | NORMAL_OPERATION | Join Success | JOIN_RESPONSE with status ACCEPTED |
+| JOINING | FAULT_RECOVERY | Join Failed | JOIN_RESPONSE with a rejection, or no response within the join timeout |
+| NORMAL_OPERATION | FAULT_RECOVERY | Connection Lost | `kMaxNoReceivedSyncBeacons` superframes without a sync beacon |
+| NETWORK_MANAGER | DISCOVERY | Yield | NM_CLAIM with a stronger priority, or demotion at run time |
+| FAULT_RECOVERY | NM_ELECTION | Backoff Expired | Election backoff ran out, NM_CLAIM sent |
+| FAULT_RECOVERY | DISCOVERY | Surrender | NM_CLAIM with a stronger priority |
+| FAULT_RECOVERY | DISCOVERY | Restart Discovery | No election pending, role AUTO or NODE_ONLY |
+| FAULT_RECOVERY | NETWORK_MANAGER | Restart Discovery | No election pending, role NETWORK_MANAGER |
+| NM_ELECTION | NETWORK_MANAGER | Window Closed | 2 × slot_duration without a stronger NM_CLAIM |
+| NM_ELECTION | DISCOVERY | Surrender | NM_CLAIM with a stronger priority |
+| NM_ELECTION | JOINING | Network Found | Valid sync beacon received |
+| INITIALIZING, DISCOVERY, FAULT_RECOVERY, NM_ELECTION | NETWORK_MANAGER | Promotion | `SetNodeRole(NETWORK_MANAGER)` at run time |
 
 ---
 
@@ -2994,7 +3024,10 @@ Recovery flow when sync is lost:
 3. After 5 missed beacons: transitions to `FAULT_RECOVERY` state
 4. Clears stale routing information via `RemoveInactiveNodes()`
 5. Resets synchronization state
-6. Returns to `DISCOVERY` state to rejoin network
+6. Role NODE_ONLY: returns to `DISCOVERY` state to rejoin network. Role AUTO or NETWORK_MANAGER:
+   starts the election backoff and, when it expires, sends an NM_CLAIM and enters `NM_ELECTION`
+   (Section 5.9). A sync beacon heard during the backoff cancels the election and discovery
+   restarts.
 
 
 ---
