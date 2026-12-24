@@ -1,0 +1,254 @@
+/**
+ * @file heap_steady_state_test.cpp
+ * @brief Heap allocations of a running five-node network
+ *
+ * Five nodes in a line form a network and exchange traffic: unicast data
+ * across four hops in both directions, a reliable message with its
+ * acknowledgement, and a broadcast. Every heap allocation made in a window
+ * of superframes is recorded with its call stack and attributed to the
+ * library or to the test harness. With the message pool, the library must
+ * allocate nothing in the window.
+ */
+
+#include <gtest/gtest.h>
+
+#include <cstdio>
+#include <mutex>
+#include <string>
+#include <vector>
+
+#include "../test_routing/routing_test_fixture.hpp"
+#include "utils/alloc_trace.hpp"
+
+namespace loramesher {
+namespace test {
+
+class HeapSteadyStateTests : public RoutingTestFixture,
+                             public ::testing::WithParamInterface<bool> {
+   protected:
+    static constexpr int kNodeCount = 5;
+    static constexpr uint32_t kStepMs = 15;
+    /// Superframes of traffic before the window, so every buffer that grows
+    /// to a fixed capacity has grown
+    static constexpr int kWarmUpSuperframes = 6;
+    static constexpr int kIdleSuperframes = 4;
+    static constexpr int kTrafficSuperframes = 6;
+
+    /// One frame on the air: when, from which node, and its bytes
+    struct AirFrame {
+        uint32_t start_ms;
+        uint32_t source;
+        std::vector<uint8_t> bytes;
+
+        bool operator==(const AirFrame& other) const {
+            return start_ms == other.start_ms && source == other.source &&
+                   bytes == other.bytes;
+        }
+    };
+
+    /// Frames of the run without the pool, kept for the run with it
+    static std::vector<AirFrame> frames_without_pool_;
+
+    std::vector<TestNode*> line_;
+    std::vector<uint8_t> payload_ = std::vector<uint8_t>(20, 0xA5);
+    std::mutex frames_mutex_;
+    std::vector<AirFrame> frames_;
+
+    void TearDown() override {
+        virtual_network_.SetTransmitObserver(nullptr);
+        RoutingTestFixture::TearDown();
+    }
+
+    /// Records every frame the nodes put on the air from now on
+    void RecordFrames() {
+        frames_.reserve(4096);
+        virtual_network_.SetTransmitObserver(
+            [this](uint32_t source, uint32_t start_ms, uint32_t /*toa_ms*/,
+                   const std::vector<uint8_t>& data) {
+                std::lock_guard<std::mutex> lock(frames_mutex_);
+                frames_.push_back(AirFrame{start_ms, source, data});
+            });
+    }
+
+    void CreateLine(bool message_pool) {
+        for (int i = 0; i < kNodeCount; i++) {
+            const AddressType address = static_cast<AddressType>(0x1000 + i);
+            TestNode& node = CreateNode(
+                "N" + std::to_string(i + 1), address,
+                i == 0 ? NodeRole::NETWORK_MANAGER : NodeRole::NODE_ONLY,
+                PinConfig(), RadioConfig(),
+                [message_pool](LoRaMeshProtocolConfig& config) {
+                    config.setMessagePoolEnabled(message_pool);
+                });
+            line_.push_back(&node);
+        }
+        for (int i = 0; i < kNodeCount; i++) {
+            for (int j = i + 1; j < kNodeCount; j++) {
+                SetLinkStatus(*line_[i], *line_[j], j == i + 1);
+            }
+        }
+    }
+
+    /// One superframe of application traffic, then the superframe itself
+    void RunTrafficSuperframe(int index, uint32_t superframe_ms) {
+        TestNode& first = *line_.front();
+        TestNode& last = *line_.back();
+        first.protocol->SendData(last.address, payload_);
+        last.protocol->SendData(first.address, payload_);
+        if (index % 2 == 0) {
+            line_[1]->protocol->SendReliable(last.address, payload_, 3, 0);
+        } else {
+            line_[2]->protocol->SendBroadcast(payload_);
+        }
+        AdvanceTime(superframe_ms, 0, kStepMs);
+    }
+
+    size_t ReceivedTotal() const {
+        size_t total = 0;
+        for (const TestNode* node : line_) {
+            total += node->received_messages.size();
+        }
+        return total;
+    }
+};
+
+TEST_P(HeapSteadyStateTests, FiveNodeLineWithTraffic) {
+#if !defined(__linux__)
+    GTEST_SKIP() << "Call stacks are attributed on Linux only";
+#else
+    const bool message_pool = GetParam();
+    alloc_trace::SymbolTable symbols;
+    ASSERT_TRUE(symbols.IsLoaded())
+        << "The test program has no symbol table to attribute call stacks";
+
+    CreateLine(message_pool);
+    RecordFrames();
+    for (TestNode* node : line_) {
+        ASSERT_TRUE(StartNode(*node)) << "Failed to start " << node->name;
+    }
+    bool formed = false;
+    for (int attempt = 0; attempt < 6 && !formed; attempt++) {
+        formed = WaitForNetworkFormation(line_, kNodeCount - 1);
+    }
+    ASSERT_TRUE(formed) << "Network did not form";
+    bool converged = false;
+    for (int attempt = 0; attempt < 6 && !converged; attempt++) {
+        converged = WaitForRoutingStabilization(line_);
+    }
+    ASSERT_TRUE(converged) << "Routing did not converge";
+    ASSERT_EQ(GetHopCount(*line_.front(), line_.back()->address),
+              kNodeCount - 1);
+
+    const uint32_t superframe_ms = GetSuperframeDuration(*line_.front());
+    for (int i = 0; i < kWarmUpSuperframes; i++) {
+        RunTrafficSuperframe(i, superframe_ms);
+    }
+    // The harness stores every delivered message. Keep that storage from
+    // counting as a peak of the window.
+    for (TestNode* node : line_) {
+        node->received_messages.clear();
+        node->received_messages.reserve(256);
+        node->delivery_outcomes.clear();
+        node->delivery_outcomes.reserve(64);
+    }
+    const size_t received_before = ReceivedTotal();
+    const alloc_trace::HeapSample before = alloc_trace::Sample();
+
+    alloc_trace::StartWindow();
+    AdvanceTime(superframe_ms * kIdleSuperframes, 0, kStepMs);
+    for (int i = 0; i < kTrafficSuperframes; i++) {
+        RunTrafficSuperframe(i, superframe_ms);
+    }
+    alloc_trace::StopWindow();
+
+    const size_t delivered = ReceivedTotal() - received_before;
+    static alloc_trace::WindowReport report;
+    alloc_trace::BuildReport(symbols, report);
+    const int superframes = kIdleSuperframes + kTrafficSuperframes;
+    const double per_node_superframe =
+        static_cast<double>(report.library_allocations) /
+        (kNodeCount * superframes);
+    std::printf(
+        "HEAP message_pool=%d superframes=%d library_allocations=%llu "
+        "library_bytes=%llu per_node_per_superframe=%.2f "
+        "harness_allocations=%llu lost=%llu delivered=%zu\n",
+        message_pool ? 1 : 0, superframes,
+        static_cast<unsigned long long>(report.library_allocations),
+        static_cast<unsigned long long>(report.library_bytes),
+        per_node_superframe,
+        static_cast<unsigned long long>(report.harness_allocations),
+        static_cast<unsigned long long>(report.lost), delivered);
+    alloc_trace::PrintReport(symbols, report, 60, 6);
+    for (const TestNode* node : line_) {
+        const MessagePoolStats stats = node->protocol->GetMessagePoolStats();
+        std::printf(
+            "HEAP %s pool: messages %zu of %zu at most, events %zu of %zu "
+            "at most, refused %u and %u, storage %zu bytes\n",
+            node->name.c_str(), stats.messages.high_water_mark,
+            stats.messages.capacity, stats.events.high_water_mark,
+            stats.events.capacity,
+            static_cast<unsigned>(stats.messages.exhausted_count),
+            static_cast<unsigned>(stats.events.exhausted_count),
+            stats.storage_bytes);
+        EXPECT_EQ(stats.messages.exhausted_count, 0u);
+        EXPECT_EQ(stats.events.exhausted_count, 0u);
+        EXPECT_EQ(stats.messages.invalid_release_count, 0u);
+        EXPECT_EQ(stats.events.invalid_release_count, 0u);
+        EXPECT_EQ(stats.messages.capacity > 0, message_pool);
+    }
+    RecordProperty("library_allocations",
+                   static_cast<int>(report.library_allocations));
+    (void)before;
+
+    // The pool changes where a frame is stored, not the frame: the same
+    // bytes leave the same node at the same time with and without it
+    virtual_network_.SetTransmitObserver(nullptr);
+    std::printf("HEAP message_pool=%d frames_on_air=%zu\n",
+                message_pool ? 1 : 0, frames_.size());
+    EXPECT_GT(frames_.size(), 100u);
+    if (!message_pool) {
+        frames_without_pool_ = frames_;
+    } else if (!frames_without_pool_.empty()) {
+        ASSERT_EQ(frames_.size(), frames_without_pool_.size());
+        size_t different = 0;
+        for (size_t i = 0; i < frames_.size(); i++) {
+            if (!(frames_[i] == frames_without_pool_[i])) {
+                if (different == 0) {
+                    ADD_FAILURE()
+                        << "Frame " << i << " differs: at "
+                        << frames_[i].start_ms << " ms from "
+                        << frames_[i].source << " with the pool, at "
+                        << frames_without_pool_[i].start_ms << " ms from "
+                        << frames_without_pool_[i].source << " without it";
+                }
+                different++;
+            }
+        }
+        EXPECT_EQ(different, 0u);
+    }
+
+    EXPECT_EQ(report.lost, 0u) << "The call stack table overflowed";
+    // The traffic of the window reached its destinations: the unicast and
+    // reliable messages end to end, the broadcast at the other nodes
+    EXPECT_GE(delivered, static_cast<size_t>(2 * kTrafficSuperframes));
+    if (message_pool) {
+        EXPECT_EQ(report.library_allocations, 0u)
+            << "The library allocated from the heap in steady state. The "
+               "call stacks are printed above.";
+    } else {
+        EXPECT_GT(report.library_allocations, 0u)
+            << "Without the pool every frame is expected on the heap";
+    }
+#endif
+}
+
+std::vector<HeapSteadyStateTests::AirFrame>
+    HeapSteadyStateTests::frames_without_pool_;
+
+INSTANTIATE_TEST_SUITE_P(MessagePool, HeapSteadyStateTests, ::testing::Bool(),
+                         [](const ::testing::TestParamInfo<bool>& info) {
+                             return info.param ? "On" : "Off";
+                         });
+
+}  // namespace test
+}  // namespace loramesher
