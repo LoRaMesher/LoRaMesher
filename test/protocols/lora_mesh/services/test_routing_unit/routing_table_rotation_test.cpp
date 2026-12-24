@@ -252,5 +252,25 @@ TEST_F(RoutingTableRotationTest,
         << "Normal routes must not be starved by priority entries";
 }
 
+TEST_F(RoutingTableRotationTest,
+       GetNextBroadcastSlice_SingleEntryBudgetCoversEveryRoute) {
+    AddGateway(0x3000);
+    SeedActiveRoutes(3, 0x2000);
+
+    // With room for one entry per slice, capability-bearing and normal routes
+    // share one rotation: four slices cover the four routes.
+    std::set<AddressType> seen;
+    for (int i = 0; i < 4; ++i) {
+        auto slice = SendSlice(kLocalAddress, 1);
+        ASSERT_EQ(slice.size(), 1u);
+        seen.insert(slice.front().destination);
+    }
+
+    EXPECT_TRUE(seen.count(0x3000))
+        << "Capability-bearing route never broadcast with a budget of one";
+    EXPECT_EQ(seen.size(), 4u)
+        << "Every route must be broadcast once per rotation";
+}
+
 }  // namespace test
 }  // namespace loramesher
