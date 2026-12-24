@@ -366,8 +366,13 @@ BeaconVerdict SecurityEngine::OnBeacon(uint16_t network_id, uint16_t owner,
         return BeaconVerdict::kFollow;
     }
 
-    const BeaconVerdict verdict =
-        JudgeBeacon(member_, ClockAt(now_ms), network_id, owner, net_time);
+    // The node's own time runs on across the end of a term, so a beacon of
+    // a term that ended while the node was away is behind it as well
+    const std::optional<int64_t> raw_time = RawTimeAt(now_ms, nullptr);
+    const uint64_t own_time =
+        raw_time && *raw_time > 0 ? static_cast<uint64_t>(*raw_time) : 0;
+    const BeaconVerdict verdict = JudgeBeacon(
+        member_, ClockAt(now_ms), network_id, owner, net_time, own_time);
     switch (verdict) {
         case BeaconVerdict::kFollow:
         case BeaconVerdict::kConfirm:

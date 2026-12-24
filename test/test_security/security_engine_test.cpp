@@ -1223,8 +1223,14 @@ TEST_F(SecurityEngineTest, ResumedNodeWaitsForABeaconAndAcceptsNothingOld) {
     ASSERT_EQ(own.status, SealStatus::kSealed);
     const auto snapshot = node_a_.engine->Capture();
 
-    // The node sleeps through superframes 3 and 4 and wakes in 5
-    Run(3, 4, {});
+    // The node sleeps through superframes 3 and 4 and wakes in 5. The
+    // manager goes on meanwhile and an observer records what it sends.
+    Sent asleep2 = Send(manager_, PlainData(kNodeA, kManager, 4), 2, 9);
+    ASSERT_EQ(asleep2.status, SealStatus::kSealed);
+    const std::vector<uint8_t> beacon3 = NextSuperframe(3);
+    Sent asleep3 = Send(manager_, PlainData(kNodeA, kManager, 5), 3, 6);
+    ASSERT_EQ(asleep3.status, SealStatus::kSealed);
+    Run(4, 4, {});
     node_a_.Boot();
     ASSERT_TRUE(node_a_.engine->Restore(snapshot, kNetworkId, 0, Sched(2)));
     EXPECT_FALSE(node_a_.engine->gate().locked());
@@ -1252,6 +1258,75 @@ TEST_F(SecurityEngineTest, ResumedNodeWaitsForABeaconAndAcceptsNothingOld) {
     // What the node accepted before the sleep is not accepted again
     EXPECT_NE(Receive(node_a_, old_frame.frame, 5, 6), OpenStatus::kAccepted);
     EXPECT_NE(Receive(node_a_, old_frame.frame, 2, 6), OpenStatus::kAccepted);
+
+    // Nor is what was sent while it slept: the frames in their slots of a
+    // later superframe, and the beacon of superframe 3
+    EXPECT_NE(Receive(node_a_, asleep2.frame, 5, 9), OpenStatus::kAccepted);
+    EXPECT_NE(Receive(node_a_, asleep3.frame, 5, 8), OpenStatus::kAccepted);
+    EXPECT_EQ(HearBeacon(node_a_, beacon3, 6).verdict, BeaconVerdict::kRefuse);
+    EXPECT_NE(Receive(node_a_, asleep3.frame, 6, 6), OpenStatus::kAccepted);
+}
+
+// Rule B2, section 13 tests 7, 8 and 11. A node that slept does not follow a
+// beacon recorded before or during its sleep, accepts no frame recorded
+// while it was away, and follows the true beacon of the time its own clock
+// expects. Lean: safe_never_accept_other_time,
+// safe_nothing_passes_before_beacon.
+TEST_F(SecurityEngineTest, RecordedSessionIsRefusedAfterAResume) {
+    FormNetwork();
+    const std::vector<uint8_t> beacon2 = last_beacon_;
+    Sent heard = Send(manager_, PlainData(kNodeA, kManager, 1), 2, 6);
+    ASSERT_EQ(Receive(node_a_, heard.frame, 2, 6), OpenStatus::kAccepted);
+    const auto snapshot = node_a_.engine->Capture();
+
+    // While node A sleeps the manager goes on. An observer records it all.
+    Sent late2 = Send(manager_, PlainData(kNodeA, kManager, 2), 2, 9);
+    ASSERT_EQ(late2.status, SealStatus::kSealed);
+    const std::vector<uint8_t> beacon3 = NextSuperframe(3);
+    Sent data3 = Send(manager_, PlainData(kNodeA, kManager, 3), 3, 6);
+    ASSERT_EQ(data3.status, SealStatus::kSealed);
+    std::vector<uint8_t> beacon8;
+    for (uint32_t index = 4; index <= 10; ++index) {
+        const std::vector<uint8_t> beacon = NextSuperframe(index);
+        if (index == 8) {
+            beacon8 = beacon;
+        }
+    }
+    const std::vector<uint8_t> beacon10 = last_beacon_;
+
+    // Node A wakes in superframe 10. Its own clock says 10.
+    node_a_.Boot();
+    ASSERT_TRUE(node_a_.engine->Restore(snapshot, kNetworkId, 0, Sched(2)));
+    EXPECT_EQ(node_a_.engine->ClockAt(At(10, 0)), MakeNetTime(1, 10));
+
+    // The recorded beacons of superframes 2, 3 and 8 are refused
+    const uint32_t refused_before = node_a_.engine->GetStats().beacon_refused;
+    EXPECT_EQ(HearBeacon(node_a_, beacon2, 10).verdict, BeaconVerdict::kRefuse);
+    EXPECT_EQ(HearBeacon(node_a_, beacon3, 10).verdict, BeaconVerdict::kRefuse);
+    EXPECT_EQ(HearBeacon(node_a_, beacon8, 10).verdict, BeaconVerdict::kRefuse);
+    EXPECT_EQ(node_a_.engine->GetStats().beacon_refused, refused_before + 3);
+    EXPECT_FALSE(node_a_.engine->gate().synced());
+    EXPECT_EQ(node_a_.engine->ClockAt(At(10, 3)), MakeNetTime(1, 10));
+
+    // The frames recorded while it slept are not accepted, and it seals
+    // nothing
+    EXPECT_NE(Receive(node_a_, late2.frame, 10, 9), OpenStatus::kAccepted);
+    EXPECT_NE(Receive(node_a_, data3.frame, 10, 6), OpenStatus::kAccepted);
+    EXPECT_EQ(Send(node_a_, PlainData(kManager, kNodeA, 9), 10, 8).status,
+              SealStatus::kRefused);
+
+    // The true beacon of superframe 10 is followed and the node is back
+    EXPECT_EQ(HearBeacon(node_a_, beacon10, 10).verdict,
+              BeaconVerdict::kFollow);
+    EXPECT_TRUE(node_a_.engine->gate().synced());
+    Sent own = Send(node_a_, PlainData(kManager, kNodeA, 9), 10, 8);
+    ASSERT_EQ(own.status, SealStatus::kSealed);
+    EXPECT_EQ(Receive(manager_, own.frame, 10, 8), OpenStatus::kAccepted);
+
+    // Still nothing recorded passes, in this superframe or the next
+    EXPECT_NE(Receive(node_a_, late2.frame, 10, 9), OpenStatus::kAccepted);
+    EXPECT_EQ(HearBeacon(node_a_, beacon3, 11).verdict, BeaconVerdict::kRefuse);
+    EXPECT_NE(Receive(node_a_, data3.frame, 11, 6), OpenStatus::kAccepted);
 }
 
 // Rule R4: straight after a resume nothing passes at the restored stamp,

@@ -59,19 +59,30 @@ struct MemberTime {
 /**
  * @brief Verdict of a joined node on a verified beacon
  *
+ * A node never goes back in time. Its own clock runs on while it sleeps or
+ * misses beacons, and a beacon more than one superframe behind that clock is
+ * refused, whoever sent it.
+ *
  * @param member The node's view of the network time
- * @param clock The node's own network time now
+ * @param clock The node's own network time now, which stops at the end of
+ * the term the node follows
  * @param network_id Network of the beacon
  * @param owner Manager named in the beacon
  * @param net_time Time carried by the beacon
+ * @param own_time The node's own network time now without the stop at the
+ * end of the term, 0 to use @p clock
  */
 constexpr BeaconVerdict JudgeBeacon(const MemberTime& member, uint32_t clock,
                                     uint16_t network_id, uint16_t owner,
-                                    uint32_t net_time) {
+                                    uint32_t net_time, uint64_t own_time = 0) {
     if (network_id != member.network_id) {
         return BeaconVerdict::kForeign;
     }
     if (net_time < member.seen) {
+        return BeaconVerdict::kRefuse;
+    }
+    const uint64_t running = own_time > clock ? own_time : clock;
+    if (static_cast<uint64_t>(net_time) + kTimeWindow < running) {
         return BeaconVerdict::kRefuse;
     }
     const uint64_t next = static_cast<uint64_t>(clock) + 1;

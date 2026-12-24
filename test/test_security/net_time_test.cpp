@@ -58,6 +58,42 @@ TEST(NetTimeVerdict, AnotherNetworkIsForeign) {
 }
 
 // Rule B2, second row. Section 13 test 18. Lean: safe_time_never_back2.
+// Rule B2: a node does not go back in time. Its clock ran on while it slept
+// or missed beacons, and a beacon more than one superframe behind the clock
+// is refused. Lean: safe_never_accept_other_time.
+TEST(NetTimeVerdict, BeaconBehindTheRunningClockIsRefused) {
+    // The clock is 8 superframes past the last beacon followed
+    const uint32_t clock = kSeen + 8;
+    for (uint32_t time = kSeen; time + 1 < clock; ++time) {
+        EXPECT_EQ(JudgeBeacon(Member(), clock, kNetwork, kOwner, time),
+                  BeaconVerdict::kRefuse)
+            << time;
+    }
+    // One superframe behind, the clock's own time and the next are followed
+    EXPECT_EQ(JudgeBeacon(Member(), clock, kNetwork, kOwner, clock - 1),
+              BeaconVerdict::kFollow);
+    EXPECT_EQ(JudgeBeacon(Member(), clock, kNetwork, kOwner, clock),
+              BeaconVerdict::kFollow);
+    EXPECT_EQ(JudgeBeacon(Member(), clock, kNetwork, kOwner, clock + 1),
+              BeaconVerdict::kFollow);
+
+    // The time that ran on past the end of the term counts as well: the
+    // clock stopped at the last superframe of term 2
+    const uint32_t term_end = MakeNetTime(2, kSfMax);
+    MemberTime member = Member();
+    member.seen = term_end - 3;
+    EXPECT_EQ(
+        JudgeBeacon(member, term_end, kNetwork, kOwner, term_end, term_end),
+        BeaconVerdict::kFollow);
+    EXPECT_EQ(JudgeBeacon(member, term_end, kNetwork, kOwner, term_end,
+                          static_cast<uint64_t>(term_end) + 5),
+              BeaconVerdict::kRefuse);
+    // The beacon of the next term at the time the node expects is held
+    EXPECT_EQ(JudgeBeacon(member, term_end, kNetwork, kOwner, term_end + 5,
+                          static_cast<uint64_t>(term_end) + 5),
+              BeaconVerdict::kHold);
+}
+
 TEST(NetTimeVerdict, LowerTimeIsRefused) {
     EXPECT_EQ(JudgeBeacon(Member(), kSeen, kNetwork, kOwner, kSeen - 1),
               BeaconVerdict::kRefuse);

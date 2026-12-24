@@ -883,8 +883,9 @@ A receiver handles a beacon that verified as follows:
 
 | Beacon | Result |
 |--------|--------|
-| Same manager, `net_time` at or above the node's time, less than 65,536 ahead | Followed: the node sets its time and its timing to it |
-| Same manager, `net_time` below the node's time | Refused |
+| `net_time` below the last beacon the node followed | Refused |
+| `net_time` more than 1 superframe below the node's own clock | Refused |
+| Same manager, `net_time` at most 1 superframe above the node's own clock | Followed: the node sets its time and its timing to it |
 | Same manager, 65,536 or more ahead | The node raises `kTimeJumpNeedsRejoin`, leaves and joins again |
 | Another manager or another term of the same network, first beacon | Held: nothing changes, the node waits |
 | The same candidate again with a higher `net_time` | Followed |
@@ -892,6 +893,8 @@ A receiver handles a beacon that verified as follows:
 | Heard by a node that is in no network | Followed as a candidate. The node sends only its JOIN_REQUEST until the join answer verifies. |
 
 A change of manager therefore takes two beacons per hop.
+
+The clock of a node runs on while it sleeps or misses beacons. A node never goes back in time: after 8 superframes of sleep it follows the beacon of the superframe its clock expects, and refuses a beacon that was recorded before or during the sleep. A beacon of the superframe just before the clock is still followed, so that a clock that is one superframe ahead finds its network again.
 
 #### 3.4.4 What a node sends and accepts
 
