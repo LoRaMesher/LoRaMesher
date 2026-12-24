@@ -847,6 +847,14 @@ sequenceDiagram
     A->>App: Data delivered confirmation
 ```
 
+**No route at the source**: a node originates a DATA or DATA_RELIABLE frame only when its routing
+table gives a next hop for the destination. Without one, `SendData` returns `kNoRoute`, a reliable
+send is refused, and no frame is transmitted. A reliable message whose route disappears while it is
+pending is not retransmitted until a route is back. Each held-back attempt counts as an attempt that
+could not be queued, and the message ends as `Failed` when the limit for those is reached. A relay
+without a route drops the frame, as before. ACK frames still fall back to the destination as next
+hop, since the node they answer was just heard.
+
 ### 4.1 Distance-Vector Algorithm
 
 LoRaMesher implements a modified Bellman-Ford distance-vector routing algorithm optimized for wireless mesh networks.

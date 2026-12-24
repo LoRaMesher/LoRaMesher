@@ -1633,6 +1633,8 @@ TEST_F(NetworkServiceCoverageTest,
     // Cap the TX queue tightly so we can saturate it with a few SendData calls.
     message_queue_->SetMaxQueueSize(3);
     service_->SetState(INetworkService::ProtocolState::NORMAL_OPERATION);
+    ASSERT_TRUE(service_->GetRoutingTable()->UpdateRoute(
+        kOtherNode, kOtherNode, 1, 255, 1, 0, GetRTOS().getTickCount()));
 
     const std::vector<uint8_t> payload{0xDE, 0xAD, 0xBE, 0xEF};
 
@@ -1680,6 +1682,8 @@ TEST_F(NetworkServiceCoverageTest, SendDataRejectsPayloadAboveMtu) {
     cfg.slots.max_network_nodes = 20;
     ASSERT_TRUE(svc->Configure(cfg));
     svc->SetState(INetworkService::ProtocolState::NORMAL_OPERATION);
+    ASSERT_TRUE(svc->GetRoutingTable()->UpdateRoute(
+        kOtherNode, kOtherNode, 1, 255, 1, 0, GetRTOS().getTickCount()));
 
     const size_t header = BaseHeader::Size() + DataHeader::DataFieldsSize();
     const size_t mtu = 51u - header;
@@ -1897,6 +1901,8 @@ std::optional<DataMessage> PopTx(MessageQueueService& queue) {
 TEST_F(NetworkServiceCoverageTest, ReliableRetryUsesFreshLinkSeqStableMsgSeq) {
     VirtualClock clock;
     service_->SetState(INetworkService::ProtocolState::NORMAL_OPERATION);
+    ASSERT_TRUE(service_->GetRoutingTable()->UpdateRoute(
+        kOtherNode, kOtherNode, 1, 255, 1, 0, GetRTOS().getTickCount()));
 
     auto id = service_->SendReliable(kOtherNode, {1, 2, 3}, /*max_retries=*/2,
                                      /*timeout_override_ms=*/1000);
@@ -2168,6 +2174,10 @@ TEST_F(NetworkServiceCoverageTest, ReliableSeqReusedAfterAFullWindowIsNew) {
 TEST_F(NetworkServiceCoverageTest, ReliableSeqIsAllocatedPerDestination) {
     service_->SetState(INetworkService::ProtocolState::NORMAL_OPERATION);
     constexpr AddressType kFarNode = 0x4004;
+    ASSERT_TRUE(service_->GetRoutingTable()->UpdateRoute(
+        kOtherNode, kOtherNode, 1, 255, 1, 0, GetRTOS().getTickCount()));
+    ASSERT_TRUE(service_->GetRoutingTable()->UpdateRoute(
+        kFarNode, kFarNode, 1, 255, 1, 0, GetRTOS().getTickCount()));
 
     auto a1 = service_->SendReliable(kOtherNode, {1}, 0, 1000);
     auto a2 = service_->SendReliable(kOtherNode, {2}, 0, 1000);
@@ -2183,6 +2193,8 @@ TEST_F(NetworkServiceCoverageTest, ReliableSeqIsAllocatedPerDestination) {
 
 TEST_F(NetworkServiceCoverageTest, ReliableSendRefusedWhenStreamSpanIsFull) {
     service_->SetState(INetworkService::ProtocolState::NORMAL_OPERATION);
+    ASSERT_TRUE(service_->GetRoutingTable()->UpdateRoute(
+        kOtherNode, kOtherNode, 1, 255, 1, 0, GetRTOS().getTickCount()));
 
     // The first message stays unacknowledged.
     auto oldest = service_->SendReliable(kOtherNode, {0}, 3, 100000);

@@ -52,8 +52,8 @@ class ReliableMessagingTest : public ::testing::Test {
                 ++enqueued_;
                 return Result::Success();
             };
-        host.find_next_hop = [](AddressType dest) {
-            return dest;
+        host.find_next_hop = [this](AddressType dest) {
+            return has_route_ ? dest : AddressType{0};
         };
         host.forward_data_message = [](const DataMessage&) {
             return Result::Success();
@@ -103,6 +103,7 @@ class ReliableMessagingTest : public ::testing::Test {
     std::vector<reliability::DeliveryResult> outcomes_;
     uint32_t now_ms_ = 1000;
     bool queue_accepts_ = true;
+    bool has_route_ = true;
     int enqueued_ = 0;
     uint8_t network_depth_ = 1;
     const std::vector<uint8_t> payload_ = {1, 2, 3};
@@ -431,6 +432,58 @@ TEST_F(ReliableMessagingTest, HugeExplicitGroupWindowDoesNotCloseAtOnce) {
 
     EXPECT_EQ(ClosedWindows(), 0u);
     EXPECT_EQ(messaging_->GetReliablePendingCount(), 1u);
+}
+
+TEST_F(ReliableMessagingTest, ReliableSendWithoutRouteIsRefused) {
+    has_route_ = false;
+
+    const reliability::MessageId id =
+        messaging_->SendReliable(kPeer, payload_, 3, 0);
+    RunFor(10 * kSuperframeMs);
+
+    EXPECT_EQ(id.source, 0u);
+    EXPECT_EQ(enqueued_, 0);
+    EXPECT_TRUE(outcomes_.empty());
+    EXPECT_EQ(messaging_->GetReliablePendingCount(), 0u);
+}
+
+/**
+ * @brief A retransmission without a route is not put on the air, and the
+ *        message fails once the route stays away.
+ */
+TEST_F(ReliableMessagingTest, RetransmissionWithoutRouteIsNotQueued) {
+    ASSERT_NE(messaging_->SendReliable(kPeer, payload_, 3, 0).source, 0u);
+    ASSERT_EQ(enqueued_, 1);
+
+    has_route_ = false;
+    RunFor(60 * kSuperframeMs);
+
+    EXPECT_EQ(enqueued_, 1) << "an attempt was queued without a route";
+    ASSERT_EQ(outcomes_.size(), 1u);
+    EXPECT_EQ(outcomes_[0].outcome, reliability::Outcome::Failed);
+}
+
+TEST_F(ReliableMessagingTest, RetransmissionResumesWhenTheRouteIsBack) {
+    ASSERT_NE(messaging_->SendReliable(kPeer, payload_, 3, 0).source, 0u);
+    ASSERT_EQ(enqueued_, 1);
+
+    // The first retransmission finds no route, the next one does
+    has_route_ = false;
+    RunFor(4 * kSuperframeMs);
+    ASSERT_EQ(enqueued_, 1);
+    ASSERT_TRUE(outcomes_.empty());
+    has_route_ = true;
+    RunFor(2 * kSuperframeMs);
+
+    EXPECT_EQ(enqueued_, 2);
+    EXPECT_TRUE(outcomes_.empty());
+}
+
+TEST_F(ReliableMessagingTest, GroupSendNeedsNoRoute) {
+    has_route_ = false;
+
+    EXPECT_NE(messaging_->SendGroupReliable(kGroup, payload_, 0, 0).source, 0u);
+    EXPECT_EQ(enqueued_, 1);
 }
 
 }  // namespace test

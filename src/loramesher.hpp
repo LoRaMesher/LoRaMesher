@@ -140,8 +140,8 @@ class LoraMesher {
      * Same conditions as the no-arg overload plus self-send rejection and
      * (for unicast destinations) a route-table lookup. Broadcast
      * destinations short-circuit to the base predicate. A non-Success
-     * result does not preclude Send() from succeeding — direct delivery to
-     * a one-hop neighbor is attempted as a best-effort fallback.
+     * result for a missing route means Send() to that destination returns
+     * the same error.
      *
      * @param destination Destination node address
      * @return Result Success if Send(destination, ...) is expected to
@@ -211,6 +211,9 @@ class LoraMesher {
     /**
      * @brief Simple data send method for application layer
      *
+     * A destination without a route in the routing table is refused with
+     * kNoRoute and nothing is transmitted.
+     *
      * @param destination Destination node address
      * @param data Data payload to send
      * @return Result Success if message was queued, error details otherwise
@@ -245,6 +248,11 @@ class LoraMesher {
 
     /**
      * @brief Send data reliably (acknowledged) to a destination
+     *
+     * Refused with {0,0} when the routing table holds no route to the
+     * destination. If the route is lost while the message is pending, its
+     * retransmissions are held back and the message ends as Failed.
+     *
      * @return Assigned message id, or {0,0} on failure
      */
     MessageId SendReliable(AddressType destination,

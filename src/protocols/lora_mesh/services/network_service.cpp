@@ -2526,12 +2526,11 @@ Result NetworkService::SendData(AddressType destination,
     // Find the next hop to the destination
     AddressType next_hop = FindNextHop(destination);
 
+    // Without a route no neighbour listens for this node's frame to the
+    // destination, so nothing is transmitted and the caller is told
     if (next_hop == 0) {
-        // No route found - check if destination might be a direct neighbor
-        // If we have no route information, assume direct delivery
-        LOG_DEBUG("No route to 0x%04X, attempting direct delivery",
-                  destination);
-        next_hop = destination;
+        LOG_WARNING("No route to 0x%04X, DATA not sent", destination);
+        return Result(LoraMesherErrorCode::kNoRoute, "No route to destination");
     }
 
     // Assign TTL and sequence number
