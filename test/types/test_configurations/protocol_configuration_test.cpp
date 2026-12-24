@@ -111,6 +111,16 @@ TEST_F(LoRaMeshConfigTest, DefaultValues) {
     EXPECT_EQ(cfg.getMaxHops(), 5u);
 }
 
+TEST_F(LoRaMeshConfigTest, DefaultMaxHopsIsFiveEverywhere) {
+    EXPECT_EQ(LoRaMeshProtocolConfig::kDefaultMaxHops, 5u);
+    EXPECT_EQ(LoRaMeshProtocolConfig().getMaxHops(),
+              LoRaMeshProtocolConfig::kDefaultMaxHops);
+    EXPECT_EQ(LoRaMeshProtocolConfig(0x1001).getMaxHops(),
+              LoRaMeshProtocolConfig::kDefaultMaxHops);
+    EXPECT_LE(LoRaMeshProtocolConfig::kDefaultMaxHops,
+              LoRaMeshProtocolConfig::kMaxHopsLimit);
+}
+
 TEST_F(LoRaMeshConfigTest, GettersSetters) {
     config_.setHelloInterval(30000);
     EXPECT_EQ(config_.getHelloInterval(), 30000u);

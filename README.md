@@ -467,6 +467,10 @@ auto mesher = LoraMesher::Builder()
 
 Avoid configuring two NMs in the same area — their networks stay separate for the same reason.
 
+#### Network depth
+
+A network is at most `max_hops` hops deep, 5 by default and 16 at most. The Network Manager refuses the join of a node that is further away, so that node does not become a member. For a deeper network call `protocol.setMaxHops(n)` with the same value on every node. Each extra hop adds slots to every superframe and lengthens the timeouts that scale with the depth.
+
 **Approximate time from boot to a fully joined node** (at SF7 / BW 125 kHz with the default 10-slot, 10 s discovery-phase superframes):
 
 | Setup | NM up | Peer joined |
