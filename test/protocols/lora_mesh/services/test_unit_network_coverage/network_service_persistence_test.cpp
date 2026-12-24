@@ -16,6 +16,7 @@
 #include "types/messages/loramesher/join_response_message.hpp"
 #include "types/messages/loramesher/nm_claim_message.hpp"
 #include "types/messages/loramesher/sync_beacon_message.hpp"
+#include "types/storage/snapshot_codec.hpp"
 
 #ifdef ARDUINO
 
@@ -163,6 +164,22 @@ TEST_F(NetworkServicePersistenceTest, ManagerSnapshotRecordsMemberSlots) {
                   ControlSlotOf(manager, reservation.address));
     }
     EXPECT_GT(snapshot.superframe_duration_ms, 0u);
+}
+
+TEST_F(NetworkServicePersistenceTest, ManagerSnapshotSkipsNonUnicastMembers) {
+    auto& manager = MakeService(kManager, NodeRole::NETWORK_MANAGER);
+    ASSERT_TRUE(manager.StartDiscovery(5000));
+    ASSERT_EQ(manager.GetState(), ProtocolState::NETWORK_MANAGER);
+    Join(manager, 0x2001);
+    // A route to an address of the group range that holds a control slot
+    manager.UpdateRouteEntry(0x9000, 0x9000, 1, 200, 2, 0);
+    ASSERT_TRUE(manager.GetRoutingTable()->SetControlSlotIndex(0x9000, 5));
+
+    const auto snapshot = manager.CaptureSnapshot();
+
+    ASSERT_EQ(snapshot.reservations.size(), 1u);
+    EXPECT_EQ(snapshot.reservations.front().address, 0x2001);
+    EXPECT_TRUE(storage::SnapshotCodec::Encode(snapshot).has_value());
 }
 
 TEST_F(NetworkServicePersistenceTest, JoinResponseCarriesTheNetworkId) {
