@@ -208,56 +208,60 @@ TEST_F(FixedPoolTest, TasksShareThePoolWithoutLosingABlock) {
     EXPECT_EQ(Tracked::live, 0);
 }
 
-/// A header and a tail of which a short block holds only the first bytes
-struct Trailing {
+/// An object that keeps bytes in the part of its block that follows it
+struct Head {
     uint32_t used = 0;
-    unsigned char tail[64];
+    unsigned char* tail = nullptr;
 };
 
-TEST_F(FixedPoolTest, AShortBlockHoldsWhatItsBuilderFits) {
-    const size_t block_bytes = sizeof(uint32_t) + 8;
-    FixedPool<Trailing> pool(3, block_bytes);
+TEST_F(FixedPoolTest, ALongerBlockLeavesItsEndToTheBuilder) {
+    const size_t block_bytes = sizeof(Head) + 8;
+    FixedPool<Head> pool(3, block_bytes);
     EXPECT_EQ(pool.GetBlockBytes(), block_bytes);
-    EXPECT_LT(pool.GetStorageBytes(), 3 * sizeof(Trailing));
+    EXPECT_GE(pool.GetStorageBytes(), 3 * block_bytes);
 
-    auto fit = [](void* block, size_t bytes) -> Trailing* {
-        EXPECT_EQ(bytes, sizeof(uint32_t) + 8);
-        auto* object = new (block) Trailing;
+    auto build = [](void* block, size_t bytes) -> Head* {
+        EXPECT_EQ(bytes, sizeof(Head) + 8);
+        auto* object = new (block) Head;
+        object->tail = static_cast<unsigned char*>(block) + sizeof(Head);
         object->used = 8;
         for (size_t i = 0; i < 8; i++) {
             object->tail[i] = static_cast<unsigned char>(i);
         }
         return object;
     };
-    PoolPtr<Trailing> first = pool.MakeWith(fit);
-    PoolPtr<Trailing> second = pool.MakeWith(fit);
-    PoolPtr<Trailing> third = pool.MakeWith(fit);
+    PoolPtr<Head> first = pool.MakeWith(build);
+    PoolPtr<Head> second = pool.MakeWith(build);
+    PoolPtr<Head> third = pool.MakeWith(build);
     ASSERT_TRUE(first);
     ASSERT_TRUE(second);
     ASSERT_TRUE(third);
     // Neighbours do not overlap: each keeps its own bytes
     second->tail[7] = 0xEE;
+    second->tail[0] = 0xDD;
     EXPECT_EQ(first->tail[7], 7);
     EXPECT_EQ(third->tail[0], 0);
     EXPECT_EQ(pool.GetStats().in_use, 3u);
+}
 
-    // A whole object does not fit a short block
-    EXPECT_FALSE(pool.Make());
-    EXPECT_EQ(pool.GetStats().oversize_count, 1u);
+TEST_F(FixedPoolTest, ABlockIsNeverShorterThanTheObject) {
+    FixedPool<Head> pool(1, 1);
+    EXPECT_EQ(pool.GetBlockBytes(), sizeof(Head));
+    EXPECT_TRUE(pool.Make());
 }
 
 TEST_F(FixedPoolTest, ABuilderThatRefusesLeavesTheBlockFree) {
-    FixedPool<Trailing> pool(1, sizeof(uint32_t) + 8);
-    PoolPtr<Trailing> refused =
-        pool.MakeWith([](void*, size_t) -> Trailing* { return nullptr; });
+    FixedPool<Head> pool(1, sizeof(Head) + 8);
+    PoolPtr<Head> refused =
+        pool.MakeWith([](void*, size_t) -> Head* { return nullptr; });
     EXPECT_FALSE(refused);
     PoolStats stats = pool.GetStats();
     EXPECT_EQ(stats.oversize_count, 1u);
     EXPECT_EQ(stats.exhausted_count, 0u);
     EXPECT_EQ(stats.in_use, 0u);
 
-    PoolPtr<Trailing> made =
-        pool.MakeWith([](void* block, size_t) { return new (block) Trailing; });
+    PoolPtr<Head> made =
+        pool.MakeWith([](void* block, size_t) { return new (block) Head; });
     EXPECT_TRUE(made);
     EXPECT_EQ(pool.GetStats().in_use, 1u);
 }

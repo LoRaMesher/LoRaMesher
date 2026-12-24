@@ -38,6 +38,16 @@ template <typename T>
 class FixedPool;
 
 /**
+ * @brief Deletes an object that a pool pointer owns and no pool holds
+ *
+ * @param object Object of the heap, may be nullptr
+ */
+template <typename T>
+void DeleteHeapObject(T* object) noexcept {
+    delete object;
+}
+
+/**
  * @brief Deleter that returns an object to the pool it came from
  *
  * A deleter without a pool deletes the object from the heap, so a pointer
@@ -57,7 +67,9 @@ class PoolDeleter {
         if (pool_ != nullptr) {
             pool_->Release(object);
         } else {
-            delete object;
+            // A type that cannot be deleted through a T* declares its own
+            // DeleteHeapObject(T*) next to it
+            DeleteHeapObject(object);
         }
     }
 
@@ -118,7 +130,7 @@ struct PoolStats {
     uint32_t invalid_release_count =
         0;  ///< Releases of a pointer that was not a live object of the pool
     uint32_t oversize_count =
-        0;  ///< Requests refused because the object does not fit a block
+        0;  ///< Requests refused by the function given to MakeWith()
 };
 
 /**
@@ -139,12 +151,13 @@ class FixedPool {
      * @brief Construct a pool
      *
      * @param capacity Number of objects the pool can hold
-     * @param block_bytes Bytes of one block. sizeof(T) by default. A smaller
-     *        block holds only objects that MakeWith() builds to fit it.
+     * @param block_bytes Bytes of one block, at least sizeof(T), which is
+     *        the default. The bytes of a longer block that follow the
+     *        object are for the function given to MakeWith().
      */
     explicit FixedPool(size_t capacity, size_t block_bytes = sizeof(T))
         : capacity_(capacity),
-          block_bytes_(block_bytes < sizeof(T) ? block_bytes : sizeof(T)),
+          block_bytes_(block_bytes > sizeof(T) ? block_bytes : sizeof(T)),
           stride_(RoundUp(block_bytes_ + kRedZoneBytes)),
           storage_(capacity > 0
                        ? new unsigned char[capacity * stride_ + alignof(T)]
@@ -175,15 +188,10 @@ class FixedPool {
      * @brief Construct an object in a free block
      *
      * @param args Constructor arguments of the object
-     * @return PoolPtr<T> Owner of the object, empty when no block is free or
-     *         when the blocks of the pool are smaller than the object
+     * @return PoolPtr<T> Owner of the object, empty when no block is free
      */
     template <typename... Args>
     PoolPtr<T> Make(Args&&... args) {
-        if (block_bytes_ < sizeof(T)) {
-            oversize_count_.fetch_add(1, std::memory_order_relaxed);
-            return PoolPtr<T>();
-        }
         return MakeWith([&](void* block, size_t /*block_bytes*/) {
             return new (block) T(std::forward<Args>(args)...);
         });
@@ -192,12 +200,14 @@ class FixedPool {
     /**
      * @brief Let a function construct an object in a free block
      *
-     * For a pool whose blocks are smaller than sizeof(T): the function
-     * builds an object that uses no more than the block.
+     * For a pool whose blocks are longer than sizeof(T): the function makes
+     * the object at the start of the block and may use the bytes after it.
+     * The block is part of an array of unsigned char.
      *
      * @param build Called as build(void* block, size_t block_bytes). It
      *        returns the object it constructed at @p block, or nullptr when
-     *        the object does not fit. A refused object is counted.
+     *        what it was asked to store does not fit. A refused request is
+     *        counted.
      * @return PoolPtr<T> Owner of the object, empty when no block is free or
      *         when the function refused
      */

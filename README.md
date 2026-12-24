@@ -574,7 +574,7 @@ MessagePoolStats pool = mesher->GetLoRaMeshProtocol()->GetMessagePoolStats();
 
 What it does and does not do:
 - The frames on the air are the same with and without the pool.
-- A block holds one frame of the largest packet the node allows: `max_packet_size`, after the cap of the spreading factor. On ESP32 that is about 16.2 KB for the default 56 blocks at SF7 and SF8 (242 byte packets), 9.0 KB at SF9 (115 bytes) and 5.5 KB at SF10 to SF12 or with `setMaxPacketSize(51)`. The `Message pool: ...` line at INFO level gives the size at start.
+- A block holds one frame of the largest packet the node allows: `max_packet_size`, after the cap of the spreading factor. On ESP32 that is about 16.2 KB for the default 56 blocks at SF7 and SF8 (242 byte packets), 9.1 KB at SF9 (115 bytes) and 5.6 KB at SF10 to SF12 or with `setMaxPacketSize(51)`. The `Message pool: ...` line at INFO level gives the size at start.
 - A frame longer than the node's own packet limit (received from a node that allows more, for example) does not fit a message block. It takes one of two full-size blocks, which are part of the sizes above. When both are in use such a frame is dropped and counted in `long_messages.exhausted_count`. Nodes of one network should use the same `max_packet_size`.
 - When no block is free the frame is dropped and counted in `exhausted_count`. `Send()` then returns `kMemoryError`. The node never waits for a block and never takes one from the heap in its place.
 - A `high_water_mark` well under `capacity` after a long run means `setMessagePoolBlocks()` can be lowered.

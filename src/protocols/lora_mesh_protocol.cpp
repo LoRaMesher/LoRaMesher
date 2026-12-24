@@ -550,8 +550,11 @@ Result LoRaMeshProtocol::SendOrKeepQueued(SlotAllocation::SlotType slot_type,
         return message_queue_service_->RequeueMessage(slot_type,
                                                       std::move(message));
     }
-    message->InvokePreSendCallback();
-    return hardware_->SendMessage(*message);
+    // The frame leaves the queue as a message with full-size storage, so
+    // its pre-send callback can write to it
+    BaseMessage frame = message->ToBaseMessage();
+    frame.InvokePreSendCallback();
+    return hardware_->SendMessage(frame);
 }
 
 void LoRaMeshProtocol::RollbackStart() {
@@ -1412,13 +1415,15 @@ void LoRaMeshProtocol::ProcessRadioEvents() {
 
         switch (event->getType()) {
             case radio::RadioEventType::kReceived: {
-                const BaseMessage* message = event->getMessage();
-                if (!message) {
+                const StoredMessage* stored = event->getMessage();
+                if (!stored) {
                     LOG_DEBUG("Received radio event without message");
                     break;
                 }
+                // The frame is handled as a message with full-size storage
+                const BaseMessage message = stored->ToBaseMessage();
                 network_service_->ProcessReceivedMessage(
-                    *message, event->getTimestamp(), event->getRssi(),
+                    message, event->getTimestamp(), event->getRssi(),
                     event->getSnr());
                 // Stay in RX for the rest of any listening window (a
                 // subslotted slot or an RX/CONTROL_RX/SYNC_BEACON_RX slot)

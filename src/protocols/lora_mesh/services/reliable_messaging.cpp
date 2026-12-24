@@ -57,7 +57,7 @@ MessagePtr ReliableMessaging::NewMessage(BaseMessage&& message) const {
     if (host_.new_message) {
         return host_.new_message(std::move(message));
     }
-    return std::make_unique<BaseMessage>(std::move(message));
+    return NewHeapMessage(std::move(message));
 }
 
 uint32_t ReliableMessaging::NowMs() const {

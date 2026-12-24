@@ -46,7 +46,7 @@ class IMessageQueueService {
      *         no free block
      */
     virtual MessagePtr NewMessage(BaseMessage&& message) {
-        return std::make_unique<BaseMessage>(std::move(message));
+        return NewHeapMessage(std::move(message));
     }
 
     /// @copydoc NewMessage(BaseMessage&&)

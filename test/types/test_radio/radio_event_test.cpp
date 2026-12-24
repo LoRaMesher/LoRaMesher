@@ -15,7 +15,7 @@ class RadioEventTest : public ::testing::Test {
                                 std::vector<uint8_t>{0x01, 0x02, 0x03});
         ASSERT_TRUE(base_message.has_value())
             << "Failed to create test message";
-        message = std::make_unique<BaseMessage>(std::move(*base_message));
+        message = NewHeapMessage(std::move(*base_message));
     }
 
     void TearDown() override {}

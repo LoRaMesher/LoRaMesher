@@ -58,9 +58,10 @@ class MessagePool {
                 size_t max_payload_size = BaseMessage::kMaxPayloadSize)
         : messages_(message_blocks,
                     MessageBlockBytes(message_blocks, max_payload_size)),
-          long_messages_(messages_.GetBlockBytes() < sizeof(BaseMessage)
+          long_messages_(messages_.GetBlockBytes() < FullBlockBytes()
                              ? kLongMessageBlocks
-                             : 0),
+                             : 0,
+                         FullBlockBytes()),
           events_(event_blocks) {}
 
     /**
@@ -82,13 +83,14 @@ class MessagePool {
      * @return MessagePtr Owner of the message, empty when no block is free
      */
     MessagePtr MakeMessage(BaseMessage&& message) {
-        if (message.GetPayload().size() > GetMaxPayloadSize()) {
-            // Longer than the packet limit of the node
-            return long_messages_.Make(std::move(message));
-        }
-        return messages_.MakeWith([&message](void* block, size_t block_bytes) {
-            return BaseMessage::ConstructInBlock(block, block_bytes,
-                                                 std::move(message));
+        // A message longer than the packet limit of the node takes a
+        // full-size block
+        auto& pool = message.GetPayload().size() > GetMaxPayloadSize()
+                         ? long_messages_
+                         : messages_;
+        return pool.MakeWith([&message](void* block, size_t block_bytes) {
+            return StoredMessage::ConstructInBlock(block, block_bytes,
+                                                   std::move(message));
         });
     }
 
@@ -98,8 +100,7 @@ class MessagePool {
      * @return size_t Payload bytes of one message block
      */
     size_t GetMaxPayloadSize() const {
-        return messages_.GetBlockBytes() -
-               (sizeof(BaseMessage) - BaseMessage::kMaxPayloadSize);
+        return messages_.GetBlockBytes() - StoredMessage::BlockBytes(0);
     }
 
     /**
@@ -136,16 +137,19 @@ class MessagePool {
     /// blocks are more than the full-size blocks cost, else full size
     static size_t MessageBlockBytes(size_t message_blocks,
                                     size_t max_payload_size) {
-        const size_t short_bytes = BaseMessage::BlockBytes(max_payload_size);
-        const size_t saved =
-            message_blocks * (sizeof(BaseMessage) - short_bytes);
-        return saved > kLongMessageBlocks * sizeof(BaseMessage)
-                   ? short_bytes
-                   : sizeof(BaseMessage);
+        const size_t short_bytes = StoredMessage::BlockBytes(max_payload_size);
+        const size_t saved = message_blocks * (FullBlockBytes() - short_bytes);
+        return saved > kLongMessageBlocks * FullBlockBytes() ? short_bytes
+                                                             : FullBlockBytes();
     }
 
-    utils::FixedPool<BaseMessage> messages_;
-    utils::FixedPool<BaseMessage> long_messages_;
+    /// Bytes of a block for a message with the largest payload
+    static size_t FullBlockBytes() {
+        return StoredMessage::BlockBytes(BaseMessage::kMaxPayloadSize);
+    }
+
+    utils::FixedPool<StoredMessage> messages_;
+    utils::FixedPool<StoredMessage> long_messages_;
     utils::FixedPool<radio::RadioEvent> events_;
 };
 
@@ -161,7 +165,7 @@ inline MessagePtr NewMessage(MessagePool* pool, BaseMessage&& message) {
     if (pool != nullptr) {
         return pool->MakeMessage(std::move(message));
     }
-    return std::make_unique<BaseMessage>(std::move(message));
+    return NewHeapMessage(std::move(message));
 }
 
 /// @copydoc NewMessage(MessagePool*, BaseMessage&&)
@@ -169,7 +173,7 @@ inline MessagePtr NewMessage(MessagePool* pool, const BaseMessage& message) {
     if (pool != nullptr) {
         return pool->MakeMessage(message);
     }
-    return std::make_unique<BaseMessage>(message);
+    return NewHeapMessage(message);
 }
 
 namespace radio {

@@ -151,8 +151,7 @@ Result HardwareManager::SendMessage(const BaseMessage& message) {
         radio::RadioEventPtr event =
             message_pool_
                 ? message_pool_->MakeEvent(radio::RadioEventType::kTransmitted)
-                : radio::CreateTransmittedEvent(
-                      std::make_unique<BaseMessage>(message));
+                : radio::CreateTransmittedEvent(NewHeapMessage(message));
         if (event) {
             event_callback_(std::move(event));
         }
