@@ -14,6 +14,7 @@
 #include "protocols/lora_mesh/services/network_service.hpp"
 #include "protocols/lora_mesh/services/superframe_service.hpp"
 #include "types/messages/loramesher/ack_payload.hpp"
+#include "types/messages/loramesher/broadcast_message.hpp"
 #include "types/messages/loramesher/data_message.hpp"
 #include "types/messages/loramesher/join_request_message.hpp"
 #include "types/messages/loramesher/join_response_message.hpp"
@@ -298,6 +299,27 @@ TEST_F(NetworkServiceResumeTest, DeepSleepNeedsASettledMember) {
         Beacon(), GetRTOS().getTickCount()));
     mock_->advanceTime(19000);
     EXPECT_EQ(member.service->GetDeepSleepBlocker(), nullptr);
+}
+
+TEST_F(NetworkServiceResumeTest, FrameFromNonUnicastSourceKeepsStateEncodable) {
+    const std::vector<uint8_t> payload = {0x01, 0x02};
+    for (AddressType source :
+         {AddressType{0x8001}, AddressType{0x0000}, kBroadcastAddress}) {
+        SCOPED_TRACE(testing::Message() << "source 0x" << std::hex << source);
+        Node& member = MakeSettledMember();
+        auto broadcast = BroadcastMessage::Create(source, 1, 7, payload);
+        ASSERT_TRUE(broadcast.has_value());
+        EXPECT_FALSE(member.service->ProcessReceivedMessage(
+            broadcast->ToBaseMessage(), GetRTOS().getTickCount()));
+
+        EXPECT_EQ(member.service->GetDeepSleepBlocker(), nullptr);
+        auto snapshot = member.service->CaptureResumeSnapshot();
+        ASSERT_TRUE(snapshot.has_value());
+        FillTiming(*snapshot, *member.superframe);
+        EXPECT_TRUE(
+            storage::ResumeSnapshotCodec::Encode(*snapshot).has_value());
+        nodes_.clear();
+    }
 }
 
 TEST_F(NetworkServiceResumeTest, PendingScheduleChangeSurvivesTheSleep) {
