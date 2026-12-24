@@ -742,6 +742,74 @@ TEST(ResumeSnapshotCodecTest, CraftedOpenMessageIsChecked) {
     EXPECT_FALSE(ResumeSnapshotCodec::Decode(crafted).has_value());
 }
 
+/**
+ * A snapshot of a node in authenticated mode carries 31 more bytes and the
+ * format version 7. Without that state the bytes and the version 6 are as
+ * before. Lean: cost_snapshot_bytes.
+ */
+TEST(ResumeSnapshotCodecTest, SecurityStateAdds31BytesAndItsOwnVersion) {
+    constexpr size_t kVersionOffset = 4;
+    ResumeSnapshot snapshot = MakeSnapshot();
+    const auto plain = EncodeOrFail(snapshot);
+    EXPECT_EQ(plain[kVersionOffset], ResumeSnapshotCodec::kFormatVersion);
+    EXPECT_EQ(ResumeSnapshotCodec::kFormatVersion, 6);
+
+    snapshot.security.resize(ResumeSnapshot::kSecurityStateSize);
+    for (size_t i = 0; i < snapshot.security.size(); ++i) {
+        snapshot.security[i] = static_cast<uint8_t>(0xA0 + i);
+    }
+    const auto blob = EncodeOrFail(snapshot);
+    EXPECT_EQ(blob.size(), plain.size() + 31);
+    EXPECT_EQ(ResumeSnapshotCodec::EncodedSize(snapshot), blob.size());
+    EXPECT_EQ(blob[kVersionOffset],
+              ResumeSnapshotCodec::kFormatVersionAuthenticated);
+    EXPECT_EQ(ResumeSnapshotCodec::kFormatVersionAuthenticated, 7);
+
+    auto decoded = ResumeSnapshotCodec::Decode(blob);
+    ASSERT_TRUE(decoded.has_value());
+    ExpectSameSnapshot(*decoded, snapshot);
+    EXPECT_EQ(decoded->security, snapshot.security);
+
+    auto decoded_plain = ResumeSnapshotCodec::Decode(plain);
+    ASSERT_TRUE(decoded_plain.has_value());
+    EXPECT_TRUE(decoded_plain->security.empty());
+}
+
+/**
+ * A version byte that does not match the presence of the security state is
+ * refused, and so is a security state of another size.
+ */
+TEST(ResumeSnapshotCodecTest, SecurityStateMustMatchTheVersion) {
+    constexpr size_t kVersionOffset = 4;
+    ResumeSnapshot snapshot = MakeSnapshot();
+    auto plain = EncodeOrFail(snapshot);
+    plain[kVersionOffset] = ResumeSnapshotCodec::kFormatVersionAuthenticated;
+    FixCrc(plain);
+    EXPECT_FALSE(ResumeSnapshotCodec::Decode(plain).has_value());
+
+    snapshot.security.assign(ResumeSnapshot::kSecurityStateSize, 0x11);
+    auto blob = EncodeOrFail(snapshot);
+    blob[kVersionOffset] = ResumeSnapshotCodec::kFormatVersion;
+    FixCrc(blob);
+    EXPECT_FALSE(ResumeSnapshotCodec::Decode(blob).has_value());
+    blob[kVersionOffset] = 8;
+    FixCrc(blob);
+    EXPECT_FALSE(ResumeSnapshotCodec::Decode(blob).has_value());
+
+    // No older version is read, with or without the state of the mode
+    for (const uint8_t version : {0, 1, 2, 3, 4, 5}) {
+        blob[kVersionOffset] = version;
+        FixCrc(blob);
+        EXPECT_FALSE(ResumeSnapshotCodec::Decode(blob).has_value())
+            << static_cast<int>(version);
+    }
+
+    snapshot.security.assign(ResumeSnapshot::kSecurityStateSize - 1, 0x11);
+    EXPECT_FALSE(ResumeSnapshotCodec::Encode(snapshot).has_value());
+    snapshot.security.assign(ResumeSnapshot::kSecurityStateSize + 1, 0x11);
+    EXPECT_FALSE(ResumeSnapshotCodec::Encode(snapshot).has_value());
+}
+
 TEST(SlidingWindowPdrStateTest, StateRoundTripsAndInvalidStateIsRefused) {
     SlidingWindowPDR<16> window;
     window.Expect();

@@ -375,7 +375,7 @@ size_t ResumeSnapshotCodec::EncodedSize(const ResumeSnapshot& snapshot) {
         size += PendingReliableSize(pending);
     }
     size += snapshot.schedule.slots.size() * kSlotSize;
-    return size + 1 + 1 +
+    return size + 1 + 1 + snapshot.security.size() +
            snapshot.sequence_streams.size() * kSequenceStreamSize +
            snapshot.delivery_streams.size() * kDeliveryStreamSize +
            snapshot.seen_messages.size() * kSeenMessageSize;
@@ -503,10 +503,16 @@ std::optional<std::vector<uint8_t>> ResumeSnapshotCodec::Encode(
         return std::nullopt;
     }
 
+    if (!snapshot.security.empty() &&
+        snapshot.security.size() != ResumeSnapshot::kSecurityStateSize) {
+        return std::nullopt;
+    }
+
     std::vector<uint8_t> blob(EncodedSize(snapshot));
     utils::ByteSerializer out(blob);
     out.WriteUint32(kMagic);
-    out.WriteUint8(kFormatVersion);
+    out.WriteUint8(snapshot.security.empty() ? kFormatVersion
+                                             : kFormatVersionAuthenticated);
     out.WriteUint8(static_cast<uint8_t>(network_blob->size()));
     out.WriteBytes(network_blob->data(), network_blob->size());
 
@@ -577,6 +583,9 @@ std::optional<std::vector<uint8_t>> ResumeSnapshotCodec::Encode(
     for (const auto& pending : snapshot.pending_reliable) {
         WritePendingReliable(out, pending);
     }
+    if (!snapshot.security.empty()) {
+        out.WriteBytes(snapshot.security.data(), snapshot.security.size());
+    }
 
     const size_t payload_size = out.getOffset();
     out.WriteUint32(SnapshotCodec::Crc32(
@@ -598,7 +607,11 @@ std::optional<ResumeSnapshot> ResumeSnapshotCodec::Decode(
     }
 
     FieldReader in(data.first(payload_size));
-    if (in.U32() != kMagic || in.U8() != kFormatVersion) {
+    if (in.U32() != kMagic) {
+        return std::nullopt;
+    }
+    const uint8_t version = in.U8();
+    if (version != kFormatVersion && version != kFormatVersionAuthenticated) {
         return std::nullopt;
     }
     const uint8_t network_size = in.U8();
@@ -726,6 +739,14 @@ std::optional<ResumeSnapshot> ResumeSnapshotCodec::Decode(
             return std::nullopt;
         }
         snapshot.pending_reliable.push_back(std::move(*pending));
+    }
+
+    if (version == kFormatVersionAuthenticated) {
+        const auto security = in.Bytes(ResumeSnapshot::kSecurityStateSize);
+        if (!in.ok()) {
+            return std::nullopt;
+        }
+        snapshot.security.assign(security.begin(), security.end());
     }
 
     // The blob must end exactly after the announced content
