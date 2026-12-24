@@ -2280,10 +2280,10 @@ sections above.
 2. *Take over by rank.* A member with role AUTO or NETWORK_MANAGER and control slot index `i`
    takes over when it has missed
    `succession_base_missed_beacons (2) + i × succession_gap_superframes (3)` consecutive beacons.
-   It increments `nm_term`, names itself manager, keeps the network id, the superframe phase and
-   its own control slot index, and sends the beacon in sync slot 0 of the same superframe. It
-   holds the control slot indices of the announced band that it does not know as reserved until
-   their owners are heard.
+   It increments `nm_term`, names itself manager, keeps the network id, the superframe phase, the
+   superframe length and its own control slot index, and sends the beacon in sync slot 0 of the
+   same superframe. It holds the control slot indices of the announced band that it does not know
+   as reserved until their owners are heard or the schedule hold (below) ends.
 3. *Follow.* A member follows a beacon of its network whose view equals its own or is better and
    ignores a beacon with a worse view (the ignored beacon does not count as heard).
 4. *Merge.* A node that reads a strictly better view in a SYNC_BEACON, or in a ROUTE_TABLE from a
@@ -2299,9 +2299,67 @@ FAULT_RECOVERY as in 5.9.
 
 A node promoted to `NETWORK_MANAGER` role at run time while it is a member takes over with rule 2.
 
-**Limits.** `nm_term` is not stored in the deep-sleep or warm-restart snapshots. Two parts of a
-network that drift to different superframe phases are not merged by these rules. A ROUTE_TABLE
-frame carries no network id, so rule 4 trusts the routing table for the membership of the sender.
+**Takeover depth.** The first beacon of a successor announces the depth the node followed, or the
+depth of its routing table when that is larger. When a route of the successor may have crossed the
+old manager, the nodes behind the old manager can be further away than the routing table says, and
+the announced depth is raised to
+
+```
+min(max_hops, control band − 2, (superframe slots − control slots − data slots) / 3 − 1)
+```
+
+when that is larger. `control band − 2` is the number of members left without the old manager and
+the successor, so no member is further away. The last term is the largest depth whose sync and
+discovery slots fit in the superframe as it is. A route may have crossed the old manager when the
+old manager was a direct neighbour and is the next hop of an active route, or when the old manager
+was `h` hops away and an active route is longer than `h` hops.
+
+**Schedule hold.** A manager with the switch on starts a hold when it takes over, and when its
+routing table loses a node (a route expires or a node is removed). Every change of the routing
+table (number of nodes, number of active nodes, depth) restarts the hold. It ends after
+`succession_hold_superframes` (16) superframes without a change. During the hold:
+
+- the announced depth does not fall below the depth at the start of the hold,
+- the superframe does not get shorter, and after a raise of the depth at takeover it keeps its
+  length, with fewer sleep slots, while the duty-cycle limit allows it and the active slots fit,
+- the control slot of a node removed from the routing table stays reserved for that node.
+
+The sync, control and data slots therefore keep their positions. Two parts of a network that were
+separated for less than the hold run the same layout in the same phase and merge by rules 3 and 4
+when they hear each other again. After the hold the manager announces the depth of its routing
+table and releases the slots of the members it still does not hear.
+
+**Sync layer.** With the switch on a member forwards a beacon in the sync slot after the one it
+heard it in: its layer is `hop_count + 1` of the beacon it follows, not its routing-table distance
+to the manager. The layer is taken from the first beacon, from the first beacon of another
+manager, and from any beacon heard while the node listens in every sync slot
+(`kExpandListeningThreshold`). In normal listening a beacon only moves the node to a nearer layer.
+While the layer differs from the routing-table distance the node listens in both layers.
+
+**Listening for a lost manager.** A member with the switch on that missed
+`kListenInSleepSlotsThreshold` (3) consecutive beacons listens in its sleep slots as well, until
+it hears a beacon. A beacon of its network is then heard whatever the superframe phase or length
+of the sender, and the node takes the timing of that beacon.
+
+**Joining node.** A node in JOINING that reads a strictly better view in a beacon of the network it
+is joining restarts its join towards that manager at once: the sender of the beacon becomes its
+sponsor, the retry count and the backoff are cleared, the join timeout starts again, and the
+request goes out in the discovery band of the same superframe.
+
+**Restart.** `nm_term` is stored in the warm-restart snapshot and, inside it, in the deep-sleep
+snapshot (Section 6.5.1). A manager that restarts warm and resumes its network starts the term
+after the stored one, so the members, which still hold the stored term, follow it. A member that
+resumes from deep sleep knows its term at once. A member that restarts warm rejoins and takes the
+term from the first beacon.
+
+**Limits.** Two parts of a network that drift to different superframe phases, or that stay apart
+for longer than the hold, are not merged by these rules. A node whose own control slot of the old
+layout falls in the sync slot in which a raised-depth beacon reaches it does not hear that beacon.
+When the hold ends the announced depth is the depth of the manager's routing table: members
+further away than that, because their routes have not come back yet, stop hearing the beacon and
+the one with the lowest control slot index takes over with the next term.
+A ROUTE_TABLE frame carries no network id, so rule 4 trusts the routing table for the membership
+of the sender.
 
 ### 5.10 Application Data Slot Timing API
 
@@ -2814,7 +2872,7 @@ superframe phase and all timers are tick based or derived and are rebuilt after 
 |--------|------|-------|
 | 0 | 4 | Magic `"LMS1"` |
 | 4 | 1 | Format version (1) |
-| 5 | 1 | Flags (bit 0: the node was network manager) |
+| 5 | 1 | Flags (bit 0: the node was network manager, bit 1: a manager term follows the reservations) |
 | 6 | 2 | Node address |
 | 8 | 2 | Network id |
 | 10 | 1 | Last sequence number used |
@@ -2822,9 +2880,12 @@ superframe phase and all timers are tick based or derived and are rebuilt after 
 | 12 | 4 | Superframe duration (ms) |
 | 16 | 1 | Reservation count N (network manager only) |
 | 17 | 3 × N | Member address (2), control slot index (1) |
-| 17 + 3N | 4 | CRC-32 of all previous bytes |
+| 17 + 3N | 0 or 1 | Manager term `nm_term` (Section 5.9.1), only with flag bit 1 |
+| end − 4 | 4 | CRC-32 of all previous bytes |
 
-All fields are little-endian; the size is 21 + 3N bytes (171 bytes for 50 members). A snapshot is
+All fields are little-endian; the size is 21 + 3N bytes (171 bytes for 50 members), one more with
+the manager term. The term is written only with ranked succession enabled, so a snapshot of a node
+without it has the same bytes as before. A snapshot is
 rejected, and the node starts cold, when it is truncated, fails the CRC, has another magic or
 version, was taken by another node, or is inconsistent (reservations of a non-manager, of the node
 itself, of a non-unicast address, of control slot 0 or duplicated).
