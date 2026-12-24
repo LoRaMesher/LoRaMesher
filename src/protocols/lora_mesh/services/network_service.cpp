@@ -3472,9 +3472,13 @@ Result NetworkService::ProcessSyncBeacon(const BaseMessage& message,
         }
     }
 
-    // If we were electing ourselves and got a beacon, pivot to DISCOVERY so the
-    // block below triggers joining to the real NM.
-    if (state_ == ProtocolState::NM_ELECTION) {
+    // A node that lost its manager, or is electing itself, and hears a beacon
+    // pivots to DISCOVERY so the block below joins the manager that sent it.
+    // This holds for every role: a node with the NETWORK_MANAGER role would
+    // otherwise restart discovery by creating a network next to the one it
+    // just heard.
+    if (state_ == ProtocolState::NM_ELECTION ||
+        state_ == ProtocolState::FAULT_RECOVERY) {
         selected_sponsor_ = 0;  // reset so sponsor is picked from this beacon
         SetState(ProtocolState::DISCOVERY);
     }

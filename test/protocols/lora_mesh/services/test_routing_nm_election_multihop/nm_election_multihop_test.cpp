@@ -524,9 +524,7 @@ TEST_F(NMElectionMultiHopTests,
 
     PrintSummary("manager-role member hears its manager during the backoff",
                  obs);
-    // C creates a network when its election is cancelled and yields to
-    // the beacon of NM, which has the lower address
-    ExpectOneManagerWithin(obs, 9.0);
+    ExpectOneManager(obs);
 }
 
 }  // namespace test
