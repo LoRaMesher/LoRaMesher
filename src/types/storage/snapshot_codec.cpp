@@ -16,6 +16,9 @@ namespace storage {
 namespace {
 
 constexpr uint8_t kFlagWasNetworkManager = 0x01;
+constexpr uint8_t kFlagInterleavedDataBand = 0x02;
+constexpr uint8_t kKnownFlags =
+    kFlagWasNetworkManager | kFlagInterleavedDataBand;
 constexpr uint8_t kNoControlSlot = 0xFF;
 
 }  // namespace
@@ -66,8 +69,9 @@ std::optional<std::vector<uint8_t>> SnapshotCodec::Encode(
     utils::ByteSerializer serializer(blob);
     serializer.WriteUint32(kMagic);
     serializer.WriteUint8(kFormatVersion);
-    serializer.WriteUint8(snapshot.was_network_manager ? kFlagWasNetworkManager
-                                                       : 0);
+    serializer.WriteUint8(static_cast<uint8_t>(
+        (snapshot.was_network_manager ? kFlagWasNetworkManager : 0) |
+        (snapshot.interleaved_data_band ? kFlagInterleavedDataBand : 0)));
     serializer.WriteUint16(snapshot.node_address);
     serializer.WriteUint16(snapshot.network_id);
     serializer.WriteUint8(snapshot.last_sequence);
@@ -100,10 +104,11 @@ std::optional<NetworkSnapshot> SnapshotCodec::Decode(
 
     NetworkSnapshot snapshot;
     const uint8_t flags = *deserializer.ReadUint8();
-    if ((flags & ~kFlagWasNetworkManager) != 0) {
+    if ((flags & ~kKnownFlags) != 0) {
         return std::nullopt;
     }
     snapshot.was_network_manager = (flags & kFlagWasNetworkManager) != 0;
+    snapshot.interleaved_data_band = (flags & kFlagInterleavedDataBand) != 0;
     snapshot.node_address = *deserializer.ReadUint16();
     snapshot.network_id = *deserializer.ReadUint16();
     snapshot.last_sequence = *deserializer.ReadUint8();

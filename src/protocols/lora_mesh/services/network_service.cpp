@@ -754,6 +754,8 @@ storage::NetworkSnapshot NetworkService::CaptureSnapshot() const {
     snapshot.network_depth = current_network_depth_;
     snapshot.superframe_duration_ms =
         superframe_service_ ? superframe_service_->GetSuperframeDuration() : 0;
+    snapshot.interleaved_data_band =
+        data_band_order_in_use_ == DataBandOrder::INTERLEAVED;
     if (!snapshot.was_network_manager) {
         return snapshot;
     }
@@ -827,6 +829,11 @@ Result NetworkService::ApplySnapshot(const storage::NetworkSnapshot& snapshot) {
             "member control slots",
             snapshot.network_id, control_slot_reservations_.size());
     } else if (!snapshot.was_network_manager && superframe_ms > 0) {
+        // A member keeps the order its manager announced. A manager lays
+        // the band out in its configured order.
+        data_band_order_in_use_ = snapshot.interleaved_data_band
+                                      ? DataBandOrder::INTERLEAVED
+                                      : DataBandOrder::ASCENDING;
         // The network comes back hop by hop: each relay must rejoin before
         // the nodes behind it hear a beacon again
         const uint64_t hops = static_cast<uint64_t>(snapshot.network_depth) + 2;
@@ -908,6 +915,9 @@ Result NetworkService::ApplyResumeSnapshot(
         is_synchronized_ = true;
         selected_sponsor_ = 0;
         current_network_depth_ = snapshot.network.network_depth;
+        data_band_order_in_use_ = snapshot.network.interleaved_data_band
+                                      ? DataBandOrder::INTERLEAVED
+                                      : DataBandOrder::ASCENDING;
         number_of_slots_per_superframe_ = member.slots_per_superframe;
         beacon_node_count_ = member.beacon_node_count;
         my_control_slot_index_ = member.control_slot_index;

@@ -109,6 +109,10 @@ class NodeRebootFixture : public RoutingTestFixture {
         bool member_light_sleep = false;
         /// Error of the members' light-sleep clock (parts per million)
         int32_t member_light_sleep_clock_ppm = 0;
+        /// Data band order the manager is configured with
+        DataBandOrder manager_data_band_order = DataBandOrder::ASCENDING;
+        /// Data band order the members are configured with
+        DataBandOrder member_data_band_order = DataBandOrder::ASCENDING;
     };
 
    protected:
@@ -195,6 +199,9 @@ class NodeRebootFixture : public RoutingTestFixture {
         AddressType address) {
         return [this, address](LoRaMeshProtocolConfig& config) {
             config.setTargetDutyCycle(spec_.target_duty_cycle);
+            config.setDataBandOrder(address == kBaseAddress
+                                        ? spec_.manager_data_band_order
+                                        : spec_.member_data_band_order);
             if (address != kBaseAddress && spec_.member_deep_sleep) {
                 config.setDeepSleepPolicy(*spec_.member_deep_sleep);
             }
