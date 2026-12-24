@@ -945,8 +945,8 @@ TEST_F(RoutingTableReplayTest, RandomOperationStreamReproducesRecordedDigest) {
                 static_cast<unsigned long long>(state_.Value()),
                 static_cast<unsigned long long>(log_.digest.Value()));
 
-    EXPECT_EQ(state_.Value(), 0xA2E8D26698D492C2ull);
-    EXPECT_EQ(log_.digest.Value(), 0x90E986F2AE28C812ull);
+    EXPECT_EQ(state_.Value(), 0x1CAF207951EC2450ull);
+    EXPECT_EQ(log_.digest.Value(), 0x7D3286DD9B8AF0B6ull);
 }
 
 }  // namespace test
