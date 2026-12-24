@@ -2743,6 +2743,8 @@ sequenceDiagram
 
 A sponsored JOIN_REQUEST is sent in the first discovery slot `d0`. Each relay forwards in the next discovery slot, so a joiner at hop `k+1` receives the response in `d_{2k+1}`; the band has `2(depth+1)` slots, so the round trip fits in one superframe.
 
+When the sponsor forwards an ACCEPTED JOIN_RESPONSE it adds the joiner as a direct neighbour and records the control slot index the response carries. Its next slot table therefore listens to the joiner's data slots (Section 5.1) from the first superframe in which the joiner owns them. Other neighbours of the joiner learn its index from its first routing table message and listen from the superframe after that one.
+
 #### 6.4.3 Message Routing Semantics
 
 **Key Routing Distinctions**:
