@@ -104,6 +104,14 @@ Behaviour changes a user can notice:
   slot after it ended (after `Pause()` and `Resume()`, or after a callback
   that ran past a slot boundary), the node no longer transmits in the slot
   that is current by then. Its frames wait for its next slot (#211).
+- **A node that is not admitted stops asking.** A node whose join is
+  rejected or never answered used to start the next join round with the next
+  beacon, without end, and a full network answered every request. It now
+  waits 2 and then 4 superframes between rounds and gives the network up
+  after the third. `IsJoinSuspended()` reports it. A `NODE_ONLY` node then
+  asks once about every 256 superframes. An `AUTO` node creates a network of
+  its own with a new network id. It used to reuse the id of the network that
+  refused it (#218).
 - **Frames with an invalid address are dropped.** A received frame whose
   source is not a unicast address (`0x0001`–`0x7FFF`) is discarded before any
   handler runs (#194), and a DATA_GROUP frame whose destination is not a

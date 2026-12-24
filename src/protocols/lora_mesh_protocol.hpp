@@ -228,6 +228,16 @@ class LoRaMeshProtocol : public Protocol {
     lora_mesh::INetworkService::ProtocolState GetState() const;
 
     /**
+     * @brief True once the node has given up joining the network it hears
+     *
+     * The network rejected the node, or left it unanswered, in three join
+     * rounds in a row. A NODE_ONLY node stays in DISCOVERY and asks again
+     * about every 256 superframes. A node with another role creates a
+     * network of its own, which clears the flag.
+     */
+    bool IsJoinSuspended() const;
+
+    /**
      * @brief Check if protocol is synchronized
      *
      * @return bool True if synchronized

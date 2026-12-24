@@ -431,6 +431,23 @@ class NetworkService : public INetworkService {
     }
 
     /**
+     * @brief True once the node has given up the network it heard
+     *
+     * Set after kMaxJoinRounds join rounds in a row ended with a rejection
+     * or without an answer, and cleared when the node is admitted or creates
+     * a network. A NODE_ONLY node stays in DISCOVERY meanwhile and asks again
+     * once every kJoinSuspendedSuperframes superframes.
+     */
+    bool IsJoinSuspended() const {
+        return failed_join_rounds_ >= kMaxJoinRounds;
+    }
+
+    /**
+     * @brief Consecutive join rounds that ended without admission
+     */
+    uint8_t GetFailedJoinRounds() const { return failed_join_rounds_; }
+
+    /**
      * @brief Learned error of the sleep clock in @p kind sleep
      */
     power::SleepClockCalibration GetSleepClockCalibration(
@@ -1648,6 +1665,45 @@ class NetworkService : public INetworkService {
     static constexpr uint32_t kJoinTimeoutSuperframes =
         13;  ///< First superframe plus three attempts at the full window
     uint8_t join_retry_count_ = 0;  ///< Consecutive unanswered join attempts
+
+    /// Join rounds a network may refuse or leave unanswered before the node
+    /// gives it up. With the pauses of 2 and 4 superframes between them, a
+    /// node that is rejected at once gives up after about 9 superframes, and
+    /// a node whose requests are never answered after 3 join timeouts plus 6
+    /// superframes (45 superframes).
+    static constexpr uint8_t kMaxJoinRounds = 3;
+    /// Superframes between two join rounds of a NODE_ONLY node that gave a
+    /// network up: one round about every half hour at an 8 s superframe
+    static constexpr uint32_t kJoinSuspendedSuperframes = 256;
+    /// Superframes after a pause in which the next beacon of the network is
+    /// awaited before the node decides the network is gone
+    static constexpr uint32_t kJoinResumeGraceSuperframes = 2;
+    /// Consecutive join rounds that ended with a rejection or without an
+    /// answer (saturating)
+    std::atomic<uint8_t> failed_join_rounds_{0};
+    /// Network whose join round failed last (0 = none)
+    uint16_t join_refused_network_id_ = 0;
+    /// Superframe length of that network (ms)
+    uint32_t join_refused_superframe_ms_ = 0;
+    /// Tick count until which beacons of that network start no join round
+    std::optional<uint32_t> join_holdoff_until_ms_;
+
+    /**
+     * @brief Record a join round that ended without admission
+     *
+     * Starts the pause before the next round with the same network: 2^n
+     * superframes after the n-th failed round. From kMaxJoinRounds on the
+     * network is given up: a NODE_ONLY node asks again once every
+     * kJoinSuspendedSuperframes, any other node creates a network of its own
+     * at its next discovery timeout.
+     */
+    void NoteJoinRoundFailed();
+
+    /// True while a beacon of @p network_id must not start a join round
+    bool IsJoinHeldOff(uint16_t network_id) const;
+
+    /// Forget the failed join rounds
+    void ResetJoinRounds();
     uint8_t join_backoff_remaining_ =
         0;  ///< Superframes to skip before next retry
     JoinAttempt join_attempt_ = JoinAttempt::kIdle;

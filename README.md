@@ -410,6 +410,10 @@ if (Result r = mesher->IsReadyToSend(dst); !r) {
 }
 ```
 
+**A network that does not admit the node**
+
+A node that is rejected (the network is full, or the node is beyond `max_hops`) or never answered waits 2 and then 4 superframes between its join rounds and gives the network up after the third. From then on `mesher->IsJoinSuspended()` returns true. A `NODE_ONLY` node keeps listening and asks again about every 256 superframes. An `AUTO` node creates a network of its own with a new network id, which clears the flag.
+
 A non-Success result for the destination overload does not preclude `Send()` from succeeding — direct delivery to a one-hop neighbor is attempted as a best-effort fallback.
 
 **Runtime role changes**

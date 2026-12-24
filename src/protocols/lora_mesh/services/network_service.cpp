@@ -1494,6 +1494,13 @@ Result NetworkService::CreateNetwork() {
     surrender_discovery_retries_ = 0;
     ResetJoinRetryState();
 
+    // A node that was not admitted by the network it heard does not take that
+    // network's id: its own network is another one
+    if (failed_join_rounds_ > 0) {
+        network_id_ = 0;
+    }
+    ResetJoinRounds();
+
     // Generate stable network_id_ if not already set (e.g. from a prior beacon)
     if (network_id_ == 0) {
         network_id_ = static_cast<uint16_t>(node_address_ ^
@@ -2200,6 +2207,7 @@ Result NetworkService::ProcessJoinResponse(const BaseMessage& message,
     if (status == JoinResponseStatus::ACCEPTED) {
         // Store the assigned control slot index
         my_control_slot_index_ = join_response_opt->GetControlSlotIndex();
+        ResetJoinRounds();
         settled_superframes_ = 0;
         MarkSlotTableDirty();
         LOG_INFO("Received control slot index %d from NM",
@@ -2251,8 +2259,8 @@ Result NetworkService::ProcessJoinResponse(const BaseMessage& message,
             selected_sponsor_ = 0;
         }
 
-        // TODO: Check this
-        // Return to discovery
+        // The round ends here; the next one waits for its pause
+        NoteJoinRoundFailed();
         SetState(ProtocolState::FAULT_RECOVERY);
     }
 
@@ -2982,6 +2990,19 @@ Result NetworkService::PerformDiscovery(uint32_t timeout_ms) {
     }
     warm_discovery_extension_ms_ = 0;
 
+    // Between two join rounds the network the node asked is still there: the
+    // node keeps discovering through the pause and the superframes it then
+    // needs to hear that network again
+    if (failed_join_rounds_ > 0 && failed_join_rounds_ < kMaxJoinRounds &&
+        join_holdoff_until_ms_ &&
+        !utils::TimeReached(
+            current_time,
+            *join_holdoff_until_ms_ +
+                kJoinResumeGraceSuperframes * join_refused_superframe_ms_)) {
+        discovery_start_time_ = current_time;
+        return Result::Success();
+    }
+
     // A node that surrendered to a higher-priority NM stays committed to
     // merging: it keeps listening for the winner across several discovery
     // windows instead of re-forming its own network on the first timeout.
@@ -3019,6 +3040,56 @@ Result NetworkService::PerformDiscovery(uint32_t timeout_ms) {
     return CreateNetwork();
 }
 
+void NetworkService::NoteJoinRoundFailed() {
+    if (failed_join_rounds_ < UINT8_MAX) {
+        ++failed_join_rounds_;
+    }
+    const uint8_t rounds = failed_join_rounds_;
+    join_refused_network_id_ = network_id_;
+    join_refused_superframe_ms_ =
+        superframe_service_ ? superframe_service_->GetSuperframeDuration() : 0;
+    const bool given_up = rounds >= kMaxJoinRounds;
+    const uint32_t pause_superframes =
+        given_up ? kJoinSuspendedSuperframes : (1u << rounds);
+    const uint64_t pause_ms =
+        static_cast<uint64_t>(pause_superframes) * join_refused_superframe_ms_;
+    join_holdoff_until_ms_ =
+        GetRTOS().getTickCount() +
+        static_cast<uint32_t>(std::min<uint64_t>(pause_ms, UINT32_MAX / 4));
+    if (!given_up) {
+        LOG_INFO(
+            "Join round %u with network 0x%04X failed: next round in %u "
+            "superframes",
+            rounds, join_refused_network_id_, pause_superframes);
+    } else if (node_role_ == NodeRole::NODE_ONLY) {
+        LOG_WARNING(
+            "Join suspended: network 0x%04X did not admit this node in %u "
+            "rounds. Asking again every %u superframes",
+            join_refused_network_id_, rounds, pause_superframes);
+    } else {
+        LOG_WARNING(
+            "Join given up: network 0x%04X did not admit this node in %u "
+            "rounds. Creating a network at the next discovery timeout",
+            join_refused_network_id_, rounds);
+    }
+}
+
+bool NetworkService::IsJoinHeldOff(uint16_t network_id) const {
+    if (!join_holdoff_until_ms_ || network_id == 0 ||
+        network_id != join_refused_network_id_) {
+        return false;
+    }
+    return !utils::TimeReached(GetRTOS().getTickCount(),
+                               *join_holdoff_until_ms_);
+}
+
+void NetworkService::ResetJoinRounds() {
+    failed_join_rounds_ = 0;
+    join_refused_network_id_ = 0;
+    join_refused_superframe_ms_ = 0;
+    join_holdoff_until_ms_.reset();
+}
+
 Result NetworkService::PerformJoining(uint32_t timeout_ms) {
     uint32_t current_time = GetRTOS().getTickCount();
     uint32_t end_time = joining_start_time_ + timeout_ms;
@@ -3028,6 +3099,7 @@ Result NetworkService::PerformJoining(uint32_t timeout_ms) {
         // Check if join timeout has elapsed
         if (utils::TimeReached(current_time, end_time)) {
             LOG_INFO("Join timeout - Fault recovery state");
+            NoteJoinRoundFailed();
             SetState(ProtocolState::FAULT_RECOVERY);
             return Result::Success();
         }
@@ -3258,6 +3330,16 @@ Result NetworkService::ProcessSyncBeacon(const BaseMessage& message,
             "slot duration %u ms",
             sync_beacon.GetSource(), sync_beacon.GetMaxHops(),
             sync_beacon.GetTotalSlots(), sync_beacon.GetSlotDuration());
+        return Result::Success();
+    }
+
+    // A network that refused this node, or did not answer it, starts no new
+    // join round until the pause after the failed round is over
+    if ((state_ == ProtocolState::DISCOVERY ||
+         state_ == ProtocolState::FAULT_RECOVERY) &&
+        IsJoinHeldOff(sync_beacon.GetNetworkId())) {
+        LOG_DEBUG("Ignoring sync beacon of network 0x%04X: join paused",
+                  sync_beacon.GetNetworkId());
         return Result::Success();
     }
 
@@ -3992,6 +4074,7 @@ void NetworkService::ResetNetworkState() {
     MarkSlotTableDirty();
     pending_slot_table_rebuild_ = false;
     awaiting_resync_ = false;
+    ResetJoinRounds();
     settled_superframes_ = 0;
     relayed_joiner_ = 0;
     sleep_tally_ = {};
