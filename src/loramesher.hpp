@@ -368,6 +368,50 @@ class LoraMesher {
     uint16_t GetNetworkId() const;
 
     /**
+     * @brief Read the duty cycle ledger of this node
+     *
+     * The ledger adds up the time on air of every frame this node hands to
+     * its radio (beacons, routing, data, acknowledgements, forwarded frames)
+     * over a sliding window, one hour by default, and compares it with the
+     * limit set with Builder::withDutyCycleLimit(), 1 % by default. The time
+     * on air is computed from the radio configuration and the frame length.
+     *
+     * The ledger measures and reports only. No transmission is refused or
+     * delayed when the limit is reached.
+     *
+     * The account is kept in RAM: it starts empty after a reset, a power
+     * loss or a wake-up from deep sleep. The old edge of the window moves in
+     * steps of one sixtieth of the window, so the reported airtime can
+     * include up to that much time before the window and is never below the
+     * airtime of the window itself.
+     *
+     * @return DutyCycleStatus Airtime used, budget, and their ratio
+     */
+    DutyCycleStatus GetDutyCycleStatus() const;
+
+    /**
+     * @brief Time on air this node used inside the duty cycle window
+     *
+     * @return uint32_t Airtime in milliseconds, rounded up
+     */
+    uint32_t GetAirtimeUsedMs() const;
+
+    /**
+     * @brief Time until a frame of a given size fits the duty cycle limit
+     *
+     * Assumes the node sends nothing else in the meantime, which a mesh
+     * member does every superframe (beacon forwarding, routing), so read it
+     * as a lower bound. Informative only: Send() does not wait for it.
+     *
+     * @param frame_size Length of the frame on the air in bytes: the
+     *        application payload plus the protocol headers
+     * @return uint32_t 0 if the frame fits now, the wait in milliseconds
+     *         otherwise, UINT32_MAX if the frame alone exceeds the budget of
+     *         a whole window
+     */
+    uint32_t GetTimeUntilFrameAllowed(uint8_t frame_size) const;
+
+    /**
      * @brief Save the mesh state into the state store before a planned reset
      *
      * Call right before an OTA reboot or deep sleep (and before Stop()). On the
@@ -717,6 +761,29 @@ class LoraMesher::Builder {
             protocol_config.setLoRaMeshConfig(lora_config);
             config_.setProtocolConfig(protocol_config);
         }
+        return *this;
+    }
+
+    /**
+     * @brief Set the limit and window of the duty cycle ledger
+     *
+     * The ledger reports this node's time on air against the limit, see
+     * LoraMesher::GetDutyCycleStatus(). It does not hold transmissions back.
+     * Independent of the protocol's target_duty_cycle, which sizes the
+     * superframe.
+     *
+     * @param limit Share of the window the node may transmit, in (0, 1]
+     *        (0.01 is 1 %, the default)
+     * @param window_ms Length of the sliding window, 1 s to 24 h (default:
+     *        one hour)
+     * @return Builder& Reference to this builder for method chaining
+     */
+    Builder& withDutyCycleLimit(
+        float limit, uint32_t window_ms = DutyCycleConfig::kDefaultWindowMs) {
+        DutyCycleConfig duty_cycle;
+        duty_cycle.limit = limit;
+        duty_cycle.window_ms = window_ms;
+        config_.setDutyCycleConfig(duty_cycle);
         return *this;
     }
 

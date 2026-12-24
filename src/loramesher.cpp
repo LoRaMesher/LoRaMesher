@@ -53,7 +53,8 @@ Result LoraMesher::InitializeProtocol() {
 
     // Create hardware manager
     auto concrete_hw_manager = std::make_shared<hardware::HardwareManager>(
-        config_.getPinConfig(), config_.getRadioConfig());
+        config_.getPinConfig(), config_.getRadioConfig(),
+        config_.getDutyCycleConfig());
     hardware_manager_ = std::static_pointer_cast<hardware::IHardwareManager>(
         concrete_hw_manager);
 
@@ -404,6 +405,24 @@ std::optional<RouteEntry> LoraMesher::GetClosestNodeByCapability(
 
 std::optional<RouteEntry> LoraMesher::GetClosestGateway() const {
     return GetClosestNodeByCapability(NodeCapabilities::GATEWAY);
+}
+
+DutyCycleStatus LoraMesher::GetDutyCycleStatus() const {
+    if (!hardware_manager_) {
+        return {};
+    }
+    return hardware_manager_->GetDutyCycleStatus();
+}
+
+uint32_t LoraMesher::GetAirtimeUsedMs() const {
+    return GetDutyCycleStatus().airtime_ms;
+}
+
+uint32_t LoraMesher::GetTimeUntilFrameAllowed(uint8_t frame_size) const {
+    if (!hardware_manager_) {
+        return 0;
+    }
+    return hardware_manager_->GetTimeUntilFrameAllowed(frame_size);
 }
 
 uint32_t LoraMesher::GetTimeUntilNextDataSlot(uint32_t guard_time_ms) const {

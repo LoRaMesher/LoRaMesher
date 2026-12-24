@@ -4,14 +4,18 @@
 #include <stdexcept>
 
 #include "hal_factory.hpp"
+#include "os/os_port.hpp"
 #include "radiolib/radiolib_radio.hpp"
 #include "utils/logger.hpp"
+#include "utils/lora_airtime.hpp"
 
 namespace loramesher {
 namespace hardware {
 
 HardwareManager::HardwareManager(const PinConfig& pin_config,
-                                 const RadioConfig& radio_config) {
+                                 const RadioConfig& radio_config,
+                                 const DutyCycleConfig& duty_cycle_config)
+    : duty_cycle_ledger_(duty_cycle_config) {
     pin_config_ = pin_config;
     radio_config_ = radio_config;
 }
@@ -128,11 +132,16 @@ Result HardwareManager::SendMessage(const BaseMessage& message) {
                       "Serialization error when sending a message");
     }
 
+    const uint32_t send_time_ms = GetRTOS().getTickCount();
     Result result =
         radio_->Send(serialized_data->data(), message.GetTotalSize());
     if (!result) {
         return result;
     }
+
+    duty_cycle_ledger_.Record(
+        send_time_ms,
+        GetFrameAirtimeUs(static_cast<uint8_t>(message.GetTotalSize())));
 
     if (event_callback_) {
         auto event = radio::CreateTransmittedEvent(
@@ -150,6 +159,49 @@ uint32_t HardwareManager::getTimeOnAir(uint8_t length) {
     }
 
     return radio_->getTimeOnAir(length);
+}
+
+uint32_t HardwareManager::GetFrameAirtimeUs(uint8_t length) const {
+    return airtime::CalculateTimeOnAirUs(
+        radio_config_.getSpreadingFactor(), radio_config_.getBandwidth(),
+        radio_config_.getCodingRate(), length,
+        radio_config_.getPreambleLength(), radio_config_.getCRC(),
+        /*explicit_header=*/true,
+        airtime::ShouldEnableLdro(radio_config_.getSpreadingFactor(),
+                                  radio_config_.getBandwidth()));
+}
+
+DutyCycleStatus HardwareManager::GetDutyCycleStatus() {
+    const uint64_t airtime_us =
+        duty_cycle_ledger_.GetAirtimeUs(GetRTOS().getTickCount());
+    const uint64_t budget_us = duty_cycle_ledger_.GetBudgetUs();
+
+    DutyCycleStatus status;
+    status.airtime_ms = static_cast<uint32_t>((airtime_us + 999u) / 1000u);
+    status.budget_ms = static_cast<uint32_t>(budget_us / 1000u);
+    status.window_ms = duty_cycle_ledger_.GetWindowMs();
+    status.limit =
+        static_cast<float>(duty_cycle_ledger_.GetLimitPpm()) / 1000000.0f;
+    status.duty_cycle =
+        static_cast<float>(static_cast<double>(airtime_us) /
+                           (static_cast<double>(status.window_ms) * 1000.0));
+    status.usage = static_cast<float>(static_cast<double>(airtime_us) /
+                                      static_cast<double>(budget_us));
+    status.frames = duty_cycle_ledger_.GetRecordedFrames();
+    return status;
+}
+
+uint32_t HardwareManager::GetTimeUntilFrameAllowed(uint8_t length) {
+    return duty_cycle_ledger_.GetTimeUntilAvailableMs(
+        GetRTOS().getTickCount(), GetFrameAirtimeUs(length));
+}
+
+Result HardwareManager::ConfigureDutyCycle(const DutyCycleConfig& config) {
+    if (!duty_cycle_ledger_.Configure(config)) {
+        return Result(LoraMesherErrorCode::kInvalidParameter,
+                      "Duty cycle window or limit out of range");
+    }
+    return Result::Success();
 }
 
 Result HardwareManager::setPinConfig(const PinConfig& pin_config) {

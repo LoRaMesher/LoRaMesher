@@ -11,6 +11,7 @@
 #include "types/hardware/i_hardware_manager.hpp"
 #include "types/radio/radio.hpp"
 #include "types/radio/radio_event.hpp"
+#include "utils/duty_cycle_ledger.hpp"
 
 namespace loramesher {
 namespace hardware {
@@ -29,10 +30,12 @@ class HardwareManager : public IHardwareManager {
      * 
      * @param pin_config Pin configuration for the radio module
      * @param radio_config Radio configuration parameters
+     * @param duty_cycle_config Window and limit of the duty cycle ledger
      */
     explicit HardwareManager(
         const PinConfig& pin_config = PinConfig::CreateDefault(),
-        const RadioConfig& radio_config = RadioConfig::CreateDefaultSx1276());
+        const RadioConfig& radio_config = RadioConfig::CreateDefaultSx1276(),
+        const DutyCycleConfig& duty_cycle_config = DutyCycleConfig{});
 
     /**
      * @brief Destroy the Hardware Manager object
@@ -107,6 +110,47 @@ class HardwareManager : public IHardwareManager {
     uint32_t getTimeOnAir(uint8_t length) override;
 
     /**
+     * @brief Read the duty cycle ledger
+     *
+     * The ledger holds the time on air of every frame SendMessage() handed
+     * to the radio successfully, computed from the radio configuration.
+     *
+     * @return DutyCycleStatus Airtime used in the sliding window and its
+     *         share of the configured limit
+     */
+    DutyCycleStatus GetDutyCycleStatus() override;
+
+    /**
+     * @brief Time until a frame of @p length bytes fits the duty cycle limit
+     *
+     * @param length Frame length in bytes
+     * @return 0 if the frame fits now, the wait in milliseconds otherwise,
+     *         UINT32_MAX if the frame alone exceeds the budget of a window
+     */
+    uint32_t GetTimeUntilFrameAllowed(uint8_t length) override;
+
+    /**
+     * @brief Set the window and limit of the duty cycle ledger
+     *
+     * Clears the recorded airtime.
+     *
+     * @param config New window and limit
+     * @return Result Success, or kInvalidParameter (ledger unchanged) when
+     *         the settings are out of range
+     */
+    Result ConfigureDutyCycle(const DutyCycleConfig& config);
+
+    /**
+     * @brief Time on air of a frame with the current radio configuration
+     *
+     * Computed from the configuration alone, without reading the radio.
+     *
+     * @param length Frame length in bytes
+     * @return uint32_t Time on air in microseconds, rounded up
+     */
+    uint32_t GetFrameAirtimeUs(uint8_t length) const;
+
+    /**
      * @brief Check if HAL is initialized
      * 
      * @return bool True if HAL is initialized
@@ -166,9 +210,9 @@ class HardwareManager : public IHardwareManager {
     HardwareManager(const HardwareManager&) = delete;
     HardwareManager& operator=(const HardwareManager&) = delete;
 
-    // Allow moving
-    HardwareManager(HardwareManager&&) = default;
-    HardwareManager& operator=(HardwareManager&&) = default;
+    // The duty cycle ledger holds a mutex
+    HardwareManager(HardwareManager&&) = delete;
+    HardwareManager& operator=(HardwareManager&&) = delete;
 
    private:
     /**
@@ -209,6 +253,9 @@ class HardwareManager : public IHardwareManager {
 
     // Callback
     EventCallback event_callback_ = nullptr;  ///< Callback for radio events
+
+    /// Time on air of the frames this node sent, in a sliding window
+    utils::DutyCycleLedger duty_cycle_ledger_;
 };
 
 }  // namespace hardware
