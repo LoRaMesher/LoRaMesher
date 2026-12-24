@@ -820,8 +820,8 @@ TEST_F(NMSuccessionTest, SwitchOffKeepsTheLayerOfTheRoutingTable) {
     MissBeacon();
     mock_->advanceTime(kSuperframeMs);
     auto beacon = SyncBeaconMessage::CreateOriginal(
-        0xFFFF, kManager, kNetworkId, kTotalSlots, kSlotDurationMs, kManager,
-        0, 1, kNodeCount);
+        0xFFFF, kManager, kNetworkId, kTotalSlots, kSlotDurationMs, kManager, 0,
+        1, kNodeCount);
     ASSERT_TRUE(beacon.has_value());
     beacon = beacon->CreateForwardedBeacon(0x2000, 0, 0);
     ASSERT_TRUE(beacon.has_value());

@@ -362,10 +362,9 @@ Result SlotScheduler::RebuildSlotTable(const Context& ctx) {
     LOG_INFO(
         "Updated slot table: %d total (%d active: %d sync + %d ctrl + %d disc "
         "+ %d data, %d sleep, %.1f%% TX duty cycle)",
-        plan.slot_count, plan.total_active_slots,
-        plan.sync_beacon_slots, plan.control_slots, plan.discovery_slots,
-        plan.total_data_slots, plan.sleep_slots,
-        plan.actual_tx_duty_cycle * 100.0f);
+        plan.slot_count, plan.total_active_slots, plan.sync_beacon_slots,
+        plan.control_slots, plan.discovery_slots, plan.total_data_slots,
+        plan.sleep_slots, plan.actual_tx_duty_cycle * 100.0f);
 
     // Notify superframe service of new slot table
     Result result = host_.notify_superframe(plan.slot_count);

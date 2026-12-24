@@ -707,7 +707,8 @@ class SuccessionBenchFixture : public RoutingTestFixture {
             if (!alive_[i]) {
                 continue;
             }
-            auto* superframe = node_[i]->protocol->GetSuperframeServiceForTest();
+            auto* superframe =
+                node_[i]->protocol->GetSuperframeServiceForTest();
             const uint32_t slot_ms = superframe->GetSlotDuration();
             if (slot_ms == 0) {
                 continue;
@@ -756,11 +757,11 @@ class SuccessionBenchFixture : public RoutingTestFixture {
                 continue;
             }
             const auto& seen = slots_[receiver];
-            auto after = std::upper_bound(
-                seen.begin(), seen.end(), frame.at,
-                [](uint32_t at, const SlotSeen& slot) {
-                    return at < slot.start;
-                });
+            auto after =
+                std::upper_bound(seen.begin(), seen.end(), frame.at,
+                                 [](uint32_t at, const SlotSeen& slot) {
+                                     return at < slot.start;
+                                 });
             if (after == seen.begin()) {
                 continue;
             }

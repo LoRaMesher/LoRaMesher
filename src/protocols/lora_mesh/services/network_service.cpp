@@ -322,8 +322,8 @@ size_t NetworkService::RemoveInactiveNodes() {
 
     // Ranked succession: a manager keeps the control slot of a node it
     // removes, so the node finds its slot again within the hold
-    const bool hold_lost_slots = config_.succession_enabled &&
-                                 state_ == ProtocolState::NETWORK_MANAGER;
+    const bool hold_lost_slots =
+        config_.succession_enabled && state_ == ProtocolState::NETWORK_MANAGER;
     std::vector<std::pair<AddressType, uint8_t>> members;
     if (hold_lost_slots) {
         routing_table_->ForEachNode([&members](const NetworkNodeRoute& node) {
@@ -4536,10 +4536,9 @@ uint8_t NetworkService::ComputeTakeoverDepth(uint8_t slots) const {
         std::min<uint8_t>(beacon_node_count_, config_.max_network_nodes);
     const uint8_t farthest = band > 2 ? static_cast<uint8_t>(band - 2) : 1;
     // Each hop of depth costs one sync slot and two discovery slots
-    const uint16_t data_slots =
-        std::min<uint16_t>(static_cast<uint16_t>(band) *
-                               config_.default_data_slots,
-                           config_.max_data_slots);
+    const uint16_t data_slots = std::min<uint16_t>(
+        static_cast<uint16_t>(band) * config_.default_data_slots,
+        config_.max_data_slots);
     const uint16_t fixed_slots = band + data_slots;
     const uint16_t layers = slots > fixed_slots ? (slots - fixed_slots) / 3 : 0;
     const uint8_t fitting = layers > 0 ? static_cast<uint8_t>(layers - 1) : 0;
@@ -4619,10 +4618,9 @@ uint8_t NetworkService::ApplySuccessionHold(uint8_t routing_depth) {
     if (succession_hold_left_ == 0) {
         if (lost) {
             // The schedule this manager announced until now stays
-            StartSuccessionHold(
-                current_network_depth_,
-                static_cast<uint8_t>(
-                    std::min<uint16_t>(GetSlotCount(), UINT8_MAX)));
+            StartSuccessionHold(current_network_depth_,
+                                static_cast<uint8_t>(std::min<uint16_t>(
+                                    GetSlotCount(), UINT8_MAX)));
         }
     } else if (changed) {
         succession_hold_left_ = config_.succession_hold_superframes;
@@ -4643,9 +4641,8 @@ uint8_t NetworkService::ApplySuccessionHold(uint8_t routing_depth) {
 }
 
 void NetworkService::RetargetJoin(AddressType beacon_source) {
-    LOG_INFO(
-        "Manager 0x%04X took the network over: joining through 0x%04X now",
-        network_manager_.load(), beacon_source);
+    LOG_INFO("Manager 0x%04X took the network over: joining through 0x%04X now",
+             network_manager_.load(), beacon_source);
     if (message_queue_service_->HasMessage(MessageType::JOIN_REQUEST)) {
         message_queue_service_->RemoveMessage(MessageType::JOIN_REQUEST);
     }
