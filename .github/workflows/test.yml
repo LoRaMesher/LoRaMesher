@@ -28,6 +28,12 @@ jobs:
           )
         done
 
+    # The step above already points the example at this checkout
+    - name: Build the simple example with the task watchdog switch on
+      run: |
+        cd examples/simple_example
+        PLATFORMIO_BUILD_FLAGS="-DLORAMESHER_EXAMPLE_TASK_WATCHDOG" pio run -e ttgo-lora32-v1
+
   build:
     runs-on: ubuntu-24.04
 

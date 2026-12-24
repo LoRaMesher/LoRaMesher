@@ -547,6 +547,62 @@ What it does and does not do:
 
 See `PROTOCOL_SPEC.md` §9.5.
 
+**Task health and the task watchdog**
+
+The library runs three long-lived tasks: the protocol task, the superframe task and the radio event task. Each counts the passes of its own loop, and the counters can be read at any time:
+
+```cpp
+TaskHealth health = mesher->GetTaskHealth();
+// health.protocol_task_loops, superframe_task_loops, radio_task_loops
+// health.watchdog_required_timeout_ms: the timeout this configuration needs
+```
+
+A counter that stands still between two readings means that task no longer runs its loop. The protocol task passes at least every 100 ms and the superframe task at least once per slot while the protocol runs. The radio event task passes once per radio interrupt, so on a quiet channel its counter can stand still. No counter advances while the protocol is stopped or paused, or while the MCU sleeps.
+
+The tasks can also be put under the ESP-IDF task watchdog. The switch is off by default:
+
+```cpp
+#include <esp_task_wdt.h>
+
+// The watchdog's timeout belongs to the application: set it, then state it
+esp_task_wdt_config_t wdt = {};            // Arduino core 3.x (ESP-IDF 5)
+wdt.timeout_ms = 10000;
+wdt.idle_core_mask = 1U << 0;              // as the Arduino core sets it
+wdt.trigger_panic = true;
+esp_task_wdt_reconfigure(&wdt);
+// esp_task_wdt_init(10, true);            // Arduino core 2.x (ESP-IDF 4.4)
+
+auto mesher = LoraMesher::Builder()
+    .withRadioConfig(radio)
+    .withPinConfig(pins)
+    .withLoRaMeshProtocol(mesh_config)
+    .withTaskWatchdog(10000)               // the timeout set above, in ms
+    .Build();
+```
+
+What it does:
+- Each task subscribes to the task watchdog and feeds it once per pass of its own loop, never from a timer. A task that stops looping (blocked on a lock, stuck in a callback) is reported by ESP-IDF when the timeout expires.
+- With the switch on, the radio event task wakes at least once per second also when no interrupt arrives.
+- A task leaves the watchdog before a block that is legitimately long and subscribes again afterwards: the protocol task and the superframe task while the protocol is paused or stopped, the radio event task while the radio sleeps (it is suspended then), and all three while the MCU is in light sleep or goes to deep sleep. The radio event task is therefore supervised only while the node listens.
+- Frames on the air and the behaviour of the protocol are the same with the switch on or off.
+
+The timeout:
+- The library never changes the watchdog's timeout or its other settings, because the application and other components share that watchdog. `withTaskWatchdog(timeout_ms)` states the timeout the application configured. `withTaskWatchdog()` without a value takes the one the SDK was built with (5 s in the Arduino core).
+- The timeout must cover the longest time a healthy task stays away from the top of its loop: `max(slot duration, 1 s) + 2 × time on air of the largest frame + 1 s`. A transmission blocks the sending task for the whole time on air. `Start()` fails with a message that names the value when the stated timeout is shorter, and `GetTaskHealth().watchdog_required_timeout_ms` reports it with the switch on or off.
+- Two examples from the host simulation: SF7 at 125 kHz with 500 ms slots needs 2760 ms, so the 5 s of the Arduino core are enough. SF12 at 125 kHz (51-byte frames, 2600 ms slots) needs 8532 ms, so the 5 s are too short and the timeout has to be raised.
+- A node that joins a network whose slots are longer than its timeout covers takes its tasks out of the watchdog, logs a warning and reports `watchdog_active == false`. It does not restart a healthy node.
+- Callbacks (data, route update, prepare sleep, wake up) run on the library's tasks. With the switch on, a callback that does not return within about a second can trip the watchdog. Hand long work to an application task.
+
+What the application configures:
+- Arduino: the SDK is precompiled with the task watchdog on, 5 s, panic on trip, and the idle task of core 0 watched. Call `esp_task_wdt_reconfigure()` (core 3.x) or `esp_task_wdt_init()` (core 2.x) in `setup()` for another timeout. A `-DCONFIG_ESP_TASK_WDT_TIMEOUT_S=...` build flag does not change the precompiled SDK.
+- ESP-IDF: `CONFIG_ESP_TASK_WDT_EN=y`, `CONFIG_ESP_TASK_WDT_INIT=y`, `CONFIG_ESP_TASK_WDT_TIMEOUT_S` at or above the required value, and `CONFIG_ESP_TASK_WDT_PANIC=y` if a trip should restart the node. Without the panic option ESP-IDF only prints the tasks that did not feed.
+
+What happens on a trip:
+- ESP-IDF prints `Task watchdog got triggered` with the names of the tasks that did not feed (`LoRaMeshMain`, `SuperframeUpdate`, or the radio type for the radio event task), then panics and restarts when the panic option is on. The application can define `esp_task_wdt_isr_user_handler()` to run code in the interrupt before the panic.
+- After the restart `esp_reset_reason()` is `ESP_RST_TASK_WDT`. A node with an `RtcStateStore` starts cold: that store only returns its content after a deep sleep or a software restart. A node with an `NvsStateStore` applies the snapshot of its last `SaveState()`, if one is still stored, and otherwise starts cold. A node without a store starts cold. A cold start means discovery and a new join.
+
+The simple example shows the setup: build it with `-DLORAMESHER_EXAMPLE_TASK_WATCHDOG`. The switch has been run in the host simulation only, not yet on a board.
+
 ---
 
 ### Deployment Tips

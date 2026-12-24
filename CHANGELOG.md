@@ -223,6 +223,19 @@ Other changes:
   reports only: no transmission is delayed or refused. It uses about 300 bytes
   of RAM and no heap. `airtime::CalculateTimeOnAirUs()` gives the time on air
   in microseconds. See `PROTOCOL_SPEC.md` §9.5.
+- Task health and task watchdog. `LoraMesher::GetTaskHealth()` reports a
+  loop counter for each of the three library tasks (protocol, superframe,
+  radio event), so an application supervisor can see a task that stopped
+  looping. `Builder::withTaskWatchdog(platform_timeout_ms)`, off by default,
+  subscribes the three tasks to the ESP-IDF task watchdog. Each task feeds
+  once per pass of its own loop and leaves the watchdog while the protocol is
+  paused or stopped, while the radio sleeps (radio event task) and while the
+  MCU sleeps. The library does not change the watchdog's timeout: `Start()`
+  fails when the stated timeout is shorter than `max(slot, 1 s) + 2 × time on
+  air of the largest frame + 1 s`, and `GetTaskHealth()` reports that value.
+  With the switch off nothing subscribes and frames on the air are unchanged.
+  Run in the host simulation only so far. See the README section "Task health
+  and the task watchdog".
 - Silent window accessor: `LoraMesher::GetNextSilentWindow(airtime_ms,
   guard_ms, network_wide_only)` reports the next run of SLEEP slots of this
   node, the sleep band included, as a start time and a length.
