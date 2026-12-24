@@ -81,6 +81,10 @@ class DistanceVectorRoutingTable : public IRoutingTable {
     std::vector<types::protocols::lora_mesh::NetworkNodeRoute> GetNodesCopy()
         const override;
 
+    void CopyNodesInto(
+        std::vector<types::protocols::lora_mesh::NetworkNodeRoute>& out)
+        const override;
+
     size_t GetSize() const override;
 
     std::vector<RoutingTableEntry> GetRoutingEntries(
@@ -88,6 +92,9 @@ class DistanceVectorRoutingTable : public IRoutingTable {
 
     std::vector<RoutingTableEntry> GetNextBroadcastSlice(
         AddressType exclude_address, size_t max_entries) override;
+
+    void FillNextBroadcastSlice(AddressType exclude_address, size_t max_entries,
+                                std::vector<RoutingTableEntry>& out) override;
 
     uint8_t GetLinkQuality(AddressType node_address) const override;
 
@@ -571,6 +578,13 @@ class DistanceVectorRoutingTable : public IRoutingTable {
     BroadcastCursor broadcast_cursor_;
     /// Where the slice after the last one built starts
     BroadcastCursor pending_broadcast_cursor_;
+    /// Capability-bearing entries of the slice being built. Kept between
+    /// calls so that building a slice reuses its memory. Requires
+    /// table_mutex_.
+    std::vector<RoutingTableEntry> slice_priority_scratch_;
+    /// Entries without capabilities of the slice being built. Requires
+    /// table_mutex_.
+    std::vector<RoutingTableEntry> slice_normal_scratch_;
 
     /// Fixed-capacity memory of last-known capabilities for the closest
     /// capability-bearing nodes. Survives route aging so a re-learned node

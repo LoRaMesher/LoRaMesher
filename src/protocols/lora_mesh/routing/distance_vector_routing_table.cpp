@@ -460,6 +460,15 @@ DistanceVectorRoutingTable::GetNodesCopy() const {
     return nodes_;
 }
 
+void DistanceVectorRoutingTable::CopyNodesInto(
+    std::vector<types::protocols::lora_mesh::NetworkNodeRoute>& out) const {
+    std::lock_guard<std::mutex> lock(table_mutex_);
+    // Room for a full table from the first copy on, so that a later copy of
+    // a larger table reuses it
+    out.reserve(nodes_.capacity());
+    out.assign(nodes_.begin(), nodes_.end());
+}
+
 size_t DistanceVectorRoutingTable::GetSize() const {
     std::lock_guard<std::mutex> lock(table_mutex_);
     return nodes_.size();
@@ -488,18 +497,30 @@ std::vector<RoutingTableEntry> DistanceVectorRoutingTable::GetRoutingEntries(
 std::vector<RoutingTableEntry>
 DistanceVectorRoutingTable::GetNextBroadcastSlice(AddressType exclude_address,
                                                   size_t max_entries) {
+    std::vector<RoutingTableEntry> slice;
+    FillNextBroadcastSlice(exclude_address, max_entries, slice);
+    return slice;
+}
+
+void DistanceVectorRoutingTable::FillNextBroadcastSlice(
+    AddressType exclude_address, size_t max_entries,
+    std::vector<RoutingTableEntry>& slice) {
 
     std::lock_guard<std::mutex> lock(table_mutex_);
+
+    slice.clear();
 
     // Partition advertisable routes into capability-bearing ("priority") and
     // normal sets, preserving table order. Priority entries are included in
     // every broadcast so capability information reaches far nodes without
     // waiting for a full rotation; normal entries rotate through the remaining
     // per-slice budget.
-    std::vector<RoutingTableEntry> priority;
-    std::vector<RoutingTableEntry> normal;
-    priority.reserve(nodes_.size());
-    normal.reserve(nodes_.size());
+    std::vector<RoutingTableEntry>& priority = slice_priority_scratch_;
+    std::vector<RoutingTableEntry>& normal = slice_normal_scratch_;
+    priority.clear();
+    normal.clear();
+    priority.reserve(nodes_.capacity());
+    normal.reserve(nodes_.capacity());
     for (const auto& node : nodes_) {
         if (!node.is_active ||
             node.routing_entry.destination == exclude_address ||
@@ -516,7 +537,7 @@ DistanceVectorRoutingTable::GetNextBroadcastSlice(AddressType exclude_address,
     if ((priority.empty() && normal.empty()) || max_entries == 0) {
         broadcast_cursor_ = {};
         pending_broadcast_cursor_ = {};
-        return {};
+        return;
     }
     BroadcastCursor cursor = broadcast_cursor_;
 
@@ -535,7 +556,6 @@ DistanceVectorRoutingTable::GetNextBroadcastSlice(AddressType exclude_address,
     }
     priority_budget = std::min(priority_budget, max_entries);
 
-    std::vector<RoutingTableEntry> slice;
     slice.reserve(max_entries);
 
     // Emit priority entries, rotating only when they exceed the per-slice budget.
@@ -569,7 +589,6 @@ DistanceVectorRoutingTable::GetNextBroadcastSlice(AddressType exclude_address,
     }
 
     pending_broadcast_cursor_ = cursor;
-    return slice;
 }
 
 uint8_t DistanceVectorRoutingTable::GetLinkQuality(

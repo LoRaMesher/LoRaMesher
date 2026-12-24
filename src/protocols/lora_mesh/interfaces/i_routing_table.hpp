@@ -165,6 +165,19 @@ class IRoutingTable {
     GetNodesCopy() const = 0;
 
     /**
+     * @brief Copy all network nodes into a vector the caller keeps
+     *
+     * A caller that passes the same vector every time pays for its memory
+     * once: the copy reuses the capacity the vector already has.
+     *
+     * @param out Receives the nodes, its previous content is replaced
+     */
+    virtual void CopyNodesInto(
+        std::vector<types::protocols::lora_mesh::NetworkNodeRoute>& out) const {
+        out = GetNodesCopy();
+    }
+
+    /**
      * @brief Get the number of nodes in the routing table
      * 
      * @return size_t Number of nodes
@@ -198,6 +211,22 @@ class IRoutingTable {
      */
     virtual std::vector<RoutingTableEntry> GetNextBroadcastSlice(
         AddressType exclude_address, size_t max_entries) = 0;
+
+    /**
+     * @brief GetNextBroadcastSlice() into a vector the caller keeps
+     *
+     * Gives the same entries and moves the cursor the same way. A caller
+     * that passes the same vector every time pays for its memory once.
+     *
+     * @param exclude_address Address to exclude (typically own address)
+     * @param max_entries Maximum entries to return in this slice
+     * @param out Receives the slice, its previous content is replaced
+     */
+    virtual void FillNextBroadcastSlice(AddressType exclude_address,
+                                        size_t max_entries,
+                                        std::vector<RoutingTableEntry>& out) {
+        out = GetNextBroadcastSlice(exclude_address, max_entries);
+    }
 
     /**
      * @brief Calculate link quality for a specific node
