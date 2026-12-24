@@ -2193,16 +2193,16 @@ Where:
 
 A node acts on a slot only while that slot is the current one. When the protocol task reaches a slot transition after the slot has ended (after `Pause()` and `Resume()`, or after an application callback that ran past a slot boundary), it performs the superframe-start bookkeeping carried by that transition and skips the slot's radio action. Frames queued for the skipped slot stay queued for the node's next slot of that type.
 
-#### 5.7.9 Interrupt-Driven Transmit (optional)
+#### 5.7.9 Interrupt-Driven Transmit
 
-By default a transmission is one blocking radio call: the protocol task waits in it for the time on air, then puts the radio in receive or sleep. With `setInterruptDrivenTransmit(true)` the transmission is split in three steps. The frames on the air are the same.
+A transmission has three steps, and the protocol task does not wait for the time on air. This is the mode in use when the radio reports that it can end a transmission by interrupt (`IRadio::SupportsStartSend()`): the SX1276, SX1278, SX1262 and SX1268 modules do, with the interrupt line that also reports a received frame. With a radio that cannot, or with `setInterruptDrivenTransmit(false)`, a transmission is one blocking radio call: the protocol task waits in it for the time on air, then puts the radio in receive or sleep. `setInterruptDrivenTransmit(true)` forces the three steps whatever the radio reports. The mode is chosen when the protocol starts. The frames on the air are the same in both.
 
 1. **Start.** One guard time after the slot start, counted from the slot start, the protocol task hands the frame to the radio and returns. The radio state is "transmit".
 2. **End.** The radio raises its interrupt when the frame has left (DIO0 on SX127x, DIO1 on SX126x). The radio task reads the "sent" flag, puts the radio in standby and delivers a "transmitted" event to the protocol task, which sets the radio to receive in a listening slot and to sleep otherwise.
-3. **Timeout.** If no interrupt comes within `ToA(frame) + 100 ms`, the radio task ends the transmission in the same way, counts it and delivers a "transmit timeout" event.
+3. **Timeout.** If no interrupt comes within `ToA(frame) + 100 ms` (milliseconds, converted to RTOS ticks and rounded up), the radio task ends the transmission in the same way, counts it and delivers a "transmit timeout" event.
 
 Rules while a frame is in the air:
-- A second frame is refused by the radio. A transmit turn of the node that comes meanwhile is passed and its frame stays queued for the node's next slot of that type.
+- A second frame is refused by the radio. A transmit turn of the node that comes meanwhile is passed and its frame stays queued for the node's next slot of that type. In a slot with subslots the turn is passed only when the frame in the air, by its time on air, ends at the start of the node's subslot or later.
 - Receive or sleep asked for by a slot change is remembered and applied when the frame has left. The frame is not cut short.
 - The MCU does not enter light or deep sleep.
 

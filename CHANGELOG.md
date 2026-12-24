@@ -224,19 +224,28 @@ Other changes:
   hop without a copy of the table. In host tests with the message pool the
   library makes no heap allocation while a network of five nodes forms,
   while a sixth node joins and while it leaves.
-- **Interrupt-driven transmit, off by default.**
-  `LoRaMeshProtocolConfig::setInterruptDrivenTransmit(true)` makes the
-  protocol task hand a frame to the radio and go on. The radio's interrupt
-  ends the transmission and returns the radio to receive or sleep. A
-  transmission with no interrupt is ended after its time on air plus 100 ms
-  and counted. A frame is never cut short by the next slot: a frame whose
-  turn comes while another is in the air stays queued. The frames on the air
-  are the same bytes, and the `PKT_TX` log line keeps its text.
+- **Interrupt-driven transmit, the default when the radio can do it.**
+  The protocol task hands a frame to the radio and goes on. The radio's
+  interrupt ends the transmission and returns the radio to receive or sleep.
+  The four supported radio modules (SX1276, SX1278, SX1262, SX1268) report
+  that they can, a radio without `StartSend()` keeps the blocking transmit
+  automatically. `LoRaMeshProtocolConfig::setInterruptDrivenTransmit(false)`
+  forces the blocking transmit, `(true)` forces the interrupt-driven one and
+  `setTransmitModeAuto()` is the default.
+  `LoRaMeshProtocol::IsTransmitInterruptDriven()` reports the mode in use.
+  A transmission with no interrupt is ended after its time on air plus
+  100 ms and counted. A frame is never cut short by the next slot: a frame
+  whose turn comes while another is in the air stays queued. The frames on
+  the air are the same bytes, and the `PKT_TX` log line keeps its text.
   `LoRaMeshProtocol::GetInterruptTransmitStats()` reports started, completed,
   timed out and deferred transmissions. New `IRadio` methods with defaults:
-  `StartSend()`, `IsSendDone()`, `FinishSend()`, `setActionSent()`,
-  `ClearActionSent()` and `GetTransmitStats()`. Not measured on hardware yet.
+  `SupportsStartSend()`, `StartSend()`, `IsSendDone()`, `FinishSend()`,
+  `setActionSent()`, `ClearActionSent()`, `GetTransmitRemainingMs()` and
+  `GetTransmitStats()`. Not measured on hardware yet.
   See `PROTOCOL_SPEC.md` §5.7.9.
+- `RTOS::WaitForNotify()` on FreeRTOS converts its timeout from
+  milliseconds to ticks. It passed the value as ticks, which is the same
+  only with a 1 ms tick.
 - `DataMessage`, `BroadcastMessage` and `GroupMessage` have `Parse()`,
   `Build()` and `BuildForwarded()`, which read and write a frame in a
   `BaseMessage` without a heap allocation. `BaseMessage::SerializeInto()`
