@@ -34,6 +34,10 @@ namespace lora_mesh {
 /// Missed beacons before expanding all sync slots to RX.
 static const uint8_t kExpandListeningThreshold = 2;
 
+/// Missed beacons before a member with ranked succession also listens in
+/// its sleep slots.
+static const uint8_t kListenInSleepSlotsThreshold = 3;
+
 /// Minimum number of slots in a superframe.
 static const uint8_t kMinSlots = 16;
 
@@ -77,6 +81,16 @@ class SlotScheduler {
         /// Ranked succession: the manager listens in the forwarding sync
         /// slots for a beacon of another manager of its network
         bool succession_enabled = false;
+        /// Ranked succession hold: shortest superframe the manager
+        /// announces (0: no hold)
+        uint8_t hold_slot_count = 0;
+        /// The hold started with a depth above the one the superframe was
+        /// sized for: the length stays while the active slots fit in it
+        bool hold_depth_raised = false;
+        /// Ranked succession: hop layer of the routing table when the node
+        /// forwards beacons in another layer; the node listens in both
+        /// (0: none)
+        uint8_t extra_sync_listen_layer = 0;
         /// Current time (ms)
         uint32_t now_ms = 0;
         /// A node heard directly within this window gets RX in its data
@@ -141,6 +155,10 @@ class SlotScheduler {
 
     /// Expand sync-beacon slots to RX after repeated missed beacons.
     void ExpandSyncBeaconListening(const Context& ctx);
+
+    /// Turn every sleep slot into a slot that listens for a sync beacon. The
+    /// next rebuild of the table restores them.
+    void ListenInSleepSlots();
 
     /// Restore the SYNC_BEACON_TX slot demoted by ExpandSyncBeaconListening().
     void RestoreSyncBeaconTxSlot(const Context& ctx);

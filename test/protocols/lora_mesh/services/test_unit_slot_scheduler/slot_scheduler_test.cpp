@@ -495,6 +495,111 @@ TEST_F(SlotSchedulerTest, NmDataBandIsControlSlotsTimesDataSlots) {
     EXPECT_EQ(rx, 3u * ctx.default_data_slots);
 }
 
+TEST_F(SlotSchedulerTest, HoldKeepsTheSuperframeFromGettingShorter) {
+    SlotScheduler::Context ctx = NmContext();
+    ASSERT_TRUE(scheduler_->UpdateSlotTableIfDirty(ctx, true).IsSuccess());
+    const size_t free_length = scheduler_->GetSlotTable().size();
+    ASSERT_LT(free_length, 40u);
+
+    ctx.hold_slot_count = 40;
+    ASSERT_TRUE(scheduler_->UpdateSlotTableIfDirty(ctx, true).IsSuccess());
+    EXPECT_EQ(scheduler_->GetSlotTable().size(), 40u);
+    EXPECT_EQ(last_notified_slots_, 40u);
+
+    // A superframe that has to be longer than the held length is longer
+    ctx.hold_slot_count = 5;
+    scheduler_ = MakeScheduler();
+    ASSERT_TRUE(scheduler_->UpdateSlotTableIfDirty(ctx, true).IsSuccess());
+    EXPECT_EQ(scheduler_->GetSlotTable().size(), free_length);
+}
+
+TEST_F(SlotSchedulerTest, HoldWithRaisedDepthKeepsLengthWhileActiveSlotsFit) {
+    SlotScheduler::Context ctx = NmContext();
+    ctx.max_data_slots = 100;
+    ctx.current_network_depth = 5;
+    for (uint8_t index = 1; index <= 3; index++) {
+        NetworkNodeRoute node(static_cast<AddressType>(0x10 + index), 0, false,
+                              0, 2, /*hops=*/1);
+        node.is_active = true;
+        node.control_slot_index = index;
+        nodes_.push_back(node);
+    }
+    // 6 sync, 4 control, 8 data and 12 discovery slots: 30 active slots,
+    // 43 with the sleep share
+    ASSERT_TRUE(scheduler_->UpdateSlotTableIfDirty(ctx, true).IsSuccess());
+    ASSERT_EQ(scheduler_->GetSlotTable().size(), 43u);
+
+    ctx.hold_slot_count = 36;
+    scheduler_ = MakeScheduler();
+    ASSERT_TRUE(scheduler_->UpdateSlotTableIfDirty(ctx, true).IsSuccess());
+    EXPECT_EQ(scheduler_->GetSlotTable().size(), 43u);
+
+    ctx.hold_depth_raised = true;
+    scheduler_ = MakeScheduler();
+    ASSERT_TRUE(scheduler_->UpdateSlotTableIfDirty(ctx, true).IsSuccess());
+    EXPECT_EQ(scheduler_->GetSlotTable().size(), 36u);
+
+    // 30 active slots do not fit in 25
+    ctx.hold_slot_count = 25;
+    scheduler_ = MakeScheduler();
+    ASSERT_TRUE(scheduler_->UpdateSlotTableIfDirty(ctx, true).IsSuccess());
+    EXPECT_EQ(scheduler_->GetSlotTable().size(), 43u);
+}
+
+TEST_F(SlotSchedulerTest, MemberListensInTheExtraSyncLayer) {
+    SlotScheduler::Context ctx = NmContext();
+    ctx.node_address = 2;
+    ctx.in_network_manager_state = false;
+    ctx.network_creator = false;
+    ctx.current_network_depth = 4;
+    ctx.number_of_slots_per_superframe = 40;
+    ctx.beacon_node_count = 3;
+    ctx.my_control_slot_index = 1;
+    hop_distance_ = 3;
+
+    ASSERT_TRUE(scheduler_->UpdateSlotTableIfDirty(ctx, true).IsSuccess());
+    auto table = scheduler_->GetSlotTable();
+    EXPECT_NE(table[0].type, SlotType::SYNC_BEACON_RX);
+    EXPECT_EQ(table[2].type, SlotType::SYNC_BEACON_RX);
+    EXPECT_EQ(table[3].type, SlotType::SYNC_BEACON_TX);
+
+    ctx.extra_sync_listen_layer = 1;
+    scheduler_ = MakeScheduler();
+    ASSERT_TRUE(scheduler_->UpdateSlotTableIfDirty(ctx, true).IsSuccess());
+    table = scheduler_->GetSlotTable();
+    EXPECT_EQ(table[0].type, SlotType::SYNC_BEACON_RX);
+    EXPECT_EQ(table[2].type, SlotType::SYNC_BEACON_RX);
+    EXPECT_EQ(table[3].type, SlotType::SYNC_BEACON_TX);
+}
+
+TEST_F(SlotSchedulerTest, ListenInSleepSlotsLastsUntilTheNextRebuild) {
+    SlotScheduler::Context ctx = NmContext();
+    ASSERT_TRUE(scheduler_->UpdateSlotTableIfDirty(ctx, true).IsSuccess());
+    const auto before = scheduler_->GetSlotTable();
+    size_t sleep_slots = 0;
+    for (const auto& slot : before) {
+        sleep_slots += slot.type == SlotType::SLEEP;
+    }
+    ASSERT_GT(sleep_slots, 0u);
+
+    scheduler_->ListenInSleepSlots();
+    const auto listening = scheduler_->GetSlotTable();
+    ASSERT_EQ(listening.size(), before.size());
+    for (size_t index = 0; index < before.size(); index++) {
+        if (before[index].type == SlotType::SLEEP) {
+            EXPECT_EQ(listening[index].type, SlotType::SYNC_BEACON_RX);
+        } else {
+            EXPECT_EQ(listening[index].type, before[index].type);
+        }
+    }
+
+    ASSERT_TRUE(scheduler_->UpdateSlotTableIfDirty(ctx, true).IsSuccess());
+    const auto rebuilt = scheduler_->GetSlotTable();
+    for (size_t index = 0; index < before.size(); index++) {
+        EXPECT_EQ(rebuilt[index].type, before[index].type);
+    }
+}
+
 /**
  * @brief A slot-table snapshot taken during concurrent rebuilds is never torn.
  *

@@ -98,6 +98,9 @@ class INetworkService {
         uint8_t succession_gap_superframes = 3;
         /// Missed beacons after which control slot index 0 takes over
         uint8_t succession_base_missed_beacons = 2;
+        /// Superframes without a change of its routing table after which a
+        /// manager lets the schedule shrink again
+        uint8_t succession_hold_superframes = 16;
     };
 
     // Node management methods

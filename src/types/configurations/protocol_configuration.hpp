@@ -517,6 +517,26 @@ class LoRaMeshProtocolConfig : public BaseProtocolConfig {
             missed_beacons, static_cast<uint8_t>(1), static_cast<uint8_t>(32));
     }
 
+    /** @brief Superframes a manager holds the schedule after a loss */
+    uint8_t getSuccessionHoldSuperframes() const {
+        return succession_hold_superframes_;
+    }
+
+    /**
+     * @brief Set the length of the schedule hold (clamped to 1–255)
+     *
+     * With ranked succession a manager that took over, or that lost a
+     * member, keeps the superframe length, the control slots of the lost
+     * members and the sync depth until its routing table has not changed for
+     * this number of superframes. Two parts of a network that were split for
+     * less than the hold keep the same slot layout and merge when they hear
+     * each other again.
+     */
+    void setSuccessionHoldSuperframes(uint8_t superframes) {
+        succession_hold_superframes_ =
+            std::max(superframes, static_cast<uint8_t>(1));
+    }
+
     /** @brief Get EWMA alpha for link quality (0.0–1.0, default 0.30) */
     float getLinkQualityEwmaAlpha() const { return link_quality_ewma_alpha_; }
 
@@ -792,6 +812,8 @@ class LoRaMeshProtocolConfig : public BaseProtocolConfig {
     uint8_t succession_gap_superframes_ = 3;  ///< Superframes between ranks
     uint8_t succession_base_missed_beacons_ =
         2;  ///< Takeover threshold of control slot index 0
+    uint8_t succession_hold_superframes_ =
+        16;  ///< Quiet superframes before the schedule may shrink
     float link_quality_ewma_alpha_ =
         0.30f;  ///< EWMA smoothing factor for link quality
     uint8_t consecutive_missed_for_inactivation_ =

@@ -167,6 +167,21 @@ SlotScheduler::SlotPlan SlotScheduler::ComputeBandSizes(
         plan.total_superframe_slots =
             std::max<uint16_t>({static_cast<uint16_t>(computed_slots),
                                 kMinSlots, min_for_sleep, min_with_margin});
+
+        // Succession hold: the superframe does not get shorter. After a
+        // raise of the depth it also keeps its length, with fewer sleep
+        // slots, while the duty cycle allows it and the active slots fit.
+        if (ctx.hold_slot_count != 0) {
+            const uint16_t held = std::max<uint16_t>(
+                {static_cast<uint16_t>(ctx.hold_slot_count),
+                 static_cast<uint16_t>(computed_slots), kMinSlots});
+            if (ctx.hold_depth_raised && plan.total_active_slots <= held) {
+                plan.total_superframe_slots = held;
+            } else {
+                plan.total_superframe_slots =
+                    std::max(plan.total_superframe_slots, held);
+            }
+        }
     }
 
     // Hard cap: the beacon advertises the superframe size in a uint8_t wire
@@ -274,7 +289,9 @@ void SlotScheduler::FillSlotTableLocked(
             sync_type = SlotAllocation::SlotType::SYNC_BEACON_RX;
         } else if (our_hop_distance == hop_layer) {
             sync_type = SlotAllocation::SlotType::SYNC_BEACON_TX;
-        } else if (our_hop_distance == hop_layer + 1) {
+        } else if (our_hop_distance == hop_layer + 1 ||
+                   (ctx.extra_sync_listen_layer != 0 &&
+                    ctx.extra_sync_listen_layer == hop_layer + 1)) {
             sync_type = SlotAllocation::SlotType::SYNC_BEACON_RX;
         } else {
             sync_type = SlotAllocation::SlotType::SLEEP;
@@ -345,7 +362,7 @@ Result SlotScheduler::RebuildSlotTable(const Context& ctx) {
     LOG_INFO(
         "Updated slot table: %d total (%d active: %d sync + %d ctrl + %d disc "
         "+ %d data, %d sleep, %.1f%% TX duty cycle)",
-        plan.total_superframe_slots, plan.total_active_slots,
+        plan.slot_count, plan.total_active_slots,
         plan.sync_beacon_slots, plan.control_slots, plan.discovery_slots,
         plan.total_data_slots, plan.sleep_slots,
         plan.actual_tx_duty_cycle * 100.0f);
@@ -601,6 +618,18 @@ void SlotScheduler::ExpandSyncBeaconListening(const Context& ctx) {
         "Expanded sync beacon listening to all %d sync slots after %d "
         "missed beacons",
         limit, ctx.no_received_sync_beacon_count);
+}
+
+void SlotScheduler::ListenInSleepSlots() {
+    std::lock_guard<std::mutex> lock(mutex_);
+    size_t changed = 0;
+    for (auto& slot : ActiveSlotsLocked()) {
+        if (slot.type == SlotAllocation::SlotType::SLEEP) {
+            slot.type = SlotAllocation::SlotType::SYNC_BEACON_RX;
+            changed++;
+        }
+    }
+    LOG_DEBUG("Listening for a sync beacon in %zu sleep slots", changed);
 }
 
 void SlotScheduler::RestoreSyncBeaconTxSlot(const Context& ctx) {

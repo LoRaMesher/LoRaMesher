@@ -305,6 +305,8 @@ Result LoRaMeshProtocol::Configure(const LoRaMeshProtocolConfig& config) {
         config.getSuccessionGapSuperframes();
     net_config.succession_base_missed_beacons =
         config.getSuccessionBaseMissedBeacons();
+    net_config.succession_hold_superframes =
+        config.getSuccessionHoldSuperframes();
     net_config.link_quality_ewma_alpha = config.getLinkQualityEwmaAlpha();
     net_config.consecutive_missed_for_inactivation =
         config.getConsecutiveMissedForInactivation();

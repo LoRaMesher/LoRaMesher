@@ -18,6 +18,7 @@
 #include "protocols/lora_mesh/services/message_queue_service.hpp"
 #include "protocols/lora_mesh/services/network_service.hpp"
 #include "protocols/lora_mesh/services/superframe_service.hpp"
+#include "types/messages/loramesher/join_request_message.hpp"
 #include "types/messages/loramesher/join_response_message.hpp"
 #include "types/messages/loramesher/routing_table_message.hpp"
 #include "types/messages/loramesher/sync_beacon_message.hpp"
@@ -88,7 +89,76 @@ class NMSuccessionTest : public ::testing::Test {
         cfg.succession_enabled = succession;
         cfg.succession_gap_superframes = gap;
         cfg.succession_base_missed_beacons = base;
+        cfg.succession_hold_superframes = hold_superframes_;
+        cfg.target_duty_cycle = duty_cycle_;
         ASSERT_TRUE(service_->Configure(cfg));
+    }
+
+    /// A beacon of @p manager with a chosen schedule, forwarded @p hops times
+    static BaseMessage ScheduleBeacon(AddressType manager, uint8_t term,
+                                      uint8_t total_slots, uint8_t depth,
+                                      uint8_t node_count, uint8_t hops = 0) {
+        auto beacon = SyncBeaconMessage::CreateOriginal(
+            0xFFFF, manager, kNetworkId, total_slots, kSlotDurationMs, manager,
+            0, depth, node_count);
+        EXPECT_TRUE(beacon.has_value());
+        for (uint8_t hop = 0; hop < hops; hop++) {
+            beacon = beacon->CreateForwardedBeacon(
+                static_cast<AddressType>(0x2000 + hop), 0, 0);
+            EXPECT_TRUE(beacon.has_value());
+        }
+        beacon->SetNmTerm(term);
+        return beacon->ToBaseMessage();
+    }
+
+    /// Join the network of kManager, whose beacons announce @p total_slots
+    /// slots, depth @p depth and a control band of @p node_count
+    void BecomeMemberOf(uint8_t index, uint8_t total_slots, uint8_t depth,
+                        uint8_t node_count) {
+        service_->StartDiscovery(5000);
+        Receive(ScheduleBeacon(kManager, 0, total_slots, depth, node_count));
+        ASSERT_EQ(service_->GetState(), State::JOINING);
+        auto response = JoinResponseMessage::Create(
+            kNodeAddress, kManager, kNetworkId, 2,
+            JoinResponseHeader::ResponseStatus::ACCEPTED, {}, kNodeAddress, 0,
+            index);
+        ASSERT_TRUE(response.has_value());
+        Receive(response->ToBaseMessage());
+        ASSERT_EQ(service_->GetState(), State::NORMAL_OPERATION);
+        mock_->advanceTime(kSuperframeMs);
+        Receive(ScheduleBeacon(kManager, 0, total_slots, depth, node_count));
+        ASSERT_TRUE(service_->HandleSuperframeStart());
+    }
+
+    /// Superframes that pass until the beacon of this manager announces
+    /// @p node_count control slots and depth @p depth, at most @p limit
+    int SuperframesUntilBeaconHas(uint8_t node_count, uint8_t depth,
+                                  int limit) {
+        for (int superframes = 0; superframes < limit; superframes++) {
+            auto beacon = OwnBeacon();
+            if (beacon && beacon->GetNodeCount() == node_count &&
+                beacon->GetMaxHops() == depth) {
+                return superframes;
+            }
+            mock_->advanceTime(kSuperframeMs);
+            EXPECT_TRUE(service_->HandleSuperframeStart());
+        }
+        return limit;
+    }
+
+    /// The join request this node sends in the superframe that starts
+    std::optional<JoinRequestMessage> NextJoinRequest() {
+        message_queue_->ClearAllQueues();
+        EXPECT_TRUE(service_->HandleSuperframeStart());
+        for (uint8_t index = 0; index < 32; index++) {
+            service_->HandleDiscoverySlotStart(index);
+        }
+        auto frame =
+            message_queue_->ExtractMessageOfType(SlotType::DISCOVERY_TX);
+        if (!frame) {
+            return std::nullopt;
+        }
+        return JoinRequestMessage::CreateFromBaseMessage(*frame);
     }
 
     static BaseMessage Beacon(AddressType manager, std::optional<uint8_t> term,
@@ -172,6 +242,8 @@ class NMSuccessionTest : public ::testing::Test {
     }
 
     os::RTOSMock* mock_ = nullptr;
+    uint8_t hold_superframes_ = 16;
+    float duty_cycle_ = 0.01f;
     std::shared_ptr<MessageQueueService> message_queue_;
     std::shared_ptr<SuperframeService> superframe_;
     std::unique_ptr<NetworkService> service_;
@@ -519,6 +591,366 @@ TEST_F(NMSuccessionTest, SwitchOffIgnoresTheTermOfReceivedFrames) {
     Receive(Beacon(kOtherManager, 1));
     EXPECT_EQ(service_->GetNetworkManagerAddress(), kOtherManager);
     EXPECT_FALSE(service_->IsNmTermKnown());
+}
+
+// --- Schedule hold ----------------------------------------------------------
+
+TEST_F(NMSuccessionTest, SuccessorKeepsLengthBandAndDepthDuringTheHold) {
+    hold_superframes_ = 4;
+    duty_cycle_ = 1.0f;
+    MakeNode(true);
+    BecomeMemberOf(1, 60, 3, 6);
+    ASSERT_EQ(service_->GetSlotTable().size(), 60u);
+
+    for (int missed = 0; missed < 5; missed++) {
+        MissBeacon();
+    }
+    ASSERT_EQ(service_->GetState(), State::NETWORK_MANAGER);
+    ASSERT_TRUE(service_->IsSuccessionHoldActive());
+
+    // The routing table of the successor holds one node, one hop away. The
+    // hold keeps the announced schedule until the table stops changing.
+    int held_superframes = 0;
+    while (service_->IsSuccessionHoldActive() && held_superframes < 400) {
+        auto beacon = OwnBeacon();
+        ASSERT_TRUE(beacon.has_value());
+        ASSERT_EQ(beacon->GetTotalSlots(), 60);
+        ASSERT_EQ(beacon->GetMaxHops(), 3);
+        ASSERT_EQ(beacon->GetNodeCount(), 6);
+        MissBeacon();
+        held_superframes++;
+    }
+    EXPECT_GE(held_superframes, 4);
+    ASSERT_LT(held_superframes, 400);
+
+    // After it the manager announces what its routing table holds: itself,
+    // with its own control slot 1
+    EXPECT_LT(SuperframesUntilBeaconHas(2, 0, 400), 400);
+    EXPECT_EQ(OwnBeacon()->GetTotalSlots(), 60);
+}
+
+TEST_F(NMSuccessionTest, ManagerHoldsTheScheduleOfLostMembers) {
+    hold_superframes_ = 4;
+    duty_cycle_ = 1.0f;
+    MakeNode(true);
+    BecomeManager();
+    Receive(RoutingFrame(0x1002, kNodeAddress, 0, 1));
+    Receive(RoutingFrame(0x1003, kNodeAddress, 0, 2));
+    Receive(RoutingFrame(0x1004, kNodeAddress, 0, 3));
+    MissBeacon();
+    auto before = OwnBeacon();
+    ASSERT_TRUE(before.has_value());
+    ASSERT_EQ(before->GetNodeCount(), 4);
+    ASSERT_EQ(before->GetMaxHops(), 1);
+    ASSERT_FALSE(service_->IsSuccessionHoldActive());
+
+    // Nothing is heard any more. The routes expire, which starts the hold.
+    int superframes = 0;
+    while (!service_->IsSuccessionHoldActive() && superframes < 400) {
+        MissBeacon();
+        superframes++;
+    }
+    ASSERT_LT(superframes, 400);
+    for (int held = 0; held < 4; held++) {
+        auto beacon = OwnBeacon();
+        ASSERT_TRUE(beacon.has_value());
+        EXPECT_EQ(beacon->GetNodeCount(), 4);
+        EXPECT_EQ(beacon->GetMaxHops(), 1);
+        EXPECT_EQ(beacon->GetTotalSlots(), before->GetTotalSlots());
+        MissBeacon();
+    }
+
+    // The nodes leave the routing table, and their control slots stay for
+    // one more hold
+    while (service_->GetNetworkSize() > 0 && superframes < 400) {
+        MissBeacon();
+        superframes++;
+    }
+    ASSERT_EQ(service_->GetNetworkSize(), 0u);
+    const int kept = SuperframesUntilBeaconHas(1, 0, 400);
+    EXPECT_GE(kept, 4);
+    EXPECT_LT(kept, 400);
+}
+
+TEST_F(NMSuccessionTest, SwitchOffManagerFollowsItsRoutingTable) {
+    duty_cycle_ = 1.0f;
+    MakeNode(false);
+    BecomeManager();
+    Receive(RoutingFrame(0x1002, kNodeAddress, std::nullopt, 1));
+    Receive(RoutingFrame(0x1003, kNodeAddress, std::nullopt, 2));
+    MissBeacon();
+    ASSERT_EQ(OwnBeacon()->GetMaxHops(), 1);
+
+    // The depth falls in the superframe in which the routes expire
+    int superframes = 0;
+    while (service_->GetNetworkSize() > 0 && superframes < 400) {
+        MissBeacon();
+        ASSERT_FALSE(service_->IsSuccessionHoldActive());
+        superframes++;
+    }
+    ASSERT_EQ(service_->GetNetworkSize(), 0u);
+    EXPECT_EQ(OwnBeacon()->GetMaxHops(), 0);
+}
+
+// --- Depth announced at takeover --------------------------------------------
+
+TEST_F(NMSuccessionTest, SuccessorCoversNodesBehindTheOldManager) {
+    duty_cycle_ = 1.0f;
+    MakeNode(true);
+    BecomeMemberOf(1, 60, 2, 8);
+    // 0x1009 is reached through the old manager
+    auto routes = RoutingTableMessage::Create(
+        0xFFFF, kManager, kManager, 1, {RoutingTableEntry(0x1009, 1, 200, 2)},
+        0, 2, 0);
+    ASSERT_TRUE(routes.has_value());
+    routes->SetNmTerm(0);
+    Receive(routes->ToBaseMessage());
+
+    for (int missed = 0; missed < 5; missed++) {
+        MissBeacon();
+    }
+    ASSERT_EQ(service_->GetState(), State::NETWORK_MANAGER);
+
+    // Six members besides the old manager and this node, hop limit 5
+    auto beacon = OwnBeacon();
+    ASSERT_TRUE(beacon.has_value());
+    EXPECT_EQ(beacon->GetMaxHops(), 5);
+    EXPECT_EQ(beacon->GetTotalSlots(), 60);
+    EXPECT_EQ(beacon->GetNodeCount(), 8);
+}
+
+TEST_F(NMSuccessionTest, TakeoverDepthIsLimitedByTheSuperframeLength) {
+    duty_cycle_ = 1.0f;
+    MakeNode(true);
+    // 8 control and 16 data slots leave room for 4 layers in 36 slots
+    BecomeMemberOf(1, 36, 2, 8);
+    auto routes = RoutingTableMessage::Create(
+        0xFFFF, kManager, kManager, 1, {RoutingTableEntry(0x1009, 1, 200, 2)},
+        0, 2, 0);
+    ASSERT_TRUE(routes.has_value());
+    routes->SetNmTerm(0);
+    Receive(routes->ToBaseMessage());
+
+    for (int missed = 0; missed < 5; missed++) {
+        MissBeacon();
+    }
+    ASSERT_EQ(service_->GetState(), State::NETWORK_MANAGER);
+
+    auto beacon = OwnBeacon();
+    ASSERT_TRUE(beacon.has_value());
+    EXPECT_EQ(beacon->GetMaxHops(), 3);
+    EXPECT_EQ(beacon->GetTotalSlots(), 36);
+}
+
+TEST_F(NMSuccessionTest, SuccessorKeepsDepthWhenNoRouteCrossedTheOldManager) {
+    MakeNode(true);
+    BecomeMemberOf(1, 60, 2, 8);
+    MeetNeighbour(0x1002, 2);
+
+    for (int missed = 0; missed < 5; missed++) {
+        MissBeacon();
+    }
+    ASSERT_EQ(service_->GetState(), State::NETWORK_MANAGER);
+
+    auto beacon = OwnBeacon();
+    ASSERT_TRUE(beacon.has_value());
+    EXPECT_EQ(beacon->GetMaxHops(), 2);
+}
+
+// --- Sync layer -------------------------------------------------------------
+
+TEST_F(NMSuccessionTest, MemberForwardsInTheLayerAfterTheBeaconItHeard) {
+    MakeNode(true);
+    BecomeMemberOf(1, 60, 4, 6);
+    ASSERT_EQ(service_->GetSyncLayer(), 1);
+
+    // Two beacons missed: the node listens in every sync slot and hears a
+    // beacon that was forwarded twice
+    MissBeacon();
+    MissBeacon();
+    mock_->advanceTime(kSuperframeMs);
+    Receive(ScheduleBeacon(kManager, 0, 60, 4, 6, 2));
+    EXPECT_EQ(service_->GetSyncLayer(), 3);
+    auto table = service_->GetSlotTable();
+    EXPECT_EQ(table[3].type, SlotType::SYNC_BEACON_TX);
+    ASSERT_TRUE(service_->HandleSuperframeStart());
+
+    // It keeps that layer while the beacons come from there, and listens in
+    // the layer of its routing table as well
+    mock_->advanceTime(kSuperframeMs);
+    Receive(ScheduleBeacon(kManager, 0, 60, 4, 6, 2));
+    ASSERT_TRUE(service_->HandleSuperframeStart());
+    EXPECT_EQ(service_->GetSyncLayer(), 3);
+    table = service_->GetSlotTable();
+    EXPECT_EQ(table[0].type, SlotType::SYNC_BEACON_RX);
+    EXPECT_EQ(table[2].type, SlotType::SYNC_BEACON_RX);
+    EXPECT_EQ(table[3].type, SlotType::SYNC_BEACON_TX);
+
+    // A beacon from a nearer layer moves it back
+    mock_->advanceTime(kSuperframeMs);
+    Receive(ScheduleBeacon(kManager, 0, 60, 4, 6, 0));
+    EXPECT_EQ(service_->GetSyncLayer(), 1);
+    table = service_->GetSlotTable();
+    EXPECT_EQ(table[1].type, SlotType::SYNC_BEACON_TX);
+}
+
+TEST_F(NMSuccessionTest, MemberTakesTheLayerOfANewManagerFromItsBeacon) {
+    MakeNode(true);
+    BecomeMemberOf(2, 60, 4, 6);
+    ASSERT_EQ(service_->GetSyncLayer(), 1);
+
+    mock_->advanceTime(kSuperframeMs);
+    auto beacon = SyncBeaconMessage::CreateOriginal(
+        0xFFFF, kOtherManager, kNetworkId, 60, kSlotDurationMs, kOtherManager,
+        0, 4, 6);
+    ASSERT_TRUE(beacon.has_value());
+    beacon = beacon->CreateForwardedBeacon(0x2000, 0, 0);
+    ASSERT_TRUE(beacon.has_value());
+    beacon->SetNmTerm(1);
+    Receive(beacon->ToBaseMessage());
+
+    EXPECT_EQ(service_->GetNetworkManagerAddress(), kOtherManager);
+    EXPECT_EQ(service_->GetSyncLayer(), 2);
+}
+
+TEST_F(NMSuccessionTest, SwitchOffKeepsTheLayerOfTheRoutingTable) {
+    MakeNode(false);
+    BecomeMember(1, std::nullopt);
+    MissBeacon();
+    MissBeacon();
+    mock_->advanceTime(kSuperframeMs);
+    auto beacon = SyncBeaconMessage::CreateOriginal(
+        0xFFFF, kManager, kNetworkId, kTotalSlots, kSlotDurationMs, kManager,
+        0, 1, kNodeCount);
+    ASSERT_TRUE(beacon.has_value());
+    beacon = beacon->CreateForwardedBeacon(0x2000, 0, 0);
+    ASSERT_TRUE(beacon.has_value());
+    Receive(beacon->ToBaseMessage());
+
+    EXPECT_EQ(service_->GetSyncLayer(), 1);
+}
+
+TEST_F(NMSuccessionTest, MemberListensInSleepSlotsAfterThreeMissedBeacons) {
+    MakeNode(true);
+    BecomeMemberOf(3, 60, 2, 6);
+    auto sleep_slots = [this]() {
+        size_t count = 0;
+        for (const auto& slot : service_->GetSlotTable()) {
+            count += slot.type == SlotType::SLEEP;
+        }
+        return count;
+    };
+    const size_t sleeping = sleep_slots();
+    ASSERT_GT(sleeping, 0u);
+
+    // Two missed beacons: the sync slots listen, the rest still sleeps
+    MissBeacon();
+    MissBeacon();
+    EXPECT_GE(sleep_slots() + 3, sleeping);
+    MissBeacon();
+    EXPECT_EQ(sleep_slots(), 0u);
+
+    // The beacon that is heard sends the sleep slots back to sleep
+    mock_->advanceTime(kSuperframeMs);
+    Receive(ScheduleBeacon(kManager, 0, 60, 2, 6));
+    EXPECT_GE(sleep_slots() + 6, sleeping);
+}
+
+TEST_F(NMSuccessionTest, SwitchOffMemberKeepsItsSleepSlots) {
+    MakeNode(false);
+    BecomeMember(3, std::nullopt);
+    size_t sleeping = 0;
+    for (const auto& slot : service_->GetSlotTable()) {
+        sleeping += slot.type == SlotType::SLEEP;
+    }
+    ASSERT_GT(sleeping, 0u);
+    for (int missed = 0; missed < 4; missed++) {
+        MissBeacon();
+    }
+    size_t still_sleeping = 0;
+    for (const auto& slot : service_->GetSlotTable()) {
+        still_sleeping += slot.type == SlotType::SLEEP;
+    }
+    EXPECT_GE(still_sleeping + 2, sleeping);
+    EXPECT_GT(still_sleeping, 0u);
+}
+
+// --- Joiner -----------------------------------------------------------------
+
+TEST_F(NMSuccessionTest, JoinerAsksTheSuccessorAtItsFirstBeacon) {
+    MakeNode(true);
+    service_->StartDiscovery(5000);
+    Receive(Beacon(kManager, 0));
+    ASSERT_EQ(service_->GetState(), State::JOINING);
+    // Three requests to the old manager stay unanswered
+    for (int attempt = 0; attempt < 3; attempt++) {
+        mock_->advanceTime(kSuperframeMs);
+        NextJoinRequest();
+    }
+
+    mock_->advanceTime(kSuperframeMs);
+    Receive(Beacon(kOtherManager, 1));
+    ASSERT_EQ(service_->GetState(), State::JOINING);
+    EXPECT_EQ(service_->GetNetworkManagerAddress(), kOtherManager);
+
+    // The request of this same superframe goes to the successor, with the
+    // successor as sponsor and no backoff
+    for (uint8_t index = 0; index < 32; index++) {
+        service_->HandleDiscoverySlotStart(index);
+    }
+    auto frame = message_queue_->ExtractMessageOfType(SlotType::DISCOVERY_TX);
+    ASSERT_NE(frame, nullptr);
+    EXPECT_EQ(frame->GetDestination(), kOtherManager);
+    auto request = JoinRequestMessage::CreateFromBaseMessage(*frame);
+    ASSERT_TRUE(request.has_value());
+    EXPECT_EQ(request->GetHeader().GetSponsorAddress(), kOtherManager);
+}
+
+// --- Term across restarts ---------------------------------------------------
+
+TEST_F(NMSuccessionTest, RestartedSuccessorStartsTheTermAfterTheStoredOne) {
+    MakeNode(true);
+    BecomeMember(1, 6);
+    for (int missed = 0; missed < 5; missed++) {
+        MissBeacon();
+    }
+    ASSERT_EQ(service_->GetState(), State::NETWORK_MANAGER);
+    ASSERT_EQ(service_->GetNmTerm(), 7);
+    const storage::NetworkSnapshot snapshot = service_->CaptureSnapshot();
+    ASSERT_TRUE(snapshot.nm_term.has_value());
+    EXPECT_EQ(*snapshot.nm_term, 7);
+
+    superframe_->StopSuperframe();
+    MakeNode(true);
+    ASSERT_TRUE(service_->ApplySnapshot(snapshot));
+    ASSERT_TRUE(superframe_->StartSuperframe());
+    // The node listens for its network first, then resumes it
+    ASSERT_TRUE(service_->StartDiscovery(5000));
+    mock_->advanceTime(service_->GetManagerResumeDelayRemaining());
+    ASSERT_TRUE(service_->PerformDiscovery(5000));
+
+    EXPECT_EQ(service_->GetState(), State::NETWORK_MANAGER);
+    EXPECT_EQ(service_->GetNetworkId(), kNetworkId);
+    EXPECT_EQ(service_->GetNmTerm(), 8);
+    auto beacon = OwnBeacon();
+    ASSERT_TRUE(beacon.has_value());
+    ASSERT_TRUE(beacon->GetNmTerm().has_value());
+    EXPECT_EQ(*beacon->GetNmTerm(), 8);
+}
+
+TEST_F(NMSuccessionTest, MemberSnapshotCarriesTheTermItFollows) {
+    MakeNode(true);
+    BecomeMember(2, 9);
+    auto snapshot = service_->CaptureResumeSnapshot();
+    ASSERT_TRUE(snapshot.has_value());
+    ASSERT_TRUE(snapshot->network.nm_term.has_value());
+    EXPECT_EQ(*snapshot->network.nm_term, 9);
+}
+
+TEST_F(NMSuccessionTest, SwitchOffSnapshotHasNoTerm) {
+    MakeNode(false);
+    BecomeManager();
+    EXPECT_FALSE(service_->CaptureSnapshot().nm_term.has_value());
 }
 
 }  // namespace test

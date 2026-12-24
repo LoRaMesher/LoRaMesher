@@ -11,6 +11,7 @@
 #include <memory>
 #include <mutex>
 #include <optional>
+#include <utility>
 #include <vector>
 
 #include "protocols/lora_mesh/interfaces/i_message_queue_service.hpp"
@@ -1288,6 +1289,19 @@ class NetworkService : public INetworkService {
     /// False until the node learned or started a manager term
     bool IsNmTermKnown() const { return nm_term_known_; }
 
+    /// True while this manager holds the schedule after a takeover or the
+    /// loss of a member (ranked succession)
+    bool IsSuccessionHoldActive() const { return succession_hold_left_ != 0; }
+
+    /**
+     * @brief Hop layer in which this node forwards sync beacons
+     *
+     * With ranked succession it is one more than the hop count of the
+     * beacon the node follows. Otherwise, and until a beacon gave it, it is
+     * the hop distance to the manager in the routing table.
+     */
+    uint8_t GetSyncLayer() const;
+
     /**
      * @brief Whether @p term is newer than @p than in serial arithmetic
      *
@@ -1343,6 +1357,62 @@ class NetworkService : public INetworkService {
     /// Hold every control slot of the announced band whose owner this node
     /// does not know, so the band keeps its size when this node manages it
     void HoldAnnouncedControlBand();
+
+    /**
+     * @brief Sync depth a successor announces with its first beacon
+     *
+     * The depth the node followed, raised when a route of its routing table
+     * may have crossed the old manager: the nodes behind it can then be as
+     * far as the number of remaining members. The raise is limited to the
+     * configured hop limit and to the depth whose slots fit in a superframe
+     * of @p slots slots.
+     */
+    uint8_t ComputeTakeoverDepth(uint8_t slots) const;
+
+    /**
+     * @brief Start or restart the schedule hold of this manager
+     *
+     * Until the hold ends the manager announces at least @p depth, keeps a
+     * superframe of @p slots slots while the active slots fit in it, and
+     * keeps every held control slot.
+     */
+    void StartSuccessionHold(uint8_t depth, uint8_t slots);
+
+    /**
+     * @brief Run the schedule hold for the superframe that starts
+     *
+     * Starts a hold when the routing table lost a node, restarts a running
+     * hold when the routing table changed, and ends it after
+     * succession_hold_superframes superframes without a change.
+     *
+     * @param routing_depth Depth of the routing table
+     * @return Depth to announce in this superframe
+     */
+    uint8_t ApplySuccessionHold(uint8_t routing_depth);
+
+    /// Duration of a full schedule hold in milliseconds
+    uint32_t GetSuccessionHoldDurationMs() const;
+
+    /// Let no held control slot lapse before a hold that starts now ends
+    void ExtendControlSlotReservations();
+
+    /// Hold the control slot of every node of @p members that is no longer
+    /// in the routing table
+    void HoldControlSlotsOfLostMembers(
+        const std::vector<std::pair<AddressType, uint8_t>>& members);
+
+    /**
+     * @brief Take the sync layer of this member from a beacon it follows
+     *
+     * @param beacon The beacon
+     * @param manager_changed The beacon names another manager than before
+     * @return True when the layer changed
+     */
+    bool LearnSyncLayer(const SyncBeaconMessage& beacon, bool manager_changed);
+
+    /// Restart the join of this node towards the manager that took the
+    /// network over, through the node its beacon came from
+    void RetargetJoin(AddressType beacon_source);
 
     /**
      * @brief Get comprehensive link quality for a node
@@ -1676,6 +1746,18 @@ class NetworkService : public INetworkService {
     // Ranked succession: the view of a node is (nm_term_, network_manager_)
     uint8_t nm_term_ = 0;         ///< Term of the manager this node follows
     bool nm_term_known_ = false;  ///< nm_term_ was learned or started
+    /// Sync layer taken from the beacon this member follows (0: not known)
+    uint8_t sync_layer_ = 0;
+    // Schedule hold of a manager
+    uint8_t succession_hold_left_ = 0;   ///< Superframes left (0: no hold)
+    uint8_t succession_hold_depth_ = 0;  ///< Lowest depth announced
+    uint8_t succession_hold_slots_ = 0;  ///< Superframe length kept
+    /// The hold started with a depth above the one the node followed
+    bool succession_hold_depth_raised_ = false;
+    /// Routing table at the last superframe start: nodes, active nodes, depth
+    size_t hold_seen_nodes_ = 0;
+    size_t hold_seen_active_nodes_ = 0;
+    uint8_t hold_seen_depth_ = 0;
 
     // Local node capabilities
     uint8_t local_capabilities_ = 0;  ///< Local node capabilities bitmap
@@ -1787,7 +1869,7 @@ class NetworkService : public INetworkService {
     void RecordSleepClockDrift(int32_t drift_ms);
 
     /**
-     * @brief Control slot a warm-restarted manager holds for a member
+     * @brief Control slot a manager holds for a member it does not hear
      */
     struct ControlSlotReservation {
         AddressType address;
