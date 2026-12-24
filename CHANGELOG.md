@@ -197,6 +197,16 @@ Other changes:
   The printed text is the same, and counts are always printed in decimal.
 - The slot table dump (`SlotTable[...]`, DEBUG) is written as one log line
   per row (was one multi-line message).
+- **`CreateFromSerialized` of every message type checks the lengths.** It
+  returns `std::nullopt` for a byte vector longer than a frame (261 bytes),
+  for one whose base header announces more payload than the vector holds,
+  and for one whose announced payload is shorter than the fields of the
+  message type. Bytes after the announced payload are ignored, as
+  `BaseMessage::CreateFromSerialized` already did. These vectors used to be
+  accepted, with every trailing byte taken as payload.
+- `utils::ByteSerializer` no longer throws when a write does not fit. It
+  writes nothing, refuses every later write, and `HasOverflowed()` returns
+  true.
 
 ### Added
 - `SlotConfig` holds every parameter that shapes the superframe in one place.
@@ -277,6 +287,9 @@ Other changes:
   copy can still arrive. A sender that uses 256 numbers faster than that is
   not covered. The cache takes 256 bytes (was 128) and a resume snapshot up
   to 128 bytes more. No frame changes. See `PROTOCOL_SPEC.md` 3.2.6.
+- A DATA, DATA_BROADCAST, JOIN_REQUEST or JOIN_RESPONSE message parsed from a
+  byte vector with more payload than a frame can carry is refused. It used to
+  be accepted, and `ToBaseMessage()` then wrote past its buffer.
 - A sync beacon announcing a slot duration of 0 ms is discarded. It used to
   stop the node with a division by zero (#162).
 - A node no longer advertises the reception quality measured by a neighbour,
