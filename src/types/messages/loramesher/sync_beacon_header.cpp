@@ -84,6 +84,16 @@ void SyncBeaconHeader::SetVersioned(uint8_t ver_flags, uint8_t config_hash) {
     config_hash_ = config_hash;
 }
 
+void SyncBeaconHeader::SetNetTime(uint32_t net_time) {
+    has_net_time_ = true;
+    net_time_ = net_time;
+    ver_flags_ = static_cast<uint8_t>(ver_flags_ | wire::kLayoutFlagProtected);
+    BaseHeader::SetHeader(GetDestination(), GetSource(),
+                          MessageType::SYNC_BEACON,
+                          static_cast<uint8_t>(SyncBeaconFieldsSize() +
+                                               wire::kBeaconNetTimeSize));
+}
+
 SyncBeaconHeader SyncBeaconHeader::CreateForwardedBeacon(
     AddressType forwarding_node, uint32_t processing_delay,
     uint32_t  //guard_time_ms
@@ -96,6 +106,9 @@ SyncBeaconHeader SyncBeaconHeader::CreateForwardedBeacon(
 
     // A forwarder repeats the version, the flags and the hash unchanged
     forwarded.SetVersioned(ver_flags_, config_hash_);
+    if (has_net_time_) {
+        forwarded.SetNetTime(net_time_);
+    }
 
     return forwarded;
 }
@@ -125,6 +138,9 @@ Result SyncBeaconHeader::Serialize(utils::ByteSerializer& serializer) const {
     serializer.WriteUint8(static_cast<uint8_t>((delay >> 8) & 0xFF));
     serializer.WriteUint8(static_cast<uint8_t>((delay >> 16) & 0xFF));
     serializer.WriteUint8(node_count_);
+    if (has_net_time_) {
+        serializer.WriteUint32(net_time_);
+    }
     return Result::Success();
 }
 
@@ -180,6 +196,17 @@ std::optional<SyncBeaconHeader> SyncBeaconHeader::DeserializeFields(
         *slot_duration_ms, *network_manager, static_cast<uint8_t>(*hops >> 4),
         delay, static_cast<uint8_t>(*hops & 0x0F), *node_count);
     header.SetVersioned(*ver_flags, *config_hash);
+    // The network time follows when the flag announces it and the bytes
+    // are there
+    if ((wire::GetLayoutFlags(*ver_flags) & wire::kLayoutFlagProtected) != 0 &&
+        deserializer.getBytesLeft() >= wire::kBeaconNetTimeSize) {
+        auto net_time = deserializer.ReadUint32();
+        if (!net_time) {
+            LOG_ERROR("Failed to deserialize the network time");
+            return std::nullopt;
+        }
+        header.SetNetTime(*net_time);
+    }
     return header;
 }
 

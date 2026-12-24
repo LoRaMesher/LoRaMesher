@@ -64,6 +64,24 @@ class BaseMessage {
         std::span<const uint8_t> data);
 
     /**
+     * @brief Creates a Base Message from serialized data, optionally
+     * admitting frames with an authentication tag
+     *
+     * With @p accept_protected false this is CreateFromSerialized(data).
+     * With it true, a frame whose type byte has the protected bit is kept
+     * as received: the message holds the protected type and a payload that
+     * ends with the tag. Such a frame is admitted only if its length is
+     * exactly the header plus its payload size, its reserved type bit is
+     * clear and its type without the protected bit is valid. No tag is
+     * checked here.
+     *
+     * @param data Raw byte span containing the serialized message
+     * @param accept_protected Whether protected frames are admitted
+     */
+    static std::optional<BaseMessage> CreateFromSerialized(
+        std::span<const uint8_t> data, bool accept_protected);
+
+    /**
      * @brief Constructor
      *
      * @param dest Destination address

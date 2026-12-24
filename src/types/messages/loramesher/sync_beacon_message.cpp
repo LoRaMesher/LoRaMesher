@@ -90,11 +90,19 @@ std::optional<SyncBeaconMessage> SyncBeaconMessage::CreateFromBaseMessage(
     const BaseMessage& msg) {
     auto payload = msg.GetPayload();
 
-    // The layout has one exact size
+    // The layout has one exact size. A beacon of the authenticated mode
+    // sets the PROTECTED layout flag, in the first payload byte, and
+    // carries a network time after the node count. The receiver decides
+    // which of the two it takes.
+    size_t expected = SyncBeaconHeader::SyncBeaconFieldsSize();
+    if (payload.size() == expected + wire::kBeaconNetTimeSize &&
+        (wire::GetLayoutFlags(payload[0]) & wire::kLayoutFlagProtected) != 0) {
+        expected += wire::kBeaconNetTimeSize;
+    }
     if (msg.GetType() != MessageType::SYNC_BEACON ||
-        payload.size() != SyncBeaconHeader::SyncBeaconFieldsSize()) {
+        payload.size() != expected) {
         LOG_ERROR("Sync beacon payload of %zu bytes, expected %zu",
-                  payload.size(), SyncBeaconHeader::SyncBeaconFieldsSize());
+                  payload.size(), expected);
         return std::nullopt;
     }
 
@@ -111,6 +119,10 @@ std::optional<SyncBeaconMessage> SyncBeaconMessage::CreateFromBaseMessage(
 
 void SyncBeaconMessage::SetVersioned(uint8_t ver_flags, uint8_t config_hash) {
     header_.SetVersioned(ver_flags, config_hash);
+}
+
+void SyncBeaconMessage::SetNetTime(uint32_t net_time) {
+    header_.SetNetTime(net_time);
 }
 
 // Core synchronization field getters (optimized)
@@ -195,8 +207,7 @@ bool SyncBeaconMessage::IsOriginalBeacon() const {
 
 BaseMessage SyncBeaconMessage::ToBaseMessage() const {
     // Calculate total message size for sync beacon
-    size_t total_message_size =
-        header_.SyncBeaconFieldsSize() + BaseHeader::Size();
+    size_t total_message_size = header_.GetSize();
 
     std::array<uint8_t, 256> payload_buf{};
     utils::ByteSerializer serializer(payload_buf.data(), total_message_size);

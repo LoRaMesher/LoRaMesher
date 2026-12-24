@@ -57,7 +57,7 @@ bool HasProtectedForm(MessageType type) {
         case MessageType::DATA_GROUP:
         case MessageType::ACK:
         case MessageType::ROUTE_TABLE:
-        case MessageType::SYNC_BEACON_VERSIONED:
+        case MessageType::SYNC_BEACON:
         case MessageType::JOIN_REQUEST:
         case MessageType::JOIN_RESPONSE:
         case MessageType::SLOT_REQUEST:
@@ -486,7 +486,7 @@ SealStatus SecurityEngine::Seal(std::vector<uint8_t>& frame,
     if (!HasProtectedForm(type)) {
         return SealStatus::kDropped;
     }
-    if (type == MessageType::SYNC_BEACON_VERSIONED) {
+    if (type == MessageType::SYNC_BEACON) {
         return SealBeacon(frame, tx_start_ms);
     }
 
@@ -648,7 +648,7 @@ OpenStatus SecurityEngine::Open(std::vector<uint8_t>& frame, uint32_t rx_end_ms,
         Count(&SecurityStats::rx_malformed);
         return OpenStatus::kMalformed;
     }
-    if (type == MessageType::SYNC_BEACON_VERSIONED) {
+    if (type == MessageType::SYNC_BEACON) {
         return OpenBeacon(frame, check_cap);
     }
 
