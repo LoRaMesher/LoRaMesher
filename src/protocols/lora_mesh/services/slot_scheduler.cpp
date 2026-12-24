@@ -29,6 +29,8 @@ Result SlotScheduler::UpdateSlotTableIfDirty(const Context& ctx, bool force) {
 void SlotScheduler::Reset() {
     std::lock_guard<std::mutex> lock(mutex_);
     slot_count_ = 0;
+    sleep_band_slot_count_ = 0;
+    ++silent_generation_;
 }
 
 storage::SlotSchedule SlotScheduler::GetSchedule() const {
@@ -53,6 +55,9 @@ bool SlotScheduler::RestoreSchedule(const storage::SlotSchedule& schedule) {
     allocated_control_slots_ = schedule.control_slots;
     allocated_discovery_slots_ = schedule.discovery_slots;
     slot_table_dirty_ = schedule.rebuild_pending;
+    // A saved schedule does not say where its sleep band lies
+    sleep_band_slot_count_ = 0;
+    ++silent_generation_;
     return true;
 }
 
@@ -85,6 +90,68 @@ SlotScheduler::SlotLookup SlotScheduler::LookUpSlot(uint16_t slot) const {
         lookup.discovery_index = static_cast<uint8_t>(discovery_slots_before);
     }
     return lookup;
+}
+
+std::optional<SlotScheduler::SilentRun> SlotScheduler::FindSilentRun(
+    uint16_t from_slot, uint16_t total_slots, uint16_t min_slot_count,
+    bool sleep_band_only) const {
+    if (total_slots == 0) {
+        return std::nullopt;
+    }
+    std::lock_guard<std::mutex> lock(mutex_);
+    // Slot number of the slot @p offset slots after from_slot
+    auto SlotAt = [&](uint32_t offset) {
+        return static_cast<uint16_t>((from_slot + offset) % total_slots);
+    };
+    auto Counts = [&](uint16_t slot) {
+        return IsSleepSlotLocked(slot) &&
+               (!sleep_band_only || IsInSleepBandLocked(slot));
+    };
+
+    uint32_t offset = 0;
+    while (offset < total_slots) {
+        if (!Counts(SlotAt(offset))) {
+            ++offset;
+            continue;
+        }
+        SilentRun run;
+        run.first_slot = SlotAt(offset);
+        run.slots_ahead = static_cast<uint16_t>(offset);
+        run.in_sleep_band = true;
+        uint32_t length = 0;
+        while (length < total_slots && Counts(SlotAt(offset + length))) {
+            run.in_sleep_band = run.in_sleep_band &&
+                                IsInSleepBandLocked(SlotAt(offset + length));
+            ++length;
+        }
+        if (length >= min_slot_count) {
+            run.slot_count = static_cast<uint16_t>(length);
+            if (offset == 0) {
+                uint32_t elapsed = 0;
+                while (elapsed + length < total_slots &&
+                       Counts(SlotAt(total_slots - 1 - elapsed))) {
+                    ++elapsed;
+                }
+                run.slots_elapsed = static_cast<uint16_t>(elapsed);
+            }
+            run.generation = silent_generation_;
+            return run;
+        }
+        offset += length;
+    }
+    return std::nullopt;
+}
+
+uint32_t SlotScheduler::GetSilentGeneration() const {
+    std::lock_guard<std::mutex> lock(mutex_);
+    return silent_generation_;
+}
+
+bool SlotScheduler::SetSlotTypeLocked(SlotAllocation& slot,
+                                      SlotAllocation::SlotType type) {
+    const bool was_sleep = slot.type == SlotAllocation::SlotType::SLEEP;
+    slot.type = type;
+    return was_sleep != (type == SlotAllocation::SlotType::SLEEP);
 }
 
 uint16_t SlotScheduler::GetSlotCount() const {
@@ -199,12 +266,21 @@ void SlotScheduler::FillSlotTableLocked(
     const SlotPlan& plan, uint8_t our_hop_distance) {
     allocated_control_slots_ = plan.control_slots;
     allocated_discovery_slots_ = plan.discovery_slots;
+    // Slots the old table did not hold counted as SLEEP
+    const uint16_t previous_slot_count = slot_count_;
+    bool silent_slots_changed = previous_slot_count != plan.slot_count;
     slot_count_ = plan.slot_count;
 
     // Single slot_index advances through all allocation phases
     size_t slot_index = 0;
     auto AllocateSlot = [&](SlotAllocation::SlotType type,
                             AddressType addr = 0) {
+        const bool was_sleep =
+            slot_index >= previous_slot_count ||
+            slot_table_[slot_index].type == SlotAllocation::SlotType::SLEEP;
+        if (was_sleep != (type == SlotAllocation::SlotType::SLEEP)) {
+            silent_slots_changed = true;
+        }
         slot_table_[slot_index] = SlotAllocation(slot_index, type, addr);
         slot_index++;
     };
@@ -268,6 +344,13 @@ void SlotScheduler::FillSlotTableLocked(
     size_t discovery_reserve =
         std::min(static_cast<size_t>(allocated_discovery_slots_), remaining);
     size_t sleep_to_write = remaining - discovery_reserve;
+    // No node has an active slot in this band, whatever its role and hop
+    if (sleep_band_first_slot_ != slot_index ||
+        sleep_band_slot_count_ != sleep_to_write) {
+        silent_slots_changed = true;
+    }
+    sleep_band_first_slot_ = static_cast<uint16_t>(slot_index);
+    sleep_band_slot_count_ = static_cast<uint16_t>(sleep_to_write);
     for (size_t i = 0; i < sleep_to_write; i++) {
         AllocateSlot(SlotAllocation::SlotType::SLEEP, 0);
     }
@@ -275,6 +358,10 @@ void SlotScheduler::FillSlotTableLocked(
     // ── Phase 5: Discovery slots (always last in the superframe) ──────────────
     for (size_t i = 0; i < discovery_reserve; i++) {
         AllocateSlot(SlotAllocation::SlotType::DISCOVERY_RX, 0);
+    }
+
+    if (silent_slots_changed) {
+        ++silent_generation_;
     }
 }
 
@@ -423,6 +510,8 @@ Result SlotScheduler::SetDiscoverySlots() {
                  static_cast<uint32_t>(slot_count_)));
 
     slot_count_ = static_cast<uint16_t>(allocated_discovery_slots_);
+    sleep_band_slot_count_ = 0;
+    ++silent_generation_;
     for (size_t i = 0; i < allocated_discovery_slots_; i++) {
         SlotAllocation slot;
         slot.slot_number = i;
@@ -456,6 +545,7 @@ Result SlotScheduler::SetJoiningSlots(const Context& ctx) {
 
     size_t discovery_tx_added = 0;
     size_t active_slots = 0;
+    bool silent_slots_changed = false;
 
     std::lock_guard<std::mutex> lock(mutex_);
     for (auto& slot : ActiveSlotsLocked()) {
@@ -510,12 +600,17 @@ Result SlotScheduler::SetJoiningSlots(const Context& ctx) {
                 // Convert data slots to sleep (no data transmission while joining)
                 slot.type = SlotAllocation::SlotType::SLEEP;
                 slot.target_address = 0;
+                silent_slots_changed = true;
                 break;
 
             case SlotAllocation::SlotType::SLEEP:
                 // Already sleep, no change
                 break;
         }
+    }
+
+    if (silent_slots_changed) {
+        ++silent_generation_;
     }
 
     const size_t total = slot_count_;
@@ -536,12 +631,17 @@ void SlotScheduler::ExpandSyncBeaconListening(const Context& ctx) {
     std::lock_guard<std::mutex> lock(mutex_);
     const uint16_t limit = std::min(sync_beacon_slots, slot_count_);
 
+    bool silent_slots_changed = false;
     for (uint16_t i = 0; i < limit; i++) {
         auto& slot = slot_table_[i];
         if (slot.type == SlotAllocation::SlotType::SLEEP ||
             slot.type == SlotAllocation::SlotType::SYNC_BEACON_TX) {
-            slot.type = SlotAllocation::SlotType::SYNC_BEACON_RX;
+            silent_slots_changed |= SetSlotTypeLocked(
+                slot, SlotAllocation::SlotType::SYNC_BEACON_RX);
         }
+    }
+    if (silent_slots_changed) {
+        ++silent_generation_;
     }
 
     LOG_WARNING(

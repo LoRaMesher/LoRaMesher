@@ -232,6 +232,35 @@ TEST_F(LoraMesherCoverageTest, GetTimeUntilNextDataSlotZeroGuard) {
 }
 
 // ---------------------------------------------------------------------------
+// GetNextSilentWindow() / IsSilentWindowValid() / GetSilentWindowGeneration()
+// ---------------------------------------------------------------------------
+
+/**
+ * @brief A node that has not joined a network reports no silent window, and
+ *        no window is valid for it.
+ */
+TEST_F(LoraMesherCoverageTest, NoSilentWindowBeforeJoining) {
+    auto mesher = CreateMeshMesher();
+    ASSERT_NE(mesher, nullptr);
+
+    EXPECT_FALSE(mesher->GetNextSilentWindow().has_value());
+    EXPECT_FALSE(mesher->GetNextSilentWindow(500u, 50u, true).has_value());
+
+    SilentWindow window;
+    window.duration_ms = 1000;
+    window.generation = mesher->GetSilentWindowGeneration();
+    EXPECT_FALSE(mesher->IsSilentWindowValid(window));
+
+    // The wrappers and the protocol report the same generation
+    auto protocol = mesher->GetLoRaMeshProtocol();
+    ASSERT_NE(protocol, nullptr);
+    EXPECT_EQ(mesher->GetSilentWindowGeneration(),
+              protocol->GetSilentWindowGeneration());
+
+    StopAndReset(mesher);
+}
+
+// ---------------------------------------------------------------------------
 // GetDataSlotsPerSuperframe() — lora_mesh_protocol.cpp line 1325
 // ---------------------------------------------------------------------------
 

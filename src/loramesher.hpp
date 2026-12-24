@@ -369,6 +369,71 @@ class LoraMesher {
             protocols::LoRaMeshProtocol::kDefaultDataSlotGuardTimeMs) const;
 
     /**
+     * @brief Get the next stretch of the schedule in which this node is silent
+     *
+     * In a silent window the node neither transmits nor listens on the mesh
+     * channel: all its slots there are SLEEP slots. An application can use
+     * the time for something that must not overlap the node's own mesh
+     * activity, such as a transmission on a second radio.
+     *
+     * The window is taken from the slot table: the next run of SLEEP slots
+     * that holds @p airtime_ms with @p guard_ms kept clear at each end. The
+     * sleep band of the superframe is such a run for every node, and
+     * SilentWindow::network_wide tells whether the window lies in it. A run
+     * that is under way is reported with time_until_start_ms 0 when enough
+     * of it is left.
+     *
+     * A transmission of at most @p airtime_ms that starts between the start
+     * of the window and start_slack_ms later ends before the window does.
+     * Whatever the application does in the window must be over when it
+     * ends: the library does not wait for it and does not move a slot.
+     *
+     * The window describes the schedule at the time of the call. Check it
+     * with IsSilentWindowValid() before using it, or call this method again.
+     *
+     * With a prepare-sleep callback the MCU light-sleeps through runs of
+     * SLEEP slots. An application that works in the window vetoes that
+     * sleep from the callback.
+     *
+     * @param airtime_ms Longest transmission to place in the window (0: any)
+     * @param guard_ms Margin kept clear after the node's last active slot
+     *        and before its next one (default 100 ms)
+     * @param network_wide_only Only report windows in the sleep band
+     * @return The window, or nullopt when the node is not a synchronized
+     *         member of a network (NORMAL_OPERATION or NETWORK_MANAGER), the
+     *         active protocol is not LoRaMesh, or no run of SLEEP slots is
+     *         long enough
+     */
+    std::optional<SilentWindow> GetNextSilentWindow(
+        uint32_t airtime_ms = 0,
+        uint32_t guard_ms =
+            protocols::LoRaMeshProtocol::kDefaultSilentWindowGuardMs,
+        bool network_wide_only = false) const;
+
+    /**
+     * @brief Counter of the changes to this node's SLEEP slots
+     *
+     * Grows whenever the slot table is rebuilt or reshaped in a way that
+     * changes which slots are SLEEP. A SilentWindow whose generation differs
+     * from this value was read from a table that no longer holds.
+     *
+     * @return uint32_t Current generation, 0 if the active protocol is not
+     *         LoRaMesh
+     */
+    uint32_t GetSilentWindowGeneration() const;
+
+    /**
+     * @brief Whether a window from GetNextSilentWindow() can still be used
+     *
+     * @param window Window to check
+     * @return true while the node is still a synchronized member, its SLEEP
+     *         slots are the ones the window was read from, the schedule has
+     *         not moved by more than the window's guard, and the window has
+     *         not ended
+     */
+    bool IsSilentWindowValid(const SilentWindow& window) const;
+
+    /**
      * @brief Get number of TX data slots allocated to this node per superframe
      *
      * @return uint8_t Number of TX slots, or 0 if not in NORMAL_OPERATION

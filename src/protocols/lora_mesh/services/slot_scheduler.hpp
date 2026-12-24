@@ -17,6 +17,7 @@
 #include <cstdint>
 #include <functional>
 #include <mutex>
+#include <optional>
 #include <vector>
 
 #include "protocols/lora_mesh/interfaces/i_superframe_service.hpp"
@@ -183,6 +184,53 @@ class SlotScheduler {
      */
     SlotLookup LookUpSlot(uint16_t slot) const;
 
+    /// A run of consecutive SLEEP slots, see FindSilentRun().
+    struct SilentRun {
+        /// First slot of the run that lies at or after the slot searched from
+        uint16_t first_slot = 0;
+        /// Consecutive SLEEP slots from first_slot on, at most one superframe
+        uint16_t slot_count = 0;
+        /// Slots between the slot searched from and first_slot (0: the slot
+        /// searched from belongs to the run)
+        uint16_t slots_ahead = 0;
+        /// SLEEP slots right before first_slot, counted only when
+        /// slots_ahead is 0: how long the run has been going on
+        uint16_t slots_elapsed = 0;
+        /// True if every slot of the run lies in the sleep band, which is
+        /// SLEEP for every node that holds the same plan
+        bool in_sleep_band = false;
+        /// GetSilentGeneration() of the table the run was read from
+        uint32_t generation = 0;
+    };
+
+    /**
+     * @brief Find the next run of SLEEP slots, going round the superframe.
+     *
+     * Searches from @p from_slot through one whole superframe of
+     * @p total_slots slots. A slot past the end of the slot table counts as
+     * SLEEP. A run that is under way at @p from_slot is reported from
+     * @p from_slot on.
+     *
+     * @param from_slot Slot to search from.
+     * @param total_slots Slots of the superframe.
+     * @param min_slot_count Shortest run to report.
+     * @param sleep_band_only Only count slots of the sleep band.
+     * @return The first run of at least @p min_slot_count slots, or nullopt.
+     */
+    std::optional<SilentRun> FindSilentRun(uint16_t from_slot,
+                                           uint16_t total_slots,
+                                           uint16_t min_slot_count,
+                                           bool sleep_band_only) const;
+
+    /**
+     * @brief Counter of the changes to the SLEEP slots of the slot table.
+     *
+     * Grows by one whenever a rebuild or a reshaping of the table changes
+     * which slots are SLEEP, the number of slots, or the sleep band. A
+     * rebuild that leaves all of them as they were keeps the value.
+     */
+    uint32_t GetSilentGeneration() const;
+
     /// Number of valid slots in the slot table.
     uint16_t GetSlotCount() const;
 
@@ -230,6 +278,27 @@ class SlotScheduler {
         return {slot_table_.data(), slot_count_};
     }
 
+    /**
+     * @brief Set the type of @p slot and note whether its being SLEEP
+     *        changed. Requires mutex_.
+     *
+     * @return true if the slot became SLEEP or stopped being SLEEP.
+     */
+    static bool SetSlotTypeLocked(SlotAllocation& slot,
+                                  SlotAllocation::SlotType type);
+
+    /// True if @p slot is SLEEP in the current table. Requires mutex_.
+    bool IsSleepSlotLocked(uint16_t slot) const {
+        return slot >= slot_count_ ||
+               slot_table_[slot].type == SlotAllocation::SlotType::SLEEP;
+    }
+
+    /// True if @p slot lies in the sleep band. Requires mutex_.
+    bool IsInSleepBandLocked(uint16_t slot) const {
+        return slot >= sleep_band_first_slot_ &&
+               slot - sleep_band_first_slot_ < sleep_band_slot_count_;
+    }
+
     static constexpr size_t kMaxSlots = kMaxSuperframeSlots;
 
     Host host_;
@@ -244,6 +313,11 @@ class SlotScheduler {
         ISuperframeService::DEFAULT_CONTROL_SLOT_COUNT;
     uint16_t allocated_discovery_slots_ =
         ISuperframeService::DEFAULT_DISCOVERY_SLOT_COUNT;
+    /// First slot and length of the sleep band; length 0 while unknown
+    uint16_t sleep_band_first_slot_ = 0;
+    uint16_t sleep_band_slot_count_ = 0;
+    /// Counts the changes to the SLEEP slots, see GetSilentGeneration()
+    uint32_t silent_generation_ = 0;
 
     /// Set when any input to the slot table changes.
     std::atomic<bool> slot_table_dirty_{true};

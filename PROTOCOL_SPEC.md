@@ -38,6 +38,7 @@ This document provides the complete technical specification for the LoRaMesher p
    - 5.8 [Power-Aware Slot Allocation](#58-power-aware-slot-allocation)
    - 5.9 [Network Manager Election Sequence](#59-network-manager-election-sequence)
    - 5.10 [Application Data Slot Timing API](#510-application-data-slot-timing-api)
+     - 5.10.5 [Silent Window Accessor](#5105-silent-window-accessor)
 6. [Network Discovery & Joining](#6-network-discovery--joining)
    - 6.1 [Network Discovery Process](#61-network-discovery-process)
    - 6.2 [Discovery Messages](#62-discovery-messages)
@@ -2546,6 +2547,87 @@ used by `GetTimeUntilNextDataSlot()` is an *additional, earlier* offset applied
 *outside* the TX slot to give the application itself time to wake up and queue
 the message. Both guard times stack and must together be smaller than one slot
 duration.
+
+#### 5.10.5 Silent Window Accessor
+
+An application with a second radio needs the opposite question answered: when is
+this node **not** using the mesh channel. `GetNextSilentWindow(airtime_ms, guard_ms,
+network_wide_only)` reads it from the slot table. Nothing is sent or scheduled for
+it: the superframe, the slot table and the frames on the air are the same with or
+without a caller.
+
+**Definition.** A silent run is a maximal sequence of consecutive slots of type
+`SLEEP` in this node's slot table, taken circularly over the superframe. Slots of
+the announced superframe that lie past the end of the table count as `SLEEP`. In a
+`SLEEP` slot the node neither transmits nor listens (Section 5.8.1).
+
+**Two sources of SLEEP slots:**
+- The **sleep band** (Section 5.1): the elastic band between the data band and the
+  discovery tail. Its position follows from the sync beacon fields alone (hop
+  depth, node count, total slots) and the shared `SlotConfig`, so it is the same
+  for every node that holds the current beacon. No node that follows the schedule
+  transmits in it. A window inside it is reported with `network_wide = true`.
+- **Node-local SLEEP slots**: sync beacon slots of other hop layers and data slots
+  of nodes this node does not hear. Other nodes transmit in them.
+  `network_wide_only = true` excludes them.
+
+**Window computation.** With slot duration `S`, the position of the current time in
+the superframe gives the slot in progress and the time `e` already spent in it. For
+a run that begins `a` slots ahead and is `n` slots long (for a run under way
+`a = 0`, `n` counts from the slot in progress, and `p` SLEEP slots of the run have
+already passed):
+
+```
+run_begin = (a − p) × S − e    (negative or zero for a run under way)
+run_end   = (a + n) × S − e
+start     = max(0, run_begin + guard_ms)
+end       = run_end − guard_ms
+```
+
+The start guard therefore applies only right after an active slot. The
+window is `[start, end]` relative to the current time. A run is used if
+`end − start ≥ max(airtime_ms, 1)`. Runs are tried in the order they come, starting
+with the one under way, through one full superframe. The first run that fits is
+reported with:
+
+| Field | Value |
+|---|---|
+| `time_until_start_ms` | `start` (0 when the window is open) |
+| `duration_ms` | `end − start` |
+| `start_slack_ms` | `duration_ms − airtime_ms`: latest start, after the window start, of a transmission of `airtime_ms` that ends inside the window |
+| `start_ms` | Window start on the node's tick clock |
+| `first_slot`, `slot_count` | First SLEEP slot of the window and the number of SLEEP slots up to the next active slot |
+| `network_wide` | Whether the window lies in the sleep band |
+| `generation`, `superframe_ms`, `schedule_origin_ms` | The schedule the window was read from |
+
+No window is reported unless the node is in `NORMAL_OPERATION` or `NETWORK_MANAGER`,
+is synchronized and is not waiting for a resynchronization. The default guard is
+100 ms at each end.
+
+**Validity after a rebuild.** The node keeps a generation counter of its SLEEP
+slots. It grows when a slot table rebuild changes the number of slots, the SLEEP or
+active nature of any slot, or the position of the sleep band, and whenever the table
+is replaced as a whole (discovery layout, joining layout, restored schedule, reset)
+or sync beacon listening is widened after missed beacons. A rebuild that produces
+the same SLEEP slots keeps the counter, so a steady network does not invalidate
+windows every superframe. `IsSilentWindowValid(window)` holds while:
+
+1. the node is still a synchronized member,
+2. the generation equals `window.generation`,
+3. the superframe length equals `window.superframe_ms`,
+4. the superframe start, compared modulo the superframe length, has moved by at
+   most `window.guard_ms` since the window was reported (clock corrections from
+   sync beacons move it by small amounts), and
+5. the window has not ended.
+
+After a warm restart the sleep band is unknown until the first rebuild from a
+received sync beacon; until then SLEEP slots are reported as node-local.
+
+**Limits.** The accessor reports what this node's schedule says. It does not keep
+other networks or nodes that have not joined off the channel, it does not check
+what the application does in the window, and it does not delay the node's next
+active slot. With the MCU sleep callbacks of Section 5.8.3 the node light-sleeps
+through runs of SLEEP slots unless the application vetoes it.
 
 ---
 

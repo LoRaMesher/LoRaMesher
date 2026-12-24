@@ -6,6 +6,8 @@
 #include "protocols/lora_mesh_protocol.hpp"
 #include "lora_mesh_protocol.hpp"
 
+#include <algorithm>
+#include <cstdlib>
 #include <limits>
 #include <string>
 
@@ -2171,6 +2173,142 @@ uint32_t LoRaMeshProtocol::GetSuperframeDuration() const {
     if (!superframe_service_)
         return 0;
     return superframe_service_->GetSuperframeDuration();
+}
+
+bool LoRaMeshProtocol::HasMemberSchedule() const {
+    if (!network_service_ || !superframe_service_) {
+        return false;
+    }
+    const auto state = network_service_->GetState();
+    const bool is_member =
+        state == lora_mesh::INetworkService::ProtocolState::NORMAL_OPERATION ||
+        state == lora_mesh::INetworkService::ProtocolState::NETWORK_MANAGER;
+    return is_member && IsSynchronized() &&
+           !network_service_->IsAwaitingResync();
+}
+
+std::optional<SilentWindow> LoRaMeshProtocol::PlaceSilentWindow(
+    const lora_mesh::SlotScheduler::SilentRun& run, uint32_t slot_start_ms,
+    uint32_t now_ms, uint32_t slot_duration_ms, uint32_t airtime_ms,
+    uint32_t guard_ms) {
+    // Times relative to now: the run began at or before the slot in progress
+    // when slots_ahead is 0, and lies ahead otherwise
+    const int64_t into_slot = static_cast<int32_t>(now_ms - slot_start_ms);
+    const int64_t slot_ms = slot_duration_ms;
+    const int64_t run_begin =
+        (static_cast<int64_t>(run.slots_ahead) - run.slots_elapsed) * slot_ms -
+        into_slot;
+    const int64_t run_end =
+        (static_cast<int64_t>(run.slots_ahead) + run.slot_count) * slot_ms -
+        into_slot;
+
+    const int64_t begin = std::max<int64_t>(0, run_begin + guard_ms);
+    const int64_t end = run_end - guard_ms;
+    const int64_t needed = std::max<int64_t>(1, airtime_ms);
+    if (end - begin < needed || end > INT32_MAX) {
+        return std::nullopt;
+    }
+
+    SilentWindow window;
+    window.time_until_start_ms = static_cast<uint32_t>(begin);
+    window.duration_ms = static_cast<uint32_t>(end - begin);
+    window.start_slack_ms = window.duration_ms - airtime_ms;
+    window.start_ms = now_ms + window.time_until_start_ms;
+    window.first_slot = run.first_slot;
+    window.slot_count = run.slot_count;
+    window.guard_ms = guard_ms;
+    window.network_wide = run.in_sleep_band;
+    return window;
+}
+
+std::optional<SilentWindow> LoRaMeshProtocol::GetNextSilentWindow(
+    uint32_t airtime_ms, uint32_t guard_ms, bool network_wide_only) const {
+    if (!HasMemberSchedule()) {
+        return std::nullopt;
+    }
+    const uint32_t slot_ms = superframe_service_->GetSlotDuration();
+    const uint16_t total_slots = superframe_service_->GetTotalSlots();
+    const uint64_t superframe_ms = static_cast<uint64_t>(slot_ms) * total_slots;
+    if (superframe_ms == 0 || superframe_ms > INT32_MAX) {
+        return std::nullopt;
+    }
+    // A run under way needs the airtime and the end guard, a run ahead
+    // needs the start guard too: shorter runs are not worth placing
+    const uint64_t needed_ms =
+        static_cast<uint64_t>(airtime_ms) + static_cast<uint64_t>(guard_ms);
+    const uint64_t needed_slots =
+        std::max<uint64_t>(1, (needed_ms + slot_ms - 1) / slot_ms);
+    if (needed_slots > total_slots) {
+        return std::nullopt;
+    }
+    const auto min_slots = static_cast<uint16_t>(needed_slots);
+
+    // Slot in progress, from the position of now inside the superframe
+    const uint32_t now = GetRTOS().getTickCount();
+    const uint32_t origin = superframe_service_->GetSlotStartTime(0);
+    const int64_t period = static_cast<int64_t>(superframe_ms);
+    int64_t position = static_cast<int32_t>(now - origin) % period;
+    if (position < 0) {
+        position += period;
+    }
+    const auto current_slot = static_cast<uint16_t>(position / slot_ms);
+    const uint32_t slot_start = now - static_cast<uint32_t>(position % slot_ms);
+
+    // Runs in the order they come, through one superframe and back to the
+    // slot in progress: the first one that holds the request is the answer
+    uint32_t skipped = 0;
+    std::optional<uint32_t> generation;
+    while (skipped <= total_slots) {
+        const auto from_slot =
+            static_cast<uint16_t>((current_slot + skipped) % total_slots);
+        auto run = network_service_->FindSilentRun(
+            from_slot, total_slots, min_slots, network_wide_only);
+        if (!run || (generation && run->generation != *generation)) {
+            return std::nullopt;
+        }
+        generation = run->generation;
+        const uint32_t next = skipped + run->slots_ahead + run->slot_count;
+        if (skipped > 0) {
+            // The run lies ahead of the slot in progress
+            run->slots_ahead =
+                static_cast<uint16_t>(skipped + run->slots_ahead);
+            run->slots_elapsed = 0;
+        }
+        auto window = PlaceSilentWindow(*run, slot_start, now, slot_ms,
+                                        airtime_ms, guard_ms);
+        if (window) {
+            window->generation = run->generation;
+            window->superframe_ms = static_cast<uint32_t>(superframe_ms);
+            window->schedule_origin_ms = origin;
+            return window;
+        }
+        skipped = next;
+    }
+    return std::nullopt;
+}
+
+uint32_t LoRaMeshProtocol::GetSilentWindowGeneration() const {
+    return network_service_ ? network_service_->GetSilentGeneration() : 0;
+}
+
+bool LoRaMeshProtocol::IsSilentWindowValid(const SilentWindow& window) const {
+    if (!HasMemberSchedule() || window.duration_ms == 0) {
+        return false;
+    }
+    if (window.generation != network_service_->GetSilentGeneration() ||
+        window.superframe_ms != superframe_service_->GetSuperframeDuration()) {
+        return false;
+    }
+    // Clock corrections move the slot grid; the guard absorbs small ones
+    const int32_t moved = utils::WrapToPeriod(
+        static_cast<int32_t>(superframe_service_->GetSlotStartTime(0) -
+                             window.schedule_origin_ms),
+        window.superframe_ms);
+    if (static_cast<uint32_t>(std::abs(moved)) > window.guard_ms) {
+        return false;
+    }
+    const uint32_t end_ms = window.start_ms + window.duration_ms;
+    return !utils::TimeReached(GetRTOS().getTickCount(), end_ms);
 }
 
 size_t LoRaMeshProtocol::GetTxQueueSize() const {

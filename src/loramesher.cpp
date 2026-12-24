@@ -437,6 +437,26 @@ uint32_t LoraMesher::GetTimeUntilNextDataSlot(uint32_t guard_time_ms) const {
     return protocol->GetTimeUntilNextDataSlot(guard_time_ms);
 }
 
+std::optional<SilentWindow> LoraMesher::GetNextSilentWindow(
+    uint32_t airtime_ms, uint32_t guard_ms, bool network_wide_only) const {
+    auto protocol = GetLoRaMeshProtocol();
+    if (!protocol) {
+        return std::nullopt;
+    }
+    return protocol->GetNextSilentWindow(airtime_ms, guard_ms,
+                                         network_wide_only);
+}
+
+uint32_t LoraMesher::GetSilentWindowGeneration() const {
+    auto protocol = GetLoRaMeshProtocol();
+    return protocol ? protocol->GetSilentWindowGeneration() : 0;
+}
+
+bool LoraMesher::IsSilentWindowValid(const SilentWindow& window) const {
+    auto protocol = GetLoRaMeshProtocol();
+    return protocol && protocol->IsSilentWindowValid(window);
+}
+
 uint8_t LoraMesher::GetDataSlotsPerSuperframe() const {
     auto protocol = GetLoRaMeshProtocol();
     if (!protocol)

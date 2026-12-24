@@ -80,6 +80,14 @@ For #216, give every node of a network the same route timeout.
   reports only: no transmission is delayed or refused. It uses about 300 bytes
   of RAM and no heap. `airtime::CalculateTimeOnAirUs()` gives the time on air
   in microseconds. See `PROTOCOL_SPEC.md` §9.5.
+- Silent window accessor: `LoraMesher::GetNextSilentWindow(airtime_ms,
+  guard_ms, network_wide_only)` reports the next run of SLEEP slots of this
+  node, the sleep band included, as a start time and a length.
+  `IsSilentWindowValid()` and `GetSilentWindowGeneration()` tell whether an
+  earlier answer still holds after a slot table rebuild. The mesh schedule
+  and the frames on the air are unchanged. `examples/gateway_uplink` uses it
+  to forward mesh data to a second link, which is a stub: the library has no
+  driver for a second radio. See `PROTOCOL_SPEC.md` §5.10.5.
 
 ### Changed
 - The sync beacon announces the superframe size in 16 bits: the beacon grows
