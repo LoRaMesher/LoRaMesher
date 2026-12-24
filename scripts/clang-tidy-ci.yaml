@@ -1,0 +1,48 @@
+# Narrow clang-tidy check list for CI. Every check listed here has no finding or
+# only a handful in the library, so the list can become a required gate once
+# those are cleared. Checks with a backlog (magic numbers, const-correctness,
+# function size, narrowing) are left out on purpose.
+# Run: scripts/run_clang_tidy.sh
+Checks: >
+  -*,
+  clang-analyzer-*,
+  concurrency-*,
+  misc-no-recursion,
+  misc-redundant-expression,
+  misc-misplaced-const,
+  misc-unconventional-assign-operator,
+  misc-throw-by-value-catch-by-reference,
+  misc-new-delete-overloads,
+  misc-non-copyable-objects,
+  misc-static-assert,
+  misc-uniqueptr-reset-release,
+  misc-unused-alias-decls,
+  misc-unused-using-decls,
+  bugprone-*,
+  -bugprone-easily-swappable-parameters,
+  -bugprone-unused-return-value,
+  -bugprone-narrowing-conversions,
+  -bugprone-unchecked-optional-access,
+  -bugprone-branch-clone,
+  -bugprone-multi-level-implicit-pointer-conversion,
+  -bugprone-implicit-widening-of-multiplication-result,
+  -bugprone-exception-escape,
+  cert-*,
+  -cert-err33-c,
+  -cert-err58-cpp,
+  -cert-dcl50-cpp,
+  cppcoreguidelines-avoid-goto,
+  cppcoreguidelines-no-malloc,
+  cppcoreguidelines-slicing,
+  cppcoreguidelines-interfaces-global-init,
+  cppcoreguidelines-pro-type-reinterpret-cast,
+  cppcoreguidelines-pro-type-union-access,
+  cppcoreguidelines-pro-type-cstyle-cast,
+  cppcoreguidelines-pro-type-const-cast,
+  cppcoreguidelines-virtual-class-destructor,
+  performance-*,
+  -performance-enum-size,
+  -performance-unnecessary-value-param,
+  -performance-avoid-endl
+WarningsAsErrors: '*'
+HeaderFilterRegex: '.*/src/(protocols|types|hardware/radiolib|hardware/hardware_manager|utils|config|loramesher).*'

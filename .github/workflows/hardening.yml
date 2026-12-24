@@ -1,0 +1,115 @@
+name: Hardening gates
+
+on: [push, pull_request]
+
+# The workflow token can only read the repository. A job that needs more
+# asks for it in its own permissions block.
+permissions:
+  contents: read
+
+jobs:
+  # Compiles src/ with g++ and fails on a finding in a warning class that has
+  # none today (scripts/check_warnings.sh lists the classes).
+  warnings:
+    name: Warnings as errors
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+    - name: Set up Python
+      uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+      with:
+        python-version: '3.x'
+
+    - name: Install PlatformIO
+      run: |
+        python -m pip install --upgrade pip
+        pip install platformio==6.1.19
+
+    - name: Fetch RadioLib and GoogleTest
+      run: pio pkg install -e test_native_profile
+
+    - name: Compile with the enforced warning classes
+      run: |
+        g++ --version | head -1
+        bash scripts/check_warnings.sh
+
+  # Report only: the findings are listed in the job summary and do not fail
+  # the job. Drop --report-only once the list is empty.
+  clang-tidy:
+    name: clang-tidy (report only)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+    - name: Set up Python
+      uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+      with:
+        python-version: '3.x'
+
+    - name: Install PlatformIO
+      run: |
+        python -m pip install --upgrade pip
+        pip install platformio==6.1.19
+
+    - name: Install clang-tidy 18
+      run: |
+        sudo apt-get update -q
+        sudo apt-get install -y clang-18 clang-tidy-18
+
+    - name: Fetch RadioLib and GoogleTest
+      run: pio pkg install -e test_native_profile
+
+    - name: Run the narrow check list
+      run: CLANG_TIDY=clang-tidy-18 bash scripts/run_clang_tidy.sh --report-only
+
+  # Replays the stored corpora and saved inputs through the robustness
+  # harnesses of test/fuzz. No fuzzing happens here: every input runs once.
+  fuzz-replay:
+    name: Robustness replay
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+    - name: Set up Python
+      uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+      with:
+        python-version: '3.x'
+
+    - name: Install PlatformIO
+      run: |
+        python -m pip install --upgrade pip
+        pip install platformio==6.1.19
+
+    - name: Install clang 18 with the fuzzer and sanitizer runtimes
+      run: |
+        sudo apt-get update -q
+        sudo apt-get install -y clang-18 libclang-rt-18-dev llvm-18 ccache
+
+    - name: Fetch RadioLib and GoogleTest
+      run: pio pkg install -e test_native_profile
+
+    - name: Restore compiler cache
+      uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: ~/.cache/ccache
+        key: ccache-fuzz-replay-${{ github.sha }}
+        restore-keys: ccache-fuzz-replay-
+
+    - name: Build the harnesses
+      run: CXX=clang++-18 bash test/fuzz/build.sh "$RUNNER_TEMP/fuzz"
+
+    - name: Replay the corpora and the saved inputs
+      run: bash test/fuzz/replay.sh "$RUNNER_TEMP/fuzz"
+
+    - name: Upload the logs of failed inputs
+      if: failure()
+      uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+      with:
+        name: fuzz-replay-logs
+        path: ${{ runner.temp }}/fuzz/replay/
+        retention-days: 14
+        if-no-files-found: ignore
