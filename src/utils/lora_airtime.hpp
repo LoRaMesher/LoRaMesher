@@ -6,6 +6,19 @@ namespace loramesher {
 namespace airtime {
 
 /**
+ * @brief Whether the formulas of this file are defined for the given radio
+ *        settings: a spreading factor of 5 to 12 and a bandwidth above 0.
+ *
+ * A radio configuration stores its values as given, so a value out of range
+ * can reach these functions before the configuration is validated.
+ */
+inline bool AreRadioSettingsInRange(uint8_t spreading_factor,
+                                    float bandwidth_khz) {
+    return spreading_factor >= 5 && spreading_factor <= 12 &&
+           bandwidth_khz > 0.0f;
+}
+
+/**
  * @brief Decide whether Low Data Rate Optimization should be enabled.
  *
  * LDRO is enabled when the LoRa symbol time is 16 ms or longer, matching the
@@ -13,10 +26,11 @@ namespace airtime {
  *
  * @param spreading_factor Spreading factor (6-12)
  * @param bandwidth_khz Signal bandwidth in kHz
- * @return true if LDRO should be enabled for this configuration
+ * @return true if LDRO should be enabled for this configuration, false for
+ *         settings out of range
  */
 inline bool ShouldEnableLdro(uint8_t spreading_factor, float bandwidth_khz) {
-    if (bandwidth_khz <= 0.0f) {
+    if (!AreRadioSettingsInRange(spreading_factor, bandwidth_khz)) {
         return false;
     }
     const float symbol_time_ms =
@@ -38,13 +52,13 @@ inline bool ShouldEnableLdro(uint8_t spreading_factor, float bandwidth_khz) {
  * @param crc_enabled Whether the payload CRC is enabled
  * @param explicit_header Whether the explicit LoRa header is used
  * @param low_data_rate_optimize Whether LDRO is enabled
- * @return Time-on-air in milliseconds
+ * @return Time-on-air in milliseconds, 0 for settings out of range
  */
 inline uint32_t CalculateTimeOnAirMs(
     uint8_t spreading_factor, float bandwidth_khz, uint8_t coding_rate_denom,
     uint16_t payload_bytes, uint16_t preamble_symbols, bool crc_enabled,
     bool explicit_header, bool low_data_rate_optimize) {
-    if (bandwidth_khz <= 0.0f) {
+    if (!AreRadioSettingsInRange(spreading_factor, bandwidth_khz)) {
         return 0;
     }
 
@@ -93,13 +107,13 @@ inline uint32_t CalculateTimeOnAirMs(
  * @param crc_enabled Whether the payload CRC is enabled
  * @param explicit_header Whether the explicit LoRa header is used
  * @param low_data_rate_optimize Whether LDRO is enabled
- * @return Time-on-air in microseconds, 0 for a bandwidth of 0 or less
+ * @return Time-on-air in microseconds, 0 for settings out of range
  */
 inline uint32_t CalculateTimeOnAirUs(
     uint8_t spreading_factor, float bandwidth_khz, uint8_t coding_rate_denom,
     uint16_t payload_bytes, uint16_t preamble_symbols, bool crc_enabled,
     bool explicit_header, bool low_data_rate_optimize) {
-    if (bandwidth_khz <= 0.0f) {
+    if (!AreRadioSettingsInRange(spreading_factor, bandwidth_khz)) {
         return 0;
     }
 
