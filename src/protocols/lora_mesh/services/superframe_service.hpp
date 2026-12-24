@@ -468,6 +468,10 @@ class SuperframeService : public ISuperframeService {
     /// Default 5000ms provides sufficient spread for nodes starting within 1-10s.
     uint32_t discovery_jitter_max_ms_ = 5000;
 
+    /// Random value drawn at every discovery start. The discovery jitter is
+    /// this value reduced to [0, discovery_jitter_max_ms_].
+    std::atomic<uint32_t> discovery_jitter_draw_ = 0;
+
     std::atomic<bool> is_running_;
     bool is_synchronized_;
     std::atomic<bool> auto_advance_ = true;
