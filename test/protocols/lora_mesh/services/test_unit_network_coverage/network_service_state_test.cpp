@@ -543,6 +543,8 @@ TEST_F(NetworkServiceStateCoverageTest, ResetLeavesNoStaleProtocolState) {
             outcomes.push_back(result);
         });
     const std::vector<uint8_t> payload = {1, 2, 3};
+    ASSERT_TRUE(service_->GetRoutingTable()->UpdateRoute(
+        0x3003, 0x3003, 1, 255, 1, 0, GetRTOS().getTickCount()));
     ASSERT_NE(service_->SendReliable(0x3003, payload, 2).source, 0u);
     ASSERT_EQ(service_->GetReliablePendingCount(), 1u);
 

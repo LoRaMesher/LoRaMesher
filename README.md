@@ -203,6 +203,8 @@ if (!rb) { /* ... */ }
 
 Both `Send` and `SendBroadcast` are `[[nodiscard]]` — always check the returned `Result`. Common failure modes (node not yet synchronized, no TX slot allocated, unknown destination) come back as distinct error codes; use [`IsReadyToSend()`](#diagnostics--advanced) to probe before sending.
 
+`Send` to a destination the routing table has no route to returns `kNoRoute` and transmits nothing. This is the case for a node that has not been announced yet (right after it or this node joined), for a node that left, and for an address outside the network. Check `IsReadyToSend(destination)` or retry after the next routing update. `SendReliable` to such a destination returns a `MessageId` with `source == 0`.
+
 ---
 
 ### Reliable and Group Messaging
@@ -412,11 +414,11 @@ if (Result r = mesher->IsReadyToSend(); !r) {
     // queue already holds what the node's data slots carry in a superframe.
 }
 if (Result r = mesher->IsReadyToSend(dst); !r) {
-    // Same checks plus self-send rejection and route lookup.
+    // Same checks plus self-send rejection and route lookup (kNoRoute).
 }
 ```
 
-A non-Success result for the destination overload does not preclude `Send()` from succeeding — direct delivery to a one-hop neighbor is attempted as a best-effort fallback.
+When the destination overload reports `kNoRoute`, `Send()` to that destination returns the same error and transmits nothing.
 
 **Runtime role changes**
 

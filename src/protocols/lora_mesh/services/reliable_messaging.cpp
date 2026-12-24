@@ -349,6 +349,19 @@ Result ReliableMessaging::SendReliableAttempt(
     const AddressType dest = id.dest;
     std::span<const uint8_t> payload = request.payload;
 
+    // A unicast attempt without a route is not transmitted: it counts as an
+    // attempt that could not be queued, and a route may be back for the next
+    AddressType next_hop = 0;
+    if (!IsGroupAddress(dest)) {
+        next_hop = host_.find_next_hop(dest);
+        if (next_hop == 0) {
+            LOG_WARNING("No route to 0x%04X, reliable seq=%u not sent", dest,
+                        id.seq);
+            return Result(LoraMesherErrorCode::kNoRoute,
+                          "No route to destination");
+        }
+    }
+
     uint8_t ttl =
         (host_.max_hops() > 0)
             ? static_cast<uint8_t>(std::min(2u * host_.max_hops(), 255u))
@@ -380,10 +393,6 @@ Result ReliableMessaging::SendReliableAttempt(
         }
         base_msg = std::make_unique<BaseMessage>(group_msg->ToBaseMessage());
     } else {
-        AddressType next_hop = host_.find_next_hop(dest);
-        if (next_hop == 0) {
-            next_hop = dest;
-        }
         auto data_msg =
             DataMessage::Create(dest, host_.node_address, next_hop, wire, ttl,
                                 link_seq, MessageType::DATA_RELIABLE);
@@ -463,6 +472,11 @@ reliability::MessageId ReliableMessaging::SendReliable(
 
     if (!host_.in_operational_state()) {
         LOG_WARNING("Cannot send reliable data in current state");
+        return kInvalidId;
+    }
+
+    if (host_.find_next_hop(destination) == 0) {
+        LOG_WARNING("No route to 0x%04X, reliable data refused", destination);
         return kInvalidId;
     }
 

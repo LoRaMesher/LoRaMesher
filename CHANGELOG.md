@@ -117,6 +117,15 @@ Behaviour changes a user can notice:
   beacon, as documented. It used to count the superframe that had just
   started, so it left after four, one superframe early. The wider beacon
   listening starts after two missed beacons and no longer after one (#231).
+- **A send without a route is an error.** `Send()` to a destination the
+  routing table has no route to returns `kNoRoute` and transmits nothing. It
+  used to return success and send one frame with the destination as next hop,
+  which reached nobody unless the destination happened to listen.
+  `SendReliable()` to such a destination returns a `MessageId` with
+  `source == 0`. It used to spend every retry and report `Failed` many
+  superframes later. Code that sends right after joining, before the first
+  routing update, now gets the error and has to retry: check
+  `IsReadyToSend(destination)` first (#221).
 - **Frames with an invalid address are dropped.** A received frame whose
   source is not a unicast address (`0x0001`–`0x7FFF`) is discarded before any
   handler runs (#194), and a DATA_GROUP frame whose destination is not a
