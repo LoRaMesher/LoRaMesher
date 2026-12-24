@@ -242,7 +242,7 @@ TEST_F(HardwareManagerTest, SendMessageWithoutRunningFails) {
     CreateAndInitialize();
     // Not started (is_running_=false)
     std::vector<uint8_t> payload = {0x01, 0x02};
-    auto msg = BaseMessage::Create(0x1234, 0x5678, MessageType::PING, payload);
+    auto msg = BaseMessage::Create(0x1234, 0x5678, MessageType::DATA, payload);
     ASSERT_TRUE(msg.has_value());
 
     Result result = hardware_manager_->SendMessage(*msg);
@@ -264,7 +264,7 @@ TEST_F(HardwareManagerTest, SendMessageWithCallbackAfterStart) {
         });
 
     std::vector<uint8_t> payload = {0x01, 0x02, 0x03};
-    auto msg = BaseMessage::Create(0x1234, 0x5678, MessageType::PING, payload);
+    auto msg = BaseMessage::Create(0x1234, 0x5678, MessageType::DATA, payload);
     ASSERT_TRUE(msg.has_value());
 
     Result result = hardware_manager_->SendMessage(*msg);

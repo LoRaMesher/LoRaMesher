@@ -408,7 +408,7 @@ TEST(HalFactoryTest, CreatedHalHasWorkingSPI) {
 class RadioEventTest : public ::testing::Test {};
 
 TEST_F(RadioEventTest, CreateReceivedEventSetsFields) {
-    auto msg = BaseMessage::Create(0x1234, 0x5678, MessageType::PING,
+    auto msg = BaseMessage::Create(0x1234, 0x5678, MessageType::DATA,
                                    std::vector<uint8_t>{0x01});
     ASSERT_TRUE(msg.has_value());
 
@@ -422,7 +422,7 @@ TEST_F(RadioEventTest, CreateReceivedEventSetsFields) {
 }
 
 TEST_F(RadioEventTest, CreateTransmittedEvent) {
-    auto msg = BaseMessage::Create(0x1234, 0x5678, MessageType::PING,
+    auto msg = BaseMessage::Create(0x1234, 0x5678, MessageType::DATA,
                                    std::vector<uint8_t>{0x01});
     ASSERT_TRUE(msg.has_value());
 
@@ -445,7 +445,7 @@ TEST_F(RadioEventTest, CreateTransmittedTimeoutEvent) {
 }
 
 TEST_F(RadioEventTest, TakeMessageTransfersOwnership) {
-    auto msg = BaseMessage::Create(0x1234, 0x5678, MessageType::PING,
+    auto msg = BaseMessage::Create(0x1234, 0x5678, MessageType::DATA,
                                    std::vector<uint8_t>{0x01});
     ASSERT_TRUE(msg.has_value());
 
@@ -459,7 +459,7 @@ TEST_F(RadioEventTest, TakeMessageTransfersOwnership) {
 }
 
 TEST_F(RadioEventTest, MoveConstructor) {
-    auto msg = BaseMessage::Create(0x1234, 0x5678, MessageType::PING,
+    auto msg = BaseMessage::Create(0x1234, 0x5678, MessageType::DATA,
                                    std::vector<uint8_t>{0x01});
     ASSERT_TRUE(msg.has_value());
 
@@ -476,7 +476,7 @@ TEST_F(RadioEventTest, MoveConstructor) {
 }
 
 TEST_F(RadioEventTest, MoveAssignment) {
-    auto msg = BaseMessage::Create(0x1234, 0x5678, MessageType::PING,
+    auto msg = BaseMessage::Create(0x1234, 0x5678, MessageType::DATA,
                                    std::vector<uint8_t>{0x01});
     ASSERT_TRUE(msg.has_value());
 

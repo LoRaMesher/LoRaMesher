@@ -82,7 +82,6 @@ ctest                                       # Alternative test runner
 
 ### Protocol Stack
 - **LoRaMeshProtocol**: Main mesh networking protocol with discovery, joining, and routing
-- **PingPongProtocol**: Simple point-to-point communication for testing
 - **Message System**: Type-safe message handling with headers and payloads
 
 ### State Machine
@@ -108,7 +107,7 @@ The mesh protocol operates in 7 states:
   - `types/`: Message types, configurations, error codes
   - `os/`: RTOS abstraction
 - `test/`: Comprehensive test suite with unit and integration tests
-- `examples/`: Usage examples for mesh and ping-pong modes
+- `examples/`: Usage examples
 - `docs/`: Technical documentation and protocol diagrams
 
 ## Coding Standards

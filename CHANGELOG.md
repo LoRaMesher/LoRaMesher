@@ -16,6 +16,29 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   together.
 - Resume snapshots use format version 5. A snapshot saved by 2.0.0 is
   discarded and the node rejoins.
+- **The ping pong protocol is removed.** It was a point-to-point test
+  protocol next to the mesh protocol. Removed names and what to use instead:
+  - `LoraMesher::Builder::withPingPongProtocol()`: use
+    `withLoRaMeshProtocol()`. A builder without a protocol step now builds a
+    LoRaMesh node with the default configuration (it built a ping pong node).
+  - `LoraMesher::GetPingPongProtocol()`: use `GetLoRaMeshProtocol()`.
+  - `protocols::PingPongProtocol` and its header
+    `protocols/ping_pong_protocol.hpp`: send application data with
+    `LoraMesher::Send()` and receive it with `SetDataCallback()`.
+  - `PingPongProtocolConfig`, `ProtocolConfig::setPingPongConfig()` and
+    `ProtocolConfig::getPingPongConfig()`: use `LoRaMeshProtocolConfig`,
+    `setLoRaMeshConfig()` and `getLoRaMeshConfig()`. A default
+    `ProtocolConfig` now holds a default `LoRaMeshProtocolConfig`.
+  - `protocols::ProtocolType::kPingPong`: use `kLoraMesh`. `kLoraMesh` and
+    `kCustomProtocol` keep their values 1 and 2, and 0 is reserved.
+    `LoraMesher::GetActiveProtocolType()` returns `kLoraMesh` before
+    `Start()`.
+  - `MessageType::PING` (0x23) and `MessageType::PONG` (0x24),
+    `PingPongMessage`, `PingPongHeader` and `PingPongSubtype`: no
+    replacement. The type values 0x23 and 0x24 are reserved and are not given
+    to another message.
+  - `config::TaskConfig::kPingPongProcessStackSize` and
+    `kPingPongTimeoutStackSize`: no replacement.
 
 These changes keep the frame formats and still need every node of a network
 on the same version to work as described:

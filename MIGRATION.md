@@ -25,6 +25,13 @@ summary, see [CHANGELOG.md](CHANGELOG.md).
   exceed `max_packet_size`. The largest payload is 245 bytes.
 - A resume snapshot saved by 2.0.0 is discarded, and the node rejoins after
   the update.
+- The ping pong protocol is removed. Replace `withPingPongProtocol()` with
+  `withLoRaMeshProtocol()`, and exchange application data with `Send()` and
+  `SetDataCallback()`. A builder without a protocol step, and a default
+  `ProtocolConfig`, now use the LoRaMesh protocol with its default
+  configuration. `MessageType::PING` and `MessageType::PONG` no longer exist,
+  and their values 0x23 and 0x24 stay reserved. The full list of removed names
+  is in [CHANGELOG.md](CHANGELOG.md).
 
 See [CHANGELOG.md](CHANGELOG.md) for the full list of changes.
 

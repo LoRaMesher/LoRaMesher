@@ -138,7 +138,7 @@ class RadioLibRadioTest : public ::testing::Test {
     void CreateMessage() {
         std::vector<uint8_t> kPayload{0x01, 0x02, 0x03};
         auto opt_msg =
-            BaseMessage::Create(kDest, kSrc, MessageType::PING, kPayload);
+            BaseMessage::Create(kDest, kSrc, MessageType::DATA, kPayload);
         ASSERT_TRUE(opt_msg.has_value()) << "Failed to create test message";
         msg_ptr = std::make_unique<BaseMessage>(*opt_msg);
     }
@@ -151,7 +151,7 @@ class RadioLibRadioTest : public ::testing::Test {
                                          0x55);  // Arbitrary data
 
         auto opt_msg =
-            BaseMessage::Create(kDest, kSrc, MessageType::PING, max_payload);
+            BaseMessage::Create(kDest, kSrc, MessageType::DATA, max_payload);
         ASSERT_TRUE(opt_msg.has_value()) << "Failed to create test message";
         msg_ptr = std::make_unique<BaseMessage>(*opt_msg);
 

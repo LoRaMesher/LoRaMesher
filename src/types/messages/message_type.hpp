@@ -41,8 +41,7 @@ enum class MessageType : uint8_t {
     // Control messages (0x2x)
     ACK = 0x21,  ///< 0010 0001: Acknowledgment
     // NEED_ACK = 0x22,  ///< 0010 0010: Request for acknowledgment
-    PING = 0x23,  ///< 0010 0011: Ping request
-    PONG = 0x24,  ///< 0010 0100: Pong response
+    // 0x23 and 0x24 are reserved.
 
     // Routing messages (0x3x)
     HELLO = 0x31,        ///< 0011 0001: Hello packet for routing

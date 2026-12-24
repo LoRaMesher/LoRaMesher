@@ -79,98 +79,6 @@ class BaseProtocolConfig {
 };
 
 /**
- * @brief Configuration for the PingPong protocol
- * 
- * Contains specific parameters needed for the PingPong protocol operation.
- */
-class PingPongProtocolConfig : public BaseProtocolConfig {
-   public:
-    /**
-     * @brief Constructor with PingPong-specific parameters
-     * 
-     * @param node_address The node's address in the network (0 means auto-assign)
-     * @param default_timeout Default timeout for ping requests in milliseconds
-     * @param retry_count Number of retries for failed pings
-     */
-    explicit PingPongProtocolConfig(AddressType node_address = 0,
-                                    uint32_t default_timeout = 2000,
-                                    uint8_t retry_count = 3)
-        : BaseProtocolConfig(node_address),
-          default_timeout_(default_timeout),
-          retry_count_(retry_count) {}
-
-    /**
-     * @brief Get the protocol type
-     * 
-     * @return protocols::ProtocolType Always returns kPingPong
-     */
-    protocols::ProtocolType getProtocolType() const override {
-        return protocols::ProtocolType::kPingPong;
-    }
-
-    /**
-     * @brief Get the default timeout for ping requests
-     * 
-     * @return uint32_t Timeout in milliseconds
-     */
-    uint32_t getDefaultTimeout() const { return default_timeout_; }
-
-    /**
-     * @brief Set the default timeout for ping requests
-     * 
-     * @param timeout Timeout in milliseconds
-     */
-    void setDefaultTimeout(uint32_t timeout) { default_timeout_ = timeout; }
-
-    /**
-     * @brief Get the number of retries for failed pings
-     * 
-     * @return uint8_t Number of retries
-     */
-    uint8_t getRetryCount() const { return retry_count_; }
-
-    /**
-     * @brief Set the number of retries for failed pings
-     * 
-     * @param count Number of retries
-     */
-    void setRetryCount(uint8_t count) { retry_count_ = count; }
-
-    /**
-     * @brief Check if configuration is valid
-     * 
-     * @return bool True if configuration is valid
-     */
-    bool IsValid() const override {
-        return default_timeout_ >= 100 &&    // At least 100ms timeout
-               default_timeout_ <= 30000 &&  // Maximum 30 seconds
-               retry_count_ <= 10;           // Maximum 10 retries
-    }
-
-    /**
-     * @brief Validate the configuration and return error message if invalid
-     * 
-     * @return std::string Empty string if valid, otherwise error description
-     */
-    std::string Validate() const override {
-        if (default_timeout_ < 100) {
-            return "Default timeout too short (minimum 100ms)";
-        }
-        if (default_timeout_ > 30000) {
-            return "Default timeout too long (maximum 30s)";
-        }
-        if (retry_count_ > 10) {
-            return "Too many retries (maximum 10)";
-        }
-        return "";
-    }
-
-   private:
-    uint32_t default_timeout_;  ///< Default timeout for ping requests in ms
-    uint8_t retry_count_;       ///< Number of retries for failed pings
-};
-
-/**
  * @brief Node role for network formation behavior
  *
  * Controls how a node behaves during network discovery and formation.
@@ -848,11 +756,12 @@ class LoRaMeshProtocolConfig : public BaseProtocolConfig {
 class ProtocolConfig {
    public:
     /**
-     * @brief Default constructor with PingPong protocol
+     * @brief Default constructor with the LoRaMesh protocol and its default
+     * configuration
      */
     ProtocolConfig()
-        : protocol_type_(protocols::ProtocolType::kPingPong),
-          config_(std::make_unique<PingPongProtocolConfig>()) {}
+        : protocol_type_(protocols::ProtocolType::kLoraMesh),
+          config_(std::make_unique<LoRaMeshProtocolConfig>()) {}
 
     /**
      * @brief Copy constructor
@@ -865,19 +774,14 @@ class ProtocolConfig {
         : protocol_type_(other.protocol_type_) {
         // Deep copy the configuration based on protocol type
         if (other.config_) {
-            if (protocol_type_ == protocols::ProtocolType::kPingPong) {
-                const auto& ping_pong_config =
-                    static_cast<const PingPongProtocolConfig&>(*other.config_);
-                config_ =
-                    std::make_unique<PingPongProtocolConfig>(ping_pong_config);
-            } else if (protocol_type_ == protocols::ProtocolType::kLoraMesh) {
+            if (protocol_type_ == protocols::ProtocolType::kLoraMesh) {
                 const auto& lora_mesh_config =
                     static_cast<const LoRaMeshProtocolConfig&>(*other.config_);
                 config_ =
                     std::make_unique<LoRaMeshProtocolConfig>(lora_mesh_config);
             } else {
-                // Default to PingPong if unknown type
-                config_ = std::make_unique<PingPongProtocolConfig>();
+                // Default LoRaMesh configuration for any other type
+                config_ = std::make_unique<LoRaMeshProtocolConfig>();
             }
         }
     }
@@ -896,22 +800,15 @@ class ProtocolConfig {
 
             // Deep copy the configuration based on protocol type
             if (other.config_) {
-                if (protocol_type_ == protocols::ProtocolType::kPingPong) {
-                    const auto& ping_pong_config =
-                        static_cast<const PingPongProtocolConfig&>(
-                            *other.config_);
-                    config_ = std::make_unique<PingPongProtocolConfig>(
-                        ping_pong_config);
-                } else if (protocol_type_ ==
-                           protocols::ProtocolType::kLoraMesh) {
+                if (protocol_type_ == protocols::ProtocolType::kLoraMesh) {
                     const auto& lora_mesh_config =
                         static_cast<const LoRaMeshProtocolConfig&>(
                             *other.config_);
                     config_ = std::make_unique<LoRaMeshProtocolConfig>(
                         lora_mesh_config);
                 } else {
-                    // Default to PingPong if unknown type
-                    config_ = std::make_unique<PingPongProtocolConfig>();
+                    // Default LoRaMesh configuration for any other type
+                    config_ = std::make_unique<LoRaMeshProtocolConfig>();
                 }
             } else {
                 config_.reset();
@@ -960,16 +857,6 @@ class ProtocolConfig {
     protocols::ProtocolType getProtocolType() const { return protocol_type_; }
 
     /**
-     * @brief Set the PingPong protocol configuration
-     * 
-     * @param config The PingPong protocol configuration
-     */
-    void setPingPongConfig(const PingPongProtocolConfig& config) {
-        protocol_type_ = protocols::ProtocolType::kPingPong;
-        config_ = std::make_unique<PingPongProtocolConfig>(config);
-    }
-
-    /**
      * @brief Set the LoRaMesh protocol configuration
      * 
      * @param config The LoRaMesh protocol configuration
@@ -977,19 +864,6 @@ class ProtocolConfig {
     void setLoRaMeshConfig(const LoRaMeshProtocolConfig& config) {
         protocol_type_ = protocols::ProtocolType::kLoraMesh;
         config_ = std::make_unique<LoRaMeshProtocolConfig>(config);
-    }
-
-    /**
-     * @brief Get the active protocol configuration as PingPong config
-     * 
-     * @return const PingPongProtocolConfig& Reference to the PingPong config
-     * @throws std::bad_cast if current config is not PingPong
-     */
-    const PingPongProtocolConfig& getPingPongConfig() const {
-        if (protocol_type_ != protocols::ProtocolType::kPingPong) {
-            throw std::bad_cast();
-        }
-        return static_cast<const PingPongProtocolConfig&>(*config_);
     }
 
     /**
@@ -1043,7 +917,7 @@ class ProtocolConfig {
     /**
      * @brief Create default protocol configuration
      * 
-     * @return ProtocolConfig Default protocol configuration (PingPong)
+     * @return ProtocolConfig Default protocol configuration (LoRaMesh)
      */
     static ProtocolConfig CreateDefault() { return ProtocolConfig(); }
 

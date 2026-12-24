@@ -81,20 +81,6 @@ class LoraMesherCoverageTest : public ::testing::Test {
         return mesher;
     }
 
-    /** Build a started LoraMesher with PingPong protocol. */
-    std::unique_ptr<LoraMesher> CreatePingPongMesher() {
-        auto mesher = LoraMesher::Builder()
-                          .withRadioConfig(radio_config_)
-                          .withPinConfig(pin_config_)
-                          .withPingPongProtocol()
-                          .Build();
-        if (mesher) {
-            Result start_result = mesher->Start();
-            EXPECT_TRUE(start_result) << start_result.GetErrorMessage();
-        }
-        return mesher;
-    }
-
     static void StopAndReset(std::unique_ptr<LoraMesher>& mesher) {
         if (mesher) {
             mesher->Stop();
@@ -281,141 +267,9 @@ TEST_F(LoraMesherCoverageTest, GetSuperframeDurationIsWholeSlots) {
     StopAndReset(mesher);
 }
 
-/**
- * @brief GetSuperframeDuration() returns 0 when the active protocol is not
- *        LoRaMesh.
- */
-TEST_F(LoraMesherCoverageTest, GetSuperframeDurationNoMeshProtocol) {
-    auto mesher = CreatePingPongMesher();
-    ASSERT_NE(mesher, nullptr);
-
-    EXPECT_EQ(mesher->GetSuperframeDuration(), 0u);
-
-    StopAndReset(mesher);
-}
-
-// ---------------------------------------------------------------------------
-// Send() fallback for PingPong protocol — loramesher.cpp lines 177-186
-// ---------------------------------------------------------------------------
-
-/**
- * @brief Send() via PingPong protocol exercises the non-mesh fallback path.
- *
- * When no LoRaMesh protocol is active, Send() creates a DATA BaseMessage and
- * calls SendMessage().  Both branches (line 178-186) must be hit.
- */
-TEST_F(LoraMesherCoverageTest, SendFallbackPingPongProtocol) {
-    auto mesher = CreatePingPongMesher();
-    ASSERT_NE(mesher, nullptr);
-
-    std::vector<uint8_t> payload = {0x01, 0x02, 0x03};
-
-    // GetLoRaMeshProtocol() must be nullptr for PingPong
-    EXPECT_EQ(mesher->GetLoRaMeshProtocol(), nullptr);
-
-    // This call exercises the PingPong fallback path (lines 177-186)
-    Result result = mesher->Send(0x1234, payload);
-    // Result may succeed or fail at the protocol level — just not crash
-    (void)result;
-
-    SUCCEED();
-    StopAndReset(mesher);
-}
-
-/**
- * @brief Send() with empty payload via PingPong (exercises BaseMessage::Create
- *        with no data — the message creation succeeds and reaches SendMessage).
- */
-TEST_F(LoraMesherCoverageTest, SendFallbackPingPongEmptyPayload) {
-    auto mesher = CreatePingPongMesher();
-    ASSERT_NE(mesher, nullptr);
-
-    std::vector<uint8_t> empty_payload;
-    Result result = mesher->Send(0xABCD, empty_payload);
-    (void)result;
-
-    SUCCEED();
-    StopAndReset(mesher);
-}
-
-// ---------------------------------------------------------------------------
-// GetNodeCapabilities() return-0 branch — loramesher.cpp lines 210-215, 220-222
-// ---------------------------------------------------------------------------
-
-/**
- * @brief GetNodeCapabilities() (no args) returns 0 when no mesh protocol.
- *
- * Exercises the `if (!mesh_protocol) return 0` branch at line 213-214.
- */
-TEST_F(LoraMesherCoverageTest, GetNodeCapabilitiesNoMeshProtocol) {
-    auto mesher = CreatePingPongMesher();
-    ASSERT_NE(mesher, nullptr);
-
-    uint8_t caps = mesher->GetNodeCapabilities();
-    EXPECT_EQ(caps, 0u);
-
-    StopAndReset(mesher);
-}
-
-/**
- * @brief GetNodeCapabilities(address) returns 0 when no mesh protocol.
- *
- * Exercises the `if (!mesh_protocol) return 0` branch at line 221-222.
- */
-TEST_F(LoraMesherCoverageTest, GetNodeCapabilitiesByAddressNoMeshProtocol) {
-    auto mesher = CreatePingPongMesher();
-    ASSERT_NE(mesher, nullptr);
-
-    uint8_t caps = mesher->GetNodeCapabilities(0x1234);
-    EXPECT_EQ(caps, 0u);
-
-    StopAndReset(mesher);
-}
-
-// ---------------------------------------------------------------------------
-// GetNetworkStatus() when no mesh protocol — loramesher.cpp line 229
-// ---------------------------------------------------------------------------
-
-/**
- * @brief GetNetworkStatus() with PingPong active returns a zero-filled status.
- *
- * Exercises the `!mesh_protocol` branch at line 331.
- */
-TEST_F(LoraMesherCoverageTest, GetNetworkStatusNoMeshProtocol) {
-    auto mesher = CreatePingPongMesher();
-    ASSERT_NE(mesher, nullptr);
-
-    NetworkStatus status = mesher->GetNetworkStatus();
-
-    EXPECT_EQ(
-        status.current_state,
-        protocols::lora_mesh::INetworkService::ProtocolState::INITIALIZING);
-    EXPECT_EQ(status.network_manager, 0u);
-    EXPECT_EQ(status.current_slot, 0u);
-    EXPECT_FALSE(status.is_synchronized);
-    EXPECT_EQ(status.connected_nodes, 0u);
-
-    StopAndReset(mesher);
-}
-
 // ---------------------------------------------------------------------------
 // GetClosestNodeByCapability() — loramesher.cpp lines 225-265
 // ---------------------------------------------------------------------------
-
-/**
- * @brief GetClosestNodeByCapability() returns nullopt when no mesh protocol.
- *
- * Exercises the early-exit `!mesh_protocol` branch at line 228-229.
- */
-TEST_F(LoraMesherCoverageTest, GetClosestNodeByCapabilityNoMesh) {
-    auto mesher = CreatePingPongMesher();
-    ASSERT_NE(mesher, nullptr);
-
-    auto result = mesher->GetClosestNodeByCapability(NodeCapabilities::GATEWAY);
-    EXPECT_FALSE(result.has_value());
-
-    StopAndReset(mesher);
-}
 
 /**
  * @brief GetClosestNodeByCapability() returns nullopt in a fresh empty network.
@@ -447,19 +301,6 @@ TEST_F(LoraMesherCoverageTest, GetClosestNodeByCapabilityEmptyNetwork) {
  */
 TEST_F(LoraMesherCoverageTest, GetClosestGatewayEmptyNetwork) {
     auto mesher = CreateMeshMesher();
-    ASSERT_NE(mesher, nullptr);
-
-    auto gateway = mesher->GetClosestGateway();
-    EXPECT_FALSE(gateway.has_value());
-
-    StopAndReset(mesher);
-}
-
-/**
- * @brief GetClosestGateway() with PingPong returns nullopt.
- */
-TEST_F(LoraMesherCoverageTest, GetClosestGatewayNoMeshProtocol) {
-    auto mesher = CreatePingPongMesher();
     ASSERT_NE(mesher, nullptr);
 
     auto gateway = mesher->GetClosestGateway();
@@ -569,19 +410,6 @@ TEST_F(LoraMesherCoverageTest, GetSlotTableWithMeshProtocol) {
     StopAndReset(mesher);
 }
 
-/**
- * @brief GetSlotTable() returns empty span with PingPong (no mesh protocol).
- */
-TEST_F(LoraMesherCoverageTest, GetSlotTableNoMeshProtocol) {
-    auto mesher = CreatePingPongMesher();
-    ASSERT_NE(mesher, nullptr);
-
-    auto slot_table = mesher->GetSlotTable();
-    EXPECT_EQ(slot_table.size(), 0u);
-
-    StopAndReset(mesher);
-}
-
 // ---------------------------------------------------------------------------
 // GetRoutingTable() — loramesher.cpp lines 299-325
 // ---------------------------------------------------------------------------
@@ -599,39 +427,9 @@ TEST_F(LoraMesherCoverageTest, GetRoutingTableEmptyMesh) {
     StopAndReset(mesher);
 }
 
-/**
- * @brief GetRoutingTable() returns empty vector with PingPong (no mesh).
- */
-TEST_F(LoraMesherCoverageTest, GetRoutingTableNoMeshProtocol) {
-    auto mesher = CreatePingPongMesher();
-    ASSERT_NE(mesher, nullptr);
-
-    auto table = mesher->GetRoutingTable();
-    EXPECT_EQ(table.size(), 0u);
-
-    StopAndReset(mesher);
-}
-
 // ---------------------------------------------------------------------------
 // SetDataCallback() — loramesher.cpp lines 189-200
 // ---------------------------------------------------------------------------
-
-/**
- * @brief SetDataCallback() with PingPong exercises the !mesh_protocol branch.
- *
- * When no LoRaMesh protocol is active the callback is stored but not forwarded
- * (lines 197-199 log a warning).
- */
-TEST_F(LoraMesherCoverageTest, SetDataCallbackNoMeshProtocol) {
-    auto mesher = CreatePingPongMesher();
-    ASSERT_NE(mesher, nullptr);
-
-    mesher->SetDataCallback(
-        [](AddressType /*src*/, const std::vector<uint8_t>& /*data*/) {});
-
-    SUCCEED();
-    StopAndReset(mesher);
-}
 
 /**
  * @brief SetDataCallback() with LoRaMesh protocol forwards the callback.
@@ -689,20 +487,6 @@ class ProtocolManagerCoverageTest : public ::testing::Test {
 };
 
 /**
- * @brief CreateProtocol() — kPingPong path (lines 17-57 in protocol_manager.cpp)
- */
-TEST_F(ProtocolManagerCoverageTest, CreateProtocolPingPong) {
-    auto proto = manager_->CreateProtocol(protocols::ProtocolType::kPingPong,
-                                          hw_, kNodeAddress);
-    EXPECT_NE(proto, nullptr);
-
-    // Second call returns cached instance
-    auto proto2 = manager_->CreateProtocol(protocols::ProtocolType::kPingPong,
-                                           hw_, kNodeAddress);
-    EXPECT_EQ(proto, proto2);
-}
-
-/**
  * @brief CreateProtocol() — kLoraMesh path
  */
 TEST_F(ProtocolManagerCoverageTest, CreateProtocolLoraMesh) {
@@ -718,24 +502,6 @@ TEST_F(ProtocolManagerCoverageTest, CreateProtocolUnknownType) {
     auto proto = manager_->CreateProtocol(
         static_cast<protocols::ProtocolType>(0xFF), hw_, kNodeAddress);
     EXPECT_EQ(proto, nullptr);
-}
-
-/**
- * @brief ConfigureProtocol() — with existing PingPong protocol
- */
-TEST_F(ProtocolManagerCoverageTest, ConfigureProtocolPingPong) {
-    // Create the protocol first
-    manager_->CreateProtocol(protocols::ProtocolType::kPingPong, hw_,
-                             kNodeAddress);
-
-    ProtocolConfig cfg;
-    PingPongProtocolConfig pp_cfg;
-    pp_cfg.setNodeAddress(kNodeAddress);
-    cfg.setPingPongConfig(pp_cfg);
-
-    Result result =
-        manager_->ConfigureProtocol(protocols::ProtocolType::kPingPong, cfg);
-    EXPECT_TRUE(result.IsSuccess());
 }
 
 /**
@@ -762,7 +528,7 @@ TEST_F(ProtocolManagerCoverageTest, ConfigureProtocolLoraMesh) {
  */
 TEST_F(ProtocolManagerCoverageTest, ConfigureProtocolUnknownType) {
     // Create a protocol so map is not empty
-    manager_->CreateProtocol(protocols::ProtocolType::kPingPong, hw_,
+    manager_->CreateProtocol(protocols::ProtocolType::kLoraMesh, hw_,
                              kNodeAddress);
 
     ProtocolConfig cfg;
@@ -778,7 +544,7 @@ TEST_F(ProtocolManagerCoverageTest, ConfigureProtocolNotFound) {
     ProtocolConfig cfg;
     // Manager has no protocols yet
     Result result =
-        manager_->ConfigureProtocol(protocols::ProtocolType::kPingPong, cfg);
+        manager_->ConfigureProtocol(protocols::ProtocolType::kLoraMesh, cfg);
     EXPECT_FALSE(result.IsSuccess());
 }
 
@@ -787,7 +553,7 @@ TEST_F(ProtocolManagerCoverageTest, ConfigureProtocolNotFound) {
  */
 TEST_F(ProtocolManagerCoverageTest, InitAllProtocols) {
     // Add a protocol first
-    manager_->CreateProtocol(protocols::ProtocolType::kPingPong, hw_,
+    manager_->CreateProtocol(protocols::ProtocolType::kLoraMesh, hw_,
                              kNodeAddress);
 
     // Stop the protocol before re-initializing to prevent orphaned background
@@ -804,13 +570,13 @@ TEST_F(ProtocolManagerCoverageTest, InitAllProtocols) {
  * @brief GetProtocol() — both existing and missing cases
  */
 TEST_F(ProtocolManagerCoverageTest, GetProtocol) {
-    auto missing = manager_->GetProtocol(protocols::ProtocolType::kPingPong);
+    auto missing = manager_->GetProtocol(protocols::ProtocolType::kLoraMesh);
     EXPECT_EQ(missing, nullptr);
 
-    manager_->CreateProtocol(protocols::ProtocolType::kPingPong, hw_,
+    manager_->CreateProtocol(protocols::ProtocolType::kLoraMesh, hw_,
                              kNodeAddress);
 
-    auto found = manager_->GetProtocol(protocols::ProtocolType::kPingPong);
+    auto found = manager_->GetProtocol(protocols::ProtocolType::kLoraMesh);
     EXPECT_NE(found, nullptr);
 }
 
@@ -993,7 +759,7 @@ TEST_F(RadioEventTest, ConstructorNoMessage) {
 TEST_F(RadioEventTest, ConstructorWithMessageAndTake) {
     std::vector<uint8_t> payload1 = {0x01};
     auto opt_msg =
-        BaseMessage::Create(0x1111, 0x2222, MessageType::PING, payload1);
+        BaseMessage::Create(0x1111, 0x2222, MessageType::DATA, payload1);
     ASSERT_TRUE(opt_msg.has_value());
 
     auto msg_ptr = std::make_unique<BaseMessage>(*opt_msg);
@@ -1031,7 +797,7 @@ TEST_F(RadioEventTest, SettersAndGetters) {
 TEST_F(RadioEventTest, MoveConstructor) {
     std::vector<uint8_t> payload2 = {0x02};
     auto opt_msg =
-        BaseMessage::Create(0xAAAA, 0xBBBB, MessageType::PING, payload2);
+        BaseMessage::Create(0xAAAA, 0xBBBB, MessageType::DATA, payload2);
     ASSERT_TRUE(opt_msg.has_value());
 
     radio::RadioEvent ev1(radio::RadioEventType::kRxError,
@@ -1105,7 +871,7 @@ TEST_F(RadioEventTest, FactoryFunctions) {
     // CreateReceivedEvent
     {
         auto opt_msg =
-            BaseMessage::Create(0x0001, 0x0002, MessageType::PING, {});
+            BaseMessage::Create(0x0001, 0x0002, MessageType::DATA, {});
         ASSERT_TRUE(opt_msg.has_value());
         auto ev = radio::CreateReceivedEvent(
             std::make_unique<BaseMessage>(*opt_msg), -90, 5);
@@ -1119,7 +885,7 @@ TEST_F(RadioEventTest, FactoryFunctions) {
     // CreateTransmittedEvent
     {
         auto opt_msg =
-            BaseMessage::Create(0x0003, 0x0004, MessageType::PING, {});
+            BaseMessage::Create(0x0003, 0x0004, MessageType::DATA, {});
         ASSERT_TRUE(opt_msg.has_value());
         auto ev = radio::CreateTransmittedEvent(
             std::make_unique<BaseMessage>(*opt_msg));
@@ -1361,7 +1127,7 @@ TEST_F(JoinRequestHeaderCoverageTest, DeserializeSuccess) {
  * @brief JoinRequestHeader::Deserialize() fails on wrong message type.
  */
 TEST_F(JoinRequestHeaderCoverageTest, DeserializeWrongType) {
-    BaseHeader wrong(0x1234, 0x5678, MessageType::PING, 0);
+    BaseHeader wrong(0x1234, 0x5678, MessageType::ACK, 0);
     std::vector<uint8_t> buf(BaseHeader::Size(), 0);
     utils::ByteSerializer ser(buf);
     wrong.Serialize(ser);
@@ -1471,7 +1237,7 @@ TEST_F(JoinResponseHeaderCoverageTest, DeserializeSuccess) {
  * @brief JoinResponseHeader::Deserialize() fails on wrong message type.
  */
 TEST_F(JoinResponseHeaderCoverageTest, DeserializeWrongType) {
-    BaseHeader wrong(0x1234, 0x5678, MessageType::PING, 0);
+    BaseHeader wrong(0x1234, 0x5678, MessageType::ACK, 0);
     std::vector<uint8_t> buf(BaseHeader::Size(), 0);
     utils::ByteSerializer ser(buf);
     wrong.Serialize(ser);
@@ -1654,20 +1420,6 @@ TEST_F(LoraMesherCoverageTest, ConfigureWithCallbacks) {
 // ---------------------------------------------------------------------------
 
 /**
- * @brief GetLoRaMeshProtocol() returns nullptr for PingPong mode (covers the
- * PingPong branch in loramesher.cpp).
- */
-TEST_F(LoraMesherCoverageTest, GetLoRaMeshProtocolNullForPingPong) {
-    auto mesher = CreatePingPongMesher();
-    ASSERT_NE(mesher, nullptr);
-
-    // With PingPong active, there is no LoRaMesh protocol
-    EXPECT_EQ(mesher->GetLoRaMeshProtocol(), nullptr);
-
-    StopAndReset(mesher);
-}
-
-/**
  * @brief GetHardwareManager() on a started instance does not crash.
  */
 TEST_F(LoraMesherCoverageTest, GetHardwareManagerDoesNotCrash) {
@@ -1764,21 +1516,6 @@ TEST_F(LoraMesherCoverageTest, SendNotRunning) {
 // ---------------------------------------------------------------------------
 
 /**
- * @brief GetActiveProtocolType() returns kPingPong for a PingPong mesher.
- *
- * Covers loramesher.cpp line 371 (the active_protocol_ != nullptr path).
- */
-TEST_F(LoraMesherCoverageTest, GetActiveProtocolTypePingPong) {
-    auto mesher = CreatePingPongMesher();
-    ASSERT_NE(mesher, nullptr);
-
-    auto type = mesher->GetActiveProtocolType();
-    EXPECT_EQ(type, protocols::ProtocolType::kPingPong);
-
-    StopAndReset(mesher);
-}
-
-/**
  * @brief GetActiveProtocolType() returns kLoraMesh for a mesh mesher.
  *
  * Covers loramesher.cpp line 371 (the active_protocol_ != nullptr path).
@@ -1789,120 +1526,6 @@ TEST_F(LoraMesherCoverageTest, GetActiveProtocolTypeLoraMesh) {
 
     auto type = mesher->GetActiveProtocolType();
     EXPECT_EQ(type, protocols::ProtocolType::kLoraMesh);
-
-    StopAndReset(mesher);
-}
-
-// ---------------------------------------------------------------------------
-// LoraMesher null-protocol guard paths when not started
-// loramesher.cpp — GetTimeUntilNextDataSlot, GetDataSlotsPerSuperframe,
-//                  GetTxQueueSize, GetRxQueueSize with PingPong (no mesh proto)
-// ---------------------------------------------------------------------------
-
-/**
- * @brief GetTimeUntilNextDataSlot() returns 0 with PingPong (no mesh proto).
- *
- * Covers loramesher.cpp lines 273-274:
- *   if (!protocol) return 0;
- */
-TEST_F(LoraMesherCoverageTest, GetTimeUntilNextDataSlotNoMeshProtocol) {
-    auto mesher = CreatePingPongMesher();
-    ASSERT_NE(mesher, nullptr);
-
-    uint32_t wait = mesher->GetTimeUntilNextDataSlot(0u);
-    EXPECT_EQ(wait, 0u);
-
-    StopAndReset(mesher);
-}
-
-/**
- * @brief GetDataSlotsPerSuperframe() returns 0 with PingPong.
- *
- * Covers loramesher.cpp lines 280-281:
- *   if (!protocol) return 0;
- */
-TEST_F(LoraMesherCoverageTest, GetDataSlotsPerSuperframeNoMeshProtocol) {
-    auto mesher = CreatePingPongMesher();
-    ASSERT_NE(mesher, nullptr);
-
-    uint8_t slots = mesher->GetDataSlotsPerSuperframe();
-    EXPECT_EQ(slots, 0u);
-
-    StopAndReset(mesher);
-}
-
-/**
- * @brief GetTxQueueSize() and GetRxQueueSize() return 0 with PingPong.
- *
- * Covers loramesher.cpp lines 287-288 and 294-295:
- *   if (!protocol) return 0;
- */
-TEST_F(LoraMesherCoverageTest, QueueSizesNoMeshProtocol) {
-    auto mesher = CreatePingPongMesher();
-    ASSERT_NE(mesher, nullptr);
-
-    EXPECT_EQ(mesher->GetTxQueueSize(), 0u);
-    EXPECT_EQ(mesher->GetRxQueueSize(), 0u);
-
-    StopAndReset(mesher);
-}
-
-// ---------------------------------------------------------------------------
-// LoraMesher::Send() with large payload — exercises BaseMessage::Create
-// failure path (loramesher.cpp lines 181-184)
-// ---------------------------------------------------------------------------
-
-/**
- * @brief Send() with a payload that exceeds the maximum message size returns
- * an error, covering the !message_opt branch at lines 181-184.
- *
- * BaseMessage::Create returns nullopt if the payload is larger than 255 bytes.
- * This test uses the PingPong (non-mesh) path so that GetLoRaMeshProtocol()
- * returns nullptr and the fallback BaseMessage::Create code is reached.
- */
-TEST_F(LoraMesherCoverageTest, SendFallbackCreateMessageFails) {
-    auto mesher = CreatePingPongMesher();
-    ASSERT_NE(mesher, nullptr);
-
-    // A payload of 256 bytes exceeds the BaseMessage 255-byte maximum
-    std::vector<uint8_t> oversized_payload(256, 0xAA);
-    Result result = mesher->Send(0x1234, oversized_payload);
-    // Expect failure because BaseMessage::Create returns nullopt for > 255 bytes
-    EXPECT_FALSE(result);
-
-    StopAndReset(mesher);
-}
-
-// ---------------------------------------------------------------------------
-// LoraMesher::GetPingPongProtocol() — loramesher.cpp lines 374-381
-// ---------------------------------------------------------------------------
-
-/**
- * @brief GetPingPongProtocol() returns non-null when PingPong is active.
- *
- * Covers loramesher.cpp lines 379-381 (the happy path through GetProtocolAs).
- */
-TEST_F(LoraMesherCoverageTest, GetPingPongProtocolReturnsInstance) {
-    auto mesher = CreatePingPongMesher();
-    ASSERT_NE(mesher, nullptr);
-
-    auto pp = mesher->GetPingPongProtocol();
-    EXPECT_NE(pp, nullptr);
-
-    StopAndReset(mesher);
-}
-
-/**
- * @brief GetPingPongProtocol() returns nullptr when LoRaMesh is active.
- *
- * Covers the nullptr return path (no PingPong protocol registered).
- */
-TEST_F(LoraMesherCoverageTest, GetPingPongProtocolNullForMesh) {
-    auto mesher = CreateMeshMesher();
-    ASSERT_NE(mesher, nullptr);
-
-    auto pp = mesher->GetPingPongProtocol();
-    EXPECT_EQ(pp, nullptr);
 
     StopAndReset(mesher);
 }

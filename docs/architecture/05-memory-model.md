@@ -62,11 +62,6 @@ stack per conversion — relevant on small FreeRTOS task stacks.
 Provide a span/const-ref accessor for read-only callers; keep the copy only where the caller
 needs an owned snapshot.
 
-### 5. (ping_pong, low priority) replace the nested `unordered_map`
-`ping_pong_protocol.hpp` tracks pending pings in
-`unordered_map<AddressType, unordered_map<uint16_t, PendingPing>>`. For a test/example
-protocol this is acceptable, but a fixed-capacity table removes the hash-map heap + nesting.
-
 ## Sequencing & safety
 
 - WS-4 overlaps WS-5 phase 2: build `EnqueueMessage` **once** (here) and reuse it in the

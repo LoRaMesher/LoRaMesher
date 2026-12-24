@@ -5,7 +5,6 @@
 
 #include "protocols/protocol_manager.hpp"
 #include "protocols/lora_mesh_protocol.hpp"
-#include "protocols/ping_pong_protocol.hpp"
 
 namespace loramesher {
 namespace protocols {
@@ -27,9 +26,6 @@ std::shared_ptr<Protocol> ProtocolManager::CreateProtocol(
     std::shared_ptr<Protocol> protocol = nullptr;
 
     switch (type) {
-        case ProtocolType::kPingPong:
-            protocol = std::make_shared<PingPongProtocol>();
-            break;
         case ProtocolType::kLoraMesh:
             protocol = std::make_shared<LoRaMeshProtocol>();
             break;
@@ -75,24 +71,6 @@ std::shared_ptr<Protocol> ProtocolManager::CreateProtocolWithConfig(
     std::shared_ptr<Protocol> protocol = nullptr;
 
     switch (type) {
-        case ProtocolType::kPingPong: {
-            auto ping_pong = std::make_shared<PingPongProtocol>();
-            protocol = ping_pong;
-
-            // Initialize first
-            Result init_result =
-                ping_pong->Init(hardware, config.getNodeAddress());
-            if (!init_result) {
-                LOG_ERROR("Failed to initialize PingPong protocol: %s",
-                          init_result.GetErrorMessage().c_str());
-                return nullptr;
-            }
-
-            // Apply specific configuration
-            // In a production implementation, you would apply the PingPong-specific config here
-            break;
-        }
-
         case ProtocolType::kLoraMesh: {
             auto lora_mesh = std::make_shared<LoRaMeshProtocol>();
             protocol = lora_mesh;
@@ -149,28 +127,6 @@ Result ProtocolManager::ConfigureProtocol(ProtocolType type,
 
     // Apply configuration based on protocol type
     switch (type) {
-        case ProtocolType::kPingPong: {
-            // Cast to PingPong protocol
-            auto ping_pong =
-                std::static_pointer_cast<PingPongProtocol>(it->second);
-            if (!ping_pong) {
-                return Result(LoraMesherErrorCode::kInvalidState,
-                              "Failed to cast to PingPong protocol");
-            }
-
-            // In a production implementation, you would apply the PingPong-specific config here
-            // For now, just ensure the node address is updated
-            // TODO: Implement PingPong-specific configuration logic
-            // if (ping_pong->GetNodeAddress() != config.getNodeAddress() &&
-            //     config.getNodeAddress() != 0) {
-            //     // Re-init with new address if needed
-            //     return ping_pong->Init(ping_pong->hardware_,
-            //                            config.getNodeAddress());
-            // }
-
-            return Result::Success();
-        }
-
         case ProtocolType::kLoraMesh: {
             // Cast to LoRaMesh protocol
             auto lora_mesh =

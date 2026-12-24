@@ -20,7 +20,6 @@ namespace protocols {
 
 // Forward declarations
 class LoRaMeshProtocol;
-class PingPongProtocol;
 
 /**
  * @brief Manager class for protocol instantiation and lifecycle

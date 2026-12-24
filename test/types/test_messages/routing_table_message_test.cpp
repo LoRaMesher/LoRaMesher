@@ -477,8 +477,8 @@ TEST_F(RoutingTableMessageTest,
  * Exercises routing_table_header.cpp lines 64-68 (type-mismatch branch).
  */
 TEST_F(RoutingTableMessageTest, HeaderDeserializeWrongType) {
-    // Serialize a PING header (wrong type)
-    BaseHeader wrong_type_hdr(dest, src, MessageType::PING, 0);
+    // Serialize an ACK header (wrong type)
+    BaseHeader wrong_type_hdr(dest, src, MessageType::ACK, 0);
     std::vector<uint8_t> buf(BaseHeader::Size(), 0);
     utils::ByteSerializer ser(buf);
     wrong_type_hdr.Serialize(ser);

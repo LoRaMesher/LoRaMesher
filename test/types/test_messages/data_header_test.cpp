@@ -75,8 +75,8 @@ TEST_F(DataHeaderTest, DeserializeFailsWithEmptyBuffer) {
 }
 
 TEST_F(DataHeaderTest, DeserializeFailsWithWrongMessageType) {
-    // Build a valid base header with PING type, then append next_hop
-    BaseHeader base(kDest, kSrc, MessageType::PING,
+    // Build a valid base header with ROUTE_TABLE type, then append next_hop
+    BaseHeader base(kDest, kSrc, MessageType::ROUTE_TABLE,
                     static_cast<uint8_t>(DataHeader::DataFieldsSize()));
     std::vector<uint8_t> buffer(BaseHeader::Size() +
                                 DataHeader::DataFieldsSize());

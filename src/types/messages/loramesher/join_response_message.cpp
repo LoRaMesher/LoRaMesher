@@ -193,7 +193,7 @@ std::optional<std::vector<uint8_t>> JoinResponseMessage::Serialize() const {
     BaseMessage base_message = ToBaseMessage();
     auto serialized = base_message.Serialize();
     if (!serialized) {
-        LOG_ERROR("Failed to serialize PingPong message");
+        LOG_ERROR("Failed to serialize join response message");
         return std::nullopt;
     }
 
