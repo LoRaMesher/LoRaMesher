@@ -98,6 +98,68 @@ TEST_F(NMSuccessionIntegrationTest, LineSuccessorReachesFarNodes) {
 }
 
 /**
+ * @brief A ring that opens: the nodes that were behind the manager are up to
+ * eight hops from the successor, hear its first beacon and do not take over
+ * while the schedule hold lasts
+ */
+TEST_F(NMSuccessionIntegrationTest, OpenedRingHasOneSuccessor) {
+    Scenario sc = ManagerDies("ring10", 10, Ring(10), 16);
+    sc.max_hops = 10;
+
+    const Metrics m = RunScenario(sc, true);
+
+    ASSERT_TRUE(m.formed);
+    EXPECT_EQ(m.final_managers, 1);
+    EXPECT_TRUE(m.final_settled);
+    EXPECT_EQ(m.final_manager_index, 1);
+    EXPECT_LE(m.settle_sf, 6.1);
+    EXPECT_NEAR(m.dual_manager_sf, 0.0, 0.01);
+    EXPECT_EQ(m.nodes_left_schedule, 0);
+}
+
+/**
+ * @brief Two halves that were apart for ten superframes after the takeover
+ * keep the same slot layout and are one network two superframes after they
+ * hear each other again
+ */
+TEST_F(NMSuccessionIntegrationTest, SplitHalvesMergeWhenTheLinkReturns) {
+    Scenario sc;
+    sc.name = "split6";
+    sc.nodes = 6;
+    sc.edges = {{0, 1}, {0, 2}, {1, 2}, {3, 4}, {3, 5}, {4, 5}, {2, 3}};
+    sc.kind = FailureKind::kSplit;
+    sc.split_link = {2, 3};
+    sc.second_event_superframes = 20;
+    sc.window_superframes = 28;
+
+    const Metrics m = RunScenario(sc, true);
+
+    ASSERT_TRUE(m.formed);
+    EXPECT_EQ(m.final_managers, 1);
+    EXPECT_TRUE(m.final_settled);
+    EXPECT_GE(m.settle_after_event_sf, 0.0);
+    EXPECT_LE(m.settle_after_event_sf, 3.0);
+    EXPECT_EQ(m.nodes_left_schedule, 0);
+}
+
+/**
+ * @brief A node that was joining when the manager died is a member two
+ * superframes after the successor's first beacon
+ */
+TEST_F(NMSuccessionIntegrationTest, JoiningNodeFollowsTheSuccessor) {
+    Scenario sc = ManagerDies("joining5", 5, Mesh(5), 12);
+    sc.late_joiner = 4;
+
+    const Metrics m = RunScenario(sc, true);
+
+    ASSERT_TRUE(m.formed);
+    EXPECT_EQ(m.final_managers, 1);
+    EXPECT_TRUE(m.final_settled);
+    EXPECT_GE(m.settle_sf, 0.0);
+    EXPECT_LE(m.settle_sf, 7.5);
+}
+
+/**
  * @brief Index 1 is gone too: index 2 takes over one gap later
  */
 TEST_F(NMSuccessionIntegrationTest, SkipsDeadFirstRank) {
