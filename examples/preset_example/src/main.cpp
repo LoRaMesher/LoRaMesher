@@ -122,6 +122,12 @@ void ConfigureAndUseLoraMesher() {
                  .withPinConfig(pin_config)
                  .withLoRaMeshProtocol(config.protocol)
                  .Build();
+    // An invalid configuration gives no instance. Build() wrote the reason
+    // to the log.
+    if (!mesher) {
+        PRINTF("Invalid LoraMesher configuration\n");
+        return;
+    }
     mesher->SetDataCallback(OnDataReceived);
 
     Result start_result = mesher->Start();

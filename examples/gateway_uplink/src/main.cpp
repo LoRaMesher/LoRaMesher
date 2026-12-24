@@ -282,6 +282,15 @@ void ConfigureAndUseLoraMesher() {
                                                   : NodeCapabilities::NONE)
                  .Build();
 
+    // An invalid configuration gives no instance. Build() wrote the reason
+    // to the log.
+    if (!mesher) {
+        Serial.printf("Invalid LoraMesher configuration\n");
+        while (true) {
+            delay(1000);
+        }
+    }
+
     mesher->SetDataCallback(OnDataReceived);
 
     if (is_gateway && !uplink.Begin()) {

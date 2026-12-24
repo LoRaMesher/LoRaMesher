@@ -184,6 +184,15 @@ void ConfigureAndUseLoraMesher() {
                  .withLoRaMeshProtocol(mesh_config)
                  .Build();
 
+    // An invalid configuration gives no instance. Build() wrote the reason
+    // to the log.
+    if (!mesher) {
+        Serial.printf("Invalid LoraMesher configuration\n");
+        while (true) {
+            delay(1000);
+        }
+    }
+
     // Step 5: Register data callback
     mesher->SetDataCallback(OnDataReceived);
 
