@@ -1436,6 +1436,76 @@ a network must be configured with the same `SlotConfig`.
 | `min_superframe_slots` | 16 | Smallest superframe the manager announces |
 | `max_superframe_slots` | 512 | Largest superframe the manager announces |
 
+**Network presets** (`NetworkPreset`, `types/configurations/network_preset.hpp`).
+`NetworkPresetConfig::Create(preset, radio, spreading_factor)` returns a radio
+and a protocol configuration for one kind of network. A preset sets the
+spreading factor, a bandwidth of 125 kHz and the values below. Everything
+else keeps its default, including `target_duty_cycle` (0.01) and
+`min_sleep_fraction` (0.30).
+
+| Preset | SF | `max_packet_size` | `default_data_slots` | `max_data_slots` | `max_network_nodes` | `min_superframe_slots` |
+|--------|----|-------------------|----------------------|------------------|---------------------|------------------------|
+| `BALANCED` | 7 | 85 | 3 | 100 | 33 | 16 |
+| `BATTERY_SENSOR` | 7 | 54 | 1 | 100 | 50 | 288 |
+| `LOW_LATENCY` | 7 | 54 | 1 | 100 | 16 | 16 |
+| `HIGH_THROUGHPUT` | 7 | 242 | 6 | 100 | 12 | 16 |
+| `LONG_RANGE` | 12 | 30 at SF12, 31 at SF11, 34 at SF10, 39 at SF9, 54 below | 1 | 100 | 15 | 16 |
+| `LARGE_NETWORK` | 7 | 106 | 3 | 255 | 50 | 16 |
+
+`max_packet_size` never exceeds the cap of the spreading factor (51 bytes at
+SF10 to SF12). The slot lasts as long as the largest packet, so a smaller
+`max_packet_size` shortens every slot of the superframe.
+
+`Create(preset, spreading_factor)` uses a centre frequency of 869.9 MHz and a
+power of 14 dBm, the values the presets were chosen for (869.7 to 870.0 MHz
+sub-band of the 863 to 870 MHz band). `Create(preset, radio, ...)` keeps the
+frequency and the power of `radio`. This is no statement of legal compliance.
+
+What each preset gives a network of 10 nodes, 3 hops deep, at coding rate 4/5
+(`NetworkPresetConfig::Estimate()`, which runs the sizing of this section):
+
+| Preset | Slot (ms) | Superframe (slots) | Superframe (s) | Messages per node and hour | Payload (bytes) | Awake slots of an idle leaf | Manager TX duty cycle | Superframe at the maximum node count (s) |
+|--------|-----------|--------------------|----------------|----------------------------|-----------------|-----------------------------|-----------------------|------------------------------------------|
+| `BALANCED` | 250 | 272 | 68.0 | 159 | 75 | 11.0 % | 1.00 % | 90.5 |
+| `BATTERY_SENSOR` | 250 | 288 | 72.0 | 50 | 44 | 8.3 % | 0.46 % | 72.0 |
+| `LOW_LATENCY` | 250 | 134 | 33.5 | 107 | 44 | 17.9 % | 1.00 % | 42.75 |
+| `HIGH_THROUGHPUT` | 500 | 501 | 250.5 | 86 | 232 | 7.8 % | 1.00 % | 254.0 |
+| `LONG_RANGE` | 1750 | 414 | 724.5 | 5 | 20 | 5.8 % | 1.00 % | 889.0 |
+| `LARGE_NETWORK` | 300 | 256 | 76.8 | 141 | 96 | 11.7 % | 1.00 % | 99.6 |
+
+The leaf of the "awake slots" column hears 2 neighbours. Its awake slots are
+its sync beacon slots, every control slot, its data slots, those of the
+neighbours it hears and every discovery slot.
+
+`NetworkPresetConfig::Validate()` refuses a configuration when a node could
+own no data slot (`default_data_slots` of 0, or
+`default_data_slots * max_network_nodes > max_data_slots`), when
+`max_packet_size` holds no routing table entry (under 23 bytes), when a
+routing table frame sent `kTxStartLatencyBudgetMs` into a slot does not end
+inside it, or when `max_superframe_slots` cannot keep the Network Manager
+within `target_duty_cycle` with `max_network_nodes` nodes. The last check
+refuses `BALANCED` and `LARGE_NETWORK` at SF10, SF11 and SF12 above 17, 12
+and 11 nodes, and `HIGH_THROUGHPUT` at every spreading factor above 7.
+
+For a frequency between 863 and 870 MHz `Validate()` also requires the channel
+(centre frequency plus and minus half the bandwidth) to lie inside one row of
+the table below, and neither `target_duty_cycle` nor the configured power to
+exceed the values of that row. The power is compared as configured, without
+antenna gain. Other frequencies are not checked.
+
+| Sub-band (MHz) | Duty cycle the check uses | Power the check uses | Bandwidths that fit |
+|----------------|---------------------------|----------------------|---------------------|
+| 863.0 to 865.0 | 0.1 % | 14 dBm | 125, 250, 500 kHz |
+| 865.0 to 868.0 | 1 % | 14 dBm | 125, 250, 500 kHz |
+| 868.0 to 868.6 | 1 % | 14 dBm | 125, 250 kHz. 500 kHz from 868.25 to 868.35 MHz |
+| 868.7 to 869.2 | 0.1 % | 14 dBm | 125, 250 kHz. 500 kHz at 868.95 MHz only |
+| 869.4 to 869.65 | 10 % | 27 dBm | 125 kHz. 250 kHz at 869.525 MHz only |
+| 869.7 to 870.0 | 1 % | 14 dBm | 125 kHz. 250 kHz at 869.85 MHz only |
+
+At the default frequency of `RadioConfig`, 869.9 MHz, a 250 kHz or 500 kHz
+channel crosses 870.0 MHz and the default power of 17 dBm is above the 14 dBm
+of the sub-band, so both are refused there.
+
 **Superframe size limit.** `total_slots` is a 16-bit field. A node schedules at
 most `LORAMESHER_MAX_SLOTS` slots (build flag, default 512), which sizes its
 slot table (6 bytes per slot) and its saved schedule (5 bytes per slot). A

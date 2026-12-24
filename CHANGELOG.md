@@ -19,6 +19,14 @@ version. A node on 2.0.0 does not reject the new beacon, it misreads it.
   See `PROTOCOL_SPEC.md` §5.1.
 - Build flag `LORAMESHER_MAX_SLOTS` (default 512) sets the largest superframe
   a node can schedule.
+- Network presets: `NetworkPresetConfig::Create(NetworkPreset, radio)` returns
+  a radio and a protocol configuration for one kind of network (`BALANCED`,
+  `BATTERY_SENSOR`, `LOW_LATENCY`, `HIGH_THROUGHPUT`, `LONG_RANGE`,
+  `LARGE_NETWORK`). `Validate()` refuses a combination that cannot keep its
+  duty cycle or that leaves its sub-band of the 863 to 870 MHz band, and
+  `Estimate()` gives the superframe, delay, capacity and radio time for a
+  network size. See `README.md` "Network presets" and
+  `examples/preset_example`.
 
 ### Changed
 - The sync beacon announces the superframe size in 16 bits: the beacon grows
