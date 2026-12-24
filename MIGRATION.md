@@ -24,7 +24,12 @@ summary, see [CHANGELOG.md](CHANGELOG.md).
 - `SendBroadcast` returns `kInvalidParameter` for a payload whose frame would
   exceed `max_packet_size`. The largest payload is 245 bytes.
 - A resume snapshot saved by 2.0.0 is discarded, and the node rejoins after
-  the update.
+  the update. A warm-restart snapshot saved by 2.0.0 is discarded too, and
+  the node starts cold.
+- Reliable messages carry one more byte (`stream_epoch`, 6-byte prefix). The
+  largest `SendReliable()` payload is 239 bytes (was 240) and the largest
+  acknowledged `SendGroup()` payload 238 bytes (was 239). A longer payload
+  returns an invalid message id, as before.
 
 See [CHANGELOG.md](CHANGELOG.md) for the full list of changes.
 

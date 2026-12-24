@@ -565,6 +565,7 @@ std::optional<std::vector<uint8_t>> ResumeSnapshotCodec::Encode(
         out.WriteUint8(stream.highest);
         out.WriteUint32(stream.bitmap);
         out.WriteUint32(stream.last_send_ts);
+        out.WriteUint8(stream.epoch);
     }
     out.WriteUint8(static_cast<uint8_t>(snapshot.seen_messages.size()));
     for (const auto& message : snapshot.seen_messages) {
@@ -696,6 +697,7 @@ std::optional<ResumeSnapshot> ResumeSnapshotCodec::Decode(
         stream.highest = in.U8();
         stream.bitmap = in.U32();
         stream.last_send_ts = in.U32();
+        stream.epoch = in.U8();
         if (group > 1) {
             return std::nullopt;
         }

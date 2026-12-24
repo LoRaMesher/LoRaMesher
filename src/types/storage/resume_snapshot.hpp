@@ -124,11 +124,12 @@ struct DeliveryStream {
     uint8_t highest = 0;     ///< Highest sequence delivered
     uint32_t bitmap = 0;     ///< Bit b set: sequence highest - b delivered
     uint32_t last_send_ts = 0;  ///< Newest sender timestamp seen
+    uint8_t epoch = 0;          ///< Stream epoch of the sender
 
     bool operator==(const DeliveryStream& other) const {
         return source == other.source && group == other.group &&
                highest == other.highest && bitmap == other.bitmap &&
-               last_send_ts == other.last_send_ts;
+               last_send_ts == other.last_send_ts && epoch == other.epoch;
     }
 };
 

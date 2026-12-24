@@ -22,10 +22,10 @@ constexpr AddressType kManager = 0x1000;
 /// Offset of the first route record
 constexpr size_t kScheduleSlots = 3;
 constexpr size_t kRoutesOffset =
-    4 + 1 + 1 + 21 + 30 + 32 + 2 + 2 + kScheduleSlots * 5 + 4 + 1;
+    4 + 1 + 1 + 22 + 30 + 32 + 2 + 2 + kScheduleSlots * 5 + 4 + 1;
 /// Size of everything but the route, stream and open message records
 constexpr size_t kFixedSize =
-    4 + 1 + 1 + 21 + 30 + 32 + 2 + 2 + 4 + 1 + 1 + 1 + 1 + 1 + 4;
+    4 + 1 + 1 + 22 + 30 + 32 + 2 + 2 + 4 + 1 + 1 + 1 + 1 + 1 + 4;
 constexpr AddressType kGroup = 0x8001;
 /// Open messages of MakeSnapshot(): a unicast with 3 bytes of payload and a
 /// group message with 2 bytes and two responders
@@ -155,8 +155,8 @@ ResumeSnapshot MakeSnapshot() {
                        MakeMultiHopRoute()};
     snapshot.sequence_streams = {{kManager, 17}, {0x3003, 0}};
     snapshot.group_next_sequence = 200;
-    snapshot.delivery_streams = {{kManager, false, 9, 0x80000001u, 0xDEAD},
-                                 {kManager, true, 250, 0x3u, 7},
+    snapshot.delivery_streams = {{kManager, false, 9, 0x80000001u, 0xDEAD, 3},
+                                 {kManager, true, 250, 0x3u, 7, 255},
                                  {0x3003, false, 0, 0x1u, 0}};
     snapshot.seen_messages = {{0x3003, 5}, {kManager, 255}, {0x3003, 6}};
     snapshot.pending_reliable = {MakePendingUnicast(), MakePendingGroup()};
@@ -288,7 +288,7 @@ TEST(ResumeSnapshotCodecTest, OnlyRoutesWithHistoryCarryStatistics) {
     // Own entry and multi-hop route: plain records; the neighbour carries its
     // link statistics and round-trip time
     const size_t expected = kFixedSize + kScheduleSlots * 5 + 3 * 22 + 33 + 8 +
-                            2 * 3 + 3 * 12 + 3 * 3 + kPendingSize;
+                            2 * 3 + 3 * 13 + 3 * 3 + kPendingSize;
     EXPECT_EQ(blob.size(), expected);
     EXPECT_EQ(ResumeSnapshotCodec::EncodedSize(snapshot), expected);
 }
@@ -461,12 +461,39 @@ TEST(ResumeSnapshotCodecTest, InvalidContentIsNotEncoded) {
     }));
 }
 
+TEST(ResumeSnapshotCodecTest, DeliveryStreamEpochIsItsLastByte) {
+    const ResumeSnapshot snapshot = MakeSnapshot();
+    const auto blob = EncodeOrFail(snapshot);
+    // The delivery stream records end before the seen messages (1 + 3 * 3),
+    // the open messages and the CRC
+    const size_t first_delivery =
+        blob.size() - 4 - (1 + kPendingSize) - 1 - 3 * 3 - 3 * 13;
+    EXPECT_EQ(blob[first_delivery + 12], 3u);
+    EXPECT_EQ(blob[first_delivery + 13 + 12], 255u);
+    EXPECT_EQ(blob[first_delivery + 2 * 13 + 12], 0u);
+
+    auto decoded = ResumeSnapshotCodec::Decode(blob);
+    ASSERT_TRUE(decoded.has_value());
+    ASSERT_EQ(decoded->delivery_streams.size(), 3u);
+    EXPECT_EQ(decoded->delivery_streams[0].epoch, 3u);
+    EXPECT_EQ(decoded->delivery_streams[1].epoch, 255u);
+    EXPECT_EQ(decoded->delivery_streams[2].epoch, 0u);
+}
+
+TEST(ResumeSnapshotCodecTest, SenderStreamEpochRoundTrips) {
+    ResumeSnapshot snapshot = MakeSnapshot();
+    snapshot.network.stream_epoch = 0xC3;
+    auto decoded = ResumeSnapshotCodec::Decode(EncodeOrFail(snapshot));
+    ASSERT_TRUE(decoded.has_value());
+    EXPECT_EQ(decoded->network.stream_epoch, 0xC3);
+}
+
 TEST(ResumeSnapshotCodecTest, UnknownDeliveryStreamKindIsRejected) {
     auto blob = EncodeOrFail(MakeSnapshot());
     // Kind byte of the first delivery stream: its records end before the
     // seen messages (1 + 3 * 3), the open messages and the CRC
     const size_t first_delivery =
-        blob.size() - 4 - (1 + kPendingSize) - 1 - 3 * 3 - 3 * 12;
+        blob.size() - 4 - (1 + kPendingSize) - 1 - 3 * 3 - 3 * 13;
     ASSERT_EQ(blob[first_delivery + 2], 0u);
     blob[first_delivery + 2] = 2;
     FixCrc(blob);
@@ -474,7 +501,7 @@ TEST(ResumeSnapshotCodecTest, UnknownDeliveryStreamKindIsRejected) {
 }
 
 TEST(ResumeSnapshotCodecTest, OtherFormatVersionIsRejected) {
-    for (const uint8_t version : {1, 2, 3, 4}) {
+    for (const uint8_t version : {1, 2, 3, 4, 5}) {
         auto blob = EncodeOrFail(MakeSnapshot());
         blob[4] = version;
         FixCrc(blob);
@@ -487,7 +514,7 @@ TEST(ResumeSnapshotCodecTest, ImplausibleSleepClockErrorIsRejected) {
     // Light-sleep clock error: after the member's manager (2), the slot
     // count (2), four 1-byte
     // and three 4-byte fields; the deep-sleep one follows its samples byte
-    const size_t light_ppm_offset = 4 + 1 + 1 + 21 + 30 + 2 + 2 + 4 + 12;
+    const size_t light_ppm_offset = 4 + 1 + 1 + 22 + 30 + 2 + 2 + 4 + 12;
     for (const size_t ppm_offset : {light_ppm_offset, light_ppm_offset + 5}) {
         SCOPED_TRACE(ppm_offset);
         auto blob = EncodeOrFail(MakeSnapshot());
@@ -503,7 +530,7 @@ TEST(ResumeSnapshotCodecTest, ImplausibleSleepClockErrorIsRejected) {
 TEST(ResumeSnapshotCodecTest, CraftedBlobWithValidCrcIsChecked) {
     // A blob with a recomputed CRC still goes through the content rules
     auto blob = EncodeOrFail(MakeSnapshot());
-    const size_t manager_offset = 4 + 1 + 1 + 21 + 30;
+    const size_t manager_offset = 4 + 1 + 1 + 22 + 30;
     ASSERT_EQ(blob[manager_offset], kManager & 0xFF);
     blob[manager_offset] = kNode & 0xFF;
     blob[manager_offset + 1] = kNode >> 8;
@@ -563,7 +590,7 @@ TEST(ResumeSnapshotCodecTest, FullUnicastTableRoundTripsInRtcMemoryBudget) {
         snapshot.pending_reliable.push_back(pending);
     }
     const auto blob = EncodeOrFail(snapshot);
-    EXPECT_EQ(blob.size(), without + 8 * (29 + 246));
+    EXPECT_EQ(blob.size(), without + 8 * (29 + 245));
     EXPECT_LE(blob.size(), 4096u);
 
     auto decoded = ResumeSnapshotCodec::Decode(blob);
@@ -587,7 +614,7 @@ TEST(ResumeSnapshotCodecTest, FullGroupTableRoundTripsBeyondRtcMemoryBudget) {
     }
     // The codec holds it. A 4 KB store refuses it and the node stays awake
     const auto blob = EncodeOrFail(snapshot);
-    EXPECT_EQ(blob.size(), without + 8 * (29 + 246 + 5 + 2 * 254));
+    EXPECT_EQ(blob.size(), without + 8 * (29 + 245 + 5 + 2 * 254));
     EXPECT_GT(blob.size(), 4096u);
 
     auto decoded = ResumeSnapshotCodec::Decode(blob);

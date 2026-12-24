@@ -194,7 +194,8 @@ class ReliableMessaging {
     /**
      * @brief Restore state stored by CaptureResumeState()
      *
-     * Replaces the sequence streams and the delivered-message windows. The
+     * Replaces the sequence streams, their epoch and the delivered-message
+     * windows. The
      * open reliable messages are continued with ResumeOpenMessages() or
      * ended with AbandonOpenMessages().
      *
@@ -229,12 +230,22 @@ class ReliableMessaging {
      *
      * @param source Sender of the message
      * @param kind Sender stream the message belongs to
-     * @param msg_seq Message sequence from the reliable framing prefix
-     * @param send_ts Send timestamp from the reliable framing prefix
+     * @param prefix Reliable framing prefix of the message
      * @return true if the message has not been delivered before
      */
     bool AcceptReliable(AddressType source, reliability::StreamKind kind,
-                        uint8_t msg_seq, uint32_t send_ts);
+                        const reliability::ReliablePrefix& prefix);
+
+    /**
+     * @brief Set the stream epoch sent with every reliable message
+     *
+     * The epoch names one run of the sequence streams. It changes when the
+     * streams start anew and stays when they continue.
+     */
+    void SetStreamEpoch(uint8_t epoch);
+
+    /// Stream epoch sent with every reliable message.
+    uint8_t GetStreamEpoch() const;
 
    private:
     /// Outcomes produced while the mutex is held, reported after release.
@@ -315,6 +326,8 @@ class ReliableMessaging {
     uint8_t RandomSeq() const;
 
     std::array<SeqStream, kMaxSeqStreams> seq_streams_{};
+    /// Epoch of the sequence streams, sent in every reliable prefix.
+    uint8_t stream_epoch_ = 0;
     uint8_t group_next_seq_ = 0;
     bool group_stream_started_ = false;
 

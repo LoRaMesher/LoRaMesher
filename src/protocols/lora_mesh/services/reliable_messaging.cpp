@@ -202,9 +202,9 @@ Result ReliableMessaging::SendGroup(AddressType group,
     return host_.enqueue(SlotType::TX, std::move(base_msg));
 }
 
-bool ReliableMessaging::AcceptReliable(AddressType source,
-                                       reliability::StreamKind kind,
-                                       uint8_t msg_seq, uint32_t send_ts) {
+bool ReliableMessaging::AcceptReliable(
+    AddressType source, reliability::StreamKind kind,
+    const reliability::ReliablePrefix& prefix) {
     const uint32_t restart_regression_ms = MaxReliableTimeout();
     // Two attempts of one message are at most the largest timeout apart, plus
     // the superframes an attempt can wait to be queued: twice the largest
@@ -212,8 +212,19 @@ bool ReliableMessaging::AcceptReliable(AddressType source,
     const uint32_t idle_restart_ms = static_cast<uint32_t>(std::min<uint64_t>(
         2ull * restart_regression_ms, static_cast<uint64_t>(INT32_MAX)));
     std::lock_guard<std::mutex> lock(mutex_);
-    return delivery_windows_.Accept(source, kind, msg_seq, send_ts,
+    return delivery_windows_.Accept(source, kind, prefix.stream_epoch,
+                                    prefix.msg_seq, prefix.send_ts,
                                     restart_regression_ms, idle_restart_ms);
+}
+
+void ReliableMessaging::SetStreamEpoch(uint8_t epoch) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    stream_epoch_ = epoch;
+}
+
+uint8_t ReliableMessaging::GetStreamEpoch() const {
+    std::lock_guard<std::mutex> lock(mutex_);
+    return stream_epoch_;
 }
 
 Result ReliableMessaging::ProcessGroupMessage(
@@ -263,14 +274,13 @@ Result ReliableMessaging::ProcessGroupMessage(
             EnqueueAck(source, prefix->msg_seq, /*was_group=*/true,
                        prefix->send_ts);
             deliver = AcceptReliable(source, reliability::StreamKind::kGroup,
-                                     prefix->msg_seq, prefix->send_ts);
+                                     *prefix);
         } else if (HasJoinedAGroup()) {
             // A sender numbers its acknowledged messages to every group from
             // one counter. A node that is in some group follows the whole
             // stream, so the sequences used for other groups do not look
             // like a gap when the counter comes round
-            AcceptReliable(source, reliability::StreamKind::kGroup,
-                           prefix->msg_seq, prefix->send_ts);
+            AcceptReliable(source, reliability::StreamKind::kGroup, *prefix);
         }
     }
 
@@ -384,8 +394,9 @@ Result ReliableMessaging::SendReliableAttempt(
             ? static_cast<uint8_t>(std::min(2u * host_.max_hops(), 255u))
             : kDefaultTTL;
 
-    // Build wire payload: [msg_seq:1][send_ts:4][application payload]
-    reliability::ReliablePrefix prefix{id.seq, host_.now_ms()};
+    // Build wire payload:
+    // [msg_seq:1][stream_epoch:1][send_ts:4][application payload]
+    reliability::ReliablePrefix prefix{id.seq, stream_epoch_, host_.now_ms()};
     std::vector<uint8_t> wire(reliability::ReliablePrefix::kSize +
                               payload.size());
     utils::ByteSerializer serializer(wire.data(), wire.size());
@@ -784,6 +795,7 @@ void ReliableMessaging::QueueOutcome(
 void ReliableMessaging::CaptureResumeState(
     storage::ResumeSnapshot& snapshot) const {
     std::lock_guard<std::mutex> lock(mutex_);
+    snapshot.network.stream_epoch = stream_epoch_;
     snapshot.sequence_streams.clear();
     for (const auto& stream : seq_streams_) {
         if (stream.valid) {
@@ -842,6 +854,7 @@ Result ReliableMessaging::ApplyResumeState(
     }
     group_stream_started_ = snapshot.group_next_sequence.has_value();
     group_next_seq_ = snapshot.group_next_sequence.value_or(0);
+    stream_epoch_ = snapshot.network.stream_epoch;
     delivery_windows_ = windows;
     return Result::Success();
 }

@@ -229,6 +229,8 @@ LoraMesher::MessageId gid = mesher->SendGroup(0x8001, payload, group_options);
 
 Acknowledgements for a group send are collected for `GroupSendOptions::window_ms`. Left at `0`, the window is derived from the network: `(max_retries + 2 × network depth + 1)` superframes.
 
+A reliable message reaches the application once, however many attempts arrive. Every reliable message carries a stream epoch of its sender, so the messages a node sends after a restart are not taken for retransmissions of its previous run. A node that restarts with `SaveState()` always takes a new epoch. A node that restarts without stored state draws one and repeats the previous one about once in 256 restarts. The largest reliable payload is 239 bytes (238 for an acknowledged group message), less when `max_packet_size` is lower.
+
 The three callbacks report different things:
 
 | Callback | Reports |

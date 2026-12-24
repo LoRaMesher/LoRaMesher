@@ -202,6 +202,26 @@ TEST_F(NetworkServiceResumeTest, ResumedMemberMatchesTheOriginal) {
     EXPECT_EQ(storage::ResumeSnapshotCodec::Encode(*recaptured), blob);
 }
 
+TEST_F(NetworkServiceResumeTest, ResumedMemberKeepsItsStreamEpoch) {
+    Node& original = MakeJoinedMember();
+    auto snapshot = original.service->CaptureResumeSnapshot();
+    ASSERT_TRUE(snapshot.has_value());
+    FillTiming(*snapshot, *original.superframe);
+    EXPECT_EQ(snapshot->network.stream_epoch,
+              original.service->CaptureSnapshot().stream_epoch);
+    snapshot->network.stream_epoch = 0x99;
+
+    // Its sequence streams continue, so their epoch stays
+    Node& resumed = MakeNode(kMember);
+    ASSERT_TRUE(resumed.service->ApplyResumeSnapshot(*snapshot));
+    EXPECT_EQ(resumed.service->CaptureSnapshot().stream_epoch, 0x99);
+
+    // A node that cannot resume starts its streams anew, with the next epoch
+    Node& restarted = MakeNode(kMember);
+    ASSERT_TRUE(restarted.service->ApplySnapshot(snapshot->network));
+    EXPECT_EQ(restarted.service->CaptureSnapshot().stream_epoch, 0x9A);
+}
+
 TEST_F(NetworkServiceResumeTest, SnapshotHoldsMembershipAndLinkHistory) {
     Node& member = MakeJoinedMember();
     auto snapshot = member.service->CaptureResumeSnapshot();

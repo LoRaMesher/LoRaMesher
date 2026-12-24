@@ -47,8 +47,8 @@ namespace storage {
  * | 1       | Sequence stream count S                                |
  * | 3 x S   | Streams: destination (2), next sequence (1)            |
  * | 1       | Delivery stream count D                                |
- * | 12 x D  | Delivery streams: source (2), group (1), highest (1),  |
- * |         | bitmap (4), last send timestamp (4)                    |
+ * | 13 x D  | Delivery streams: source (2), group (1), highest (1),  |
+ * |         | bitmap (4), last send timestamp (4), stream epoch (1)  |
  * | 1       | Seen message count M                                   |
  * | 3 x M   | Seen messages: source (2), sequence (1)                |
  * | 1       | Open reliable message count P                          |
@@ -76,14 +76,14 @@ class ResumeSnapshotCodec {
    public:
     /// Magic "LMR1" read as a little-endian 32-bit value
     static constexpr uint32_t kMagic = 0x31524D4C;
-    static constexpr uint8_t kFormatVersion = 5;
+    static constexpr uint8_t kFormatVersion = 6;
     static constexpr size_t kRouteSize = 22;
     static constexpr size_t kLinkStatsSize = 33;
     static constexpr size_t kPathRttSize = 8;
     static constexpr size_t kSequenceStreamSize = 3;
     static constexpr size_t kMaxRoutes = 255;
     static constexpr size_t kMaxSequenceStreams = 254;
-    static constexpr size_t kDeliveryStreamSize = 12;
+    static constexpr size_t kDeliveryStreamSize = 13;
     static constexpr size_t kMaxDeliveryStreams = 32;
     static constexpr size_t kSeenMessageSize = 3;
     static constexpr size_t kMaxSeenMessages = 32;
@@ -92,7 +92,7 @@ class ResumeSnapshotCodec {
     static constexpr size_t kPendingReliableSize = 29;
     static constexpr size_t kGroupWindowSize = 5;
     static constexpr size_t kMaxPendingReliable = 8;
-    static constexpr size_t kMaxPendingPayload = 246;
+    static constexpr size_t kMaxPendingPayload = 245;
     static constexpr size_t kMaxResponders = 254;
 
     /**

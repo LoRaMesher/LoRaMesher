@@ -44,12 +44,13 @@ class ReliableMessagingTest : public ::testing::Test {
         };
         host.enqueue =
             [this](types::protocols::lora_mesh::SlotAllocation::SlotType,
-                   std::unique_ptr<BaseMessage>) {
+                   std::unique_ptr<BaseMessage> message) {
                 if (!queue_accepts_) {
                     return Result(LoraMesherErrorCode::kQueueFull,
                                   "Queue full");
                 }
                 ++enqueued_;
+                last_enqueued_ = std::move(message);
                 return Result::Success();
             };
         host.find_next_hop = [this](AddressType dest) {
@@ -98,8 +99,15 @@ class ReliableMessagingTest : public ::testing::Test {
         }
     }
 
+    /// Reliable framing prefix of a received message.
+    static reliability::ReliablePrefix Prefix(uint8_t epoch, uint8_t seq,
+                                              uint32_t send_ts) {
+        return {seq, epoch, send_ts};
+    }
+
     MessageCache message_cache_;
     std::unique_ptr<ReliableMessaging> messaging_;
+    std::unique_ptr<BaseMessage> last_enqueued_;
     std::vector<reliability::DeliveryResult> outcomes_;
     uint32_t now_ms_ = 1000;
     bool queue_accepts_ = true;
@@ -210,11 +218,13 @@ TEST_F(ReliableMessagingTest, ResumedNodeContinuesItsSequenceStreams) {
     const uint8_t first = messaging_->SendReliable(kPeer, payload_, 0, 0).seq;
     const uint8_t group_first =
         messaging_->SendGroupReliable(kGroup, payload_, 0, 5000).seq;
+    messaging_->SetStreamEpoch(77);
     ASSERT_TRUE(messaging_->AcceptReliable(
-        kPeer, reliability::StreamKind::kUnicast, 40, 1234));
+        kPeer, reliability::StreamKind::kUnicast, Prefix(9, 40, 1234)));
 
     storage::ResumeSnapshot snapshot;
     messaging_->CaptureResumeState(snapshot);
+    EXPECT_EQ(snapshot.network.stream_epoch, 77u);
     ASSERT_EQ(snapshot.sequence_streams.size(), 1u);
     EXPECT_EQ(
         snapshot.sequence_streams[0],
@@ -231,10 +241,15 @@ TEST_F(ReliableMessagingTest, ResumedNodeContinuesItsSequenceStreams) {
               static_cast<uint8_t>(first + 1));
     EXPECT_EQ(resumed.SendGroupReliable(kGroup, payload_, 0, 5000).seq,
               static_cast<uint8_t>(group_first + 1));
+    // Its streams continue, so it keeps their epoch
+    EXPECT_EQ(resumed.GetStreamEpoch(), 77u);
     EXPECT_FALSE(resumed.AcceptReliable(
-        kPeer, reliability::StreamKind::kUnicast, 40, 1234));
+        kPeer, reliability::StreamKind::kUnicast, Prefix(9, 40, 1234)));
     EXPECT_TRUE(resumed.AcceptReliable(kPeer, reliability::StreamKind::kUnicast,
-                                       41, 1300));
+                                       Prefix(9, 41, 1300)));
+    // It still tells a restart of the peer from a retransmission
+    EXPECT_TRUE(resumed.AcceptReliable(kPeer, reliability::StreamKind::kUnicast,
+                                       Prefix(10, 41, 1400)));
 }
 
 TEST_F(ReliableMessagingTest, FreshNodeHasNoGroupStream) {
@@ -484,6 +499,138 @@ TEST_F(ReliableMessagingTest, GroupSendNeedsNoRoute) {
 
     EXPECT_NE(messaging_->SendGroupReliable(kGroup, payload_, 0, 0).source, 0u);
     EXPECT_EQ(enqueued_, 1);
+}
+
+/**
+ * @brief The first messages of a sender that restarted from scratch are new,
+ *        whatever sequence its new stream starts at.
+ */
+TEST_F(ReliableMessagingTest, MessagesOfARestartedSenderAreDelivered) {
+    // First run of the sender: a busy stream up to sequence 100
+    uint32_t sender_uptime_ms = 30000;
+    for (uint8_t seq = 69; seq <= 100; ++seq) {
+        ASSERT_TRUE(messaging_->AcceptReliable(
+            kPeer, reliability::StreamKind::kUnicast,
+            Prefix(/*epoch=*/7, seq, sender_uptime_ms)));
+        sender_uptime_ms += 1000;
+    }
+
+    // The sender restarts with another stream epoch, draws a new first
+    // sequence and sends again once it has been up for longer than in its
+    // first run
+    int delivered = 0;
+    for (uint8_t seq = 80; seq <= 100; ++seq) {
+        if (messaging_->AcceptReliable(
+                kPeer, reliability::StreamKind::kUnicast,
+                Prefix(/*epoch=*/8, seq, sender_uptime_ms))) {
+            delivered++;
+        }
+        sender_uptime_ms += 1000;
+    }
+    EXPECT_EQ(delivered, 21);
+}
+
+/**
+ * @brief Every attempt of a reliable message carries the stream epoch of its
+ *        sender after the message sequence.
+ */
+TEST_F(ReliableMessagingTest, ReliablePrefixCarriesTheStreamEpoch) {
+    messaging_->SetStreamEpoch(0x5A);
+
+    const auto unicast = messaging_->SendReliable(kPeer, payload_, 1, 0);
+    ASSERT_NE(unicast.source, 0u);
+    ASSERT_NE(last_enqueued_, nullptr);
+    auto data = DataMessage::CreateFromBaseMessage(*last_enqueued_);
+    ASSERT_TRUE(data.has_value());
+    ASSERT_EQ(data->GetPayload().size(),
+              reliability::ReliablePrefix::kSize + payload_.size());
+    EXPECT_EQ(reliability::ReliablePrefix::kSize, 6u);
+    EXPECT_EQ(data->GetPayload()[0], unicast.seq);
+    EXPECT_EQ(data->GetPayload()[1], 0x5A);
+    auto prefix = reliability::ReliablePrefix::Read(data->GetPayload());
+    ASSERT_TRUE(prefix.has_value());
+    EXPECT_EQ(prefix->msg_seq, unicast.seq);
+    EXPECT_EQ(prefix->stream_epoch, 0x5A);
+    EXPECT_EQ(prefix->send_ts, now_ms_);
+    EXPECT_TRUE(std::equal(
+        payload_.begin(), payload_.end(),
+        data->GetPayload().begin() + reliability::ReliablePrefix::kSize));
+
+    // The retransmission carries the same epoch
+    last_enqueued_.reset();
+    RunFor(20 * kSuperframeMs);
+    ASSERT_NE(last_enqueued_, nullptr);
+    data = DataMessage::CreateFromBaseMessage(*last_enqueued_);
+    ASSERT_TRUE(data.has_value());
+    EXPECT_EQ(data->GetPayload()[1], 0x5A);
+
+    const auto group = messaging_->SendGroupReliable(kGroup, payload_, 0, 5000);
+    ASSERT_NE(group.source, 0u);
+    auto group_message = GroupMessage::CreateFromBaseMessage(*last_enqueued_);
+    ASSERT_TRUE(group_message.has_value());
+    prefix = reliability::ReliablePrefix::Read(group_message->GetPayload());
+    ASSERT_TRUE(prefix.has_value());
+    EXPECT_EQ(prefix->msg_seq, group.seq);
+    EXPECT_EQ(prefix->stream_epoch, 0x5A);
+}
+
+/**
+ * @brief A prefix shorter than its six bytes is not a prefix.
+ */
+TEST_F(ReliableMessagingTest, TruncatedReliablePrefixIsRejected) {
+    const std::vector<uint8_t> five = {1, 2, 3, 4, 5};
+    EXPECT_FALSE(reliability::ReliablePrefix::Read(five).has_value());
+    const std::vector<uint8_t> six = {1, 2, 3, 4, 5, 6};
+    EXPECT_TRUE(reliability::ReliablePrefix::Read(six).has_value());
+}
+
+/**
+ * @brief A sender that restarts twice is new each time, also when its epoch
+ *        wraps and when it reuses the sequence it sent last.
+ */
+TEST_F(ReliableMessagingTest, SenderThatRestartsTwiceIsDeliveredEachTime) {
+    uint32_t sender_uptime_ms = 5000;
+    for (uint8_t epoch : {uint8_t{255}, uint8_t{0}, uint8_t{1}}) {
+        EXPECT_TRUE(
+            messaging_->AcceptReliable(kPeer, reliability::StreamKind::kUnicast,
+                                       Prefix(epoch, 33, sender_uptime_ms)))
+            << "epoch " << static_cast<int>(epoch);
+        EXPECT_FALSE(messaging_->AcceptReliable(
+            kPeer, reliability::StreamKind::kUnicast,
+            Prefix(epoch, 33, sender_uptime_ms + 100)));
+        sender_uptime_ms += 1000;
+    }
+}
+
+/**
+ * @brief A receiver that restarted without its state delivers the first
+ *        message it sees of a stream, and de-duplicates from there on.
+ */
+TEST_F(ReliableMessagingTest, RestartedReceiverAcceptsARunningStream) {
+    ASSERT_TRUE(messaging_->AcceptReliable(
+        kPeer, reliability::StreamKind::kUnicast, Prefix(4, 60, 9000)));
+
+    MessageCache cache;
+    ReliableMessaging restarted(cache, MakeHost());
+    EXPECT_TRUE(restarted.AcceptReliable(
+        kPeer, reliability::StreamKind::kUnicast, Prefix(4, 60, 9500)));
+    EXPECT_FALSE(restarted.AcceptReliable(
+        kPeer, reliability::StreamKind::kUnicast, Prefix(4, 60, 9900)));
+    EXPECT_TRUE(restarted.AcceptReliable(
+        kPeer, reliability::StreamKind::kUnicast, Prefix(4, 61, 9900)));
+}
+
+/**
+ * @brief The group stream of a sender has the same epoch rule as its unicast
+ *        streams.
+ */
+TEST_F(ReliableMessagingTest, RestartedSenderGroupStreamIsDelivered) {
+    ASSERT_TRUE(messaging_->AcceptReliable(
+        kPeer, reliability::StreamKind::kGroup, Prefix(4, 60, 9000)));
+    EXPECT_FALSE(messaging_->AcceptReliable(
+        kPeer, reliability::StreamKind::kGroup, Prefix(4, 60, 9500)));
+    EXPECT_TRUE(messaging_->AcceptReliable(
+        kPeer, reliability::StreamKind::kGroup, Prefix(5, 60, 9900)));
 }
 
 }  // namespace test
