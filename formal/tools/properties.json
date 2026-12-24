@@ -1,0 +1,147 @@
+{
+ "about": "Checklist of protocol questions, from section 2 of reports/lm-coverage-liveness-report.md. Edit the status here when a theorem changes the answer, then run tools/coverage.py. Allowed status values: any size, bounded, examples, not modelled. Where the report gives a mixed status, the value here is the one that holds for the question as asked, and the note says the rest.",
+ "questions": [
+  {
+   "id": 1,
+   "question": "No two transmitters in one control or data slot",
+   "status": "any size",
+   "note": "Under the hypothesis that every node holds the beacon values of the superframe and control indices are distinct. Sync beacon slots are shared on purpose.",
+   "theorems": [
+    "Slots.tx_exclusion",
+    "Slots.nm_follower_exclusion",
+    "Compose.superframe_exclusive"
+   ]
+  },
+  {
+   "id": 2,
+   "question": "Every joined node gets slots",
+   "status": "any size",
+   "note": "For the fixed admission. The audited admission had a defect (#174, fixed in #176). Room in the superframe is a hypothesis.",
+   "theorems": [
+    "Slots.fixed_join_member_has_control_slot",
+    "Compose.joiner_gets_control_slot"
+   ]
+  },
+  {
+   "id": 3,
+   "question": "A join always terminates",
+   "status": "bounded",
+   "note": "Direct join without loss ends in 2 frames. Two counter-examples show a join that never ends. No model of the sponsored join or of loss.",
+   "theorems": [
+    "Compose.handshake_delivers_index",
+    "Liveness.risk_join_rejected_forever",
+    "Liveness.risk_join_unanswered_forever"
+   ]
+  },
+  {
+   "id": 4,
+   "question": "The state machine has no state without an exit",
+   "status": "any size",
+   "note": "For the model of one node with local timers. NODE_ONLY in DISCOVERY has no local exit by design.",
+   "theorems": [
+    "Liveness.tick_decreases",
+    "Liveness.isolated_node_manages_network",
+    "Fsm.progress"
+   ]
+  },
+  {
+   "id": 5,
+   "question": "Every timer that is started is stopped or fires",
+   "status": "not modelled",
+   "note": "Timers are events in the state machine model. One model of the task loop shows a condition under which they never run.",
+   "theorems": [
+    "Liveness.risk_state_timeout_starved"
+   ]
+  },
+  {
+   "id": 6,
+   "question": "Routing converges after a change",
+   "status": "bounded",
+   "note": "Fixed small topologies only. No bound on convergence time.",
+   "theorems": [
+    "Routing.ghost_converged",
+    "Routing.loop_converged"
+   ]
+  },
+  {
+   "id": 7,
+   "question": "No routing loop that persists",
+   "status": "bounded",
+   "note": "Fixed small topologies, with a confirmed defect (#182, fixed by expiry in #183). Loop freedom for any topology is not proven.",
+   "theorems": [
+    "Routing.defect_routing_loop",
+    "Routing.fixed_routing_loop"
+   ]
+  },
+  {
+   "id": 8,
+   "question": "A reliable message is delivered or reported failed in bounded time",
+   "status": "any size",
+   "note": "For one sender entry. End to end over several hops is not modelled.",
+   "theorems": [
+    "Reliab.sends_bounded",
+    "Reliab.at_most_once_in_window"
+   ]
+  },
+  {
+   "id": 9,
+   "question": "Every queue is bounded and drains",
+   "status": "any size",
+   "note": "For the bound. The drain had a defect (#179, fixed in #180). Task notification queues are not modelled.",
+   "theorems": [
+    "Reliab.enqueue_respects_limit",
+    "Reliab.fixed_queue_drains"
+   ]
+  },
+  {
+   "id": 10,
+   "question": "Clock offset between neighbours stays below the guard time",
+   "status": "any size",
+   "note": "As an implication: the bound on the offset itself is an assumption. No theorem sums the error over several hops.",
+   "theorems": [
+    "Timing.drift_no_overlap",
+    "Timing.sync_estimate_error"
+   ]
+  },
+  {
+   "id": 11,
+   "question": "A node that loses the manager ends in a working network",
+   "status": "bounded",
+   "note": "Any size for one node alone, proven for two nodes in range, examples with two managers in multi-hop cases.",
+   "theorems": [
+    "Liveness.isolated_node_manages_network",
+    "Fsm.firmware_distinct_priorities_one_manager"
+   ]
+  },
+  {
+   "id": 12,
+   "question": "Parsers reject every malformed frame",
+   "status": "any size",
+   "note": "Per message type. Three deserialisers and the slot allocation message have no mirror.",
+   "theorems": [
+    "Codec.decode_safe",
+    "Persist.truncated_rejected"
+   ]
+  },
+  {
+   "id": 13,
+   "question": "No integer overflow or wrap changes a decision",
+   "status": "examples",
+   "note": "Per mirrored function, where a property about it is proven. No global statement. Functions with no mirror are unchecked.",
+   "theorems": [
+    "Timing.forwarded_hop_no_wrap",
+    "Liveness.join_backoff_le_4"
+   ]
+  },
+  {
+   "id": 14,
+   "question": "Persistence round trip",
+   "status": "any size",
+   "note": "For the codecs. The copy between the live services and the blob has no mirror.",
+   "theorems": [
+    "Persist.decode_encode",
+    "Persist.decodeResume_encodeResume"
+   ]
+  }
+ ]
+}
