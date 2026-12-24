@@ -404,5 +404,64 @@ TEST_F(HeapNetworkChangeTests, FormationAfterStartAllocatesNothing) {
 #endif
 }
 
+/**
+ * A node whose packets are short takes a smaller pool. A longer frame of a
+ * neighbour that allows more does not fit one of its blocks: it is refused
+ * and counted, and the frames that fit keep arriving.
+ */
+TEST_F(HeapNetworkChangeTests, AShortPacketLimitMakesASmallerPool) {
+    TestNode& wide =
+        CreateNode("Wide", 0x1000, NodeRole::NETWORK_MANAGER, PinConfig(),
+                   RadioConfig(), [](LoRaMeshProtocolConfig& config) {
+                       config.setMessagePoolEnabled(true);
+                   });
+    TestNode& narrow =
+        CreateNode("Narrow", 0x1001, NodeRole::NODE_ONLY, PinConfig(),
+                   RadioConfig(), [](LoRaMeshProtocolConfig& config) {
+                       config.setMessagePoolEnabled(true);
+                       config.setMaxPacketSize(51);
+                   });
+    SetLinkStatus(wide, narrow, true);
+    ASSERT_TRUE(StartNode(wide));
+    ASSERT_TRUE(StartNode(narrow));
+
+    const MessagePoolStats wide_pool = wide.protocol->GetMessagePoolStats();
+    const MessagePoolStats narrow_pool = narrow.protocol->GetMessagePoolStats();
+    std::printf("HEAPSHORT storage wide=%zu narrow=%zu blocks=%zu\n",
+                wide_pool.storage_bytes, narrow_pool.storage_bytes,
+                narrow_pool.messages.capacity);
+    EXPECT_EQ(wide_pool.messages.capacity, narrow_pool.messages.capacity);
+    EXPECT_LT(2 * narrow_pool.storage_bytes, wide_pool.storage_bytes);
+
+    std::vector<TestNode*> both = {&wide, &narrow};
+    bool formed = false;
+    for (int attempt = 0; attempt < 8 && !formed; attempt++) {
+        formed = WaitForNetworkFormation(both, 1);
+    }
+    ASSERT_TRUE(formed);
+    const uint32_t superframe_ms = GetSuperframeDuration(wide);
+    EXPECT_EQ(narrow.protocol->GetMessagePoolStats().messages.oversize_count,
+              0u);
+
+    // 100 bytes of payload fit the wide node's packets, not a narrow block
+    narrow.received_messages.clear();
+    ASSERT_TRUE(wide.protocol->SendData(narrow.address,
+                                        std::vector<uint8_t>(100, 0x5A)));
+    for (int i = 0; i < 3; i++) {
+        AdvanceTime(superframe_ms, 0, kStepMs);
+    }
+    EXPECT_TRUE(narrow.received_messages.empty());
+    EXPECT_GE(narrow.protocol->GetMessagePoolStats().messages.oversize_count,
+              1u);
+
+    ASSERT_TRUE(wide.protocol->SendData(narrow.address,
+                                        std::vector<uint8_t>(20, 0x5A)));
+    for (int i = 0; i < 3; i++) {
+        AdvanceTime(superframe_ms, 0, kStepMs);
+    }
+    EXPECT_EQ(narrow.received_messages.size(), 1u);
+    EXPECT_EQ(narrow.protocol->GetMessagePoolStats().messages.in_use, 0u);
+}
+
 }  // namespace test
 }  // namespace loramesher
