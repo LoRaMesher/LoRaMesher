@@ -197,7 +197,7 @@ Result SuperframeService::HandleNewSuperframe() {
         superframe_start_time_ = current_time;
     } else {
         uint32_t superframe_end_time = GetSuperframeEndTime();
-        if (current_time >= superframe_end_time) {
+        if (utils::TimeReached(current_time, superframe_end_time)) {
             superframe_start_time_ =
                 superframe_start_time_ + GetSuperframeDuration();
         } else {
@@ -335,7 +335,8 @@ bool SuperframeService::IsUnhandledSlot(uint16_t current_slot,
         return false;
     }
     // Wrap-around, also when a large time jump skips slot 0 entirely
-    new_superframe = GetRTOS().getTickCount() >= GetSuperframeEndTime();
+    new_superframe =
+        utils::TimeReached(GetRTOS().getTickCount(), GetSuperframeEndTime());
     return new_superframe;
 }
 
@@ -368,7 +369,7 @@ uint16_t SuperframeService::GetCurrentSlot() const {
     uint32_t current_time = GetRTOS().getTickCount();
 
     if (auto_advance_) {
-        if (current_time < superframe_start_time_) {
+        if (!utils::TimeReached(current_time, superframe_start_time_)) {
             // LOG_DEBUG(
             //     "[TIMING_SLOT] Node 0x%04X: current_time (%u) < "
             //     "superframe_start_time_ (%u), returning slot 0",
@@ -393,7 +394,7 @@ uint16_t SuperframeService::GetCurrentSlot() const {
         return static_cast<uint16_t>(slot_index);
     } else {
         // Calculate slot without wrapping around to new superframe
-        if (current_time < superframe_start_time_) {
+        if (!utils::TimeReached(current_time, superframe_start_time_)) {
             return 0;
         }
 
@@ -441,7 +442,7 @@ uint32_t SuperframeService::GetTimeRemainingInSlot() {
     uint16_t current_slot = GetCurrentSlot();
     uint32_t current_slot_end_time = GetSlotEndTime(current_slot);
 
-    if (current_time >= current_slot_end_time) {
+    if (utils::TimeReached(current_time, current_slot_end_time)) {
         return 0;
     }
 
@@ -458,7 +459,7 @@ uint32_t SuperframeService::GetTimeInSlot() const {
     uint32_t slot_start_time =
         superframe_start_time_ + (current_slot * slot_duration_ms_);
 
-    if (current_time < slot_start_time) {
+    if (!utils::TimeReached(current_time, slot_start_time)) {
         return 0;
     }
 
@@ -523,8 +524,11 @@ Result SuperframeService::SynchronizeWith(uint32_t external_slot_start_time,
     uint32_t superframe_duration = slot_duration * total_slots_;
 
     // Additional validation: ensure calculated time is reasonable
-    // Superframe start should be in the past but not too far in the future
-    if (external_slot_start_time > current_time + superframe_duration) {
+    // Superframe start should be in the past but not too far in the future.
+    // The signed distance on the wrapping tick counter decides which side of
+    // the current time a start lies on.
+    if (!utils::TimeReached(current_time + superframe_duration,
+                            external_slot_start_time)) {
         LOG_ERROR(
             "[TIMING_SYNC] Invalid calculated_superframe_start (%u) > "
             "reasonable future time (%u)",
@@ -883,15 +887,16 @@ uint32_t SuperframeService::CalculateNextEventTimeout() const {
         return 1;
     }
 
-    uint32_t current_slot_start =
-        superframe_start_time_ + (current_slot * slot_duration_ms_);
-    uint32_t next_slot_time = current_slot_start + slot_duration_ms_;
+    uint32_t next_slot_offset = (current_slot + 1) * slot_duration_ms_;
 
     // Calculate time until superframe end
     uint32_t superframe_end_time = GetSuperframeEndTime();
 
-    // Choose the earlier of next slot or superframe end
-    uint32_t next_event_time = std::min(next_slot_time, superframe_end_time);
+    // Choose the earlier of next slot or superframe end, compared as offsets
+    // from the superframe start so the choice holds across a tick wrap
+    uint32_t next_event_time =
+        superframe_start_time_ +
+        std::min(next_slot_offset, GetSuperframeDuration());
 
     // Log all this data
     // LOG_DEBUG("Current time: %d ms", current_time);
@@ -902,11 +907,11 @@ uint32_t SuperframeService::CalculateNextEventTimeout() const {
     // LOG_DEBUG("Superframe end time: %d ms", superframe_end_time);
 
     // If we're past the event time, handle differently based on synchronization state
-    if (current_time >= next_event_time) {
+    if (utils::TimeReached(current_time, next_event_time)) {
         // If we're past the superframe end and not updating start time in new superframe
         // (non-manager nodes), fall through to UpdateSuperframeState() immediately.
         // HandleNewSuperframe() will advance superframe_start_time_ correctly.
-        if (current_time >= superframe_end_time &&
+        if (utils::TimeReached(current_time, superframe_end_time) &&
             !update_start_time_in_new_superframe) {
             return 1;
         }
@@ -988,7 +993,7 @@ uint32_t SuperframeService::GetTimeSinceSuperframeStart() {
 
     uint32_t current_time = GetRTOS().getTickCount();
 
-    if (current_time < superframe_start_time_) {
+    if (!utils::TimeReached(current_time, superframe_start_time_)) {
         return 0;  // Before superframe started
     }
 
