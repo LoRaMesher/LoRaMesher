@@ -662,6 +662,19 @@ class LoRaMeshProtocol : public Protocol {
      */
     size_t GetRxQueueSize() const;
 
+    /**
+     * @brief Time to wait in a slot handler before a guarded frame starts
+     *
+     * @param guard_time_ms Guard time of the slot
+     * @param time_in_slot_ms Time since the slot started
+     * @return uint32_t Rest of the guard time, 0 when it has passed
+     */
+    static constexpr uint32_t GuardWaitMs(uint32_t guard_time_ms,
+                                          uint32_t time_in_slot_ms) {
+        return time_in_slot_ms < guard_time_ms ? guard_time_ms - time_in_slot_ms
+                                               : 0;
+    }
+
    private:
     /**
      * @brief Main protocol task function

@@ -221,6 +221,113 @@ INSTANTIATE_TEST_SUITE_P(Transmit, InterruptTransmitNetworkTests,
                              return info.param ? "InterruptDriven" : "Blocking";
                          });
 
+/// A line whose nodes sleep, and whose wake-up callback keeps the slot
+/// handler busy for a while before it reaches the frame of the slot
+class FrameStartInstantTests : public InterruptTransmitNetworkTests {
+   protected:
+    static constexpr uint32_t kHandlerDelayMs = 20;
+
+    struct Wake {
+        AddressType node;
+        uint32_t at_ms;
+    };
+
+    std::mutex wakes_mutex_;
+    std::vector<Wake> wakes_;
+
+    void CreateLateLine(bool interrupt_driven) {
+        wakes_.reserve(4096);
+        for (int i = 0; i < kNodeCount; i++) {
+            const AddressType address = static_cast<AddressType>(0x2000 + i);
+            TestNode& node = CreateNode(
+                "N" + std::to_string(i + 1), address,
+                i == 0 ? NodeRole::NETWORK_MANAGER : NodeRole::NODE_ONLY,
+                PinConfig(), RadioConfig(),
+                [this, address,
+                 interrupt_driven](LoRaMeshProtocolConfig& config) {
+                    config.setInterruptDrivenTransmit(interrupt_driven);
+                    config.setPrepareSleepCallback(
+                        [](const power::SleepContext&) {
+                            return power::SleepResult{true};
+                        });
+                    config.setWakeUpCallback(
+                        [this, address](power::PowerState) {
+                            {
+                                std::lock_guard<std::mutex> lock(wakes_mutex_);
+                                wakes_.push_back(
+                                    Wake{address, GetRTOS().getTickCount()});
+                            }
+                            GetRTOS().delay(kHandlerDelayMs);
+                        });
+                });
+            line_.push_back(&node);
+        }
+        for (int i = 0; i < kNodeCount; i++) {
+            for (int j = i + 1; j < kNodeCount; j++) {
+                SetLinkStatus(*line_[i], *line_[j], j == i + 1);
+            }
+        }
+    }
+};
+
+TEST_P(FrameStartInstantTests, AGuardedFrameStartsOneGuardAfterItsSlot) {
+    const bool interrupt_driven = GetParam();
+    CreateLateLine(interrupt_driven);
+    RecordFrames();
+    ASSERT_NO_FATAL_FAILURE(FormNetwork());
+
+    const uint32_t superframe_ms = GetSuperframeDuration(*line_.front());
+    for (int i = 0; i < 2 * kTrafficSuperframes; i++) {
+        RunTrafficSuperframe(i, superframe_ms);
+    }
+    AdvanceTime(superframe_ms, 0, kStepMs);
+    virtual_network_.SetTransmitObserver(nullptr);
+
+    const uint32_t guard_ms =
+        LoRaMeshProtocolConfig(line_.front()->address).getGuardTime();
+    ASSERT_GT(guard_ms, kHandlerDelayMs);
+
+    // Frames of a slot whose handler first ran the wake-up callback. The
+    // callback was entered at the slot start, and a frame that leaves this
+    // soon after it is a guarded one: a subslotted frame starts later.
+    size_t late_handler_frames = 0;
+    std::lock_guard<std::mutex> frames_lock(frames_mutex_);
+    std::lock_guard<std::mutex> wakes_lock(wakes_mutex_);
+    for (const AirFrame& frame : frames_) {
+        auto message = BaseMessage::CreateFromSerialized(frame.bytes);
+        if (!message) {
+            continue;
+        }
+        for (const Wake& wake : wakes_) {
+            if (wake.node != frame.source || frame.start_ms < wake.at_ms ||
+                frame.start_ms - wake.at_ms > guard_ms + 2 * kHandlerDelayMs) {
+                continue;
+            }
+            late_handler_frames++;
+            EXPECT_EQ(frame.start_ms - wake.at_ms, guard_ms)
+                << "Frame of 0x" << std::hex << frame.source << std::dec
+                << " at " << frame.start_ms << " ms, slot start at "
+                << wake.at_ms << " ms";
+        }
+    }
+    std::printf("TXIRQ interrupt_driven=%d wakes=%zu late_handler_frames=%zu\n",
+                interrupt_driven ? 1 : 0, wakes_.size(), late_handler_frames);
+    EXPECT_GT(late_handler_frames, 0u)
+        << "No frame left in a slot that began with the wake-up callback";
+}
+
+INSTANTIATE_TEST_SUITE_P(Transmit, FrameStartInstantTests, ::testing::Bool(),
+                         [](const ::testing::TestParamInfo<bool>& info) {
+                             return info.param ? "InterruptDriven" : "Blocking";
+                         });
+
+TEST(GuardWaitTest, TheHandlerTimeIsPartOfTheGuard) {
+    EXPECT_EQ(protocols::LoRaMeshProtocol::GuardWaitMs(50, 0), 50u);
+    EXPECT_EQ(protocols::LoRaMeshProtocol::GuardWaitMs(50, 20), 30u);
+    EXPECT_EQ(protocols::LoRaMeshProtocol::GuardWaitMs(50, 50), 0u);
+    EXPECT_EQ(protocols::LoRaMeshProtocol::GuardWaitMs(50, 400), 0u);
+}
+
 class InterruptTransmitRecoveryTests : public InterruptTransmitNetworkTests {};
 
 TEST_F(InterruptTransmitRecoveryTests, ALostInterruptIsRecoveredByTheTimeout) {

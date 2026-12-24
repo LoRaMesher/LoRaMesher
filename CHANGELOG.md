@@ -253,6 +253,10 @@ Other changes:
   `setActionSent()`, `ClearActionSent()`, `GetTransmitRemainingMs()` and
   `GetTransmitStats()`. Not measured on hardware yet.
   See `PROTOCOL_SPEC.md` §5.7.9.
+- A frame of a TX or control slot starts one guard time after the slot
+  start with the blocking transmit too. The blocking transmit waited one
+  full guard time after its slot handler had run, so a handler that took
+  20 ms (a wake-up callback, for example) moved the frame 20 ms.
 - `RTOS::WaitForNotify()` on FreeRTOS converts its timeout from
   milliseconds to ticks. It passed the value as ticks, which is the same
   only with a 1 ms tick.

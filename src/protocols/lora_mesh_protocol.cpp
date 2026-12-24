@@ -1610,14 +1610,11 @@ Result LoRaMeshProtocol::TrySendGuardedMessage(
         return Result::Success();
     }
 
-    uint32_t wait_ms = guard_time_ms;
-    if (interrupt_driven_transmit_) {
-        // The frame starts one guard time after the slot start. The time
-        // this handler already took is part of the guard, not added to it.
-        const uint32_t time_in_slot = superframe_service_->GetTimeInSlot();
-        wait_ms =
-            time_in_slot < guard_time_ms ? guard_time_ms - time_in_slot : 0;
-    }
+    // The frame starts one guard time after the slot start, with the
+    // blocking and with the interrupt-driven transmit. The time this
+    // handler already took is part of the guard, not added to it.
+    const uint32_t wait_ms =
+        GuardWaitMs(guard_time_ms, superframe_service_->GetTimeInSlot());
     if (wait_ms > 0) {
         GetRTOS().delay(wait_ms);
     }
