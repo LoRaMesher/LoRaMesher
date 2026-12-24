@@ -16,7 +16,6 @@
 #include <algorithm>
 #include <array>
 #include <cstring>
-#include <iostream>
 #include <memory>
 #include <mutex>
 #include <vector>
@@ -235,13 +234,13 @@ uint32_t ForwardInSilentWindow() {
 void SendReadingToGateway() {
     const auto gateway = mesher->GetClosestGateway();
     if (!gateway) {
-        std::cout << "No gateway known yet" << std::endl;
+        Serial.printf("No gateway known yet\n");
         return;
     }
     Result ready = mesher->IsReadyToSend(gateway->destination);
     if (!ready) {
-        std::cout << "Not ready to send: " << ready.GetErrorMessage()
-                  << std::endl;
+        Serial.printf("Not ready to send: %s\n",
+                      ready.GetErrorMessage().c_str());
         return;
     }
     ++reading;
@@ -249,10 +248,10 @@ void SendReadingToGateway() {
     std::memcpy(payload.data(), &reading, sizeof(reading));
     Result result = mesher->Send(gateway->destination, payload);
     if (result) {
-        std::cout << "Reading " << reading << " sent to gateway 0x" << std::hex
-                  << gateway->destination << std::dec << std::endl;
+        Serial.printf("Reading %u sent to gateway 0x%x\n",
+                      static_cast<unsigned>(reading), gateway->destination);
     } else {
-        std::cerr << "Send failed: " << result.GetErrorMessage() << std::endl;
+        Serial.printf("Send failed: %s\n", result.GetErrorMessage().c_str());
     }
 }
 
@@ -286,13 +285,13 @@ void ConfigureAndUseLoraMesher() {
     mesher->SetDataCallback(OnDataReceived);
 
     if (is_gateway && !uplink.Begin()) {
-        std::cerr << "Uplink not available" << std::endl;
+        Serial.printf("Uplink not available\n");
     }
 
     Result init_result = mesher->Start();
     if (!init_result) {
-        std::cerr << "Failed to start LoraMesher: "
-                  << init_result.GetErrorMessage() << std::endl;
+        Serial.printf("Failed to start LoraMesher: %s\n",
+                      init_result.GetErrorMessage().c_str());
     }
 }
 

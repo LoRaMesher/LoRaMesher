@@ -11,9 +11,10 @@
 
 #pragma once
 
+#include <Arduino.h>
+
 #include <cstddef>
 #include <cstdint>
-#include <iostream>
 
 /**
  * @brief What the gateway needs from its second link
@@ -69,7 +70,7 @@ class PrintingUplinkLink : public UplinkLink {
         : startup_ms_(startup_ms), ms_per_byte_(ms_per_byte) {}
 
     bool Begin() override {
-        std::cout << "Uplink: printing stub, no second radio" << std::endl;
+        Serial.printf("Uplink: printing stub, no second radio\n");
         return true;
     }
 
@@ -79,11 +80,11 @@ class PrintingUplinkLink : public UplinkLink {
     }
 
     bool Send(const uint8_t* data, size_t length) override {
-        std::cout << "Uplink: " << length << " bytes:" << std::hex;
+        Serial.printf("Uplink: %u bytes:", static_cast<unsigned>(length));
         for (size_t i = 0; i < length; ++i) {
-            std::cout << " " << static_cast<int>(data[i]);
+            Serial.printf(" %x", data[i]);
         }
-        std::cout << std::dec << std::endl;
+        Serial.printf("\n");
         ++frames_sent_;
         return true;
     }
