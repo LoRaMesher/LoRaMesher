@@ -40,6 +40,29 @@ summary, see [CHANGELOG.md](CHANGELOG.md).
 - The library logs WARNING and ERROR lines by default (it logged DEBUG and
   up). Add `-DLORAMESHER_LOG_LEVEL=1` (INFO) or `=0` (DEBUG) to `build_flags`
   to get the earlier output. See the README section "Logging".
+- `Send()` to a destination without a route returns `kNoRoute` and sends
+  nothing. It used to return success. Code that sends right after joining
+  has to handle the error: wait until `IsReadyToSend(destination)` succeeds,
+  or retry. `SendReliable()` to such a destination returns a `MessageId` with
+  `source == 0`. Group and broadcast sends need no route and are unchanged.
+- `IsReadyToSend()` of a node that has just joined is not ready until its
+  second sync beacon as a member, about one superframe. Code that polls it
+  needs no change. Code that sends without asking loses that message as
+  before.
+- A node that a network does not admit gives it up after three join rounds.
+  `IsJoinSuspended()` then returns true. A `NODE_ONLY` node asks again about
+  every 256 superframes. An `AUTO` node creates its own network with a new
+  network id.
+- A member enters `FAULT_RECOVERY` after five missed sync beacons (was
+  four), so a lost manager is noticed one superframe later.
+- The default of `max_hops` is 5 everywhere. A node more than `max_hops`
+  hops from the manager is not admitted. Raise the value on every node of
+  the network for a deeper network.
+- An application `IStateStore` can override `Capacity()` to report its size.
+  With deep sleep enabled, `Configure` then warns when the configured limits
+  allow a saved state that does not fit. The default reports no limit.
+- The upgrade window also covers the reliable prefix: a 2.0.0 node misreads
+  a 3.0.0 reliable message, as it misreads the beacon.
 
 See [CHANGELOG.md](CHANGELOG.md) for the full list of changes.
 
