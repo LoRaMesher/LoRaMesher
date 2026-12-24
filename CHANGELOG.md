@@ -233,6 +233,14 @@ Other changes:
   driver for a second radio. See `PROTOCOL_SPEC.md` §5.10.5.
 - `LoraMesher::IsJoinSuspended()` tells that the node gave up a network
   that did not admit it (#218).
+- Network presets: `NetworkPresetConfig::Create(NetworkPreset, radio)` returns
+  a radio and a protocol configuration for one kind of network (`BALANCED`,
+  `BATTERY_SENSOR`, `LOW_LATENCY`, `HIGH_THROUGHPUT`, `LONG_RANGE`,
+  `LARGE_NETWORK`). `Validate()` refuses a combination that cannot keep its
+  duty cycle or that leaves its sub-band of the 863 to 870 MHz band, and
+  `Estimate()` gives the superframe, delay, capacity and radio time for a
+  network size. See `README.md` "Network presets" and
+  `examples/preset_example`.
 
 ### Fixed
 - A reliable message whose 8-bit sequence came round is no longer

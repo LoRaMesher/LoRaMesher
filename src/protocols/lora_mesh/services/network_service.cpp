@@ -1834,15 +1834,9 @@ uint32_t NetworkService::CalculateTimeOnAir(uint8_t message_size) const {
 
 uint32_t NetworkService::CalculateNMTxTimeMs(uint8_t rt_node_count,
                                              uint8_t nm_data_slots) const {
-    uint8_t sync_size = static_cast<uint8_t>(
-        BaseHeader::Size() + SyncBeaconHeader::SyncBeaconFieldsSize());
-    uint8_t rt_entries = (rt_node_count > 0) ? rt_node_count - 1 : 0;
-    uint8_t rt_size = static_cast<uint8_t>(std::min(
-        BaseHeader::Size() + RoutingTableHeader::RoutingTableFieldsSize() +
-            rt_entries * RoutingTableEntry::Size(),
-        static_cast<size_t>(255)));
-    return CalculateTimeOnAir(sync_size) + CalculateTimeOnAir(rt_size) +
-           nm_data_slots * CalculateTimeOnAir(config_.max_packet_size);
+    return ComputeManagerTxTimeMs(
+        rt_node_count, nm_data_slots, config_.max_packet_size,
+        [this](uint8_t size) { return CalculateTimeOnAir(size); });
 }
 
 uint32_t NetworkService::CalculateMinSlotDuration() const {
@@ -1850,15 +1844,7 @@ uint32_t NetworkService::CalculateMinSlotDuration() const {
     if (max_toa == 0) {
         return ISuperframeService::DEFAULT_SLOT_DURATION_MS;
     }
-
-    // Slot must fit: guard_time + ToA(max_packet) + processing margin.
-    // Margin covers superframe detection latency (20 ms) + task scheduling.
-    static constexpr uint32_t kProcessingMarginMs = 50;
-    uint32_t raw = max_toa + config_.guard_time_ms + kProcessingMarginMs;
-
-    // Round up to the nearest 50 ms
-    static constexpr uint32_t kRoundMs = 50;
-    return ((raw + kRoundMs - 1) / kRoundMs) * kRoundMs;
+    return ComputeSlotDurationMs(max_toa, config_.guard_time_ms);
 }
 
 uint8_t NetworkService::CalculateLinkStability(const NetworkNodeRoute& node) {
