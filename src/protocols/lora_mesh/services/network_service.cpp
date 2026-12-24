@@ -3292,24 +3292,30 @@ namespace {
 /**
  * @brief Whether a sync beacon's schedule parameters are internally consistent
  *
- * Every node lays out its superframe from the beacon, so a beacon announcing a
- * depth beyond the protocol limit, a superframe larger than this node can
- * schedule, a sync band that cannot fit in the announced superframe, or slots
- * of no duration, is discarded as a whole.
+ * Every node lays out its superframe from the beacon, so a beacon is discarded
+ * as a whole when it announces a depth beyond the protocol limit, a hop count
+ * above its own depth, a superframe larger than this node can schedule, a
+ * superframe that cannot hold the sync band and the control band the beacon
+ * announces, or slots of no duration. Every bound comes from the beacon or
+ * from a fixed size, none from the slot configuration of this node.
  */
 bool IsPlausibleSyncBeacon(const SyncBeaconMessage& beacon) {
     if (beacon.GetSlotDuration() == 0) {
         return false;
     }
     const uint8_t depth = beacon.GetMaxHops();
-    if (depth > LoRaMeshProtocolConfig::kMaxHopsLimit) {
+    if (depth > LoRaMeshProtocolConfig::kMaxHopsLimit ||
+        beacon.GetHopCount() > depth) {
         return false;
     }
     const SlotCount total_slots = beacon.GetTotalSlots();
     if (total_slots > kMaxSuperframeSlots) {
         return false;
     }
-    return total_slots == 0 || static_cast<uint16_t>(depth) + 1 <= total_slots;
+    // One sync slot per hop layer, then one control slot per node
+    const uint32_t announced_bands =
+        static_cast<uint32_t>(depth) + 1 + beacon.GetNodeCount();
+    return total_slots == 0 || announced_bands <= total_slots;
 }
 
 }  // namespace
@@ -3372,12 +3378,14 @@ Result NetworkService::ProcessSyncBeacon(const BaseMessage& message,
         reception_timestamp);
 
     if (!IsPlausibleSyncBeacon(sync_beacon)) {
-        LOG_WARNING(
-            "Discarding sync beacon from 0x%04X: depth %u, %u total slots, "
-            "slot duration %u ms",
-            sync_beacon.GetSource(), sync_beacon.GetMaxHops(),
+        CountRangeCheckFailure(RangeCheckFailure::kSyncBeacon);
+        LOG_DEBUG(
+            "Discarding sync beacon from 0x%04X: hop %u of depth %u, %u "
+            "nodes, %u total slots, slot duration %u ms",
+            sync_beacon.GetSource(), sync_beacon.GetHopCount(),
+            sync_beacon.GetMaxHops(), sync_beacon.GetNodeCount(),
             sync_beacon.GetTotalSlots(), sync_beacon.GetSlotDuration());
-        return Result::Success();
+        return Result::Error(LoraMesherErrorCode::kInvalidParameter);
     }
 
     // A network that refused this node, or did not answer it, starts no new

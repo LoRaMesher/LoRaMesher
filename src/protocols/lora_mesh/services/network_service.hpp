@@ -501,6 +501,29 @@ class NetworkService : public INetworkService {
     uint8_t GetMyControlSlotIndex() const { return my_control_slot_index_; }
 
     /**
+     * @brief What a range check refused
+     */
+    enum class RangeCheckFailure : uint8_t {
+        /// Sync beacon whose schedule parameters contradict each other
+        kSyncBeacon = 0,
+        kCount
+    };
+
+    /**
+     * @brief Number of frames or saved states a range check refused
+     *
+     * The counters start at 0 when the service is created and are never
+     * reset. A refused frame is dropped and changes no state.
+     *
+     * @param reason Which check
+     * @return Number of refusals since the service was created
+     */
+    uint32_t GetRangeCheckFailureCount(RangeCheckFailure reason) const {
+        return range_check_failures_[static_cast<size_t>(reason)].load(
+            std::memory_order_relaxed);
+    }
+
+    /**
      * @brief Consecutive superframes that ended without a sync beacon
      *        (members only)
      *
@@ -1698,6 +1721,17 @@ class NetworkService : public INetworkService {
 
     bool pending_slot_table_rebuild_ =
         false;  ///< Flag indicating slot table rebuild is deferred to next superframe boundary
+
+    /// Count one refusal of a range check
+    void CountRangeCheckFailure(RangeCheckFailure reason) const {
+        range_check_failures_[static_cast<size_t>(reason)].fetch_add(
+            1, std::memory_order_relaxed);
+    }
+
+    /// Refusals of each range check since the service was created
+    mutable std::array<std::atomic<uint32_t>,
+                       static_cast<size_t>(RangeCheckFailure::kCount)>
+        range_check_failures_{};
 
     // Control slot assignment
     uint8_t my_control_slot_index_ =

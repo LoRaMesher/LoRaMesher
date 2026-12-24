@@ -7,13 +7,6 @@
 #
 # Format: <harness>/<file>  # what the harness reports
 #
-# A sync beacon announces fewer slots than the layout the node computes from
-# the same beacon: the slot table holds slots outside the superframe.
-fuzz_rx_single/crash-9311c8ca732752d9bb0bb2786c3d133b631c49c1                # I2 slot number outside the superframe, after a frame
-fuzz_rx_single/crash-f943742cadbf0620b1b41c47eb41214f0826f5a4                # I2 slot number outside the superframe, after a frame
-fuzz_rx_seq/crash-df338c8ba9783764ab486c89e2b2034d29052e08                   # I2 slot number outside the superframe, after a frame
-fuzz_rx_seq/crash-8d2e16f608ea82227898099bf556171460be29fb                   # I2 slot number outside the superframe, after a frame
-#
 # A join response assigns a control slot index at or above max_network_nodes.
 fuzz_rx_single/crash-16b7ce4630669a80531dfbcc7951d471c834dc86                # I6 own control slot index, after a frame
 fuzz_rx_seq/crash-50d78b41a3fded8248ef1e763f61254cf76046b7                   # I6 own control slot index, after a frame
