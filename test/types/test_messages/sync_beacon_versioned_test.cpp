@@ -111,23 +111,20 @@ TEST(SyncBeaconVersionedTest, SerializesTheDocumentedBytes) {
     EXPECT_EQ(bytes->size(), 21u);
 }
 
-TEST(SyncBeaconVersionedTest, HasTheSizeOfTheUnversionedBeacon) {
-    auto legacy = SyncBeaconMessage::CreateOriginal(0xFFFF, 0x0A01, 0xBEEF, 20,
-                                                    750, 0x0A01, 50, 5, 3);
-    ASSERT_TRUE(legacy.has_value());
-    EXPECT_EQ(legacy->GetTotalSize(), MakeBeacon().GetTotalSize());
-    EXPECT_EQ(legacy->ToBaseMessage().GetType(), MessageType::SYNC_BEACON);
+TEST(SyncBeaconVersionedTest, HasTheSizeOfTheBeaconOfRelease2) {
+    EXPECT_EQ(MakeBeacon().GetTotalSize(), 21u);
+    EXPECT_EQ(static_cast<uint8_t>(MessageType::SYNC_BEACON), 0x41);
+    EXPECT_EQ(static_cast<uint8_t>(MessageType::SYNC_BEACON_LEGACY), 0x46);
 }
 
 TEST(SyncBeaconVersionedTest, RoundTripsThroughBaseMessage) {
     const SyncBeaconMessage beacon = MakeBeacon(3, 0x012345, 7);
     const BaseMessage base = beacon.ToBaseMessage();
-    EXPECT_EQ(base.GetType(), MessageType::SYNC_BEACON_VERSIONED);
+    EXPECT_EQ(base.GetType(), MessageType::SYNC_BEACON);
     EXPECT_EQ(base.GetPayload().size(), 15u);
 
     auto parsed = SyncBeaconMessage::CreateFromBaseMessage(base);
     ASSERT_TRUE(parsed.has_value());
-    EXPECT_TRUE(parsed->GetHeader().IsVersioned());
     EXPECT_EQ(parsed->GetHeader().GetWireVersion(), wire::kWireVersion);
     EXPECT_EQ(parsed->GetHeader().GetLayoutFlags(), 0);
     EXPECT_EQ(parsed->GetHeader().GetConfigHash(), 0x5A);
@@ -153,15 +150,15 @@ TEST(SyncBeaconVersionedTest, RefusesAnyOtherPayloadSize) {
     const auto payload = base.GetPayload();
 
     std::vector<uint8_t> shorter(payload.begin(), payload.end() - 1);
-    auto short_message = BaseMessage::Create(
-        0xFFFF, 0x0A01, MessageType::SYNC_BEACON_VERSIONED, shorter);
+    auto short_message =
+        BaseMessage::Create(0xFFFF, 0x0A01, MessageType::SYNC_BEACON, shorter);
     ASSERT_TRUE(short_message.has_value());
     EXPECT_FALSE(SyncBeaconMessage::CreateFromBaseMessage(*short_message));
 
     std::vector<uint8_t> longer(payload.begin(), payload.end());
     longer.push_back(0x00);
-    auto long_message = BaseMessage::Create(
-        0xFFFF, 0x0A01, MessageType::SYNC_BEACON_VERSIONED, longer);
+    auto long_message =
+        BaseMessage::Create(0xFFFF, 0x0A01, MessageType::SYNC_BEACON, longer);
     ASSERT_TRUE(long_message.has_value());
     EXPECT_FALSE(SyncBeaconMessage::CreateFromBaseMessage(*long_message));
 }
@@ -170,29 +167,42 @@ TEST(SyncBeaconVersionedTest, ForwardedBeaconRepeatsVersionFlagsAndHash) {
     const SyncBeaconMessage beacon = MakeBeacon(1, 80, 5);
     auto forwarded = beacon.CreateForwardedBeacon(0x0A02, 750, 50);
     ASSERT_TRUE(forwarded.has_value());
-    EXPECT_TRUE(forwarded->GetHeader().IsVersioned());
     EXPECT_EQ(forwarded->GetHeader().GetVerFlags(),
               beacon.GetHeader().GetVerFlags());
     EXPECT_EQ(forwarded->GetHeader().GetConfigHash(), 0x5A);
     EXPECT_EQ(forwarded->GetSource(), 0x0A02);
     EXPECT_EQ(forwarded->GetHopCount(), 2);
-    EXPECT_EQ(forwarded->ToBaseMessage().GetType(),
-              MessageType::SYNC_BEACON_VERSIONED);
+    EXPECT_EQ(forwarded->ToBaseMessage().GetType(), MessageType::SYNC_BEACON);
 }
 
-TEST(SyncBeaconVersionedTest, UnversionedBeaconKeepsItsBytes) {
-    auto legacy = SyncBeaconMessage::CreateOriginal(0xFFFF, 0x0A01, 0xBEEF, 20,
+// A beacon that was given no version bytes carries this firmware's version,
+// no flag and the hash value that is not checked
+TEST(SyncBeaconVersionedTest, DefaultsToTheCurrentVersionAndTheUncheckedHash) {
+    auto beacon = SyncBeaconMessage::CreateOriginal(0xFFFF, 0x0A01, 0xBEEF, 20,
                                                     750, 0x0A01, 50, 5, 3);
-    ASSERT_TRUE(legacy.has_value());
-    auto bytes = legacy->Serialize();
+    ASSERT_TRUE(beacon.has_value());
+    auto bytes = beacon->Serialize();
     ASSERT_TRUE(bytes.has_value());
     const std::vector<uint8_t> expected = {
+        0xFF, 0xFF, 0x01, 0x0A, 0x41, 0x0F, 0x20, 0x00, 0xEF, 0xBE, 0x14,
+        0x00, 0xEE, 0x02, 0x01, 0x0A, 0x05, 0x32, 0x00, 0x00, 0x03,
+    };
+    EXPECT_EQ(*bytes, expected);
+    EXPECT_EQ(beacon->GetHeader().GetWireVersion(), wire::kWireVersion);
+    EXPECT_EQ(beacon->GetHeader().GetConfigHash(), wire::kConfigHashUnchecked);
+}
+
+// The layout of release 2.0.0 (type 0x46) is not parsed
+TEST(SyncBeaconVersionedTest, BeaconOfRelease2IsNotParsed) {
+    const std::vector<uint8_t> legacy = {
         0xFF, 0xFF, 0x01, 0x0A, 0x46, 0x0F, 0xEF, 0xBE, 0x14, 0x00, 0xEE,
         0x02, 0x01, 0x0A, 0x00, 0x32, 0x00, 0x00, 0x00, 0x05, 0x03,
     };
-    EXPECT_EQ(*bytes, expected);
-    EXPECT_FALSE(legacy->GetHeader().IsVersioned());
-    EXPECT_EQ(legacy->GetHeader().GetWireVersion(), 0);
+    EXPECT_FALSE(SyncBeaconMessage::CreateFromSerialized(legacy).has_value());
+    auto base = BaseMessage::CreateFromSerialized(legacy);
+    ASSERT_TRUE(base.has_value());
+    EXPECT_EQ(base->GetType(), MessageType::SYNC_BEACON_LEGACY);
+    EXPECT_FALSE(SyncBeaconMessage::CreateFromBaseMessage(*base).has_value());
 }
 
 }  // namespace test

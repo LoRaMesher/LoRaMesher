@@ -84,11 +84,6 @@ class INetworkService {
 
         /// When true, RTENTRY log lines include capability/data-slot fields.
         bool log_routing_capabilities = false;
-
-        /// When true, the node sends and accepts the versioned sync beacon
-        /// (type 0x41) and refuses the unversioned one (type 0x46). When
-        /// false it is the other way round.
-        bool versioned_beacon = false;
     };
 
     // Node management methods

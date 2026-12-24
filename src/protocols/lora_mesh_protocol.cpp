@@ -318,7 +318,6 @@ Result LoRaMeshProtocol::Configure(const LoRaMeshProtocolConfig& config) {
         config.getConsecutiveMissedForInactivation();
     net_config.min_consecutive_for_reactivation =
         config.getMinConsecutiveForReactivation();
-    net_config.versioned_beacon = config.getVersionedBeacon();
 
     Result result = network_service_->Configure(net_config);
     if (!result) {

@@ -2310,11 +2310,6 @@ TEST_F(NetworkServiceCoverageTest, ImplausibleSyncBeaconIsIgnoredWhole) {
     service_->SetState(INetworkService::ProtocolState::NORMAL_OPERATION);
     ASSERT_NE(service_->GetNetworkManagerAddress(), kNMAddress);
 
-    // Depth beyond the protocol hop limit.
-    service_->ProcessReceivedMessage(
-        MakeSyncBeacon(kNMAddress, 0xABCD, /*max_hops=*/200), 100);
-    EXPECT_NE(service_->GetNetworkManagerAddress(), kNMAddress);
-
     // Sync band larger than the announced superframe.
     service_->ProcessReceivedMessage(
         MakeSyncBeacon(kNMAddress, 0xABCD, /*max_hops=*/12, /*total_slots=*/10),
@@ -2341,18 +2336,19 @@ class ZeroSlotDurationSyncBeaconTest
 
     static std::vector<uint8_t> Frame() {
         return {
-            0xFF, 0xFF,              // destination: broadcast
-            0x02, 0x00,              // source
-            0x46,                    // type: SYNC_BEACON
-            0x0F,                    // payload size
-            0x00, 0x00,              // network id
-            0x14, 0x00,              // total slots
-            0x00, 0x00,              // slot duration (ms)
-            0x02, 0x00,              // network manager
-            0x00,                    // hop count
-            0x00, 0x00, 0x00, 0x00,  // propagation delay (ms)
-            0x01,                    // max hops
-            0x01,                    // node count
+            0xFF, 0xFF,        // destination: broadcast
+            0x02, 0x00,        // source
+            0x41,              // type: SYNC_BEACON
+            0x0F,              // payload size
+            0x20,              // version 1, no layout flag
+            0x00,              // configuration hash: not checked
+            0x00, 0x00,        // network id
+            0x14, 0x00,        // total slots
+            0x00, 0x00,        // slot duration (ms)
+            0x02, 0x00,        // network manager
+            0x01,              // hop count 0, max hops 1
+            0x00, 0x00, 0x00,  // propagation delay (ms)
+            0x01,              // node count
         };
     }
 };

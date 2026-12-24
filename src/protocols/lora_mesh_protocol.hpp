@@ -464,6 +464,17 @@ class LoRaMeshProtocol : public Protocol {
     uint32_t GetSlotDuration();
 
     /**
+     * @brief Order of the data band the slot table is laid out in
+     *
+     * A manager uses its configured order. A member uses the order its
+     * manager announces in the sync beacon, whatever its own configuration
+     * says.
+     */
+    DataBandOrder GetDataBandOrderInUse() const {
+        return network_service_->GetDataBandOrderInUse();
+    }
+
+    /**
      * @brief Get current slot table
      *
      * @return Consistent copy of the active slot allocations

@@ -90,16 +90,10 @@ std::optional<SyncBeaconMessage> SyncBeaconMessage::CreateFromBaseMessage(
     const BaseMessage& msg) {
     auto payload = msg.GetPayload();
 
-    if (msg.GetType() == MessageType::SYNC_BEACON_VERSIONED) {
-        // A versioned layout has one exact size
-        if (payload.size() != SyncBeaconHeader::SyncBeaconFieldsSize()) {
-            LOG_ERROR(
-                "Versioned sync beacon payload of %zu bytes, expected %zu",
-                payload.size(), SyncBeaconHeader::SyncBeaconFieldsSize());
-            return std::nullopt;
-        }
-    } else if (payload.size() < SyncBeaconHeader::SyncBeaconFieldsSize()) {
-        LOG_ERROR("Payload too small for sync beacon fields: %zu < %zu",
+    // The layout has one exact size
+    if (msg.GetType() != MessageType::SYNC_BEACON ||
+        payload.size() != SyncBeaconHeader::SyncBeaconFieldsSize()) {
+        LOG_ERROR("Sync beacon payload of %zu bytes, expected %zu",
                   payload.size(), SyncBeaconHeader::SyncBeaconFieldsSize());
         return std::nullopt;
     }

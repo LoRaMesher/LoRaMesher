@@ -29,35 +29,20 @@ void SyncBeaconService::SetSyncBeaconPreSendCallback(BaseMessage& base_msg) {
             kSerializationOverheadMs;
 
         auto payload = msg.MutablePayload();
-        if (msg.GetType() == MessageType::SYNC_BEACON_VERSIONED) {
-            // 24-bit little-endian delay of the versioned layout
-            constexpr size_t kOffset =
-                SyncBeaconHeader::kVersionedPropagationDelayPayloadOffset;
-            constexpr size_t kSize =
-                SyncBeaconHeader::kVersionedPropagationDelaySize;
-            if (payload.size() < kOffset + kSize) {
-                LOG_ERROR(
-                    "Pre-send callback: payload too small for propagation "
-                    "delay");
-                return;
-            }
-            const uint32_t delay =
-                std::min(actual_time, wire::kMaxPropagationDelayMs);
-            payload[kOffset] = static_cast<uint8_t>(delay & 0xFF);
-            payload[kOffset + 1] = static_cast<uint8_t>((delay >> 8) & 0xFF);
-            payload[kOffset + 2] = static_cast<uint8_t>((delay >> 16) & 0xFF);
-        } else {
-            constexpr size_t kOffset =
-                SyncBeaconHeader::kPropagationDelayPayloadOffset;
-            if (payload.size() < kOffset + sizeof(uint32_t)) {
-                LOG_ERROR(
-                    "Pre-send callback: payload too small for propagation "
-                    "delay");
-                return;
-            }
-            std::memcpy(payload.data() + kOffset, &actual_time,
-                        sizeof(uint32_t));
+        // 24-bit little-endian delay
+        constexpr size_t kOffset =
+            SyncBeaconHeader::kPropagationDelayPayloadOffset;
+        constexpr size_t kSize = SyncBeaconHeader::kPropagationDelaySize;
+        if (payload.size() < kOffset + kSize) {
+            LOG_ERROR(
+                "Pre-send callback: payload too small for propagation delay");
+            return;
         }
+        const uint32_t delay =
+            std::min(actual_time, wire::kMaxPropagationDelayMs);
+        payload[kOffset] = static_cast<uint8_t>(delay & 0xFF);
+        payload[kOffset + 1] = static_cast<uint8_t>((delay >> 8) & 0xFF);
+        payload[kOffset + 2] = static_cast<uint8_t>((delay >> 16) & 0xFF);
 
         LOG_DEBUG("Pre-send callback: updated propagation_delay to %" PRIu32
                   " ms",
@@ -106,11 +91,9 @@ Result SyncBeaconService::SendSyncBeacon(const Context& ctx) {
         return Result::Error(LoraMesherErrorCode::kConfigurationError);
     }
 
-    if (ctx.versioned_beacon) {
-        sync_beacon_opt->SetVersioned(
-            wire::MakeVerFlags(wire::kWireVersion, ctx.layout_flags),
-            ctx.config_hash);
-    }
+    sync_beacon_opt->SetVersioned(
+        wire::MakeVerFlags(wire::kWireVersion, ctx.layout_flags),
+        ctx.config_hash);
 
     // Convert to base message and queue for transmission
     BaseMessage base_msg = sync_beacon_opt.value().ToBaseMessage();

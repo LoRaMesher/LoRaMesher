@@ -1,10 +1,12 @@
 /**
  * @file versioned_beacon_network_test.cpp
- * @brief Networks of nodes that speak the versioned sync beacon
+ * @brief Networks formed over the sync beacon with version, layout flags and
+ * configuration hash
  */
 
 #include <gtest/gtest.h>
 
+#include <map>
 #include <vector>
 
 #include "lora_mesh_test_fixture.hpp"
@@ -17,14 +19,68 @@ using ProtocolState = protocols::lora_mesh::INetworkService::ProtocolState;
 
 class VersionedBeaconNetworkTests : public LoRaMeshTestFixture {
    protected:
-    static void EnableVersionedBeacon(LoRaMeshProtocolConfig& config) {
-        config.setVersionedBeacon(true);
+    using SlotType = types::protocols::lora_mesh::SlotAllocation::SlotType;
+
+    TestNode& CreateNodeWithOrder(const std::string& name, AddressType address,
+                                  NodeRole role, DataBandOrder order) {
+        return CreateNode(name, address, role, PinConfig(), RadioConfig(),
+                          [order](LoRaMeshProtocolConfig& config) {
+                              config.setDataBandOrder(order);
+                          });
     }
 
-    TestNode& CreateVersionedNode(const std::string& name, AddressType address,
-                                  NodeRole role) {
-        return CreateNode(name, address, role, PinConfig(), RadioConfig(),
-                          EnableVersionedBeacon);
+    /// Slots of the data band in which @p node transmits
+    static std::vector<uint16_t> TxSlots(const TestNode& node) {
+        std::vector<uint16_t> slots;
+        for (const auto& slot : node.protocol->GetSlotTable()) {
+            if (slot.type == SlotType::TX) {
+                slots.push_back(slot.slot_number);
+            }
+        }
+        return slots;
+    }
+
+    /**
+     * Every node lays the data band out in @p order, owns its data slots
+     * and no slot has two transmitters.
+     */
+    void ExpectOneLayout(const std::vector<TestNode*>& nodes,
+                         DataBandOrder order) {
+        std::map<uint16_t, AddressType> owner;
+        for (const TestNode* node : nodes) {
+            EXPECT_EQ(node->protocol->GetDataBandOrderInUse(), order)
+                << node->name;
+            const auto slots = TxSlots(*node);
+            EXPECT_EQ(slots.size(), 2u) << node->name;
+            for (uint16_t slot : slots) {
+                const auto [it, inserted] = owner.emplace(slot, node->address);
+                EXPECT_TRUE(inserted)
+                    << "slot " << slot << " has two transmitters: 0x"
+                    << std::hex << it->second << " and 0x" << node->address;
+            }
+        }
+    }
+
+    /// Manager and two members in reach of each other, all joined
+    std::vector<TestNode*> FormStar(DataBandOrder manager_order,
+                                    DataBandOrder member_order) {
+        auto& manager = CreateNodeWithOrder(
+            "Manager", 0x1001, NodeRole::NETWORK_MANAGER, manager_order);
+        auto& first = CreateNodeWithOrder("First", 0x1002, NodeRole::NODE_ONLY,
+                                          member_order);
+        auto& second = CreateNodeWithOrder("Second", 0x1003,
+                                           NodeRole::NODE_ONLY, member_order);
+        SetLinkStatus(manager, first, true);
+        SetLinkStatus(manager, second, true);
+        SetLinkStatus(first, second, true);
+        StartUntilManager(manager);
+        EXPECT_TRUE(StartNode(first));
+        EXPECT_TRUE(WaitUntilJoined(first, manager)) << "first did not join";
+        EXPECT_TRUE(StartNode(second));
+        EXPECT_TRUE(WaitUntilJoined(second, manager)) << "second did not join";
+        // Two more superframes so every node holds the final node count
+        AdvanceTime(GetSuperframeDuration(manager) * 2);
+        return {&manager, &first, &second};
     }
 
     void StartUntilManager(TestNode& node) {
@@ -80,14 +136,13 @@ class VersionedBeaconNetworkTests : public LoRaMeshTestFixture {
 };
 
 /**
- * @brief Manager, relay and leaf in a line form a network over versioned
- * beacons, the relay forwards them and data crosses both hops
+ * @brief Manager, relay and leaf in a line form a network, the relay forwards
+ * the beacons with their type and data crosses both hops
  */
 TEST_F(VersionedBeaconNetworkTests, LineNetworkFormsAndDelivers) {
-    auto& manager =
-        CreateVersionedNode("Manager", 0x1001, NodeRole::NETWORK_MANAGER);
-    auto& relay = CreateVersionedNode("Relay", 0x1002, NodeRole::NODE_ONLY);
-    auto& leaf = CreateVersionedNode("Leaf", 0x1003, NodeRole::NODE_ONLY);
+    auto& manager = CreateNode("Manager", 0x1001, NodeRole::NETWORK_MANAGER);
+    auto& relay = CreateNode("Relay", 0x1002, NodeRole::NODE_ONLY);
+    auto& leaf = CreateNode("Leaf", 0x1003, NodeRole::NODE_ONLY);
     SetLinkStatus(manager, relay, true);
     SetLinkStatus(relay, leaf, true);
     SetLinkStatus(manager, leaf, false);
@@ -116,32 +171,80 @@ TEST_F(VersionedBeaconNetworkTests, LineNetworkFormsAndDelivers) {
 }
 
 /**
- * @brief A node with the versioned beacon and a manager without it do not
- * join each other, and the node reports the network it hears
+ * @brief Members configured for the ascending data band join a manager that
+ * announces the interleaved one and lay their slots out as the manager does
  */
 TEST_F(VersionedBeaconNetworkTests,
-       VersionedNodeStaysOutOfAnUnversionedNetwork) {
-    auto& manager = CreateManagerNode("LegacyManager", 0x1001);
-    auto& node =
-        CreateVersionedNode("VersionedNode", 0x1002, NodeRole::NODE_ONLY);
-    SetLinkStatus(manager, node, true);
+       AscendingMembersFollowAnInterleavedManager) {
+    const auto nodes =
+        FormStar(DataBandOrder::INTERLEAVED, DataBandOrder::ASCENDING);
+    ExpectOneLayout(nodes, DataBandOrder::INTERLEAVED);
+    for (const TestNode* node : nodes) {
+        EXPECT_EQ(node->protocol->GetIncompatibleBeaconCount(), 0u);
+    }
+    ExpectDelivery(*nodes[1], *nodes[0]);
+    ExpectDelivery(*nodes[0], *nodes[2]);
+}
 
-    std::vector<wire::IncompatibleNetwork> reports;
-    node.protocol->SetIncompatibleNetworkCallback(
-        [&](const wire::IncompatibleNetwork& info) {
-            reports.push_back(info);
-        });
+/**
+ * @brief The reverse: members configured for the interleaved data band
+ * follow a manager that announces the ascending one
+ */
+TEST_F(VersionedBeaconNetworkTests,
+       InterleavedMembersFollowAnAscendingManager) {
+    const auto nodes =
+        FormStar(DataBandOrder::ASCENDING, DataBandOrder::INTERLEAVED);
+    ExpectOneLayout(nodes, DataBandOrder::ASCENDING);
+    ExpectDelivery(*nodes[2], *nodes[0]);
+}
+
+/**
+ * @brief The two orders give different slot owners in a network of three, so
+ * the two tests above compare layouts that differ
+ */
+TEST_F(VersionedBeaconNetworkTests, TheTwoOrdersGiveDifferentSlotOwners) {
+    SlotConfig ascending;
+    SlotConfig interleaved;
+    interleaved.data_band_order = DataBandOrder::INTERLEAVED;
+    ASSERT_EQ(ascending.default_data_slots, 2);
+    EXPECT_NE(DataSlotControlIndex(ascending, 3, 1),
+              DataSlotControlIndex(interleaved, 3, 1));
+}
+
+/**
+ * @brief A relay forwards the beacon with the layout flag of the manager, and
+ * the leaf behind it follows the announced order
+ */
+TEST_F(VersionedBeaconNetworkTests, RelayedBeaconKeepsTheDataBandFlag) {
+    auto& manager =
+        CreateNodeWithOrder("Manager", 0x1001, NodeRole::NETWORK_MANAGER,
+                            DataBandOrder::INTERLEAVED);
+    auto& relay = CreateNodeWithOrder("Relay", 0x1002, NodeRole::NODE_ONLY,
+                                      DataBandOrder::ASCENDING);
+    auto& leaf = CreateNodeWithOrder("Leaf", 0x1003, NodeRole::NODE_ONLY,
+                                     DataBandOrder::ASCENDING);
+    SetLinkStatus(manager, relay, true);
+    SetLinkStatus(relay, leaf, true);
+    SetLinkStatus(manager, leaf, false);
 
     StartUntilManager(manager);
-    ASSERT_TRUE(StartNode(node));
-    EXPECT_FALSE(WaitUntilJoined(node, manager));
+    ASSERT_TRUE(StartNode(relay));
+    ASSERT_TRUE(WaitUntilJoined(relay, manager)) << "relay did not join";
+    ASSERT_TRUE(StartNode(leaf));
+    ASSERT_TRUE(WaitUntilJoined(leaf, manager)) << "leaf did not join";
+    AdvanceTime(GetSuperframeDuration(manager) * 2);
 
-    EXPECT_EQ(node.protocol->GetState(), ProtocolState::DISCOVERY);
-    EXPECT_GT(node.protocol->GetIncompatibleBeaconCount(), 0u);
-    ASSERT_EQ(reports.size(), 1u);
-    EXPECT_EQ(reports[0].reason, wire::BeaconRefusal::kLegacyFormat);
-    EXPECT_EQ(reports[0].network_manager, manager.address);
-    EXPECT_EQ(manager.protocol->GetNetworkNodes().size(), 0u);
+    size_t relayed = 0;
+    for (const auto& frame : virtual_network_.GetSentMessages(relay.address)) {
+        if (frame.size() > 6 && frame[4] == 0x41) {
+            ++relayed;
+            EXPECT_EQ(wire::GetLayoutFlags(frame[6]),
+                      wire::kLayoutFlagDataBandOrder);
+        }
+    }
+    EXPECT_GT(relayed, 0u);
+    ExpectOneLayout({&manager, &relay, &leaf}, DataBandOrder::INTERLEAVED);
+    ExpectDelivery(leaf, manager);
 }
 
 /**
@@ -149,12 +252,10 @@ TEST_F(VersionedBeaconNetworkTests,
  * out
  */
 TEST_F(VersionedBeaconNetworkTests, OtherSlotConfigurationIsRefusedByHash) {
-    auto& manager =
-        CreateVersionedNode("Manager", 0x1001, NodeRole::NETWORK_MANAGER);
+    auto& manager = CreateNode("Manager", 0x1001, NodeRole::NETWORK_MANAGER);
     auto& node =
         CreateNode("OtherConfig", 0x1002, NodeRole::NODE_ONLY, PinConfig(),
                    RadioConfig(), [](LoRaMeshProtocolConfig& config) {
-                       config.setVersionedBeacon(true);
                        SlotConfig slots = config.getSlotConfig();
                        slots.discovery_slots_per_hop++;
                        config.setSlotConfig(slots);

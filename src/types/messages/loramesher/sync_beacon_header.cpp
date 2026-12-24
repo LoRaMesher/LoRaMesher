@@ -80,11 +80,8 @@ Result SyncBeaconHeader::SetForwardingInfo(uint8_t hop_count,
 }
 
 void SyncBeaconHeader::SetVersioned(uint8_t ver_flags, uint8_t config_hash) {
-    versioned_ = true;
     ver_flags_ = ver_flags;
     config_hash_ = config_hash;
-    BaseHeader::SetHeader(GetDestination(), GetSource(),
-                          MessageType::SYNC_BEACON_VERSIONED, GetPayloadSize());
 }
 
 SyncBeaconHeader SyncBeaconHeader::CreateForwardedBeacon(
@@ -98,9 +95,7 @@ SyncBeaconHeader SyncBeaconHeader::CreateForwardedBeacon(
         propagation_delay_ms_ + processing_delay, max_hops_, node_count_);
 
     // A forwarder repeats the version, the flags and the hash unchanged
-    if (versioned_) {
-        forwarded.SetVersioned(ver_flags_, config_hash_);
-    }
+    forwarded.SetVersioned(ver_flags_, config_hash_);
 
     return forwarded;
 }
@@ -112,40 +107,24 @@ Result SyncBeaconHeader::Serialize(utils::ByteSerializer& serializer) const {
         return result;
     }
 
-    if (versioned_) {
-        serializer.WriteUint8(ver_flags_);
-        serializer.WriteUint8(config_hash_);
-        serializer.WriteUint16(network_id_);
-        serializer.WriteUint16(total_slots_);
-        serializer.WriteUint16(slot_duration_ms_);
-        serializer.WriteUint16(network_manager_);
-        // hop_count in the high nibble, max_hops in the low nibble
-        const uint8_t hop_count =
-            std::min<uint8_t>(hop_count_, wire::kMaxPackedHops);
-        const uint8_t max_hops =
-            std::min<uint8_t>(max_hops_, wire::kMaxPackedHops);
-        serializer.WriteUint8(
-            static_cast<uint8_t>((hop_count << 4) | max_hops));
-        // 24-bit little-endian delay
-        const uint32_t delay =
-            std::min(propagation_delay_ms_, wire::kMaxPropagationDelayMs);
-        serializer.WriteUint8(static_cast<uint8_t>(delay & 0xFF));
-        serializer.WriteUint8(static_cast<uint8_t>((delay >> 8) & 0xFF));
-        serializer.WriteUint8(static_cast<uint8_t>((delay >> 16) & 0xFF));
-        serializer.WriteUint8(node_count_);
-        return Result::Success();
-    }
-
-    // Serialize optimized sync beacon specific fields
+    serializer.WriteUint8(ver_flags_);
+    serializer.WriteUint8(config_hash_);
     serializer.WriteUint16(network_id_);
     serializer.WriteUint16(total_slots_);
-    serializer.WriteUint16(slot_duration_ms_);  // Optimized from uint32_t
+    serializer.WriteUint16(slot_duration_ms_);
     serializer.WriteUint16(network_manager_);
-    serializer.WriteUint8(hop_count_);
-    serializer.WriteUint32(propagation_delay_ms_);
-    serializer.WriteUint8(max_hops_);
+    // hop_count in the high nibble, max_hops in the low nibble
+    const uint8_t hop_count =
+        std::min<uint8_t>(hop_count_, wire::kMaxPackedHops);
+    const uint8_t max_hops = std::min<uint8_t>(max_hops_, wire::kMaxPackedHops);
+    serializer.WriteUint8(static_cast<uint8_t>((hop_count << 4) | max_hops));
+    // 24-bit little-endian delay
+    const uint32_t delay =
+        std::min(propagation_delay_ms_, wire::kMaxPropagationDelayMs);
+    serializer.WriteUint8(static_cast<uint8_t>(delay & 0xFF));
+    serializer.WriteUint8(static_cast<uint8_t>((delay >> 8) & 0xFF));
+    serializer.WriteUint8(static_cast<uint8_t>((delay >> 16) & 0xFF));
     serializer.WriteUint8(node_count_);
-
     return Result::Success();
 }
 
@@ -160,8 +139,7 @@ std::optional<SyncBeaconHeader> SyncBeaconHeader::Deserialize(
     }
 
     // Verify this is a sync beacon message
-    if (base_header->GetType() != MessageType::SYNC_BEACON &&
-        base_header->GetType() != MessageType::SYNC_BEACON_VERSIONED) {
+    if (base_header->GetType() != MessageType::SYNC_BEACON) {
         LOG_ERROR("Wrong message type for sync beacon header: %d",
                   static_cast<int>(base_header->GetType()));
         return std::nullopt;
@@ -172,66 +150,36 @@ std::optional<SyncBeaconHeader> SyncBeaconHeader::Deserialize(
 
 std::optional<SyncBeaconHeader> SyncBeaconHeader::DeserializeFields(
     const BaseHeader& base, utils::ByteDeserializer& deserializer) {
-    if (base.GetType() == MessageType::SYNC_BEACON_VERSIONED) {
-        auto ver_flags = deserializer.ReadUint8();
-        auto config_hash = deserializer.ReadUint8();
-        auto network_id = deserializer.ReadUint16();
-        auto total_slots = deserializer.ReadUint16();
-        auto slot_duration_ms = deserializer.ReadUint16();
-        auto network_manager = deserializer.ReadUint16();
-        auto hops = deserializer.ReadUint8();
-        auto delay_low = deserializer.ReadUint8();
-        auto delay_mid = deserializer.ReadUint8();
-        auto delay_high = deserializer.ReadUint8();
-        auto node_count = deserializer.ReadUint8();
-
-        if (!ver_flags || !config_hash || !network_id || !total_slots ||
-            !slot_duration_ms || !network_manager || !hops || !delay_low ||
-            !delay_mid || !delay_high || !node_count) {
-            LOG_ERROR("Failed to deserialize versioned sync beacon fields");
-            return std::nullopt;
-        }
-
-        const uint32_t delay = static_cast<uint32_t>(*delay_low) |
-                               (static_cast<uint32_t>(*delay_mid) << 8) |
-                               (static_cast<uint32_t>(*delay_high) << 16);
-        SyncBeaconHeader header(
-            base.GetDestination(), base.GetSource(), *network_id, *total_slots,
-            *slot_duration_ms, *network_manager,
-            static_cast<uint8_t>(*hops >> 4), delay,
-            static_cast<uint8_t>(*hops & 0x0F), *node_count);
-        header.SetVersioned(*ver_flags, *config_hash);
-        return header;
-    }
-
     if (base.GetType() != MessageType::SYNC_BEACON) {
         return std::nullopt;
     }
-
-    // Deserialize optimized sync beacon specific fields
+    auto ver_flags = deserializer.ReadUint8();
+    auto config_hash = deserializer.ReadUint8();
     auto network_id = deserializer.ReadUint16();
     auto total_slots = deserializer.ReadUint16();
-    auto slot_duration_ms =
-        deserializer.ReadUint16();  // Optimized from uint32_t
+    auto slot_duration_ms = deserializer.ReadUint16();
     auto network_manager = deserializer.ReadUint16();
-    auto hop_count = deserializer.ReadUint8();
-    auto propagation_delay_ms = deserializer.ReadUint32();
-    auto max_hops = deserializer.ReadUint8();
+    auto hops = deserializer.ReadUint8();
+    auto delay_low = deserializer.ReadUint8();
+    auto delay_mid = deserializer.ReadUint8();
+    auto delay_high = deserializer.ReadUint8();
     auto node_count = deserializer.ReadUint8();
 
-    // Check if all fields were successfully read
-    if (!network_id || !total_slots || !slot_duration_ms || !network_manager ||
-        !hop_count || !propagation_delay_ms || !max_hops || !node_count) {
-        LOG_ERROR("Failed to deserialize sync beacon header fields");
+    if (!ver_flags || !config_hash || !network_id || !total_slots ||
+        !slot_duration_ms || !network_manager || !hops || !delay_low ||
+        !delay_mid || !delay_high || !node_count) {
+        LOG_ERROR("Failed to deserialize sync beacon fields");
         return std::nullopt;
     }
 
-    // Create and return the sync beacon header
-    SyncBeaconHeader header(base.GetDestination(), base.GetSource(),
-                            *network_id, *total_slots, *slot_duration_ms,
-                            *network_manager, *hop_count, *propagation_delay_ms,
-                            *max_hops, *node_count);
-
+    const uint32_t delay = static_cast<uint32_t>(*delay_low) |
+                           (static_cast<uint32_t>(*delay_mid) << 8) |
+                           (static_cast<uint32_t>(*delay_high) << 16);
+    SyncBeaconHeader header(
+        base.GetDestination(), base.GetSource(), *network_id, *total_slots,
+        *slot_duration_ms, *network_manager, static_cast<uint8_t>(*hops >> 4),
+        delay, static_cast<uint8_t>(*hops & 0x0F), *node_count);
+    header.SetVersioned(*ver_flags, *config_hash);
     return header;
 }
 

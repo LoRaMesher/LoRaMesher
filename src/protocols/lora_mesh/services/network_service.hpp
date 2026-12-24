@@ -1176,6 +1176,17 @@ class NetworkService : public INetworkService {
     Result BroadcastSlotAllocation();
 
     /**
+     * @brief Order of the data band the slot table is laid out in
+     *
+     * A manager uses its configured order. A member uses the order its
+     * manager announces in the sync beacon, whatever its own configuration
+     * says.
+     */
+    DataBandOrder GetDataBandOrderInUse() const {
+        return data_band_order_in_use_;
+    }
+
+    /**
      * @brief Get current slot table
      *
      * @return Consistent copy of the active slot allocations
@@ -1951,12 +1962,16 @@ class NetworkService : public INetworkService {
     void ReportIncompatibleNetwork(const wire::IncompatibleNetwork& info);
 
     /**
-     * @brief Layout flags of this node's own configuration
+     * @brief Layout flags a manager announces in its sync beacon
      *
-     * A manager announces them in the versioned beacon, and a node refuses
-     * a beacon that carries other ones.
+     * Bit 0 carries the order of the data band in use.
      */
-    uint8_t OwnLayoutFlags() const;
+    uint8_t AnnouncedLayoutFlags() const;
+
+    /// Order of the data band the slot table is laid out in. A manager uses
+    /// its configured order, a member the one its manager announces.
+    std::atomic<DataBandOrder> data_band_order_in_use_{
+        DataBandOrder::ASCENDING};
 
     IncompatibleNetworkCallback incompatible_network_callback_;
     /// Sync beacons refused as incompatible

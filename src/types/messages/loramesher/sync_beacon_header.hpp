@@ -17,11 +17,9 @@ namespace loramesher {
  * forwarding information, and network topology data for collision-free
  * sync beacon propagation across mesh networks.
  *
- * The header serializes in one of two layouts of the same size. The
- * unversioned layout has type SYNC_BEACON. The versioned layout has type
- * SYNC_BEACON_VERSIONED and starts with a version and flags byte and a
- * configuration hash, which it pays for with a packed hops byte and a 3-byte
- * propagation delay.
+ * The payload starts with a version and flags byte and a hash of the shared
+ * slot configuration. The hop count and the hop limit share one byte and the
+ * propagation delay has 3 bytes.
  */
 class SyncBeaconHeader : public BaseHeader {
    public:
@@ -82,23 +80,23 @@ class SyncBeaconHeader : public BaseHeader {
 
     uint8_t GetNodeCount() const { return node_count_; }
 
-    /// Whether the header serializes in the versioned layout
-    bool IsVersioned() const { return versioned_; }
-
-    /// Version and layout flags byte of the versioned layout
+    /// Version and layout flags byte
     uint8_t GetVerFlags() const { return ver_flags_; }
 
-    /// Wire version of the versioned layout, 0 for the unversioned layout
+    /// Wire version
     uint8_t GetWireVersion() const { return wire::GetWireVersion(ver_flags_); }
 
-    /// Layout flags of the versioned layout
+    /// Layout flags
     uint8_t GetLayoutFlags() const { return wire::GetLayoutFlags(ver_flags_); }
 
-    /// Configuration hash of the versioned layout
+    /// Hash of the shared slot configuration
     uint8_t GetConfigHash() const { return config_hash_; }
 
     /**
-     * @brief Selects the versioned layout and sets its two leading bytes
+     * @brief Sets the two leading bytes of the payload
+     *
+     * A header that was not given them carries this firmware's wire version,
+     * no layout flag and the hash value that is not checked.
      *
      * @param ver_flags Wire version in bits 7 to 5, layout flags in bits 4 to 0
      * @param config_hash Hash of the shared configuration
@@ -206,19 +204,6 @@ class SyncBeaconHeader : public BaseHeader {
 
     /// Byte offset of propagation_delay_ms within the serialized payload
     static constexpr size_t kPropagationDelayPayloadOffset =
-        sizeof(uint16_t) +     // network_id
-        sizeof(uint16_t) +     // total_slots
-        sizeof(uint16_t) +     // slot_duration_ms
-        sizeof(AddressType) +  // network_manager
-        sizeof(uint8_t);       // hop_count
-    // = 9
-
-    static_assert(kPropagationDelayPayloadOffset == 9,
-                  "Offset must match serialization order in Serialize()");
-
-    /// Byte offset of propagation_delay_ms within the payload of the
-    /// versioned layout
-    static constexpr size_t kVersionedPropagationDelayPayloadOffset =
         sizeof(uint8_t) +      // ver_flags
         sizeof(uint8_t) +      // config_hash
         sizeof(uint16_t) +     // network_id
@@ -227,17 +212,16 @@ class SyncBeaconHeader : public BaseHeader {
         sizeof(AddressType) +  // network_manager
         sizeof(uint8_t);       // hops
 
-    /// Size of propagation_delay_ms in the versioned layout, in bytes
-    static constexpr size_t kVersionedPropagationDelaySize = 3;
+    /// Size of propagation_delay_ms on the wire, in bytes
+    static constexpr size_t kPropagationDelaySize = 3;
 
-    static_assert(kVersionedPropagationDelayPayloadOffset == 11,
+    static_assert(kPropagationDelayPayloadOffset == 11,
                   "Offset must match serialization order in Serialize()");
 
     /**
      * @brief Reads the sync beacon fields of a payload
      *
-     * @param base Base header the payload belongs to. Its type selects the
-     *        layout.
+     * @param base Base header the payload belongs to
      * @param deserializer Deserializer positioned at the first payload byte
      * @return std::optional<SyncBeaconHeader> Header if the type is a sync
      *         beacon type and every field could be read
@@ -271,10 +255,10 @@ class SyncBeaconHeader : public BaseHeader {
     uint8_t node_count_ =
         1;  ///< Active nodes in network (authoritative from NM)
 
-    // Fields of the versioned layout
-    bool versioned_ = false;   ///< Serialize in the versioned layout
-    uint8_t ver_flags_ = 0;    ///< Wire version and layout flags
-    uint8_t config_hash_ = 0;  ///< Hash of the shared configuration
+    /// Wire version and layout flags
+    uint8_t ver_flags_ = wire::MakeVerFlags(wire::kWireVersion, 0);
+    /// Hash of the shared configuration
+    uint8_t config_hash_ = wire::kConfigHashUnchecked;
 };
 
 }  // namespace loramesher
