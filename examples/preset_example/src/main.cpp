@@ -8,11 +8,18 @@
  * network must use the same preset and the same spreading factor.
  */
 
-#include <iostream>
+#include <cstdio>
 
 #include "loramesher.hpp"
 
 using namespace loramesher;
+
+// The example also runs on a desktop, where it prints to the standard output
+#ifdef ARDUINO
+#define PRINTF(...) Serial.printf(__VA_ARGS__)
+#else
+#define PRINTF(...) std::printf(__VA_ARGS__)
+#endif
 
 // =============================================================================
 // What the network is for
@@ -60,25 +67,25 @@ std::unique_ptr<LoraMesher> mesher = nullptr;
 constexpr uint32_t kReportIntervalMs = 15UL * 60UL * 1000UL;
 
 void OnDataReceived(AddressType source, const std::vector<uint8_t>& data) {
-    std::cout << "Received " << data.size() << " bytes from 0x" << std::hex
-              << source << std::dec << std::endl;
+    PRINTF("Received %u bytes from 0x%x\n", static_cast<unsigned>(data.size()),
+           source);
 }
 
 /** @brief Prints what the preset gives a network of the given size */
 void PrintFigures(const NetworkPresetConfig& config, uint8_t node_count,
                   uint8_t network_depth) {
     const NetworkFigures figures = config.Estimate(node_count, network_depth);
-    std::cout << "With " << static_cast<int>(figures.node_count) << " nodes, "
-              << static_cast<int>(figures.network_depth)
-              << " hops deep: superframe " << figures.superframe_ms / 1000.0F
-              << " s (" << figures.superframe_slots << " slots of "
-              << figures.slot_duration_ms << " ms), up to "
-              << figures.max_delay_per_hop_ms / 1000.0F << " s per hop, "
-              << figures.messages_per_hour << " messages of "
-              << static_cast<int>(figures.max_payload_bytes)
-              << " bytes per node and hour, radio on "
-              << figures.radio_on_fraction * 100.0F << " %, manager duty cycle "
-              << figures.manager_duty_cycle * 100.0F << " %" << std::endl;
+    PRINTF(
+        "With %u nodes, %u hops deep: superframe %.1f s (%u slots of %u ms), "
+        "up to %.1f s per hop, %.0f messages of %u bytes per node and hour, "
+        "radio on %.1f %%, manager duty cycle %.2f %%\n",
+        figures.node_count, figures.network_depth,
+        figures.superframe_ms / 1000.0F,
+        static_cast<unsigned>(figures.superframe_slots),
+        static_cast<unsigned>(figures.slot_duration_ms),
+        figures.max_delay_per_hop_ms / 1000.0F, figures.messages_per_hour,
+        figures.max_payload_bytes, figures.radio_on_fraction * 100.0F,
+        figures.manager_duty_cycle * 100.0F);
 }
 
 void ConfigureAndUseLoraMesher() {
@@ -93,15 +100,13 @@ void ConfigureAndUseLoraMesher() {
         NETWORK_PRESET, board_radio, NETWORK_SPREADING_FACTOR);
     const std::string error = config.Validate();
     if (!error.empty()) {
-        std::cerr << "Preset " << NetworkPresetName(NETWORK_PRESET)
-                  << " cannot be used: " << error << std::endl;
+        PRINTF("Preset %s cannot be used: %s\n",
+               NetworkPresetName(NETWORK_PRESET), error.c_str());
         return;
     }
-    std::cout << "Preset " << NetworkPresetName(NETWORK_PRESET) << " at SF"
-              << static_cast<int>(config.radio.getSpreadingFactor()) << ", "
-              << config.radio.getBandwidth() << " kHz, up to "
-              << static_cast<int>(config.protocol.getMaxNetworkNodes())
-              << " nodes" << std::endl;
+    PRINTF("Preset %s at SF%u, %.0f kHz, up to %u nodes\n",
+           NetworkPresetName(NETWORK_PRESET), config.radio.getSpreadingFactor(),
+           config.radio.getBandwidth(), config.protocol.getMaxNetworkNodes());
     PrintFigures(config, 10, 3);
 
     // Step 3: What belongs to this node: its role
@@ -121,8 +126,8 @@ void ConfigureAndUseLoraMesher() {
 
     Result start_result = mesher->Start();
     if (!start_result) {
-        std::cerr << "Failed to start LoraMesher: "
-                  << start_result.GetErrorMessage() << std::endl;
+        PRINTF("Failed to start LoraMesher: %s\n",
+               start_result.GetErrorMessage().c_str());
     }
 }
 
@@ -134,16 +139,14 @@ void SendReading() {
     }
     Result ready = mesher->IsReadyToSend(manager);
     if (!ready) {
-        std::cerr << "Not ready to send: " << ready.GetErrorMessage()
-                  << std::endl;
+        PRINTF("Not ready to send: %s\n", ready.GetErrorMessage().c_str());
         return;
     }
     const std::string reading = "temperature=21.5";
     Result result = mesher->Send(
         manager, std::vector<uint8_t>(reading.begin(), reading.end()));
     if (!result) {
-        std::cerr << "Failed to send: " << result.GetErrorMessage()
-                  << std::endl;
+        PRINTF("Failed to send: %s\n", result.GetErrorMessage().c_str());
     }
 }
 
