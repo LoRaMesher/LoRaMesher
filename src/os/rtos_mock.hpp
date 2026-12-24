@@ -342,23 +342,18 @@ class RTOSMock : public RTOS {
         auto exit_signal = std::make_shared<std::promise<void>>();
         auto exit_future = exit_signal->get_future().share();
 
-        // Start-gate: block the task thread until it is registered in tasks_
-        auto ready_signal = std::make_shared<std::promise<void>>();
+        // Start-gate: block the task thread until it is registered in
+        // tasks_, then hand it the address of its own entry
+        auto ready_signal = std::make_shared<std::promise<TaskInfo*>>();
         auto ready_future = ready_signal->get_future().share();
 
         auto* thread = new std::thread([taskFunction, shared_params, task_name,
                                         exit_signal = std::move(exit_signal),
                                         ready_future, this]() mutable {
-            ready_future
-                .wait();  // Wait until this task is registered in tasks_
-
-            // Cache task_info in thread-local storage for zero-cost lookup in
-            // ReceiveFromQueue — one M0 acquisition per task lifetime.
-            {
-                std::thread::id my_id = std::this_thread::get_id();
-                std::lock_guard<std::timed_mutex> lock(tasksMutex_);
-                GetThreadLocalTaskInfo() = findCurrentTaskInfoUnsafe(my_id);
-            }
+            // Wait until this task is registered in tasks_ and keep the
+            // address of its entry in thread-local storage. Every call the
+            // task makes on itself goes through this pointer.
+            GetThreadLocalTaskInfo() = ready_future.get();
 
             // Capture this task's stack base address now (just before the
             // user's task function runs). __builtin_frame_address(0) returns
@@ -394,6 +389,7 @@ class RTOSMock : public RTOS {
             std::string(getThreadLocalNodeAddress()) + "/" + task_name;
 
         // Store task information
+        TaskInfo* registered_info = nullptr;
         {
             std::lock_guard<std::timed_mutex> lock(tasksMutex_);
             ReapDetachedTasksLocked();
@@ -407,16 +403,13 @@ class RTOSMock : public RTOS {
             task_info.order_key = order_base + suffix;
             task_info.stack_size = stackSize;
             task_info.priority = priority;
-            task_info.thread_id = thread->get_id();
             task_info.stack_watermark = 0;
             task_info.notification_pending.store(false,
                                                  std::memory_order_relaxed);
             task_info.suspended = false;
             task_info.stop_requested.store(false, std::memory_order_relaxed);
             task_info.exit_future = exit_future;
-
-            // LOG_DEBUG("MOCK: Task '%s' registered with thread ID %p",
-            //   task_name.c_str(), task_info.thread_id);
+            registered_info = &task_info;
         }
 
         if (taskHandle) {
@@ -424,7 +417,7 @@ class RTOSMock : public RTOS {
         }
 
         // Unblock the task thread now that registration is complete
-        ready_signal->set_value();
+        ready_signal->set_value(registered_info);
 
         return true;
     }
@@ -442,7 +435,6 @@ class RTOSMock : public RTOS {
             return;
 
         auto* thread = static_cast<std::thread*>(taskHandle);
-        std::thread::id thread_id;
         std::string task_name = "unknown";
         bool was_suspended = false;
         bool detached = false;
@@ -454,15 +446,10 @@ class RTOSMock : public RTOS {
             std::lock_guard<std::timed_mutex> lock(tasksMutex_);
             auto it = tasks_.find(thread);
             if (it != tasks_.end()) {
-                thread_id = it->second.thread_id;
                 task_name = it->second.name;
                 was_suspended = it->second.suspended;
                 task_info = &(it->second);
                 CountTaskHandleUse(it->second, /*is_delete=*/true);
-
-                // LOG_DEBUG(
-                //     "MOCK: Deleting task '%s' (thread ID: %p, suspended: %d)",
-                //     task_name.c_str(), thread_id, was_suspended);
 
                 // Set the stop flag first, before changing suspended state
                 // Use release ordering to ensure all previous writes are visible
@@ -496,26 +483,27 @@ class RTOSMock : public RTOS {
             WakeTaskToStop(*task_info);
         }
 
-        if (thread_id != std::thread::id()) {
-            // Give the task a moment to exit gracefully
-            std::this_thread::yield();
+        // Give the task a moment to exit gracefully
+        std::this_thread::yield();
 
-            // Wait for the thread to finish. A task that does not honour the
-            // stop request in time is detached; its state is kept until it
-            // exits.
-            if (thread->joinable()) {
-                auto status = task_info->exit_future.wait_for(
-                    std::chrono::milliseconds(2000));
-                if (status == std::future_status::ready) {
-                    thread->join();
-                } else {
-                    LOG_WARNING(
-                        "MOCK: Task '%s' did not exit cleanly within timeout",
-                        task_name.c_str());
-                    if (thread->joinable()) {
-                        thread->detach();
-                        detached = true;
-                    }
+        // Wait for the thread to finish. A task that does not honour the
+        // stop request in time is detached; its state is kept until it
+        // exits.
+        if (thread->joinable()) {
+            auto status = task_info->exit_future.wait_for(
+                std::chrono::milliseconds(2000));
+            if (status == std::future_status::ready) {
+                thread->join();
+                if (task_joined_hook_) {
+                    task_joined_hook_();
+                }
+            } else {
+                LOG_WARNING(
+                    "MOCK: Task '%s' did not exit cleanly within timeout",
+                    task_name.c_str());
+                if (thread->joinable()) {
+                    thread->detach();
+                    detached = true;
                 }
             }
         }
@@ -581,7 +569,6 @@ class RTOSMock : public RTOS {
      * @return true if task was successfully suspended, false otherwise
      */
     bool SuspendTask(TaskHandle_t taskHandle) override {
-        std::thread::id thread_id;
         std::string task_name = "current";
         TaskInfo* task_info = nullptr;
 
@@ -593,7 +580,6 @@ class RTOSMock : public RTOS {
                 std::lock_guard<std::timed_mutex> lock(tasksMutex_);
                 auto it = tasks_.find(thread);
                 if (it != tasks_.end()) {
-                    thread_id = it->second.thread_id;
                     task_name = it->second.name;
                     task_info = &(it->second);
                     CountTaskHandleUse(it->second, /*is_delete=*/false);
@@ -608,28 +594,19 @@ class RTOSMock : public RTOS {
                 return false;
             }
         } else {
-            thread_id = std::this_thread::get_id();
-
-            // Find task info for current thread
-            std::lock_guard<std::timed_mutex> lock(tasksMutex_);
-            for (auto& pair : tasks_) {
-                if (pair.second.thread_id == thread_id) {
-                    task_name = pair.second.name;
-                    task_info = &(pair.second);
-                    break;
-                }
+            task_info = GetThreadLocalTaskInfo();
+            if (task_info) {
+                task_name = task_info->name;
             }
         }
 
         if (!task_info) {
             LOG_WARNING(
-                "MOCK: Failed to find task with thread ID %p for suspension",
-                thread_id);
+                "MOCK: The calling thread is not a task, nothing to suspend");
             return false;
         }
 
-        LOG_DEBUG("MOCK: Suspending task '%s' (thread ID: %p)",
-                  task_name.c_str(), thread_id);
+        LOG_DEBUG("MOCK: Suspending task '%s'", task_name.c_str());
 
         // Set up confirmation mechanism
         bool already_suspended = false;
@@ -679,8 +656,7 @@ class RTOSMock : public RTOS {
             task_name.c_str());
 
         // For self-suspension (current task), we don't need to wait for acknowledgment
-        if (!taskHandle || static_cast<std::thread*>(taskHandle)->get_id() ==
-                               std::this_thread::get_id()) {
+        if (!taskHandle || task_info == GetThreadLocalTaskInfo()) {
             LOG_DEBUG("MOCK: Self-suspension of task '%s'", task_name.c_str());
             return true;
         }
@@ -723,7 +699,6 @@ class RTOSMock : public RTOS {
      * @return true if task was successfully resumed, false otherwise
      */
     bool ResumeTask(TaskHandle_t taskHandle) override {
-        std::thread::id thread_id;
         std::string task_name = "current";
         TaskInfo* task_info = nullptr;
 
@@ -735,7 +710,6 @@ class RTOSMock : public RTOS {
                 std::lock_guard<std::timed_mutex> lock(tasksMutex_);
                 auto it = tasks_.find(thread);
                 if (it != tasks_.end()) {
-                    thread_id = it->second.thread_id;
                     task_name = it->second.name;
                     task_info = &(it->second);
                     CountTaskHandleUse(it->second, /*is_delete=*/false);
@@ -752,28 +726,17 @@ class RTOSMock : public RTOS {
         } else {
             // vTaskResume(NULL) is an assertion failure on FreeRTOS
             invalid_handle_calls_.fetch_add(1, std::memory_order_relaxed);
-            thread_id = std::this_thread::get_id();
-
-            // Find task info for current thread
-            std::lock_guard<std::timed_mutex> lock(tasksMutex_);
-            for (auto& pair : tasks_) {
-                if (pair.second.thread_id == thread_id) {
-                    task_name = pair.second.name;
-                    task_info = &(pair.second);
-                    break;
-                }
+            task_info = GetThreadLocalTaskInfo();
+            if (task_info) {
+                task_name = task_info->name;
             }
         }
 
         if (!task_info) {
             LOG_WARNING(
-                "MOCK: Failed to find task with thread ID %p for resume",
-                thread_id);
+                "MOCK: The calling thread is not a task, nothing to resume");
             return false;
         }
-
-        // LOG_DEBUG("MOCK: Resuming task '%s' (thread ID: %p)", task_name.c_str(),
-        //           thread_id);
 
         {
             std::unique_lock<std::mutex> lock(task_info->mutex);
@@ -813,9 +776,7 @@ class RTOSMock : public RTOS {
         // Wait for task to acknowledge the resume. We only wait if this isn't
         // a self-resume, and not for a task blocked in a virtual-time wait:
         // it acknowledges only after that wait ends.
-        if (taskHandle &&
-            static_cast<std::thread*>(taskHandle)->get_id() !=
-                std::this_thread::get_id() &&
+        if (taskHandle && task_info != GetThreadLocalTaskInfo() &&
             !HasIdleWait(task_info)) {
             std::unique_lock<std::mutex> lock(task_info->mutex);
             bool acknowledged = task_info->resume_ack_cv.wait_for(
@@ -860,35 +821,16 @@ class RTOSMock : public RTOS {
             GetThreadLocalTaskInfo(),
             reinterpret_cast<uintptr_t>(__builtin_frame_address(0)));
 
-        std::thread::id thread_id = std::this_thread::get_id();
-        std::string task_name = "current";
-        TaskInfo* task_info = nullptr;
-        bool should_stop = false;
-        bool is_suspended = false;
-
-        // Find the task info with proper locking
-        {
-            std::lock_guard<std::timed_mutex> lock(tasksMutex_);
-
-            // Look for the task with this thread ID
-            for (auto& pair : tasks_) {
-                if (pair.second.thread_id == thread_id) {
-                    task_info = &(pair.second);
-                    task_name = pair.second.name;
-
-                    // Quick check for stop request without additional locking
-                    should_stop = task_info->stop_requested.load(
-                        std::memory_order_relaxed);
-                    is_suspended = task_info->suspended;
-                    break;
-                }
-            }
-        }
-
+        TaskInfo* task_info = GetThreadLocalTaskInfo();
         if (!task_info) {
-            // Task not in map: erased by DeleteTask (detach path). Stop the task.
+            // The calling thread is not a task
             return true;
         }
+
+        // Quick check for stop request without additional locking
+        bool should_stop =
+            task_info->stop_requested.load(std::memory_order_acquire);
+        bool is_suspended = task_info->suspended;
 
         // If stop requested, return immediately
         if (should_stop) {
@@ -1174,18 +1116,7 @@ class RTOSMock : public RTOS {
      */
     void delay(uint32_t ms) override {
         // Find the current task's TaskInfo (needed for both real-time and virtual time modes)
-        std::thread::id current_id = std::this_thread::get_id();
-        TaskInfo* task_info = nullptr;
-
-        {
-            std::lock_guard<std::timed_mutex> lock(tasksMutex_);
-            for (auto& [thread_ptr, info] : tasks_) {
-                if (info.thread_id == current_id) {
-                    task_info = &info;
-                    break;
-                }
-            }
-        }
+        TaskInfo* task_info = GetThreadLocalTaskInfo();
 
         if (!task_info) {
             LOG_WARNING(
@@ -1472,19 +1403,15 @@ class RTOSMock : public RTOS {
      */
     uint32_t getTaskStackWatermark(TaskHandle_t taskHandle) override {
         std::lock_guard<std::timed_mutex> lock(tasksMutex_);
-        std::thread::id current_id;
 
         if (taskHandle == nullptr) {
-            current_id = std::this_thread::get_id();
-        } else {
-            auto* thread = static_cast<std::thread*>(taskHandle);
-            current_id = thread->get_id();
+            const TaskInfo* info = GetThreadLocalTaskInfo();
+            return info ? ComputeFreeStackBytes(*info) : 0;
         }
 
-        for (const auto& [thread, info] : tasks_) {
-            if (thread->get_id() == current_id) {
-                return ComputeFreeStackBytes(info);
-            }
+        auto* thread = static_cast<std::thread*>(taskHandle);
+        if (auto it = tasks_.find(thread); it != tasks_.end()) {
+            return ComputeFreeStackBytes(it->second);
         }
 
         return 0;
@@ -1497,17 +1424,11 @@ class RTOSMock : public RTOS {
      */
     TaskState getTaskState(TaskHandle_t taskHandle) override {
         std::lock_guard<std::timed_mutex> lock(tasksMutex_);
-        std::thread::id current_id;
 
         if (taskHandle == nullptr) {
-            current_id = std::this_thread::get_id();
-
-            // Find the task entry for the current thread
-            for (const auto& [thread, info] : tasks_) {
-                if (thread->get_id() == current_id) {
-                    return info.suspended ? TaskState::kSuspended
-                                          : TaskState::kRunning;
-                }
+            if (const TaskInfo* info = GetThreadLocalTaskInfo()) {
+                return info->suspended ? TaskState::kSuspended
+                                       : TaskState::kRunning;
             }
         } else {
             auto* thread = static_cast<std::thread*>(taskHandle);
@@ -1563,17 +1484,10 @@ class RTOSMock : public RTOS {
      */
     void NotifyTaskFromISR(TaskHandle_t task_handle) override {
         std::lock_guard<std::timed_mutex> lock(tasksMutex_);
-        std::thread::id current_id;
 
         if (task_handle == nullptr) {
-            current_id = std::this_thread::get_id();
-
-            // Find the task entry for the current thread
-            for (const auto& [thread, info] : tasks_) {
-                if (thread->get_id() == current_id) {
-                    SetNotificationPending(tasks_[thread]);
-                    return;
-                }
+            if (TaskInfo* info = GetThreadLocalTaskInfo()) {
+                SetNotificationPending(*info);
             }
         } else {
             auto* thread = static_cast<std::thread*>(task_handle);
@@ -1589,17 +1503,11 @@ class RTOSMock : public RTOS {
         (void)value;
 
         std::lock_guard<std::timed_mutex> lock(tasksMutex_);
-        std::thread::id current_id;
 
         if (task_handle == nullptr) {
-            current_id = std::this_thread::get_id();
-
-            // Find the task entry for the current thread
-            for (const auto& [thread, info] : tasks_) {
-                if (thread->get_id() == current_id) {
-                    SetNotificationPending(tasks_[thread]);
-                    return QueueResult::kOk;
-                }
+            if (TaskInfo* info = GetThreadLocalTaskInfo()) {
+                SetNotificationPending(*info);
+                return QueueResult::kOk;
             }
         } else {
             auto* thread = static_cast<std::thread*>(task_handle);
@@ -1616,43 +1524,14 @@ class RTOSMock : public RTOS {
     QueueResult WaitForNotify(uint32_t timeout) override {
         // LOG_DEBUG("MOCK: Waiting for notification with timeout %u ms", timeout);
 
-        // Find the current task's handle
-        thread_local TaskHandle_t this_task = nullptr;
-        TaskInfo* task_info = nullptr;
+        // Only a task can wait for a notification
+        TaskInfo* task_info = GetThreadLocalTaskInfo();
+        if (!task_info) {
+            return QueueResult::kError;
+        }
 
-        // First time call from this thread, find the task handle
         {
             std::lock_guard<std::timed_mutex> lock(tasksMutex_);
-
-            if (!this_task) {
-                // Try to find this thread in our task list by comparing thread IDs
-                std::thread::id current_id = std::this_thread::get_id();
-                for (const auto& [thread_ptr, info] : tasks_) {
-                    if (thread_ptr->get_id() == current_id) {
-                        this_task = thread_ptr;
-                        task_info = &(tasks_[thread_ptr]);
-                        break;
-                    }
-                }
-
-                // If we couldn't find this thread, return error
-                if (!this_task) {
-                    // LOG_WARNING(
-                    //     "MOCK: Could not find task handle for current thread "
-                    //     "in WaitForNotify");
-                    return QueueResult::kError;
-                }
-            } else {
-                // We have a cached task handle, verify it still exists
-                auto it = tasks_.find(static_cast<std::thread*>(this_task));
-                if (it == tasks_.end()) {
-                    this_task = nullptr;  // Reset the cache
-                    // LOG_WARNING(
-                    //     "MOCK: Cached task handle invalid in WaitForNotify");
-                    return QueueResult::kError;
-                }
-                task_info = &(it->second);
-            }
 
             // Quick check for stop request or pending notification without waiting
             if (task_info->stop_requested.load(std::memory_order_relaxed)) {
@@ -1746,28 +1625,20 @@ class RTOSMock : public RTOS {
         {
             std::lock_guard<std::timed_mutex> lock(tasksMutex_);
 
-            // Double-check that the task still exists
-            auto it = tasks_.find(static_cast<std::thread*>(this_task));
-            if (it == tasks_.end()) {
-                this_task = nullptr;  // Reset the cache
-                // LOG_DEBUG("MOCK: Task deleted during WaitForNotify");
-                return QueueResult::kError;
-            }
-
-            if (it->second.stop_requested.load(std::memory_order_relaxed)) {
+            if (task_info->stop_requested.load(std::memory_order_relaxed)) {
                 // std::cout << "MOCK: Task received stop request after wait in WaitForNotify" << std::endl;
                 return QueueResult::kError;
             }
 
             // Check what caused us to wake up
-            if (it->second.suspended) {
+            if (task_info->suspended) {
                 // std::cout << "MOCK: WaitForNotify woke up due to suspension" << std::endl;
 
                 // IMPORTANT: Acknowledge the suspension here since we detected it
                 // This prevents SuspendTask from waiting indefinitely
-                if (!it->second.suspension_acknowledged) {
-                    it->second.suspension_acknowledged = true;
-                    it->second.suspend_ack_cv.notify_all();
+                if (!task_info->suspension_acknowledged) {
+                    task_info->suspension_acknowledged = true;
+                    task_info->suspend_ack_cv.notify_all();
                     // std::cout << "MOCK: WaitForNotify acknowledged suspension" << std::endl;
                 }
 
@@ -1776,10 +1647,10 @@ class RTOSMock : public RTOS {
                     kTimeout;  // Return timeout to indicate we should check suspension state
             }
 
-            if (it->second.notification_pending.load(
+            if (task_info->notification_pending.load(
                     std::memory_order_acquire)) {
                 // Notification received and we're not suspended, consume it
-                it->second.notification_pending.store(
+                task_info->notification_pending.store(
                     false, std::memory_order_relaxed);
                 // std::cout << "MOCK: Notification received after wait" << std::endl;
                 return QueueResult::kOk;
@@ -2179,14 +2050,10 @@ class RTOSMock : public RTOS {
 
         std::lock_guard<std::timed_mutex> lock(tasksMutex_);
 
-        // Find the current task and update TaskInfo
-        std::thread::id current_id = std::this_thread::get_id();
-        for (auto& [thread_ptr, task_info] : tasks_) {
-            if (task_info.thread_id == current_id) {
-                snprintf(task_info.node_address, sizeof(task_info.node_address),
-                         "%s", address);
-                break;
-            }
+        // Update the TaskInfo of the calling task, if it is one
+        if (TaskInfo* task_info = GetThreadLocalTaskInfo()) {
+            snprintf(task_info->node_address, sizeof(task_info->node_address),
+                     "%s", address);
         }
     }
 
@@ -2201,24 +2068,13 @@ class RTOSMock : public RTOS {
             return cached;
         }
 
-        // Fallback to mutex-protected lookup with a short timeout
-        std::unique_lock<std::timed_mutex> lock(tasksMutex_, std::try_to_lock);
-
-        if (!lock.owns_lock()) {
-            if (!lock.try_lock_for(std::chrono::milliseconds(5))) {
-                return "";
+        // Fall back to the address stored for the calling task. Only the
+        // task itself writes it, so it can read it without a lock.
+        if (const TaskInfo* task_info = GetThreadLocalTaskInfo()) {
+            if (task_info->node_address[0] != '\0') {
+                setThreadLocalNodeAddress(task_info->node_address);
             }
-        }
-
-        // Find the current task and update thread-local cache
-        std::thread::id current_id = std::this_thread::get_id();
-        for (const auto& [thread_ptr, task_info] : tasks_) {
-            if (task_info.thread_id == current_id) {
-                if (task_info.node_address[0] != '\0') {
-                    setThreadLocalNodeAddress(task_info.node_address);
-                }
-                return task_info.node_address;
-            }
+            return task_info->node_address;
         }
         return "";
     }
@@ -2308,10 +2164,12 @@ class RTOSMock : public RTOS {
     }
 
     /**
-     * @brief Returns a reference to this thread's cached TaskInfo pointer.
+     * @brief Returns a reference to this thread's own TaskInfo pointer.
      * Set once in CreateTask before the task function runs, cleared on exit.
      * Nullptr for non-task threads (e.g., test thread).
-     * Eliminates per-call M0 (tasksMutex_) acquisition in ReceiveFromQueue.
+     * This pointer is the identity of a task: the entry stays allocated
+     * until the thread has exited, and no lookup by thread id is involved,
+     * because the system gives the id of a finished thread to a new one.
      */
     static TaskInfo*& GetThreadLocalTaskInfo() {
         thread_local TaskInfo* info = nullptr;
@@ -2336,21 +2194,6 @@ class RTOSMock : public RTOS {
     }
 
     /**
-     * @brief Find the current task's TaskInfo by thread ID (lock-free version)
-     * @param current_id The thread ID to search for
-     * @param tasks_lock_held Whether tasksMutex_ is already held by caller
-     * @return Pointer to TaskInfo or nullptr if not found
-     */
-    TaskInfo* findCurrentTaskInfoUnsafe(std::thread::id current_id) {
-        for (auto& [thread_ptr, task_info] : tasks_) {
-            if (task_info.thread_id == current_id) {
-                return &task_info;
-            }
-        }
-        return nullptr;
-    }
-
-    /**
      * @brief Register a queue condition variable that the current task is waiting on
      * @param cv Pointer to the condition variable
      * @return true if successfully registered, false otherwise
@@ -2359,16 +2202,9 @@ class RTOSMock : public RTOS {
         if (!cv)
             return false;
 
-        std::thread::id current_id = std::this_thread::get_id();
-
-        TaskInfo* task_info = nullptr;
-        {
-            // Acquire tasksMutex_ only to find the task_info pointer
-            std::lock_guard<std::timed_mutex> lock(tasksMutex_);
-            task_info = findCurrentTaskInfoUnsafe(current_id);
-            if (!task_info)
-                return false;
-        }  // tasksMutex_ released before acquiring task_info->mutex (breaks lock-order cycle)
+        TaskInfo* task_info = GetThreadLocalTaskInfo();
+        if (!task_info)
+            return false;
 
         {
             std::lock_guard<std::mutex> task_lock(task_info->mutex);
@@ -2389,16 +2225,9 @@ class RTOSMock : public RTOS {
         if (!cv)
             return false;
 
-        std::thread::id current_id = std::this_thread::get_id();
-
-        TaskInfo* task_info = nullptr;
-        {
-            // Acquire tasksMutex_ only to find the task_info pointer
-            std::lock_guard<std::timed_mutex> lock(tasksMutex_);
-            task_info = findCurrentTaskInfoUnsafe(current_id);
-            if (!task_info)
-                return false;
-        }  // tasksMutex_ released before acquiring task_info->mutex (breaks lock-order cycle)
+        TaskInfo* task_info = GetThreadLocalTaskInfo();
+        if (!task_info)
+            return false;
 
         bool found = false;
         {
@@ -2464,15 +2293,9 @@ class RTOSMock : public RTOS {
      * @return true if task should stop, false otherwise
      */
     bool isCurrentTaskDeleted() {
-        std::thread::id current_id = std::this_thread::get_id();
-
-        // Acquire lock before accessing tasks_ map to prevent use-after-free
-        std::lock_guard<std::timed_mutex> lock(tasksMutex_);
-
-        TaskInfo* task_info = findCurrentTaskInfoUnsafe(current_id);
+        TaskInfo* task_info = GetThreadLocalTaskInfo();
         if (!task_info) {
-            // Task not in map: it was already erased by DeleteTask (detach path).
-            // Treat as deleted so the calling task self-terminates.
+            // The calling thread is not a task
             return true;
         }
 
@@ -2522,7 +2345,7 @@ class RTOSMock : public RTOS {
         }
         if (info.exited.load(std::memory_order_acquire)) {
             invalid_handle_calls_.fetch_add(1, std::memory_order_relaxed);
-        } else if (is_delete && info.thread_id != std::this_thread::get_id()) {
+        } else if (is_delete && &info != GetThreadLocalTaskInfo()) {
             external_deletes_.fetch_add(1, std::memory_order_relaxed);
         }
     }
@@ -2843,6 +2666,16 @@ class RTOSMock : public RTOS {
     }
 
     /**
+     * @brief Set a function that DeleteTask() calls on the deleting thread
+     * right after it joined the task's thread, while the task is still
+     * registered. For tests of the mock itself; pass an empty function to
+     * remove it. Set it only while no task is being deleted.
+     */
+    void SetTaskJoinedHookForTest(std::function<void()> hook) {
+        task_joined_hook_ = std::move(hook);
+    }
+
+    /**
      * @brief Whether a non-task thread is blocked in a virtual-time wait
      *
      * Such a wait ends only when its condition holds or advanceTime() reaches
@@ -2865,7 +2698,6 @@ class RTOSMock : public RTOS {
         uint32_t stack_size = 0;
         uint32_t priority = 0;
         uint32_t stack_watermark = 0;
-        std::thread::id thread_id;
 
         // For notification support
         std::atomic<bool> notification_pending{false};
@@ -2984,6 +2816,9 @@ class RTOSMock : public RTOS {
     std::atomic<uint32_t> reblock_timeouts_{0};
     std::atomic<uint32_t> invalid_handle_calls_{0};
     std::atomic<uint32_t> external_deletes_{0};
+
+    /// Called by DeleteTask() after the join, see SetTaskJoinedHookForTest()
+    std::function<void()> task_joined_hook_;
 
     /// Real-time poll interval of virtual-time waits
     static constexpr uint32_t kWaitPollMs = 20;
