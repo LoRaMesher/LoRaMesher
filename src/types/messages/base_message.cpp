@@ -30,46 +30,19 @@ BaseMessage::BaseMessage(const BaseMessage& other)
     }
 }
 
-bool BaseMessage::FitsOrEmpty(const BaseMessage& other) {
-    if (other.payload_size_ <= payload_capacity_) {
-        return true;
+BaseMessage::BaseMessage(const BaseHeader& header,
+                         std::span<const uint8_t> payload,
+                         std::function<void(BaseMessage&)> callback)
+    : header_(header),
+      payload_size_(static_cast<uint8_t>(payload.size())),
+      pre_send_callback_(std::move(callback)) {
+    if (payload_size_ > 0) {
+        std::memcpy(payload_data_, payload.data(), payload_size_);
     }
-    header_.SetHeader(other.GetDestination(), other.GetSource(),
-                      other.GetType(), 0);
-    payload_size_ = 0;
-    pre_send_callback_ = nullptr;
-    return false;
-}
-
-size_t BaseMessage::BlockBytes(size_t payload_capacity) {
-    if (payload_capacity >= kMaxPayloadSize) {
-        return sizeof(BaseMessage);
-    }
-    // The payload storage is the last member, so a block may end where the
-    // capacity ends
-    return sizeof(BaseMessage) - (kMaxPayloadSize - payload_capacity);
-}
-
-BaseMessage* BaseMessage::ConstructInBlock(void* block, size_t block_bytes,
-                                           BaseMessage&& source) {
-    const size_t fixed_bytes = sizeof(BaseMessage) - kMaxPayloadSize;
-    if (block == nullptr || block_bytes < fixed_bytes) {
-        return nullptr;
-    }
-    const size_t capacity =
-        std::min(block_bytes - fixed_bytes, kMaxPayloadSize);
-    if (source.payload_size_ > capacity) {
-        return nullptr;
-    }
-    // The move constructor writes the members and payload_size_ bytes of
-    // payload, all inside the block
-    BaseMessage* message = new (block) BaseMessage(std::move(source));
-    message->payload_capacity_ = static_cast<uint8_t>(capacity);
-    return message;
 }
 
 BaseMessage& BaseMessage::operator=(const BaseMessage& other) {
-    if (this != &other && FitsOrEmpty(other)) {
+    if (this != &other) {
         header_ = other.header_;
         payload_size_ = other.payload_size_;
         if (payload_size_ > 0) {
@@ -91,7 +64,7 @@ BaseMessage::BaseMessage(BaseMessage&& other) noexcept
 }
 
 BaseMessage& BaseMessage::operator=(BaseMessage&& other) noexcept {
-    if (this != &other && FitsOrEmpty(other)) {
+    if (this != &other) {
         header_ = other.header_;
         payload_size_ = other.payload_size_;
         if (payload_size_ > 0) {
@@ -116,9 +89,6 @@ Result BaseMessage::SetMessage(AddressType dest, AddressType src,
         return result;
     }
 
-    if (data.size() > payload_capacity_) {
-        return Result::Error(LoraMesherErrorCode::kBufferOverflow);
-    }
     header_.SetHeader(dest, src, type, static_cast<uint8_t>(data.size()));
     payload_size_ = static_cast<uint8_t>(data.size());
     if (payload_size_ > 0) {
@@ -227,6 +197,66 @@ bool BaseMessage::InvokePreSendCallback() {
         return true;
     }
     return false;
+}
+
+namespace {
+
+/// A stored message of the heap: the object and room for the largest payload
+struct HeapStoredMessage final : StoredMessage {
+    explicit HeapStoredMessage(BaseMessage&& source)
+        : StoredMessage(source, bytes, BaseMessage::kMaxPayloadSize) {}
+
+    uint8_t bytes[BaseMessage::kMaxPayloadSize];
+};
+
+}  // namespace
+
+StoredMessage::StoredMessage(BaseMessage& source, uint8_t* storage,
+                             size_t capacity)
+    : header_(source.header_),
+      pre_send_callback_(std::move(source.pre_send_callback_)),
+      payload_data_(storage),
+      payload_capacity_(static_cast<uint8_t>(
+          std::min(capacity, BaseMessage::kMaxPayloadSize))) {
+    payload_size_ = static_cast<uint8_t>(
+        std::min<size_t>(source.payload_size_, payload_capacity_));
+    if (payload_size_ > 0) {
+        std::memcpy(payload_data_, source.payload_data_, payload_size_);
+    }
+}
+
+size_t StoredMessage::BlockBytes(size_t payload_capacity) {
+    return sizeof(StoredMessage) +
+           std::min(payload_capacity, BaseMessage::kMaxPayloadSize);
+}
+
+StoredMessage* StoredMessage::ConstructInBlock(void* block, size_t block_bytes,
+                                               BaseMessage&& source) {
+    if (block == nullptr || block_bytes < sizeof(StoredMessage)) {
+        return nullptr;
+    }
+    const size_t capacity = std::min(block_bytes - sizeof(StoredMessage),
+                                     BaseMessage::kMaxPayloadSize);
+    if (source.GetPayload().size() > capacity) {
+        return nullptr;
+    }
+    // The block is an array of unsigned char. The object is made in its
+    // first bytes and the payload uses the elements that follow.
+    auto* bytes = static_cast<unsigned char*>(block);
+    return new (block)
+        StoredMessage(source, bytes + sizeof(StoredMessage), capacity);
+}
+
+MessagePtr NewHeapMessage(BaseMessage&& message) {
+    return MessagePtr(new HeapStoredMessage(std::move(message)));  // NOLINT
+}
+
+MessagePtr NewHeapMessage(const BaseMessage& message) {
+    return NewHeapMessage(BaseMessage(message));
+}
+
+void DeleteHeapObject(StoredMessage* message) noexcept {
+    delete static_cast<HeapStoredMessage*>(message);
 }
 
 }  // namespace loramesher

@@ -140,7 +140,7 @@ class RadioLibRadioTest : public ::testing::Test {
         auto opt_msg =
             BaseMessage::Create(kDest, kSrc, MessageType::DATA, kPayload);
         ASSERT_TRUE(opt_msg.has_value()) << "Failed to create test message";
-        msg_ptr = std::make_unique<BaseMessage>(*opt_msg);
+        msg_ptr = NewHeapMessage(*opt_msg);
     }
 
     void CreateMaxSizeMessage() {
@@ -153,7 +153,7 @@ class RadioLibRadioTest : public ::testing::Test {
         auto opt_msg =
             BaseMessage::Create(kDest, kSrc, MessageType::DATA, max_payload);
         ASSERT_TRUE(opt_msg.has_value()) << "Failed to create test message";
-        msg_ptr = std::make_unique<BaseMessage>(*opt_msg);
+        msg_ptr = NewHeapMessage(*opt_msg);
 
         // Double-check that the serialized message doesn't exceed 255 bytes
         auto serialized = msg_ptr->Serialize();

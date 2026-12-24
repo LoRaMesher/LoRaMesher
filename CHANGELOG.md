@@ -213,11 +213,21 @@ Other changes:
   full queues) and `LoRaMeshProtocol::GetMessagePoolStats()` reports use,
   high-water mark and refused frames. A block is as large as the largest
   packet the node allows (`max_packet_size` after the cap of the spreading
-  factor), so on ESP32 the pool takes about 16.2 KB at SF7 and SF8, 9.0 KB
-  at SF9 and 5.5 KB at SF10 to SF12 or with a 51 byte limit. Two full-size
+  factor), so on ESP32 the pool takes about 16.2 KB at SF7 and SF8, 9.1 KB
+  at SF9 and 5.6 KB at SF10 to SF12 or with a 51 byte limit. Two full-size
   blocks take the frames that are longer than the node's own limit
   (`long_messages` in the stats). The frames on the air do not change. Not
   measured on hardware yet.
+- `StoredMessage`: the form in which a node keeps a frame in a queue or in
+  a radio event. It holds the header, the payload and the pre-send callback
+  of a `BaseMessage`, with the payload in storage that follows the object
+  and is as long as the block it lives in. `MessagePtr` now owns a
+  `StoredMessage` (was a `BaseMessage`) and `RadioEvent::getMessage()`
+  returns a `const StoredMessage*`. It has the read accessors of
+  `BaseMessage` and converts to one (`ToBaseMessage()`), so code that reads
+  a queued or received frame compiles as before. Code that made a
+  `MessagePtr` with `std::make_unique<BaseMessage>(...)` calls
+  `NewHeapMessage(...)` in its place.
 - The node reserves its working memory at `Start()` (copies of the routing
   table, the routing slice, the list of pending join requests), marks the
   network manager in the routing table in place and looks for another next

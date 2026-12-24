@@ -30,7 +30,7 @@ class MessageQueueServiceTest : public ::testing::Test {
         auto opt = BaseMessage::Create(kDst, kSrc, type,
                                        std::vector<uint8_t>{0x01, 0x02});
         EXPECT_TRUE(opt.has_value());
-        return std::make_unique<BaseMessage>(*opt);
+        return NewHeapMessage(*opt);
     }
 
     MessageQueueService service_;

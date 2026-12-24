@@ -109,7 +109,7 @@ class RadioEvent {
      * @brief Gets the associated message without transferring ownership
      * @return Pointer to the message, or nullptr if no message is associated
      */
-    const BaseMessage* getMessage() const { return message_.get(); }
+    const StoredMessage* getMessage() const { return message_.get(); }
 
     /**
      * @brief Takes ownership of the message from the event
