@@ -352,12 +352,12 @@ enum class MessageType : uint8_t {
     ROUTE_TABLE = 0x32,  // 0011 0010: Routing table update
 
     // System messages (0x4x)
-    SYNC = 0x41,         // 0100 0001: Versioned sync beacon (SYNC_BEACON_VERSIONED, Section 3.2.4.1)
+    SYNC = 0x41,         // 0100 0001: Multi-hop sync beacon (SYNC_BEACON, Section 3.2.4)
     JOIN_REQUEST = 0x42, // 0100 0010: Request to join network
     JOIN_RESPONSE = 0x43,// 0100 0011: Response to join request
     SLOT_REQUEST = 0x44, // 0100 0100: Request slot allocation
     SLOT_ALLOCATION = 0x45, // 0100 0101: Slot allocation response
-    SYNC_BEACON = 0x46,  // 0100 0110: Unversioned multi-hop sync beacon
+    SYNC_BEACON_LEGACY = 0x46,  // 0100 0110: Sync beacon of release 2.0.0. Never sent, refused when received
     NM_CLAIM = 0x47,     // 0100 0111: Broadcast during NM election to claim the Network Manager role
 };
 ```
@@ -581,51 +581,10 @@ Node1 capabilities = GATEWAY (0x01)
 #### 3.2.4 Synchronization Messages
 ```cpp
 // Network synchronization messages
-SYNC_BEACON = 0x46,  // Multi-hop synchronization beacon
+SYNC_BEACON = 0x41,  // Multi-hop synchronization beacon
 ```
 
-**SYNC_BEACON Format (Optimized)**:
-
-*Message Size*: 21 bytes total (6-byte base header + 15-byte sync fields)
-- **Optimization**: Reduced from 31 bytes (32% size reduction)
-- **Power Impact**: Lower transmission time and energy consumption
-
-```cpp
-struct SyncBeaconHeader {
-    // Standard message header (6 bytes)
-    AddressType destination = 0xFFFF;    // Broadcast to all nodes (2 bytes)
-    AddressType source;                  // Current transmitter address (2 bytes)
-    MessageType type = SYNC_BEACON;      // Message type 0x46 (1 byte)
-    uint8_t payload_size;                // Size of the sync fields below (1 byte)
-
-    // Core synchronization fields (8 bytes)
-    uint16_t network_id;                 // Network identifier (2 bytes)
-    uint16_t total_slots;                // Slots in complete superframe (2 bytes)
-    uint16_t slot_duration_ms;           // Individual slot duration (2 bytes) [OPTIMIZED: was 4 bytes]
-    AddressType network_manager;         // Network Manager address (2 bytes)
-
-    // Multi-hop forwarding fields (6 bytes)
-    uint8_t hop_count;                   // Hops from Network Manager (1 byte)
-    uint32_t propagation_delay_ms;       // Accumulated forwarding delay (4 bytes)
-    uint8_t max_hops;                    // Network diameter limit (1 byte)
-
-    // Network topology field (1 byte)
-    uint8_t node_count;                  // Active nodes in network (1 byte)
-};
-
-// Calculated fields (not transmitted):
-// - superframe_duration_ms = total_slots * slot_duration_ms
-```
-
-**Node Count**: The `node_count` field carries the Network Manager's authoritative count of control slots needed. All nodes use this value to determine `allocated_control_slots` in their slot frame, replacing the previous independent computation `max(routing_table.size(), my_control_slot_index + 1)`. This ensures all nodes agree on the slot frame structure regardless of their routing table view. The NM computes this as `max_assigned_control_slot_index + 1`.
-
-**Receiver validation**: A node discards a received beacon as a whole, adopting none of its fields, when `slot_duration_ms` is 0, when `max_hops` exceeds the protocol hop limit (16), when `total_slots` exceeds the largest superframe the node can schedule (Section 5.1), or when `total_slots` is non-zero and smaller than `max_hops + 1`.
-
-#### 3.2.4.1 Versioned Sync Beacon
-
-A node configured with `LoRaMeshProtocolConfig::setVersionedBeacon(true)` sends and accepts the versioned sync beacon, type `SYNC_BEACON_VERSIONED = 0x41`, in place of `SYNC_BEACON = 0x46`. The switch is off by default. Every node of a network must use the same setting.
-
-The versioned beacon has the size of the unversioned one, 21 bytes. Two new bytes are paid for by a packed hops byte and a 3-byte propagation delay.
+**SYNC_BEACON format**: 21 bytes in all, a 6-byte base header and 15 bytes of sync fields.
 
 | Offset | Size | Field | Notes |
 |--------|------|-------|-------|
@@ -640,32 +599,45 @@ The versioned beacon has the size of the unversioned one, 21 bytes. Two new byte
 | 12 | 2 | slot_duration_ms | |
 | 14 | 2 | network_manager | |
 | 16 | 1 | `hops` | Bits 7 to 4: hop_count. Bits 3 to 0: max_hops. Both 0 to 15. |
-| 17 | 3 | propagation_delay_ms | 24 bits, little-endian. Patched just before transmission, as in the unversioned beacon. |
+| 17 | 3 | propagation_delay_ms | 24 bits, little-endian. Patched just before transmission. |
 | 20 | 1 | node_count | |
+
+The superframe duration is not transmitted: it is `total_slots * slot_duration_ms`.
+
+**Node Count**: The `node_count` field carries the Network Manager's authoritative count of control slots needed. All nodes use this value to determine `allocated_control_slots` in their slot frame, replacing the previous independent computation `max(routing_table.size(), my_control_slot_index + 1)`. This ensures all nodes agree on the slot frame structure regardless of their routing table view. The NM computes this as `max_assigned_control_slot_index + 1`.
 
 **`wire_version`**: 0 is never sent. 1 is this format. 7 is reserved.
 
-**`layout_flags`**: bit 0 is `DATA_BAND_ORDER`, bits 1 to 4 are reserved. All five bits are critical, because each of them changes the slot table or the frame format: a node refuses a network that sets a bit it does not implement. `DATA_BAND_ORDER` is set when the manager's `data_band_order` is `INTERLEAVED`, and a node refuses a network whose bit differs from its own `data_band_order`.
+**`layout_flags`**: bit 0 is `DATA_BAND_ORDER`, bits 1 to 4 are reserved. A node refuses a network that sets a bit it does not implement.
+
+`DATA_BAND_ORDER` carries a setting of the manager: it is set when the manager lays its data band out in the `INTERLEAVED` order (Section 5.1). A member lays its data band out in the announced order, whatever its own `data_band_order` says, in the same way as it takes `total_slots` from the beacon. A different order is therefore no reason to refuse a network, and the order is no part of `config_hash`.
+
+- The manager uses its configured order from the moment it creates or resumes a network until it stops. It does not change the order while it runs.
+- The order of a network changes when its manager starts again with another configuration, or when another manager takes the network. A member takes the new order from the first beacon it follows and rebuilds its slot table while it handles that beacon, before the data band of that superframe.
+- A member that misses that beacon keeps the old order until it follows a beacon again. In those superframes it can transmit in a data slot that now belongs to another node.
+- A member keeps the order it follows across a deep sleep and a warm restart (Section 5.8.4).
 
 **`config_hash`**: CRC-8 (polynomial 0x07, initial value 0) over `default_data_slots`, `max_data_slots`, `max_network_nodes`, `discovery_slots_per_hop` and `min_superframe_slots` (2 bytes, little-endian), in that order. A result of 0 is sent as 0xFF. The hash detects a configuration mistake. It gives no protection against a sender that wants to deceive: two different configurations have the same hash with a chance of about 1 in 255.
 
-**Network depth**: `max_hops` is limited to 15 with the versioned beacon. `Validate()` refuses a larger value.
+**Network depth**: `max_hops` is limited to 15. `Validate()` refuses a larger value.
 
 **Receiver rules**. A node synchronises to a beacon only if all of these hold. Otherwise it changes no state, counts the beacon and reports the network once to the callback set with `SetIncompatibleNetworkCallback()`:
 
 | Check | Reported reason |
 |-------|-----------------|
-| The beacon type is the one the node is configured for | `kLegacyFormat` (a 0x46 beacon heard by a versioned node) or `kVersionedFormat` (a 0x41 beacon heard by an unversioned node) |
+| The type is 0x41 | `kLegacyFormat` for a beacon of type 0x46, the sync beacon of release 2.0.0 |
 | `payload_size` is 15 | `kSize` |
 | `wire_version` is 1 | `kWireVersion` |
 | No unsupported bit in `layout_flags` | `kLayoutFlags` |
 | `config_hash` is 0 or equals the node's own hash | `kConfigHash` |
 
-From a beacon of the other type a node reads only `network_id` and `network_manager` for the report, never the timing. The checks of the unversioned beacon (Receiver validation above) apply to the versioned beacon as well.
+From a beacon of type 0x46 a node reads only `network_id` and `network_manager` for the report, never the timing.
 
-**Forwarding**: a relay rebuilds the beacon as before and copies `ver_flags` and `config_hash` unchanged. It never forwards a beacon it refused.
+**Receiver validation**: A node also discards a received beacon as a whole, adopting none of its fields, when `slot_duration_ms` is 0, when `total_slots` exceeds the largest superframe the node can schedule (Section 5.1), or when `total_slots` is non-zero and smaller than `max_hops + 1`.
 
-**Not part of this format**: a node that hears only refused beacons still creates its own network after the discovery timeout, as it does today when it hears nothing. Frames other than the beacon carry no version.
+**Forwarding**: a relay rebuilds the beacon and copies `ver_flags` and `config_hash` unchanged. It never forwards a beacon it refused.
+
+**Release 2.0.0**: a 2.0.0 node has no handler for type 0x41. It logs an unknown message type and changes no state, so it does not see a 3.0.0 network and a 3.0.0 node does not join a 2.0.0 network. A node that hears only refused beacons still creates its own network after the discovery timeout, as it does when it hears nothing. Frames other than the beacon carry no version.
 
 #### 3.2.5 NM Election Messages
 ```cpp
@@ -993,7 +965,7 @@ flowchart TB
 **Primary Metric - Hop Count**:
 ```cpp
 uint8_t newHops = receivedHops + 1;
-if (newHops > max_hops) {  // configured max_hops (1-16)
+if (newHops > max_hops) {  // configured max_hops (1-15)
     // Route invalid due to hop limit
     return INVALID_ROUTE;
 }
@@ -1572,7 +1544,8 @@ When two neighbours claim the same index, the most recently heard one owns it.
 An index whose slots would exceed `max_data_slots` gets no data slots.
 
 **Data band order (optional, off by default).** `SlotConfig::data_band_order`
-selects the owner `c` of data slot `k`. With `d = default_data_slots` and
+of the Network Manager selects the owner `c` of data slot `k`. The manager
+announces it in the sync beacon and the members follow it (Section 3.2.4). With `d = default_data_slots` and
 `N` control slots:
 
 | Order | Owner of data slot `k` | 4 nodes, `d = 2` |
@@ -1734,7 +1707,7 @@ Superframe defaultSuperframe = {
 **Protocol Configuration** (`types/configurations/protocol_configuration.hpp`):
 ```cpp
 // Relevant timing parameters from LoRaMeshProtocolConfig
-uint8_t max_hops_ = 5;            // Maximum number of hops for routing (1-16)
+uint8_t max_hops_ = 5;            // Maximum number of hops for routing (1-15)
 uint32_t guard_time_ms_ = 50;     // TX guard time for RX readiness (10-500ms)
 float target_duty_cycle_ = 0.01f;  // Target TX duty cycle (0.001–1.0, default 1%)
 ```
@@ -1761,30 +1734,7 @@ Timestamps are 32-bit millisecond tick counts, which wrap every 2^32 ms (about 4
 
 The network manager broadcasts optimized synchronization information in slot 0:
 
-```cpp
-struct SyncBeaconHeader {
-    // Standard message header (6 bytes)
-    AddressType destination = 0xFFFF;    // Broadcast to all nodes (2 bytes)
-    AddressType source;                  // Current transmitter address (2 bytes)
-    MessageType type = SYNC_BEACON;      // Message type 0x46 (1 byte)
-    uint8_t payload_size;                // Size of the sync fields below (1 byte)
-
-    // Core synchronization fields (8 bytes)
-    uint16_t network_id;                 // Network identifier (2 bytes)
-    uint16_t total_slots;                // Slots in complete superframe (2 bytes)
-    uint16_t slot_duration_ms;           // Individual slot duration (2 bytes)
-    AddressType network_manager;         // Network Manager address (2 bytes)
-
-    // Multi-hop forwarding fields (6 bytes)
-    uint8_t hop_count;                   // Hops from Network Manager (1 byte)
-    uint32_t propagation_delay_ms;       // Accumulated forwarding delay (4 bytes)
-    uint8_t max_hops;                    // Network diameter limit (1 byte)
-
-    // Network topology field (1 byte)
-    uint8_t node_count;                  // Active nodes in network (1 byte)
-};
-// Total: 21 bytes (6 base + 15 sync fields)
-```
+The beacon has 21 bytes: a 6-byte base header, the version and flags byte, the configuration hash and the sync fields. Its layout is in Section 3.2.4.
 
 **First beacon of a network:**
 
@@ -2852,7 +2802,7 @@ Discovery is extended once after a warm restart of a member (Section 6.5).
 
 > **Note**: Dedicated DISCOVERY_REQUEST and DISCOVERY_RESPONSE message types are planned but not yet implemented. See Section 10 (Future Work) for the planned discovery protocol with explicit message types.
 
-**Current Implementation**: Network discovery relies on receiving SYNC_BEACON messages (0x46) from existing networks. The sync beacon provides network information (network_id, total_slots, network_manager) needed to initiate the join process.
+**Current Implementation**: Network discovery relies on receiving SYNC_BEACON messages (0x41) from existing networks. The sync beacon provides network information (network_id, total_slots, network_manager) needed to initiate the join process.
 
 ### 6.3 Join Process
 
@@ -2914,7 +2864,7 @@ The protocol implements a coordinated join process to ensure network stability a
 **Addressing**: the destination of a JOIN_REQUEST is the Network Manager announced in the sync beacon the joining node heard. Only a node in the NETWORK_MANAGER state processes a request, and only when that destination is its own address, so a request for the manager of another network in range is ignored. A node that has left the NETWORK_MANAGER state (it yielded to another manager or its role changed) no longer answers.
 
 **Depth limit**: the Network Manager refuses (`REJECTED`) a JOIN_REQUEST that reached it over more
-hops than its own `max_hops` (default 5, at most 16). The hop count is the number of relays the
+hops than its own `max_hops` (default 5, at most 15). The hop count is the number of relays the
 request passed plus one, so with the default a node up to 5 hops from the manager is admitted and a
 node at hop 6 is not. What a refused node does next is in Section 6.3.3. A network deeper than 5 hops
 needs a larger
@@ -3249,7 +3199,7 @@ superframe phase and all timers are tick based or derived and are rebuilt after 
 |--------|------|-------|
 | 0 | 4 | Magic `"LMS1"` |
 | 4 | 1 | Format version (2) |
-| 5 | 1 | Flags (bit 0: the node was network manager) |
+| 5 | 1 | Flags (bit 0: the node was network manager, bit 1: the data band of the network was laid out in the `INTERLEAVED` order). A blob with another bit set is refused. |
 | 6 | 2 | Node address |
 | 8 | 2 | Network id |
 | 10 | 1 | Last sequence number used |
@@ -3350,8 +3300,7 @@ The base header structure used by all messages:
 
 | Message Type | Additional Fields | Total Size |
 |--------------|-------------------|------------|
-| SYNC_BEACON | network_id(2), total_slots(2), slot_duration_ms(2), network_manager(2), hop_count(1), propagation_delay_ms(4), max_hops(1), node_count(1) | 21 bytes |
-| SYNC_BEACON_VERSIONED | ver_flags(1), config_hash(1), network_id(2), total_slots(2), slot_duration_ms(2), network_manager(2), hops(1), propagation_delay_ms(3), node_count(1) | 21 bytes |
+| SYNC_BEACON | ver_flags(1), config_hash(1), network_id(2), total_slots(2), slot_duration_ms(2), network_manager(2), hops(1), propagation_delay_ms(3), node_count(1) | 21 bytes |
 | JOIN_REQUEST | requested_slots(1), next_hop(2), sponsor_address(2), hop_count(1) | 12 bytes |
 | JOIN_RESPONSE | network_id(2), allocated_slots(1), status(1), next_hop(2), target_address(2), control_slot_index(1) | 15 bytes |
 | ROUTE_TABLE | network_manager(2), table_version(1), entry_count(1), source_capabilities(1), source_allocated_slots(1), source_control_slot_index(1) + entries(10 each) | 13+ bytes |
@@ -3531,7 +3480,7 @@ Recovery flow when sync is lost:
 | Slots per Superframe | configurable | 255 | Configurable via SuperframeConfig |
 | Routes per Node | 40 | 255 | Memory-dependent (std::array size) |
 | Message Queue Depth | 10 | 255 | Per-slot queue |
-| Hop Count Limit | 5 (default `max_hops`) | 16 | Bounds the network depth and prevents routing loops. Section 6.3.1 |
+| Hop Count Limit | 5 (default `max_hops`) | 15 | Bounds the network depth and prevents routing loops. Section 6.3.1 |
 
 ### 9.3 LoRa Air Time Calculations
 

@@ -5,24 +5,27 @@ All notable changes to this project are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [Unreleased]
-
-### Added
-- Versioned sync beacon, off by default
-  (`LoRaMeshProtocolConfig::setVersionedBeacon(true)`): type `0x41`, 21 bytes,
-  with a 3-bit wire version, 5 layout flags and an 8-bit hash of the shared
-  slot configuration. Layout flag 0 announces the interleaved data band. A node refuses a network whose beacon type, size,
-  version, flags or hash it does not match and reports it through
-  `SetIncompatibleNetworkCallback()`. With the switch off the beacon is the
-  `0x46` beacon of 3.0.0, byte for byte.
-
 ## [3.0.0] - 2026-12-24
 
 ### BREAKING
-- **The sync beacon is 21 bytes (was 20).** `total_slots` is a 16-bit field.
-  Nodes on 2.0.0 and nodes on 3.0.0 cannot share a network: a 2.0.0 node does
-  not reject the new beacon, it misreads it. Update all nodes of a network
-  together.
+- **The sync beacon has a new type and a new layout.** It is type `0x41`
+  (was `0x46`), 21 bytes (was 20), and starts with a 3-bit wire version, 5
+  layout flags and an 8-bit hash of the shared slot configuration.
+  `total_slots` is a 16-bit field, the hop count and `max_hops` share one
+  byte and the propagation delay has 3 bytes. Nodes on 2.0.0 and nodes on
+  3.0.0 cannot share a network. A 2.0.0 node does not handle type `0x41` and
+  never sees a 3.0.0 network. A 3.0.0 node that hears a `0x46` beacon changes
+  no state, counts it and reports the network once through
+  `SetIncompatibleNetworkCallback()` with reason `kLegacyFormat`. Update all
+  nodes of a network together.
+- **`max_hops` is at most 15 (was 16).** The beacon carries it in 4 bits.
+  `Validate()` refuses 16.
+- **Nodes with another slot configuration do not join.** A node whose
+  `default_data_slots`, `max_data_slots`, `max_network_nodes`,
+  `discovery_slots_per_hop` or `min_superframe_slots` differ from the
+  manager's refuses the network before it transmits anything and reports it
+  with reason `kConfigHash`. In 2.0.0 such a node joined and the network
+  failed later.
 - **The reliable prefix is 6 bytes (was 5).** DATA_RELIABLE and acknowledged
   DATA_GROUP payloads carry a `stream_epoch` byte after `msg_seq` (#237). A
   node with the 5-byte prefix does not reject the new one, it reads the
@@ -30,7 +33,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   239 bytes (was 240), and 238 bytes (was 239) for an acknowledged group
   message.
 - Resume snapshots use format version 6 and warm-restart snapshots format
-  version 2. A snapshot saved by 2.0.0 is discarded: a member that slept
+  version 2. Both keep the data band order a member followed. A snapshot saved by 2.0.0 is discarded: a member that slept
   rejoins, and a node that restarts starts cold.
 - **The ping pong protocol is removed.** It was a point-to-point test
   protocol next to the mesh protocol. Removed names and what to use instead:
@@ -256,8 +259,16 @@ Other changes:
   where the default gives `0 0 1 1 2 2 3 3` (4 nodes, 2 slots each), so a
   packet towards the manager crosses several hops in one superframe. In the
   simulator the uplink over 4 hops takes 27.7 slots on average (was 143.7)
-  and the downlink 1 slot more. The order is not announced on the air: every
-  node of a network must use the same one. See `PROTOCOL_SPEC.md` §5.1.
+  and the downlink 1 slot more. The manager announces its order in layout
+  flag 0 of the sync beacon and every member lays its data band out in the
+  announced order, whatever it is configured with. See `PROTOCOL_SPEC.md`
+  §5.1.
+- `SetIncompatibleNetworkCallback()` and `GetIncompatibleBeaconCount()`: a
+  node reports once per network, and counts, the sync beacons it refuses
+  because of their type, size, wire version, layout flags or configuration
+  hash.
+- `GetDataBandOrderInUse()`: the order of the data band a node lays its slot
+  table out in.
 
 ### Fixed
 - A reliable message whose 8-bit sequence came round is no longer
