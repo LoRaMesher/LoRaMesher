@@ -166,8 +166,9 @@ TEST_F(JoinFrameBindingTest, ManagerIgnoresSponsoredRequestForAnotherManager) {
 
 TEST_F(JoinFrameBindingTest, ManagerThatYieldedToAClaimIgnoresJoinRequest) {
     BecomeManager();
+    // A manager acts only on a claim for its own network
     auto claim =
-        NMClaimMessage::Create(kForeignManager, 0, 1, kForeignNetworkId);
+        NMClaimMessage::Create(kForeignManager, 0, 1, service_->GetNetworkId());
     ASSERT_TRUE(claim.has_value());
     ASSERT_TRUE(service_->ProcessReceivedMessage(claim->ToBaseMessage(), 0));
     ASSERT_EQ(service_->GetState(), State::DISCOVERY);
