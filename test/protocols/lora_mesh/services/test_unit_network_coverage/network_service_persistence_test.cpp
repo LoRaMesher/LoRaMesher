@@ -273,6 +273,8 @@ TEST_F(NetworkServicePersistenceTest, ReliableMessagesCarryTheEpochOfTheRun) {
     snapshot.stream_epoch = 41;
     ASSERT_TRUE(node.ApplySnapshot(snapshot));
     node.SetState(ProtocolState::NORMAL_OPERATION);
+    ASSERT_TRUE(node.GetRoutingTable()->UpdateRoute(
+        0x2002, 0x2002, 1, 255, 1, 0, GetRTOS().getTickCount()));
 
     ASSERT_NE(node.SendReliable(0x2002, {1, 2, 3}, 0, 1000).source, 0u);
 
