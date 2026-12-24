@@ -7,28 +7,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-### Changed
-- The examples print with `Serial.printf` and no longer include `<iostream>`.
-  The firmware image of `simple_example` for `ttgo-lora32-v1` goes from
-  854,192 to 622,640 bytes and its static RAM from 31,504 to 24,368 bytes.
-  The printed text is the same, and counts are always printed in decimal.
-
-### Performance
-- `NetworkNodeRoute` is 68 bytes (was 76): its members are ordered by
-  alignment. This is 8 bytes less per known node in the routing table and in
-  every copy of it. The wire format and the saved state do not change.
-- Default log level is WARNING (`LORAMESHER_LOG_LEVEL=2`, was DEBUG). The
-  examples set INFO in their `platformio.ini`. The `STACK[...]` line has its
-  own switch, `LORAMESHER_LOG_STACK_MONITOR`.
-- The logger tests the run-time level before it formats a line or takes its
-  lock, and its lock is a mutex with priority inheritance on ESP32.
-- `LOG_*` calls are checked by the compiler as `printf` formats. The
-  `Logger::Debug`, `Info`, `Warning` and `Error` members are variadic
-  functions (were templates).
-- The slot table dump (`SlotTable[...]`, DEBUG) is written as one log line
-  per row (was one multi-line message), and neither it nor the `RTENTRY`
-  line allocates.
-
 ## [3.0.0] - 2026-12-24
 
 ### BREAKING
@@ -45,8 +23,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Resume snapshots use format version 6 and warm-restart snapshots format
   version 2. A snapshot saved by 2.0.0 is discarded: a member that slept
   rejoins, and a node that restarts starts cold.
-- Resume snapshots use format version 5. A snapshot saved by 2.0.0 is
-  discarded and the node rejoins.
 - **The ping pong protocol is removed.** It was a point-to-point test
   protocol next to the mesh protocol. Removed names and what to use instead:
   - `LoraMesher::Builder::withPingPongProtocol()`: use
@@ -70,6 +46,24 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     to another message.
   - `config::TaskConfig::kPingPongProcessStackSize` and
     `kPingPongTimeoutStackSize`: no replacement.
+- **The default log level is WARNING (was DEBUG).** A project that relied on
+  INFO or DEBUG lines without setting a level now sees warnings and errors
+  only. Add `-DLORAMESHER_LOG_LEVEL=1` (INFO) or `=0` (DEBUG) to `build_flags`
+  to get them back. The examples set INFO in their `platformio.ini`. The
+  periodic `STACK[...]` line has its own switch,
+  `LORAMESHER_LOG_STACK_MONITOR`. `Logger::Debug`, `Info`, `Warning` and
+  `Error` are variadic functions checked as `printf` formats (were
+  templates), so a call whose arguments do not match its format no longer
+  compiles with `-Werror=format`.
+- **A send without a route is an error.** `Send()` to a destination the
+  routing table has no route to returns `kNoRoute` and transmits nothing. It
+  used to return success and send one frame with the destination as next hop,
+  which reached nobody unless the destination happened to listen.
+  `SendReliable()` to such a destination returns a `MessageId` with
+  `source == 0`. It used to spend every retry and report `Failed` many
+  superframes later. Code that sends right after joining, before the first
+  routing update, now gets the error and has to retry: check
+  `IsReadyToSend(destination)` first (#221).
 
 These changes keep the frame formats and still need every node of a network
 on the same version to work as described:
@@ -101,62 +95,10 @@ Changes that need no matching update of the other nodes: #162, #171, #174,
 node of another implementation that addressed the first hop of a sponsored
 join request to the sponsor is answered only through the sponsor's forward.
 For #216, give every node of a network the same route timeout.
-
-### Added
-- `SlotConfig` holds every parameter that shapes the superframe in one place.
-  `LoRaMeshProtocolConfig::getSlotConfig()` / `setSlotConfig()` read and
-  replace it as a whole; the existing setters keep working. New parameters:
-  `discovery_slots_per_hop`, `min_superframe_slots` and
-  `max_superframe_slots`. All nodes of a network must use the same values.
-  See `PROTOCOL_SPEC.md` §5.1.
-- Build flag `LORAMESHER_MAX_SLOTS` (default 512) sets the largest superframe
-  a node can schedule.
-- `Configure` warns when the state a deep-sleeping member saves can outgrow
-  the state store. The largest size is `747 + 5 × superframe slots + 66 ×
-  nodes` bytes, so the 4096 bytes of an `RtcStateStore` hold 33 nodes at 223
-  slots and 11 nodes at 512 slots, fewer than documented before. The warning
-  gives both sizes and the number of nodes that always fits.
-  `LoRaMeshProtocol::CheckResumeStateCapacity()`,
-  `ResumeSnapshotCodec::WorstCaseSize()` and `IStateStore::Capacity()` give
-  the same figures to the application. The blob format is unchanged (#197).
-- Duty cycle ledger. Every node adds up the time on air of the frames it
-  sends over a sliding window (one hour by default) and compares it with a
-  limit (1 % by default). `LoraMesher::GetDutyCycleStatus()`,
-  `GetAirtimeUsedMs()` and `GetTimeUntilFrameAllowed()` read it, and
-  `Builder::withDutyCycleLimit()` sets the limit and the window. The ledger
-  reports only: no transmission is delayed or refused. It uses about 300 bytes
-  of RAM and no heap. `airtime::CalculateTimeOnAirUs()` gives the time on air
-  in microseconds. See `PROTOCOL_SPEC.md` §9.5.
-- Silent window accessor: `LoraMesher::GetNextSilentWindow(airtime_ms,
-  guard_ms, network_wide_only)` reports the next run of SLEEP slots of this
-  node, the sleep band included, as a start time and a length.
-  `IsSilentWindowValid()` and `GetSilentWindowGeneration()` tell whether an
-  earlier answer still holds after a slot table rebuild. The mesh schedule
-  and the frames on the air are unchanged. `examples/gateway_uplink` uses it
-  to forward mesh data to a second link, which is a stub: the library has no
-  driver for a second radio. See `PROTOCOL_SPEC.md` §5.10.5.
+Of the third round, #186, #197, #218, #221, #230, #231, #232, #238 and #242
+act on the node that runs them. #237 is the reliable prefix change above.
 
 ### Changed
-- The sync beacon announces the superframe size in 16 bits: the beacon grows
-  from 20 to 21 bytes and a superframe can hold up to 512 slots (was 255).
-  A Network Manager whose duty cycle, sleep fraction or active bands need
-  more than 255 slots now announces the longer superframe. A node discards a
-  beacon that announces more slots than it can schedule.
-- The slot table takes 3 kB of RAM (was 1.5 kB). The saved state of a member
-  that deep-sleeps takes 5 bytes per slot, so a superframe near 512 slots may
-  not fit an `RtcStateStore` (4096 bytes); the node then does not deep-sleep.
-- `INetworkService::NetworkConfig` keeps the slot limits in its `slots` member
-  (a `SlotConfig`): `default_data_slots`, `max_data_slots`,
-  `max_network_nodes`, `churn_margin_slots`, `target_duty_cycle` and
-  `min_sleep_fraction` moved there.
-- `max_network_nodes` counts the Network Manager: a manager admits
-  `max_network_nodes - 1` members (49 with the default of 50).
-- `SendBroadcast` returns `kInvalidParameter` for a payload whose frame would
-  exceed `max_packet_size`. It used to accept the payload and never send it.
-- A route is kept alive only by its own next hop. A route to a node that left
-  times out after `route_timeout_ms`, and a longer path through the same next
-  hop is taken up only after that timeout. See `PROTOCOL_SPEC.md` §4.
-
 Behaviour changes a user can notice:
 - **Configurations that are now rejected.** `LoRaMeshProtocolConfig::Validate()`
   returns an error for `default_data_slots = 0`, `max_network_nodes < 2`,
@@ -187,15 +129,6 @@ Behaviour changes a user can notice:
   beacon, as documented. It used to count the superframe that had just
   started, so it left after four, one superframe early. The wider beacon
   listening starts after two missed beacons and no longer after one (#231).
-- **A send without a route is an error.** `Send()` to a destination the
-  routing table has no route to returns `kNoRoute` and transmits nothing. It
-  used to return success and send one frame with the destination as next hop,
-  which reached nobody unless the destination happened to listen.
-  `SendReliable()` to such a destination returns a `MessageId` with
-  `source == 0`. It used to spend every retry and report `Failed` many
-  superframes later. Code that sends right after joining, before the first
-  routing update, now gets the error and has to retry: check
-  `IsReadyToSend(destination)` first (#221).
 - **`IsReadyToSend()` waits one superframe after a join.** The neighbours of
   a new member start listening to its data slots at the sync beacon after
   its first routing table message. Until then `IsReadyToSend()` of the new
@@ -231,6 +164,75 @@ Behaviour changes a user can notice:
   call at each start (#196).
 - `JoinRequestMessage::Create` and `JoinResponseMessage::Create` return
   `std::nullopt` for extra info above 249 and 246 bytes (#245).
+- The default of `max_hops` is 5 everywhere. A member default of 10 that no
+  constructor used is gone, and `LoRaMeshProtocolConfig::kDefaultMaxHops`
+  names the value. The manager refuses a join that reached it over more hops
+  than `max_hops`. Every node of a network needs the same value. See the
+  README section "Network depth" and `PROTOCOL_SPEC.md` (#232).
+
+Other changes:
+- The sync beacon announces the superframe size in 16 bits: the beacon grows
+  from 20 to 21 bytes and a superframe can hold up to 512 slots (was 255).
+  A Network Manager whose duty cycle, sleep fraction or active bands need
+  more than 255 slots now announces the longer superframe. A node discards a
+  beacon that announces more slots than it can schedule.
+- The slot table takes 3 kB of RAM (was 1.5 kB). The saved state of a member
+  that deep-sleeps takes 5 bytes per slot, so a superframe near 512 slots may
+  not fit an `RtcStateStore` (4096 bytes); the node then does not deep-sleep.
+- `INetworkService::NetworkConfig` keeps the slot limits in its `slots` member
+  (a `SlotConfig`): `default_data_slots`, `max_data_slots`,
+  `max_network_nodes`, `churn_margin_slots`, `target_duty_cycle` and
+  `min_sleep_fraction` moved there.
+- `max_network_nodes` counts the Network Manager: a manager admits
+  `max_network_nodes - 1` members (49 with the default of 50).
+- `SendBroadcast` returns `kInvalidParameter` for a payload whose frame would
+  exceed `max_packet_size`. It used to accept the payload and never send it.
+- A route is kept alive only by its own next hop. A route to a node that left
+  times out after `route_timeout_ms`, and a longer path through the same next
+  hop is taken up only after that timeout. See `PROTOCOL_SPEC.md` §4.
+- The examples print with `Serial.printf` and no longer include `<iostream>`.
+  Together with the other changes of this release, `simple_example` for
+  `ttgo-lora32-v1` uses 570,775 bytes of flash (was 794,200) and 24,368
+  bytes of static RAM (was 31,504).
+  The printed text is the same, and counts are always printed in decimal.
+- The slot table dump (`SlotTable[...]`, DEBUG) is written as one log line
+  per row (was one multi-line message).
+
+### Added
+- `SlotConfig` holds every parameter that shapes the superframe in one place.
+  `LoRaMeshProtocolConfig::getSlotConfig()` / `setSlotConfig()` read and
+  replace it as a whole; the existing setters keep working. New parameters:
+  `discovery_slots_per_hop`, `min_superframe_slots` and
+  `max_superframe_slots`. All nodes of a network must use the same values.
+  See `PROTOCOL_SPEC.md` §5.1.
+- Build flag `LORAMESHER_MAX_SLOTS` (default 512) sets the largest superframe
+  a node can schedule.
+- `Configure` warns when the state a deep-sleeping member saves can outgrow
+  the state store. The largest size is `747 + 5 × superframe slots + 66 ×
+  nodes` bytes, so the 4096 bytes of an `RtcStateStore` hold 33 nodes at 223
+  slots and 11 nodes at 512 slots, fewer than documented before. The warning
+  gives both sizes and the number of nodes that always fits.
+  `LoRaMeshProtocol::CheckResumeStateCapacity()`,
+  `ResumeSnapshotCodec::WorstCaseSize()` and `IStateStore::Capacity()` give
+  the same figures to the application. The blob format is unchanged (#197).
+- Duty cycle ledger. Every node adds up the time on air of the frames it
+  sends over a sliding window (one hour by default) and compares it with a
+  limit (1 % by default). `LoraMesher::GetDutyCycleStatus()`,
+  `GetAirtimeUsedMs()` and `GetTimeUntilFrameAllowed()` read it, and
+  `Builder::withDutyCycleLimit()` sets the limit and the window. The ledger
+  reports only: no transmission is delayed or refused. It uses about 300 bytes
+  of RAM and no heap. `airtime::CalculateTimeOnAirUs()` gives the time on air
+  in microseconds. See `PROTOCOL_SPEC.md` §9.5.
+- Silent window accessor: `LoraMesher::GetNextSilentWindow(airtime_ms,
+  guard_ms, network_wide_only)` reports the next run of SLEEP slots of this
+  node, the sleep band included, as a start time and a length.
+  `IsSilentWindowValid()` and `GetSilentWindowGeneration()` tell whether an
+  earlier answer still holds after a slot table rebuild. The mesh schedule
+  and the frames on the air are unchanged. `examples/gateway_uplink` uses it
+  to forward mesh data to a second link, which is a stub: the library has no
+  driver for a second radio. See `PROTOCOL_SPEC.md` §5.10.5.
+- `LoraMesher::IsJoinSuspended()` tells that the node gave up a network
+  that did not admit it (#218).
 
 ### Fixed
 - A reliable message whose 8-bit sequence came round is no longer
@@ -338,6 +340,14 @@ Behaviour changes a user can notice:
   slot.
 - Processing a routing table message looks the sender up once (was three
   times) and writes `last_seen` once per entry.
+- `NetworkNodeRoute` is 68 bytes (was 76): its members are ordered by
+  alignment. This is 8 bytes less per known node in the routing table and in
+  every copy of it. The wire format and the saved state do not change.
+- The logger tests the run-time level before it formats a line or takes its
+  lock, and its lock is a mutex with priority inheritance on ESP32. A line
+  below the level costs a compare and a return.
+- The `RTENTRY` line and the slot table dump are built in a stack buffer and
+  only when DEBUG is on. They used to allocate at every level.
 
 ### Internal
 - `DistanceVectorRoutingTable::ProcessRoutingTableMessage` and `UpdateRoute`
@@ -347,8 +357,7 @@ Behaviour changes a user can notice:
 - A resume snapshot whose slot table is out of order is rejected. The
   firmware never writes one.
 - The payload limits in `PROTOCOL_SPEC.md` are corrected to 245 bytes (DATA,
-  DATA_BROADCAST), 244 (DATA_GROUP), 240 (DATA_RELIABLE) and 239
-  (acknowledged DATA_GROUP).
+  DATA_BROADCAST) and 244 (DATA_GROUP).
 - `PROTOCOL_SPEC.md` §2 describes the seven states and the transitions the
   code takes, the NM election included. It listed six states and three
   transitions that never happen.
@@ -359,6 +368,17 @@ Behaviour changes a user can notice:
   fields.
 - `MessageQueueService::RequeueMessage()` puts a message taken with
   `ExtractMessageOfType()` back whatever the queue size.
+- Every `LOG_*` call is checked by the compiler as a `printf` format, and
+  the native test environments and `pio run -e esp32` treat a mismatch as an
+  error.
+- Test programs end with a non-zero exit code when a case fails. They used
+  to end with 0 whatever happened.
+- `scripts/lmtest.sh` runs the suites in three tiers (smoke, fast, full),
+  builds each suite once and runs the programs in parallel. `CLAUDE.md` and
+  the contributor guide say which tier to run when.
+- The mock RTOS hands every task thread its own task record. A task created
+  right after another one ended could find the record of the ended task.
+- The workflows build `examples/gateway_uplink` with the other examples.
 
 ## [2.0.0] - 2026-12-10
 
