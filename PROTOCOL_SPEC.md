@@ -395,7 +395,8 @@ This ensures collision-free CONTROL slot allocation, prevents index inflation on
 - `RESERVED = 0x05`: Reserved for future use
 
 **Key Routing Semantics**:
-- **destination**: Immediate next hop for message routing
+- **destination**: the Network Manager in a JOIN_REQUEST; the sponsor, then the joining node, in a JOIN_RESPONSE
+- **next_hop**: Immediate next hop for message routing
 - **target_address**: Final recipient for end-to-end delivery
 - **sponsor_address**: Intermediate node facilitating join for nodes beyond Network Manager range
 
@@ -2223,19 +2224,28 @@ hears an NM_CLAIM sent in any slot.
 2. Transitions to NM_ELECTION and waits `2 × slot_duration` for counter-claims
 
 **On receiving NM_CLAIM** (in FAULT_RECOVERY or NM_ELECTION):
-- If their `election_priority` < ours → surrender: cancel backoff, enter DISCOVERY and join the winner
-- If their `election_priority` > ours while our backoff still runs (FAULT_RECOVERY) → claim
+- If the claimant outranks us → surrender: cancel backoff, enter DISCOVERY and join the winner
+- If we outrank the claimant while our backoff still runs (FAULT_RECOVERY) → claim
   immediately (queue our NM_CLAIM and enter NM_ELECTION), so the weaker claimant surrenders within
   its election window instead of both nodes creating the network
 - Otherwise ignore
+
+A claimant outranks a node when its `election_priority` is lower, or when both priorities are equal
+and the claimant's 16-bit address (the NM_CLAIM source) is lower. Two different nodes never tie, so
+of two nodes that hear each other's claim exactly one yields. A node in NETWORK_MANAGER state
+applies the same order: it yields to a claimant that outranks it and answers any other claim with
+its own NM_CLAIM.
 
 **Election priority** (lower = wins):
 ```
 NETWORK_MANAGER role: base 0–63   (always beats AUTO)
 AUTO role:            base 64–191
 NODE_ONLY:            0xFF (never wins)
-+ addr_component = (node_address & 0xFF) >> 1  (lower address wins ties)
++ addr_component = (node_address & 0xFF) >> 2  for the NETWORK_MANAGER role (0–63)
+                   (node_address & 0xFF) >> 1  for the AUTO role (0–127)
 ```
+Equal `election_priority` values (same role, addresses that differ only in the bits dropped
+above or in the high byte) are ordered by the full 16-bit node address, lower wins.
 
 After `2 × slot_duration` with no surrender trigger → `CreateNetwork()` → NETWORK_MANAGER.
 Stable `network_id_` (set at `CreateNetwork()`, preserved from received beacons) ensures rejoining nodes recognise the new NM as the same logical network.
@@ -2244,6 +2254,112 @@ Stable `network_id_` (set at `CreateNetwork()`, preserved from received beacons)
 - **Explicit designation**: Configure a node with `NodeRole::NETWORK_MANAGER` to get lowest election priority base (0–63)
 - **Implicit designation**: With `NodeRole::AUTO` (default), nodes use election priority base 64–191. An election among `AUTO` nodes can leave the mesh split into separate networks that never merge (§10.6.9), so deployments use explicit roles (§6.1.2)
 - **Join-only nodes**: Configure with `NodeRole::NODE_ONLY` to prevent network creation entirely
+
+#### 5.9.1 Ranked Succession (optional, off by default)
+
+Implemented as an optional feature. `LoRaMeshProtocolConfig::setSuccessionEnabled(true)` replaces
+the election above for a node that holds a control slot. Every node of a network uses the same
+setting. With the switch off, frames and behavior are exactly as described in the rest of this
+document.
+
+**View.** Each node keeps a view `(nm_term, network_manager)`. `nm_term` is one byte, 0 when a
+network is created, compared in serial arithmetic (a term is newer when it is 1 to 127 ahead
+modulo 256). A view is better when its term is newer, or when the terms are equal and its manager
+address is lower.
+
+**Wire format.** One trailing `nm_term` byte follows the last field of SYNC_BEACON (payload 14 to
+15 bytes) and the last entry of ROUTE_TABLE. It is written only when the switch is on. A receiver
+without the feature ignores the extra byte. A frame without the byte is handled by the rules of the
+sections above.
+
+**Rules.**
+
+1. *Keep the schedule.* A member that misses beacons stays in NORMAL_OPERATION and keeps its
+   control and data slots. Data between members continues. Listening expands at
+   `kExpandListeningThreshold` as before.
+2. *Take over by rank.* A member with role AUTO or NETWORK_MANAGER and control slot index `i`
+   takes over when it has missed
+   `succession_base_missed_beacons (2) + i × succession_gap_superframes (3)` consecutive beacons.
+   It increments `nm_term`, names itself manager, keeps the network id, the superframe phase, the
+   superframe length and its own control slot index, and sends the beacon in sync slot 0 of the
+   same superframe. It holds the control slot indices of the announced band that it does not know
+   as reserved until their owners are heard or the schedule hold (below) ends.
+3. *Follow.* A member follows a beacon of its network whose view equals its own or is better and
+   ignores a beacon with a worse view (the ignored beacon does not count as heard).
+4. *Merge.* A node that reads a strictly better view in a SYNC_BEACON, or in a ROUTE_TABLE from a
+   sender it already had in its routing table, adopts that view. A manager that adopts a view
+   becomes a member again and keeps its control slot index.
+
+A manager with the switch on listens in the sync slots after slot 0, where forwarded beacons of a
+better view arrive.
+
+A `NODE_ONLY` member never takes over. Any member that has missed
+`base + max(node_count, i + 1) × gap` beacons, the point where no rank is left, enters
+FAULT_RECOVERY as in 5.9.
+
+A node promoted to `NETWORK_MANAGER` role at run time while it is a member takes over with rule 2.
+
+**Takeover depth.** The first beacon of a successor announces the depth the node followed, or the
+depth of its routing table when that is larger. When a route of the successor may have crossed the
+old manager, the nodes behind the old manager can be further away than the routing table says, and
+the announced depth is raised to
+
+```
+min(max_hops, control band − 2, (superframe slots − control slots − data slots) / 3 − 1)
+```
+
+when that is larger. `control band − 2` is the number of members left without the old manager and
+the successor, so no member is further away. The last term is the largest depth whose sync and
+discovery slots fit in the superframe as it is. A route may have crossed the old manager when the
+old manager was a direct neighbour and is the next hop of an active route, or when the old manager
+was `h` hops away and an active route is longer than `h` hops.
+
+**Schedule hold.** A manager with the switch on starts a hold when it takes over, and when its
+routing table loses a node (a route expires or a node is removed). Every change of the routing
+table (number of nodes, number of active nodes, depth) restarts the hold. It ends after
+`succession_hold_superframes` (16) superframes without a change. During the hold:
+
+- the announced depth does not fall below the depth at the start of the hold,
+- the superframe does not get shorter, and after a raise of the depth at takeover it keeps its
+  length, with fewer sleep slots, while the duty-cycle limit allows it and the active slots fit,
+- the control slot of a node removed from the routing table stays reserved for that node.
+
+The sync, control and data slots therefore keep their positions. Two parts of a network that were
+separated for less than the hold run the same layout in the same phase and merge by rules 3 and 4
+when they hear each other again. After the hold the manager announces the depth of its routing
+table and releases the slots of the members it still does not hear.
+
+**Sync layer.** With the switch on a member forwards a beacon in the sync slot after the one it
+heard it in: its layer is `hop_count + 1` of the beacon it follows, not its routing-table distance
+to the manager. The layer is taken from the first beacon, from the first beacon of another
+manager, and from any beacon heard while the node listens in every sync slot
+(`kExpandListeningThreshold`). In normal listening a beacon only moves the node to a nearer layer.
+While the layer differs from the routing-table distance the node listens in both layers.
+
+**Listening for a lost manager.** A member with the switch on that missed
+`kListenInSleepSlotsThreshold` (3) consecutive beacons listens in its sleep slots as well, until
+it hears a beacon. A beacon of its network is then heard whatever the superframe phase or length
+of the sender, and the node takes the timing of that beacon.
+
+**Joining node.** A node in JOINING that reads a strictly better view in a beacon of the network it
+is joining restarts its join towards that manager at once: the sender of the beacon becomes its
+sponsor, the retry count and the backoff are cleared, the join timeout starts again, and the
+request goes out in the discovery band of the same superframe.
+
+**Restart.** `nm_term` is stored in the warm-restart snapshot and, inside it, in the deep-sleep
+snapshot (Section 6.5.1). A manager that restarts warm and resumes its network starts the term
+after the stored one, so the members, which still hold the stored term, follow it. A member that
+resumes from deep sleep knows its term at once. A member that restarts warm rejoins and takes the
+term from the first beacon.
+
+**Limits.** Two parts of a network that drift to different superframe phases, or that stay apart
+for longer than the hold, are not merged by these rules. A node whose own control slot of the old
+layout falls in the sync slot in which a raised-depth beacon reaches it does not hear that beacon.
+When the hold ends the announced depth is the depth of the manager's routing table: members
+further away than that, because their routes have not come back yet, stop hearing the beacon and
+the one with the lowest control slot index takes over with the next term.
+A ROUTE_TABLE frame carries no network id, so rule 4 trusts the routing table for the membership
+of the sender.
 
 ### 5.10 Application Data Slot Timing API
 
@@ -2463,6 +2579,8 @@ sequenceDiagram
 
 The protocol implements a coordinated join process to ensure network stability and proper synchronization. Up to 3 nodes can join per superframe cycle; additional requests receive `RETRY_LATER`. All accepted joins are applied atomically at the superframe boundary with a single slot table rebuild.
 
+**Addressing**: the destination of a JOIN_REQUEST is the Network Manager announced in the sync beacon the joining node heard. Only a node in the NETWORK_MANAGER state processes a request, and only when that destination is its own address, so a request for the manager of another network in range is ignored. A node that has left the NETWORK_MANAGER state (it yielded to another manager or its role changed) no longer answers.
+
 **Join Request Buffering Process**:
 
 ```cpp
@@ -2519,6 +2637,8 @@ void ApplyPendingJoin() {
 ```
 
 #### 6.3.2 Join Response Processing
+
+A joining node acts on a JOIN_RESPONSE only when its source is the Network Manager it is joining, the one announced in the sync beacon it heard. A sponsor relays the response with the manager as source (Section 6.4.3). A response from any other source is ignored, whatever its status, and the node stays in JOINING.
 
 ```cpp
 void ProcessJoinResponse(const JoinResponse& response) {
@@ -2629,8 +2749,8 @@ sequenceDiagram
     J->>J: Select S as sponsor (first beacon received)
 
     Note over J,M: Phase 2: Sponsored Join Request
-    J->>S: JOIN_REQUEST (destination=S, sponsor_address=S)
-    S->>M: JOIN_REQUEST (forwarded, preserve source=J, sponsor_address=S)
+    J->>S: JOIN_REQUEST (destination=M, next_hop=S, sponsor_address=S)
+    S->>M: JOIN_REQUEST (forwarded, preserve source=J, destination=M, sponsor_address=S)
 
     Note over J,M: Phase 3: Sponsored Join Response
     M->>S: JOIN_RESPONSE (destination=S, target_address=J)
@@ -2646,7 +2766,8 @@ A sponsored JOIN_REQUEST is sent in the first discovery slot `d0`. Each relay fo
 #### 6.4.3 Message Routing Semantics
 
 **Key Routing Distinctions**:
-- **destination**: Immediate next hop for message routing
+- **destination**: the Network Manager in a JOIN_REQUEST; the sponsor, then the joining node, in a JOIN_RESPONSE
+- **next_hop**: Immediate next hop for message routing
 - **target_address**: Final recipient for end-to-end delivery
 - **sponsor_address**: Intermediate node facilitating join
 
@@ -2654,15 +2775,17 @@ A sponsored JOIN_REQUEST is sent in the first discovery slot `d0`. Each relay fo
 ```cpp
 // Joining node creates request
 JOIN_REQUEST msg = {
-    .destination = selected_sponsor_,     // Route to sponsor first
+    .destination = network_manager_,      // Manager being joined
     .source = node_address_,              // Original requester
+    .next_hop = selected_sponsor_,        // Route to sponsor first
     .sponsor_address = selected_sponsor_  // Sponsor identification
 };
 
 // Sponsor forwards to Network Manager
 JOIN_REQUEST forwarded = {
-    .destination = network_manager_,      // Route to NM
+    .destination = msg.destination,       // Preserve the manager
     .source = msg.source,                 // Preserve original source
+    .next_hop = next_hop_to_manager,      // From the routing table
     .sponsor_address = msg.sponsor_address // Preserve sponsor info
 };
 ```
@@ -2749,7 +2872,7 @@ superframe phase and all timers are tick based or derived and are rebuilt after 
 |--------|------|-------|
 | 0 | 4 | Magic `"LMS1"` |
 | 4 | 1 | Format version (1) |
-| 5 | 1 | Flags (bit 0: the node was network manager) |
+| 5 | 1 | Flags (bit 0: the node was network manager, bit 1: a manager term follows the reservations) |
 | 6 | 2 | Node address |
 | 8 | 2 | Network id |
 | 10 | 1 | Last sequence number used |
@@ -2757,9 +2880,12 @@ superframe phase and all timers are tick based or derived and are rebuilt after 
 | 12 | 4 | Superframe duration (ms) |
 | 16 | 1 | Reservation count N (network manager only) |
 | 17 | 3 × N | Member address (2), control slot index (1) |
-| 17 + 3N | 4 | CRC-32 of all previous bytes |
+| 17 + 3N | 0 or 1 | Manager term `nm_term` (Section 5.9.1), only with flag bit 1 |
+| end − 4 | 4 | CRC-32 of all previous bytes |
 
-All fields are little-endian; the size is 21 + 3N bytes (171 bytes for 50 members). A snapshot is
+All fields are little-endian; the size is 21 + 3N bytes (171 bytes for 50 members), one more with
+the manager term. The term is written only with ranked succession enabled, so a snapshot of a node
+without it has the same bytes as before. A snapshot is
 rejected, and the node starts cold, when it is truncated, fails the CRC, has another magic or
 version, was taken by another node, or is inconsistent (reservations of a non-manager, of the node
 itself, of a non-unicast address, of control slot 0 or duplicated).
@@ -3362,6 +3488,7 @@ The merge reuses the existing NM_ELECTION / NM_CLAIM machinery:
 - `NETWORK_MANAGER` role: base 0–63 (always wins against `AUTO`)
 - `AUTO` role: base 64–191
 - Within the same role, lower address → lower priority value → wins
+- Equal priority values: the lower 16-bit node address wins
 
 ##### Implementation
 

@@ -16,6 +16,8 @@ namespace storage {
 namespace {
 
 constexpr uint8_t kFlagWasNetworkManager = 0x01;
+constexpr uint8_t kFlagHasManagerTerm = 0x02;
+constexpr uint8_t kKnownFlags = kFlagWasNetworkManager | kFlagHasManagerTerm;
 constexpr uint8_t kNoControlSlot = 0xFF;
 
 bool IsUnicast(AddressType address) {
@@ -26,7 +28,7 @@ bool IsUnicast(AddressType address) {
 
 size_t SnapshotCodec::EncodedSize(const NetworkSnapshot& snapshot) {
     return kHeaderSize + snapshot.reservations.size() * kReservationSize +
-           kCrcSize;
+           (snapshot.nm_term ? kTermSize : 0) + kCrcSize;
 }
 
 bool SnapshotCodec::IsValid(const NetworkSnapshot& snapshot) {
@@ -70,8 +72,9 @@ std::optional<std::vector<uint8_t>> SnapshotCodec::Encode(
     utils::ByteSerializer serializer(blob);
     serializer.WriteUint32(kMagic);
     serializer.WriteUint8(kFormatVersion);
-    serializer.WriteUint8(snapshot.was_network_manager ? kFlagWasNetworkManager
-                                                       : 0);
+    serializer.WriteUint8(static_cast<uint8_t>(
+        (snapshot.was_network_manager ? kFlagWasNetworkManager : 0) |
+        (snapshot.nm_term ? kFlagHasManagerTerm : 0)));
     serializer.WriteUint16(snapshot.node_address);
     serializer.WriteUint16(snapshot.network_id);
     serializer.WriteUint8(snapshot.last_sequence);
@@ -81,6 +84,9 @@ std::optional<std::vector<uint8_t>> SnapshotCodec::Encode(
     for (const auto& reservation : snapshot.reservations) {
         serializer.WriteUint16(reservation.address);
         serializer.WriteUint8(reservation.control_slot_index);
+    }
+    if (snapshot.nm_term) {
+        serializer.WriteUint8(*snapshot.nm_term);
     }
 
     const size_t payload_size = serializer.getOffset();
@@ -103,9 +109,10 @@ std::optional<NetworkSnapshot> SnapshotCodec::Decode(
 
     NetworkSnapshot snapshot;
     const uint8_t flags = *deserializer.ReadUint8();
-    if ((flags & ~kFlagWasNetworkManager) != 0) {
+    if ((flags & ~kKnownFlags) != 0) {
         return std::nullopt;
     }
+    const bool has_term = (flags & kFlagHasManagerTerm) != 0;
     snapshot.was_network_manager = (flags & kFlagWasNetworkManager) != 0;
     snapshot.node_address = *deserializer.ReadUint16();
     snapshot.network_id = *deserializer.ReadUint16();
@@ -114,9 +121,11 @@ std::optional<NetworkSnapshot> SnapshotCodec::Decode(
     snapshot.superframe_duration_ms = *deserializer.ReadUint32();
     const uint8_t reservation_count = *deserializer.ReadUint8();
 
-    // The blob must hold exactly the announced reservations and the CRC
-    const size_t payload_size =
-        kHeaderSize + reservation_count * kReservationSize;
+    // The blob must hold exactly the announced reservations, the term when
+    // announced, and the CRC
+    const size_t payload_size = kHeaderSize +
+                                reservation_count * kReservationSize +
+                                (has_term ? kTermSize : 0);
     if (data.size() != payload_size + kCrcSize) {
         return std::nullopt;
     }
@@ -127,6 +136,9 @@ std::optional<NetworkSnapshot> SnapshotCodec::Decode(
         reservation.address = *deserializer.ReadUint16();
         reservation.control_slot_index = *deserializer.ReadUint8();
         snapshot.reservations.push_back(reservation);
+    }
+    if (has_term) {
+        snapshot.nm_term = *deserializer.ReadUint8();
     }
 
     const uint32_t stored_crc = *deserializer.ReadUint32();

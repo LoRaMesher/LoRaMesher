@@ -158,7 +158,7 @@ SlotScheduler::Host NetworkService::MakeSlotSchedulerHost() {
         return routing_table_->GetNodesCopy();
     };
     host.get_hop_distance_to_nm = [this]() {
-        return GetHopDistanceToNM();
+        return GetSyncLayer();
     };
     host.get_slot_duration = [this]() -> uint32_t {
         return superframe_service_ ? superframe_service_->GetSlotDuration()
@@ -205,6 +205,18 @@ SlotScheduler::Context NetworkService::MakeSlotContext() const {
     ctx.target_duty_cycle = target_duty_cycle_;
     ctx.min_sleep_fraction = min_sleep_fraction_;
     ctx.churn_margin_slots = churn_margin_slots_;
+    ctx.succession_enabled = config_.succession_enabled;
+    ctx.hold_slot_count =
+        succession_hold_left_ != 0 ? succession_hold_slots_ : 0;
+    ctx.hold_depth_raised =
+        succession_hold_left_ != 0 && succession_hold_depth_raised_;
+    if (config_.succession_enabled && sync_layer_ != 0 &&
+        network_manager_ != node_address_) {
+        const uint8_t routing_layer = GetHopDistanceToNM();
+        if (routing_layer != sync_layer_) {
+            ctx.extra_sync_listen_layer = routing_layer;
+        }
+    }
     ctx.now_ms = GetRTOS().getTickCount();
     ctx.direct_reception_window_ms =
         superframe_service_ ? kDirectReceptionWindowSuperframes *
@@ -225,6 +237,9 @@ SyncBeaconService::Context NetworkService::MakeSyncContext() const {
     ctx.guard_time_ms = config_.guard_time_ms;
     ctx.slot_count = GetSlotCount();
     ctx.allocated_control_slots = GetAllocatedControlSlots();
+    if (config_.succession_enabled && nm_term_known_) {
+        ctx.nm_term = nm_term_;
+    }
     return ctx;
 }
 
@@ -305,6 +320,20 @@ size_t NetworkService::RemoveInactiveNodes() {
 
     uint32_t current_time = GetRTOS().getTickCount();
 
+    // Ranked succession: a manager keeps the control slot of a node it
+    // removes, so the node finds its slot again within the hold
+    const bool hold_lost_slots =
+        config_.succession_enabled && state_ == ProtocolState::NETWORK_MANAGER;
+    std::vector<std::pair<AddressType, uint8_t>> members;
+    if (hold_lost_slots) {
+        routing_table_->ForEachNode([&members](const NetworkNodeRoute& node) {
+            if (node.control_slot_index != 0xFF) {
+                members.emplace_back(node.GetAddress(),
+                                     node.control_slot_index);
+            }
+        });
+    }
+
     // Scale aging timeouts to the rotation period so a node whose
     // route appears in a sliced broadcast every ceil(N/k) superframes
     // is not pruned by a single missed cycle, however late in its
@@ -332,6 +361,9 @@ size_t NetworkService::RemoveInactiveNodes() {
     if (nodes_removed > 0) {
         LOG_INFO("Removed %zu inactive nodes from routing table",
                  nodes_removed);
+        if (hold_lost_slots) {
+            HoldControlSlotsOfLostMembers(members);
+        }
         MarkSlotTableDirty();
         UpdateNetworkTopology();
     }
@@ -405,6 +437,10 @@ Result NetworkService::ProcessRoutingTableMessage(const BaseMessage& message,
     const uint8_t remote_absent_threshold = static_cast<uint8_t>(
         rotation_steps <= 1 ? 1u : std::min<size_t>(255u, 2u * rotation_steps));
 
+    // A routing table message carries no network id: the view it names is
+    // taken only from a sender this node already had in its routing table
+    const bool sender_known = routing_table_->IsNodePresent(source);
+
     // Delegate routing table processing to the routing table implementation
     bool routes_updated = routing_table_->ProcessRoutingTableMessage(
         source, entries, reception_timestamp, local_link_quality,
@@ -454,6 +490,10 @@ Result NetworkService::ProcessRoutingTableMessage(const BaseMessage& message,
     if (routing_changed) {
         MarkSlotTableDirty();
         UpdateNetworkTopology();
+    }
+
+    if (const auto term = routing_msg.GetNmTerm()) {
+        ApplyRoutingFrameView(*term, network_manager, sender_known);
     }
 
     return Result::Success();
@@ -717,6 +757,9 @@ storage::NetworkSnapshot NetworkService::CaptureSnapshot() const {
     snapshot.network_depth = current_network_depth_;
     snapshot.superframe_duration_ms =
         superframe_service_ ? superframe_service_->GetSuperframeDuration() : 0;
+    if (config_.succession_enabled && nm_term_known_) {
+        snapshot.nm_term = nm_term_;
+    }
     if (!snapshot.was_network_manager) {
         return snapshot;
     }
@@ -765,6 +808,11 @@ Result NetworkService::ApplySnapshot(const storage::NetworkSnapshot& snapshot) {
         node_role_ != NodeRole::NODE_ONLY) {
         network_id_ = snapshot.network_id;
         resume_as_manager_ = true;
+        // Resuming the network starts the term after the stored one
+        if (config_.succession_enabled && snapshot.nm_term) {
+            nm_term_ = *snapshot.nm_term;
+            nm_term_known_ = true;
+        }
         manager_resume_listen_ms_ = static_cast<uint32_t>(std::min<uint64_t>(
             superframe_ms * kManagerResumeListenPercent / 100, UINT32_MAX));
 
@@ -877,6 +925,10 @@ Result NetworkService::ApplyResumeSnapshot(
         schedule_offset_ms_ = member.schedule_offset_ms;
         no_received_sync_beacon_count_ = 0;
         pending_slot_table_rebuild_ = false;
+        nm_term_known_ =
+            config_.succession_enabled && snapshot.network.nm_term.has_value();
+        nm_term_ = nm_term_known_ ? *snapshot.network.nm_term : 0;
+        sync_layer_ = 0;
 
         routing_table_->Clear();
         for (const auto& route : snapshot.routes) {
@@ -1065,7 +1117,7 @@ bool NetworkService::PruneControlSlotReservations() {
                 if (utils::TimeReached(now, reservation.expires_at_ms)) {
                     LOG_INFO(
                         "Released control slot %d held for 0x%04X: not heard "
-                        "since the restart",
+                        "within the hold",
                         reservation.control_slot_index, reservation.address);
                     return true;
                 }
@@ -1331,8 +1383,10 @@ uint8_t NetworkService::CalculateLinkQuality(AddressType node_address) const {
 }
 
 size_t NetworkService::ComputeBroadcastSliceCapacity() const {
-    constexpr size_t header_overhead =
-        BaseHeader::Size() + RoutingTableHeader::RoutingTableFieldsSize();
+    // With ranked succession the message ends with the manager term
+    const size_t header_overhead =
+        BaseHeader::Size() + RoutingTableHeader::RoutingTableFieldsSize() +
+        (config_.succession_enabled ? 1 : 0);
     if (config_.max_packet_size <= header_overhead) {
         return 0;
     }
@@ -1396,6 +1450,9 @@ std::unique_ptr<BaseMessage> NetworkService::CreateRoutingTableMessage(
     }
 
     RoutingTableMessage routing_msg = std::move(routing_msg_opt.value());
+    if (config_.succession_enabled && nm_term_known_) {
+        routing_msg.SetNmTerm(nm_term_);
+    }
 
     auto message = std::make_unique<BaseMessage>(routing_msg.ToBaseMessage());
     message->SetPreSendCallback([this](BaseMessage&) {
@@ -1464,6 +1521,17 @@ Result NetworkService::CreateNetwork() {
     surrendered_in_election_ = false;
     surrender_discovery_retries_ = 0;
     ResetJoinRetryState();
+
+    // A new network starts at term 0. Managing a network that already has
+    // an identifier starts a new term of it.
+    if (config_.succession_enabled) {
+        nm_term_ = (network_id_ != 0 && nm_term_known_)
+                       ? static_cast<uint8_t>(nm_term_ + 1)
+                       : 0;
+        nm_term_known_ = true;
+        succession_hold_left_ = 0;
+        sync_layer_ = 0;
+    }
 
     // Generate stable network_id_ if not already set (e.g. from a prior beacon)
     if (network_id_ == 0) {
@@ -1748,12 +1816,15 @@ uint32_t NetworkService::CalculateTimeOnAir(uint8_t message_size) const {
 
 uint32_t NetworkService::CalculateNMTxTimeMs(uint8_t rt_node_count,
                                              uint8_t nm_data_slots) const {
+    // With ranked succession both frames end with the manager term
+    const size_t term_size = config_.succession_enabled ? 1 : 0;
     uint8_t sync_size = static_cast<uint8_t>(
-        BaseHeader::Size() + SyncBeaconHeader::SyncBeaconFieldsSize());
+        BaseHeader::Size() + SyncBeaconHeader::SyncBeaconFieldsSize() +
+        term_size);
     uint8_t rt_entries = (rt_node_count > 0) ? rt_node_count - 1 : 0;
     uint8_t rt_size = static_cast<uint8_t>(std::min(
         BaseHeader::Size() + RoutingTableHeader::RoutingTableFieldsSize() +
-            rt_entries * RoutingTableEntry::Size(),
+            rt_entries * RoutingTableEntry::Size() + term_size,
         static_cast<size_t>(255)));
     return CalculateTimeOnAir(sync_size) + CalculateTimeOnAir(rt_size) +
            nm_data_slots * CalculateTimeOnAir(config_.max_packet_size);
@@ -1872,8 +1943,11 @@ Result NetworkService::ProcessJoinRequest(const BaseMessage& message,
     auto next_hop = join_request_opt->GetHeader().GetNextHop();
     auto sponsor_address = join_request_opt->GetHeader().GetSponsorAddress();
 
-    // Handle sponsor-based join request forwarding
-    if (network_manager_ != node_address_) {
+    // Handle sponsor-based join request forwarding. A node that gave up the
+    // manager role still holds its own address as manager until it hears the
+    // beacon of another one, so the state decides as well.
+    if (state_ != ProtocolState::NETWORK_MANAGER ||
+        network_manager_ != node_address_) {
         // If we are the designated sponsor, forward to network manager via routing table
         if (sponsor_address != 0 && sponsor_address == node_address_ &&
             next_hop == node_address_) {
@@ -1894,6 +1968,14 @@ Result NetworkService::ProcessJoinRequest(const BaseMessage& message,
             LOG_DEBUG("Ignoring join request - not for us");
             return Result::Success();
         }
+    }
+
+    // A manager only answers the requests addressed to it; a request for
+    // the manager of another network in range is left to that manager
+    if (message.GetDestination() != node_address_) {
+        LOG_DEBUG("Ignoring join request addressed to manager 0x%04X",
+                  message.GetDestination());
+        return Result::Success();
     }
 
     // sponsor_address = sponsor_address == node_address_ ? 0 : sponsor_address;
@@ -2129,6 +2211,14 @@ Result NetworkService::ProcessJoinResponse(const BaseMessage& message,
 
     LOG_INFO("Join response from 0x%04X: status=%d, network=0x%04X, slots=%d",
              source, static_cast<int>(status), network_id, allocated_slots);
+
+    // Only the manager this node asked can answer; a sponsor relays the
+    // response with the manager as source
+    if (source != network_manager_) {
+        LOG_DEBUG("Ignoring join response - not from manager 0x%04X",
+                  network_manager_.load());
+        return Result::Success();
+    }
 
     if (status == JoinResponseStatus::ACCEPTED) {
         // Store the assigned control slot index
@@ -3014,6 +3104,36 @@ uint8_t NetworkService::GetHopDistanceToNM() const {
     return 1;
 }
 
+uint8_t NetworkService::GetSyncLayer() const {
+    if (!config_.succession_enabled) {
+        return GetHopDistanceToNM();
+    }
+    if (network_manager_ == node_address_) {
+        return 0;
+    }
+    return sync_layer_ != 0 ? sync_layer_ : GetHopDistanceToNM();
+}
+
+bool NetworkService::LearnSyncLayer(const SyncBeaconMessage& beacon,
+                                    bool manager_changed) {
+    const uint8_t heard_layer = static_cast<uint8_t>(beacon.GetHopCount() + 1);
+    // A node that listens in every sync slot hears the nearest forwarder
+    // first. One that listens in its own layer only moves nearer.
+    const bool listening_everywhere =
+        no_received_sync_beacon_count_ >= kExpandListeningThreshold;
+    if (sync_layer_ != 0 && !manager_changed && !listening_everywhere &&
+        heard_layer >= sync_layer_) {
+        return false;
+    }
+    if (heard_layer == sync_layer_) {
+        return false;
+    }
+    LOG_DEBUG("Sync layer %u from a beacon with hop count %u", heard_layer,
+              beacon.GetHopCount());
+    sync_layer_ = heard_layer;
+    return true;
+}
+
 // Helper method implementations
 
 std::pair<bool, uint8_t> NetworkService::ShouldAcceptJoin(
@@ -3112,6 +3232,7 @@ Result NetworkService::ProcessSyncBeacon(const BaseMessage& message,
     // We never synchronize to another node's superframe when we are the NM,
     // but we do need to detect and respond to foreign networks.
     if (state_ == ProtocolState::NETWORK_MANAGER) {
+        bool yielded = false;
         auto nm_beacon_opt = SyncBeaconMessage::CreateFromBaseMessage(message);
         if (nm_beacon_opt.has_value()) {
             const auto& sb = nm_beacon_opt.value();
@@ -3125,9 +3246,27 @@ Result NetworkService::ProcessSyncBeacon(const BaseMessage& message,
                         "disabled — see docs/todo_network_merge.md",
                         bid, network_id_.load());
                 }
+            } else if (config_.succession_enabled && bid != 0 &&
+                       bid == network_id_ && sb.GetNmTerm() &&
+                       IsPlausibleSyncBeacon(sb)) {
+                // Ranked succession: a beacon of this network with a better
+                // view ends this node's term as manager
+                const uint8_t term = *sb.GetNmTerm();
+                const AddressType manager = sb.GetNetworkManager();
+                if (manager == node_address_) {
+                    if (IsNewerTerm(term, nm_term_)) {
+                        nm_term_ = term;
+                    }
+                } else if (manager != 0 && IsBetterView(term, manager)) {
+                    YieldToView(term, manager);
+                    yielded = true;
+                }
             }
         }
-        return Result::Success();
+        if (!yielded) {
+            return Result::Success();
+        }
+        // The node is a member now and processes the beacon as one
     }
 
     // Process sync beacons in discovery, joining, normal operation, fault
@@ -3163,8 +3302,36 @@ Result NetworkService::ProcessSyncBeacon(const BaseMessage& message,
         return Result::Success();
     }
 
+    // Ranked succession: a member follows a beacon whose view is its own or
+    // better and ignores a worse one. A strictly better view is processed
+    // even right after another beacon.
+    bool better_view = false;
+    if (config_.succession_enabled && sync_beacon.GetNmTerm() &&
+        (state_ == ProtocolState::NORMAL_OPERATION ||
+         state_ == ProtocolState::JOINING) &&
+        network_id_ != 0 && sync_beacon.GetNetworkId() == network_id_) {
+        const uint8_t term = *sync_beacon.GetNmTerm();
+        const AddressType manager = sync_beacon.GetNetworkManager();
+        if (manager == node_address_) {
+            LOG_DEBUG("Ignoring sync beacon that names this member as manager");
+            return Result::Success();
+        }
+        if (nm_term_known_) {
+            better_view = IsBetterView(term, manager);
+            if (!better_view &&
+                !(term == nm_term_ && manager == network_manager_)) {
+                LOG_DEBUG(
+                    "Ignoring sync beacon with older view (term %u, manager "
+                    "0x%04X); following term %u, manager 0x%04X",
+                    term, manager, nm_term_, network_manager_.load());
+                return Result::Success();
+            }
+        }
+    }
+
     uint32_t current_time = GetRTOS().getTickCount();
-    if (current_time < last_sync_beacon_received_ +
+    if (!better_view &&
+        current_time < last_sync_beacon_received_ +
                            superframe_service_->GetSuperframeDuration() / 2 &&
         last_sync_beacon_received_ != 0) {
         LOG_DEBUG("Received sync beacon too soon after previous one, ignoring");
@@ -3220,11 +3387,25 @@ Result NetworkService::ProcessSyncBeacon(const BaseMessage& message,
 
         // Update network manager from the sync beacon header
         AddressType beacon_nm = sync_beacon.GetNetworkManager();
-        if (network_manager_ != beacon_nm) {
+        const bool manager_changed = network_manager_ != beacon_nm;
+        if (manager_changed) {
             network_manager_ = beacon_nm;
             params_changed = true;
             LOG_INFO("Updated network manager to 0x%04X from sync beacon",
                      beacon_nm);
+        }
+        if (config_.succession_enabled && sync_beacon.GetNmTerm()) {
+            nm_term_ = *sync_beacon.GetNmTerm();
+            nm_term_known_ = true;
+        }
+        if (config_.succession_enabled && beacon_nm != node_address_ &&
+            LearnSyncLayer(sync_beacon, manager_changed)) {
+            params_changed = true;
+        }
+        // The sleep slots that listened for this beacon sleep again
+        if (config_.succession_enabled &&
+            no_received_sync_beacon_count_ >= kListenInSleepSlotsThreshold) {
+            params_changed = true;
         }
 
         // Preserve stable network_id_ from beacon (survives NM elections)
@@ -3281,6 +3462,12 @@ Result NetworkService::ProcessSyncBeacon(const BaseMessage& message,
         if (params_changed) {
             MarkSlotTableDirty();
         }
+    }
+
+    // A joiner that hears the beacon of a manager that took the network over
+    // asks that manager at once
+    if (better_view && state_ == ProtocolState::JOINING) {
+        RetargetJoin(sync_beacon.GetSource());
     }
 
     // If we were electing ourselves and got a beacon, pivot to DISCOVERY so the
@@ -3480,6 +3667,9 @@ Result NetworkService::HandleSuperframeStart() {
 
         // Update current_network_depth_ from routing table
         uint8_t routing_max_hops = GetMaxHopsFromRoutingTable();
+        if (config_.succession_enabled) {
+            routing_max_hops = ApplySuccessionHold(routing_max_hops);
+        }
         if (routing_max_hops != current_network_depth_) {
             SetMaxHopCount(routing_max_hops);
             LOG_INFO("Updated network max_hops to %d from routing table",
@@ -3541,15 +3731,19 @@ Result NetworkService::HandleSuperframeStart() {
             superframe_service_ &&
             ReceivedSyncBeaconWithin(
                 superframe_service_->GetSuperframeDuration() / 2);
-        if (!beacon_arrived_early) {
+        if (!beacon_arrived_early &&
+            no_received_sync_beacon_count_ < UINT8_MAX) {
             no_received_sync_beacon_count_++;
         }
         // The previous superframe brought no beacon
         if (no_received_sync_beacon_count_ > 1) {
             settled_superframes_ = 0;
         }
-        // If no received sync beacon for x times set to FaultRecovery
-        if (no_received_sync_beacon_count_ >= kMaxNoReceivedSyncBeacons) {
+        if (UsesSuccession()) {
+            HandleMissedBeaconsWithSuccession();
+        } else if (no_received_sync_beacon_count_ >=
+                   kMaxNoReceivedSyncBeacons) {
+            // If no received sync beacon for x times set to FaultRecovery
             LOG_WARNING(
                 "No received sync beacon for %d times, entering FaultRecovery",
                 kMaxNoReceivedSyncBeacons);
@@ -3911,6 +4105,12 @@ void NetworkService::ResetNetworkState() {
     }
     selected_sponsor_ = 0;
     my_control_slot_index_ = 0xFF;
+    nm_term_ = 0;
+    nm_term_known_ = false;
+    sync_layer_ = 0;
+    succession_hold_left_ = 0;
+    succession_hold_depth_ = 0;
+    succession_hold_slots_ = 0;
 
     // Values learned from sync beacons
     current_network_depth_ = 0;
@@ -3991,10 +4191,12 @@ uint8_t NetworkService::ComputeElectionPriority() const {
     if (node_role_ == NodeRole::NODE_ONLY)
         return 0xFF;
 
-    uint8_t role_base = (node_role_ == NodeRole::NETWORK_MANAGER) ? 0 : 64;
-    // Lower address → lower priority value → wins ties
+    const bool manager_role = node_role_ == NodeRole::NETWORK_MANAGER;
+    uint8_t role_base = manager_role ? 0 : 64;
+    // Lower address → lower priority value. The low address byte gives
+    // 0–63 for the NETWORK_MANAGER role and 0–127 for AUTO.
     uint8_t addr_component =
-        static_cast<uint8_t>((node_address_ & 0xFF) >> 1);  // 0–127
+        static_cast<uint8_t>((node_address_ & 0xFF) >> (manager_role ? 2 : 1));
     return static_cast<uint8_t>(
         std::min(static_cast<uint16_t>(role_base + addr_component),
                  static_cast<uint16_t>(0xFE)));
@@ -4119,12 +4321,22 @@ Result NetworkService::ProcessNMClaim(const BaseMessage& message) {
     LOG_INFO("Received NM_CLAIM from 0x%04X, priority=%d (ours=%d)", claimant,
              their_priority, election_priority_);
 
+    // Claims are ordered by priority value, then by address: between two
+    // different nodes exactly one outranks the other
+    const bool same_priority = their_priority == election_priority_;
+    const bool claimant_outranks_us =
+        their_priority < election_priority_ ||
+        (same_priority && claimant < node_address_);
+    const bool we_outrank_claimant =
+        their_priority > election_priority_ ||
+        (same_priority && claimant > node_address_);
+
     // NETWORK_MANAGER state: cross-network merge path.
     // If the incoming claim has a better (lower) priority we yield; otherwise
     // we are the winner and the remote node will surrender when they hear our
     // own NM_CLAIM (queued by HandleForeignBeacon on the next beacon exchange).
     if (state_ == ProtocolState::NETWORK_MANAGER) {
-        if (their_priority < election_priority_) {
+        if (claimant_outranks_us) {
             LOG_INFO(
                 "Foreign NM 0x%04X priority 0x%02X beats ours 0x%02X — "
                 "yielding network 0x%04X",
@@ -4179,7 +4391,7 @@ Result NetworkService::ProcessNMClaim(const BaseMessage& message) {
     }
 
     // If their priority is lower (= higher priority), surrender
-    if (their_priority < election_priority_) {
+    if (claimant_outranks_us) {
         LOG_INFO(
             "Surrendering to higher-priority claimant 0x%04X (their=%d "
             "ours=%d)",
@@ -4200,8 +4412,7 @@ Result NetworkService::ProcessNMClaim(const BaseMessage& message) {
         discovery_start_time_ = GetRTOS().getTickCount();
         SetDiscoverySlots();
         SetState(ProtocolState::DISCOVERY);
-    } else if (their_priority > election_priority_ &&
-               state_ == ProtocolState::FAULT_RECOVERY &&
+    } else if (we_outrank_claimant && state_ == ProtocolState::FAULT_RECOVERY &&
                election_deadline_ms_) {
         // A weaker node claims while our backoff still runs: claim now, so it
         // surrenders within its election window instead of both nodes
@@ -4215,6 +4426,361 @@ Result NetworkService::ProcessNMClaim(const BaseMessage& message) {
     // Otherwise our own claim, already sent, settles the election
 
     return Result::Success();
+}
+
+// ---------------------------------------------------------------------------
+// Ranked succession
+// ---------------------------------------------------------------------------
+
+uint8_t NetworkService::GetSuccessionThreshold() const {
+    const uint32_t threshold = config_.succession_base_missed_beacons +
+                               static_cast<uint32_t>(my_control_slot_index_) *
+                                   config_.succession_gap_superframes;
+    return static_cast<uint8_t>(std::min<uint32_t>(threshold, UINT8_MAX));
+}
+
+bool NetworkService::IsBetterView(uint8_t term, AddressType manager) const {
+    return IsNewerTerm(term, nm_term_) ||
+           (term == nm_term_ && manager < network_manager_);
+}
+
+void NetworkService::HandleMissedBeaconsWithSuccession() {
+    const uint8_t missed = no_received_sync_beacon_count_;
+    if (node_role_ != NodeRole::NODE_ONLY &&
+        missed >= GetSuccessionThreshold()) {
+        Result result = TakeOverNetwork();
+        if (!result) {
+            LOG_ERROR("Failed to take the network over: %s",
+                      result.GetErrorMessage().c_str());
+        }
+        return;
+    }
+
+    // One rank past the last control slot of the announced band: no member
+    // is left to take over, so the network is searched for again
+    const uint32_t ranks =
+        std::max<uint32_t>(beacon_node_count_, my_control_slot_index_ + 1u);
+    const uint32_t give_up =
+        std::min<uint32_t>(config_.succession_base_missed_beacons +
+                               ranks * config_.succession_gap_superframes,
+                           UINT8_MAX);
+    if (missed >= give_up) {
+        LOG_WARNING(
+            "No sync beacon for %u superframes and no successor left, "
+            "entering FaultRecovery",
+            missed);
+        SetState(ProtocolState::FAULT_RECOVERY);
+        StartElectionBackoff();
+    } else if (missed >= kExpandListeningThreshold) {
+        ExpandSyncBeaconListening();
+        // The beacon of a manager in another superframe phase falls in any
+        // slot of this node
+        if (missed >= kListenInSleepSlotsThreshold) {
+            slot_scheduler_->ListenInSleepSlots();
+        }
+    }
+}
+
+void NetworkService::HoldAnnouncedControlBand() {
+    std::bitset<256> known_indices;
+    known_indices.set(my_control_slot_index_);
+    routing_table_->ForEachNode([&known_indices](const NetworkNodeRoute& node) {
+        known_indices.set(node.control_slot_index);
+    });
+
+    const uint8_t band =
+        std::min<uint8_t>(beacon_node_count_, config_.max_network_nodes);
+    const uint32_t expires_at_ms =
+        GetRTOS().getTickCount() +
+        std::max(config_.node_timeout_ms, GetSuccessionHoldDurationMs());
+    std::lock_guard<std::mutex> lock(reservations_mutex_);
+    control_slot_reservations_.clear();
+    for (uint8_t index = 0; index < band; index++) {
+        if (!known_indices.test(index)) {
+            control_slot_reservations_.push_back({0, index, expires_at_ms});
+        }
+    }
+}
+
+uint8_t NetworkService::ComputeTakeoverDepth(uint8_t slots) const {
+    uint8_t depth =
+        std::max(current_network_depth_, GetMaxHopsFromRoutingTable());
+
+    // A route can have crossed the old manager when the old manager was its
+    // next hop, or, with the old manager further away, when it is longer
+    // than the route to the old manager
+    const AddressType old_manager = network_manager_;
+    const auto old_route = routing_table_->FindNode(old_manager);
+    if (!old_route || !old_route->is_active) {
+        return depth;
+    }
+    const uint8_t old_hops = old_route->routing_entry.hop_count;
+    const bool old_is_neighbour = old_route->next_hop == old_manager;
+    bool route_at_risk = false;
+    routing_table_->ForEachNode([&](const NetworkNodeRoute& node) {
+        if (!node.is_active || node.GetAddress() == old_manager) {
+            return;
+        }
+        if (old_is_neighbour ? node.next_hop == old_manager
+                             : node.routing_entry.hop_count > old_hops) {
+            route_at_risk = true;
+        }
+    });
+    if (!route_at_risk) {
+        return depth;
+    }
+
+    // Without the old manager and this node the band holds at most
+    // band - 2 members, so none of them is further than that many hops
+    const uint8_t band =
+        std::min<uint8_t>(beacon_node_count_, config_.max_network_nodes);
+    const uint8_t farthest = band > 2 ? static_cast<uint8_t>(band - 2) : 1;
+    // Each hop of depth costs one sync slot and two discovery slots
+    const uint16_t data_slots = std::min<uint16_t>(
+        static_cast<uint16_t>(band) * config_.default_data_slots,
+        config_.max_data_slots);
+    const uint16_t fixed_slots = band + data_slots;
+    const uint16_t layers = slots > fixed_slots ? (slots - fixed_slots) / 3 : 0;
+    const uint8_t fitting = layers > 0 ? static_cast<uint8_t>(layers - 1) : 0;
+    return std::max(depth, std::min({farthest, config_.max_hops, fitting}));
+}
+
+uint32_t NetworkService::GetSuccessionHoldDurationMs() const {
+    const uint32_t superframe_ms =
+        superframe_service_ ? superframe_service_->GetSuperframeDuration() : 0;
+    return config_.succession_hold_superframes * superframe_ms;
+}
+
+void NetworkService::ExtendControlSlotReservations() {
+    const uint32_t now = GetRTOS().getTickCount();
+    const uint32_t hold_end_ms = now + GetSuccessionHoldDurationMs();
+    std::lock_guard<std::mutex> lock(reservations_mutex_);
+    for (auto& reservation : control_slot_reservations_) {
+        if (utils::TimeReached(hold_end_ms, reservation.expires_at_ms)) {
+            reservation.expires_at_ms = hold_end_ms;
+        }
+    }
+}
+
+void NetworkService::HoldControlSlotsOfLostMembers(
+    const std::vector<std::pair<AddressType, uint8_t>>& members) {
+    const uint32_t expires_at_ms =
+        GetRTOS().getTickCount() + GetSuccessionHoldDurationMs();
+    std::lock_guard<std::mutex> lock(reservations_mutex_);
+    for (const auto& [address, index] : members) {
+        if (routing_table_->IsNodePresent(address)) {
+            continue;
+        }
+        const bool held = std::any_of(
+            control_slot_reservations_.begin(),
+            control_slot_reservations_.end(),
+            [index = index](const ControlSlotReservation& reservation) {
+                return reservation.control_slot_index == index;
+            });
+        if (!held) {
+            LOG_INFO("Holding control slot %u of 0x%04X", index, address);
+            control_slot_reservations_.push_back(
+                {address, index, expires_at_ms});
+        }
+    }
+}
+
+void NetworkService::StartSuccessionHold(uint8_t depth, uint8_t slots) {
+    LOG_INFO(
+        "Schedule hold: %u slots and depth %u kept until the routing table "
+        "is unchanged for %u superframes",
+        slots, depth, config_.succession_hold_superframes);
+    succession_hold_left_ = config_.succession_hold_superframes;
+    succession_hold_depth_ = depth;
+    succession_hold_slots_ = slots;
+    succession_hold_depth_raised_ = false;
+    hold_seen_nodes_ = routing_table_->GetSize();
+    hold_seen_active_nodes_ = 0;
+    routing_table_->ForEachNode([this](const NetworkNodeRoute& node) {
+        hold_seen_active_nodes_ += node.is_active ? 1 : 0;
+    });
+    hold_seen_depth_ = GetMaxHopsFromRoutingTable();
+    ExtendControlSlotReservations();
+}
+
+uint8_t NetworkService::ApplySuccessionHold(uint8_t routing_depth) {
+    const size_t nodes = routing_table_->GetSize();
+    size_t active_nodes = 0;
+    routing_table_->ForEachNode([&active_nodes](const NetworkNodeRoute& node) {
+        active_nodes += node.is_active ? 1 : 0;
+    });
+    const bool lost =
+        nodes < hold_seen_nodes_ || active_nodes < hold_seen_active_nodes_;
+    const bool changed = nodes != hold_seen_nodes_ ||
+                         active_nodes != hold_seen_active_nodes_ ||
+                         routing_depth != hold_seen_depth_;
+
+    if (succession_hold_left_ == 0) {
+        if (lost) {
+            // The schedule this manager announced until now stays
+            StartSuccessionHold(current_network_depth_,
+                                static_cast<uint8_t>(std::min<uint16_t>(
+                                    GetSlotCount(), UINT8_MAX)));
+        }
+    } else if (changed) {
+        succession_hold_left_ = config_.succession_hold_superframes;
+        ExtendControlSlotReservations();
+    } else if (--succession_hold_left_ == 0) {
+        LOG_INFO("Schedule hold ended");
+        succession_hold_depth_ = 0;
+        succession_hold_slots_ = 0;
+        pending_slot_table_rebuild_ = true;
+    }
+    hold_seen_nodes_ = nodes;
+    hold_seen_active_nodes_ = active_nodes;
+    hold_seen_depth_ = routing_depth;
+
+    return succession_hold_left_ != 0
+               ? std::max(routing_depth, succession_hold_depth_)
+               : routing_depth;
+}
+
+void NetworkService::RetargetJoin(AddressType beacon_source) {
+    LOG_INFO("Manager 0x%04X took the network over: joining through 0x%04X now",
+             network_manager_.load(), beacon_source);
+    if (message_queue_service_->HasMessage(MessageType::JOIN_REQUEST)) {
+        message_queue_service_->RemoveMessage(MessageType::JOIN_REQUEST);
+    }
+    selected_sponsor_ = beacon_source;
+    ResetJoinRetryState();
+    joining_start_time_ = GetRTOS().getTickCount();
+    UpdateNetworkNode(beacon_source, beacon_source == network_manager_,
+                      config_.default_data_slots);
+    ScheduleJoinAttempt();
+}
+
+Result NetworkService::TakeOverNetwork() {
+    if (!superframe_service_) {
+        return Result(LoraMesherErrorCode::kInvalidState,
+                      "Superframe service not available");
+    }
+    if (node_role_ == NodeRole::NODE_ONLY) {
+        return Result(LoraMesherErrorCode::kInvalidState,
+                      "A NODE_ONLY node does not manage a network");
+    }
+    if (my_control_slot_index_ == 0xFF) {
+        return Result(LoraMesherErrorCode::kInvalidState,
+                      "Only a member with a control slot takes over");
+    }
+
+    nm_term_ = nm_term_known_ ? static_cast<uint8_t>(nm_term_ + 1) : 0;
+    nm_term_known_ = true;
+    LOG_INFO(
+        "Taking over network 0x%04X as manager: term %u, control slot %u, "
+        "after %u missed sync beacons",
+        network_id_.load(), nm_term_, my_control_slot_index_,
+        no_received_sync_beacon_count_);
+
+    election_deadline_ms_.reset();
+    nm_election_start_ms_.reset();
+    election_priority_ = ComputeElectionPriority();
+    surrendered_in_election_ = false;
+    surrender_discovery_retries_ = 0;
+    pending_joins_.clear();
+    HoldAnnouncedControlBand();
+
+    // The schedule the node ran as a member stays: its length, its control
+    // band and a depth that reaches the nodes behind the old manager
+    const uint8_t held_slots =
+        static_cast<uint8_t>(std::min<uint16_t>(GetSlotCount(), UINT8_MAX));
+    const uint8_t followed_depth =
+        std::max(current_network_depth_, GetMaxHopsFromRoutingTable());
+    const uint8_t takeover_depth = ComputeTakeoverDepth(held_slots);
+
+    SetNetworkManager(node_address_);
+    is_synchronized_ = true;
+    last_sync_time_ = GetRTOS().getTickCount();
+    network_found_ = true;
+    network_creator_ = true;
+    no_received_sync_beacon_count_ = 0;
+    current_network_depth_ = takeover_depth;
+    sync_layer_ = 0;
+    StartSuccessionHold(takeover_depth, held_slots);
+    succession_hold_depth_raised_ = takeover_depth > followed_depth;
+    superframe_service_->SetSynchronized(true);
+
+    SetState(ProtocolState::NETWORK_MANAGER);
+
+    // Same superframe, same control slot: only the sync slots change
+    return UpdateSlotTable();
+}
+
+void NetworkService::YieldToView(uint8_t term, AddressType manager) {
+    LOG_INFO("Yielding network 0x%04X to manager 0x%04X (term %u, own term %u)",
+             network_id_.load(), manager, term, nm_term_);
+
+    // A member lays the superframe out from the announced sizes: keep the
+    // ones this node announced until the new manager's beacon arrives
+    beacon_node_count_ = std::clamp<uint8_t>(GetAllocatedControlSlots(), 1,
+                                             config_.max_network_nodes);
+    number_of_slots_per_superframe_ =
+        static_cast<uint8_t>(std::min<uint16_t>(GetSlotCount(), UINT8_MAX));
+
+    nm_term_ = term;
+    nm_term_known_ = true;
+    SetNetworkManager(manager);
+    network_creator_ = false;
+    succession_hold_left_ = 0;
+    sync_layer_ = 0;
+    pending_joins_.clear();
+    pending_slot_table_rebuild_ = false;
+    {
+        std::lock_guard<std::mutex> lock(reservations_mutex_);
+        control_slot_reservations_.clear();
+    }
+    no_received_sync_beacon_count_ = 0;
+    settled_superframes_ = 0;
+
+    SetState(ProtocolState::NORMAL_OPERATION);
+
+    Result result = UpdateSlotTable();
+    if (!result) {
+        LOG_ERROR("Failed to update slot table after yielding: %s",
+                  result.GetErrorMessage().c_str());
+    }
+}
+
+void NetworkService::ApplyRoutingFrameView(uint8_t term, AddressType manager,
+                                           bool sender_known) {
+    if (!UsesSuccession() || manager == 0 || !sender_known) {
+        return;
+    }
+    const bool is_manager = state_ == ProtocolState::NETWORK_MANAGER;
+    if (!is_manager && state_ != ProtocolState::NORMAL_OPERATION) {
+        return;
+    }
+
+    if (manager == node_address_) {
+        // A neighbour follows this manager in a term newer than the one it
+        // holds: continue that term
+        if (is_manager && IsNewerTerm(term, nm_term_)) {
+            nm_term_ = term;
+        }
+        return;
+    }
+
+    if (nm_term_known_ && !IsBetterView(term, manager)) {
+        return;
+    }
+
+    if (is_manager) {
+        YieldToView(term, manager);
+        return;
+    }
+    LOG_INFO(
+        "Following manager 0x%04X (term %u) announced by a routing table "
+        "message",
+        manager, term);
+    nm_term_ = term;
+    nm_term_known_ = true;
+    SetNetworkManager(manager);
+    sync_layer_ = 0;
+    MarkSlotTableDirty();
 }
 
 Result NetworkService::ApplyRoleChange(NodeRole new_role) {
@@ -4261,6 +4827,12 @@ Result NetworkService::ApplyRoleChange(NodeRole new_role) {
                 return Result::Success();
             case ProtocolState::NORMAL_OPERATION:
                 election_priority_ = ComputeElectionPriority();
+                if (UsesSuccession()) {
+                    LOG_INFO(
+                        "Promoting to NETWORK_MANAGER in NORMAL_OPERATION: "
+                        "taking the network over in a new term");
+                    return TakeOverNetwork();
+                }
                 LOG_INFO(
                     "Promoting to NETWORK_MANAGER in NORMAL_OPERATION: "
                     "broadcasting NM_CLAIM (priority=%d) to unseat incumbent",

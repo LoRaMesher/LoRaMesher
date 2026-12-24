@@ -24,7 +24,8 @@ namespace storage {
  * |--------|-------|--------------------------------------------|
  * | 0      | 4     | Magic "LMS1"                               |
  * | 4      | 1     | Format version                             |
- * | 5      | 1     | Flags (bit 0: was network manager)         |
+ * | 5      | 1     | Flags (bit 0: was network manager,         |
+ * |        |       | bit 1: manager term present)               |
  * | 6      | 2     | Node address                               |
  * | 8      | 2     | Network id                                 |
  * | 10     | 1     | Last sequence number                       |
@@ -32,7 +33,11 @@ namespace storage {
  * | 12     | 4     | Superframe duration (ms)                   |
  * | 16     | 1     | Reservation count N                        |
  * | 17     | 3 * N | Reservations: address (2), control slot (1)|
- * | 17+3N  | 4     | CRC-32 of all previous bytes               |
+ * | 17+3N  | 0 / 1 | Manager term, when flag bit 1 is set       |
+ * | end-4  | 4     | CRC-32 of all previous bytes               |
+ *
+ * A snapshot without a manager term has the same bytes as before the term
+ * was added.
  *
  * Decode() rejects any blob that is truncated, corrupted, of another format
  * version, or whose content is inconsistent, so a stale or foreign blob always
@@ -45,6 +50,7 @@ class SnapshotCodec {
     static constexpr uint8_t kFormatVersion = 1;
     static constexpr size_t kHeaderSize = 17;
     static constexpr size_t kReservationSize = 3;
+    static constexpr size_t kTermSize = 1;
     static constexpr size_t kCrcSize = 4;
     /// Largest reservation count (control slot indices 1..254)
     static constexpr size_t kMaxReservations = 254;

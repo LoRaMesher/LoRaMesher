@@ -534,5 +534,78 @@ TEST_F(SyncBeaconMessageTest, PreSendCallbackUpdatesMessage) {
     EXPECT_EQ(beacon->GetPropagationDelay(), injected_delay);
 }
 
+/**
+ * @brief A beacon without a manager term has the 20-byte layout
+ */
+TEST_F(SyncBeaconMessageTest, NoTermKeepsTheFrameSize) {
+    ASSERT_TRUE(original_msg.has_value());
+    EXPECT_FALSE(original_msg->GetNmTerm().has_value());
+
+    auto serialized = original_msg->Serialize();
+    ASSERT_TRUE(serialized.has_value());
+    EXPECT_EQ(serialized->size(), 20u);
+    EXPECT_EQ(original_msg->GetTotalSize(), 20u);
+
+    auto parsed = SyncBeaconMessage::CreateFromSerialized(*serialized);
+    ASSERT_TRUE(parsed.has_value());
+    EXPECT_FALSE(parsed->GetNmTerm().has_value());
+}
+
+/**
+ * @brief The manager term travels as one trailing byte through both
+ * serialization paths and into a forwarded beacon
+ */
+TEST_F(SyncBeaconMessageTest, TermIsOneTrailingByte) {
+    ASSERT_TRUE(original_msg.has_value());
+    original_msg->SetNmTerm(0xA7);
+
+    auto serialized = original_msg->Serialize();
+    ASSERT_TRUE(serialized.has_value());
+    ASSERT_EQ(serialized->size(), 21u);
+    EXPECT_EQ(original_msg->GetTotalSize(), 21u);
+    EXPECT_EQ((*serialized)[5], 15);  // Payload size byte
+    EXPECT_EQ(serialized->back(), 0xA7);
+
+    auto parsed = SyncBeaconMessage::CreateFromSerialized(*serialized);
+    ASSERT_TRUE(parsed.has_value());
+    ASSERT_TRUE(parsed->GetNmTerm().has_value());
+    EXPECT_EQ(*parsed->GetNmTerm(), 0xA7);
+    EXPECT_EQ(parsed->GetNetworkManager(), src);
+    EXPECT_EQ(parsed->GetTotalSlots(), total_slots);
+
+    BaseMessage base = original_msg->ToBaseMessage();
+    EXPECT_EQ(base.GetPayload().size(), 15u);
+    auto from_base = SyncBeaconMessage::CreateFromBaseMessage(base);
+    ASSERT_TRUE(from_base.has_value());
+    ASSERT_TRUE(from_base->GetNmTerm().has_value());
+    EXPECT_EQ(*from_base->GetNmTerm(), 0xA7);
+
+    auto forwarded = from_base->CreateForwardedBeacon(0x5678, 100, 50);
+    ASSERT_TRUE(forwarded.has_value());
+    ASSERT_TRUE(forwarded->GetNmTerm().has_value());
+    EXPECT_EQ(*forwarded->GetNmTerm(), 0xA7);
+}
+
+/**
+ * @brief The first 20 bytes of a beacon with a term are the beacon without
+ * it, apart from the payload size byte
+ */
+TEST_F(SyncBeaconMessageTest, TermLeavesTheOtherFieldsInPlace) {
+    ASSERT_TRUE(original_msg.has_value());
+    auto plain = original_msg->Serialize();
+    original_msg->SetNmTerm(3);
+    auto with_term = original_msg->Serialize();
+    ASSERT_TRUE(plain.has_value());
+    ASSERT_TRUE(with_term.has_value());
+    ASSERT_EQ(with_term->size(), plain->size() + 1);
+
+    for (size_t i = 0; i < plain->size(); i++) {
+        if (i == 5) {
+            continue;
+        }
+        EXPECT_EQ((*with_term)[i], (*plain)[i]) << "byte " << i;
+    }
+}
+
 }  // namespace test
 }  // namespace loramesher

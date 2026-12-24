@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- Ranked Network Manager succession (`setSuccessionEnabled`, off by default):
+  the successor announces a sync depth that reaches the nodes behind the lost
+  manager, a manager holds the superframe length, the depth and the control
+  slots of lost members for `setSuccessionHoldSuperframes` (16) quiet
+  superframes, a joining node asks the successor at its first beacon, and the
+  manager term is kept across warm restart and deep sleep.
+
 ## [2.0.0] - 2026-12-10
 
 The on-air protocol changes: every node of a network must run 2.x.

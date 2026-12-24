@@ -101,6 +101,23 @@ class SyncBeaconMessage : public IConvertibleToBaseMessage {
     uint8_t GetNodeCount() const;
 
     /**
+     * @brief Term of the network manager named by this beacon
+     *
+     * The term is an optional trailing byte of the payload. A beacon without
+     * it comes from a network that does not use manager succession.
+     *
+     * @return The term, or std::nullopt when the beacon carries none
+     */
+    std::optional<uint8_t> GetNmTerm() const { return nm_term_; }
+
+    /**
+     * @brief Sets or removes the trailing term byte
+     *
+     * @param nm_term Term to append to the payload, std::nullopt for none
+     */
+    void SetNmTerm(std::optional<uint8_t> nm_term) { nm_term_ = nm_term; }
+
+    /**
      * @brief Updates the propagation delay field
      *
      * This is used by the pre-send callback to set the accurate timing
@@ -194,7 +211,8 @@ class SyncBeaconMessage : public IConvertibleToBaseMessage {
      */
     explicit SyncBeaconMessage(const SyncBeaconHeader& header);
 
-    SyncBeaconHeader header_;  ///< Sync beacon message header
+    SyncBeaconHeader header_;         ///< Sync beacon message header
+    std::optional<uint8_t> nm_term_;  ///< Trailing manager term, if any
 };
 
 }  // namespace loramesher

@@ -6,6 +6,7 @@
 #pragma once
 
 #include <cstdint>
+#include <optional>
 #include <vector>
 
 #include "types/messages/base_header.hpp"
@@ -51,6 +52,9 @@ struct NetworkSnapshot {
     uint32_t superframe_duration_ms = 0;
     /// Members' control slots (network manager only)
     std::vector<ControlSlotReservation> reservations;
+    /// Term of the manager the node followed, or of the node itself as
+    /// manager (ranked succession only)
+    std::optional<uint8_t> nm_term;
 
     bool operator==(const NetworkSnapshot& other) const {
         return node_address == other.node_address &&
@@ -59,7 +63,7 @@ struct NetworkSnapshot {
                last_sequence == other.last_sequence &&
                network_depth == other.network_depth &&
                superframe_duration_ms == other.superframe_duration_ms &&
-               reservations == other.reservations;
+               reservations == other.reservations && nm_term == other.nm_term;
     }
 };
 

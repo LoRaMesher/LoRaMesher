@@ -83,6 +83,7 @@ Result SyncBeaconService::SendSyncBeacon(const Context& ctx) {
         LOG_ERROR("Failed to create sync beacon message");
         return Result::Error(LoraMesherErrorCode::kConfigurationError);
     }
+    sync_beacon_opt->SetNmTerm(ctx.nm_term);
 
     // Convert to base message and queue for transmission
     BaseMessage base_msg = sync_beacon_opt.value().ToBaseMessage();

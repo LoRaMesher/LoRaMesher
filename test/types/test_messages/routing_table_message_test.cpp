@@ -657,5 +657,67 @@ TEST_F(RoutingTableMessageTest, GetReceptionQualityForMissingNodeReturnsZero) {
     EXPECT_EQ(msg_ptr->GetReceptionQualityFor(0xDEAD), 0);
 }
 
+/**
+ * @brief A routing table message without a manager term has no extra byte
+ */
+TEST_F(RoutingTableMessageTest, NoTermKeepsTheFrameSize) {
+    ASSERT_TRUE(msg_ptr != nullptr);
+    EXPECT_FALSE(msg_ptr->GetNmTerm().has_value());
+    auto plain = msg_ptr->Serialize();
+    ASSERT_TRUE(plain.has_value());
+
+    auto parsed = RoutingTableMessage::CreateFromSerialized(*plain);
+    ASSERT_TRUE(parsed.has_value());
+    EXPECT_FALSE(parsed->GetNmTerm().has_value());
+
+    msg_ptr->SetNmTerm(9);
+    auto with_term = msg_ptr->Serialize();
+    ASSERT_TRUE(with_term.has_value());
+    EXPECT_EQ(with_term->size(), plain->size() + 1);
+}
+
+/**
+ * @brief The manager term travels as one byte after the last entry
+ */
+TEST_F(RoutingTableMessageTest, TermIsOneTrailingByte) {
+    ASSERT_TRUE(msg_ptr != nullptr);
+    const size_t entries = msg_ptr->GetEntries().size();
+    msg_ptr->SetNmTerm(0xC4);
+
+    auto serialized = msg_ptr->Serialize();
+    ASSERT_TRUE(serialized.has_value());
+    EXPECT_EQ(serialized->back(), 0xC4);
+    EXPECT_EQ((*serialized)[5], serialized->size() - 6);
+
+    auto parsed = RoutingTableMessage::CreateFromSerialized(*serialized);
+    ASSERT_TRUE(parsed.has_value());
+    ASSERT_TRUE(parsed->GetNmTerm().has_value());
+    EXPECT_EQ(*parsed->GetNmTerm(), 0xC4);
+    EXPECT_EQ(parsed->GetEntries().size(), entries);
+
+    auto from_base =
+        RoutingTableMessage::CreateFromBaseMessage(msg_ptr->ToBaseMessage());
+    ASSERT_TRUE(from_base.has_value());
+    ASSERT_TRUE(from_base->GetNmTerm().has_value());
+    EXPECT_EQ(*from_base->GetNmTerm(), 0xC4);
+    EXPECT_EQ(from_base->GetEntries().size(), entries);
+}
+
+/**
+ * @brief A message with no entries carries the term too
+ */
+TEST_F(RoutingTableMessageTest, TermWithNoEntries) {
+    auto empty = RoutingTableMessage::Create(0xFFFF, 0x1234, 0x1000, 1, {});
+    ASSERT_TRUE(empty.has_value());
+    empty->SetNmTerm(0);
+
+    auto parsed =
+        RoutingTableMessage::CreateFromBaseMessage(empty->ToBaseMessage());
+    ASSERT_TRUE(parsed.has_value());
+    ASSERT_TRUE(parsed->GetNmTerm().has_value());
+    EXPECT_EQ(*parsed->GetNmTerm(), 0);
+    EXPECT_TRUE(parsed->GetEntries().empty());
+}
+
 }  // namespace test
 }  // namespace loramesher
