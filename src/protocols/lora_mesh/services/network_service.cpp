@@ -1448,7 +1448,8 @@ size_t NetworkService::ComputeBroadcastSliceCapacity() const {
     while (cap > 1 &&
            !FitsInSlot(kTxStartLatencyBudgetMs, config_.guard_time_ms,
                        CalculateTimeOnAir(static_cast<uint8_t>(
-                           header_overhead + cap * RoutingTableEntry::Size())),
+                           header_overhead + cap * RoutingTableEntry::Size() +
+                           config_.frame_overhead)),
                        slot_ms)) {
         --cap;
     }

@@ -140,6 +140,11 @@ class LoRaMeshProtocolConfig : public BaseProtocolConfig {
     /// Bytes the authenticated mode adds to every frame
     static constexpr uint8_t kAuthenticationTagSize = 4;
 
+    /// Smallest max_packet_size in authenticated mode: the sync beacon with
+    /// its network time and tag, which is larger than a routing table frame
+    /// with one entry and its tag
+    static constexpr uint8_t kMinAuthenticatedPacketSize = 29;
+
     /// The protocol is the only reader of the network key
     friend class protocols::LoRaMeshProtocol;
 
@@ -753,10 +758,9 @@ class LoRaMeshProtocolConfig : public BaseProtocolConfig {
         if (max_packet_size_ < kMinPacketSize) {
             return "Max packet size too small (minimum 23 bytes)";
         }
-        if (authenticated &&
-            max_packet_size_ < kMinPacketSize + kAuthenticationTagSize) {
+        if (authenticated && max_packet_size_ < kMinAuthenticatedPacketSize) {
             return "Max packet size too small for the authenticated mode "
-                   "(minimum 27 bytes)";
+                   "(minimum 29 bytes)";
         }
         const std::string slot_error = ValidateSlotParameters();
         if (!slot_error.empty()) {

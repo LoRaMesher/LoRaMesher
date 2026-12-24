@@ -99,6 +99,45 @@ TEST_F(RoutingSliceAirtimeTest, SliceFitsTheControlSlotAfterAStartDelay) {
                            message->GetTotalSize() * kToaPerByteMs, kSlotMs));
 }
 
+/**
+ * In authenticated mode the frame on the air is 4 bytes longer than the
+ * message, and the slice is sized for the frame: in a slot that holds six
+ * entries without the tag, the slice has five.
+ */
+TEST_F(RoutingSliceAirtimeTest, SliceLeavesAirtimeForTheTag) {
+    constexpr uint32_t kTightSlotMs = 910;
+    constexpr size_t kTagSize = 4;
+    size_t capacity[2] = {0, 0};
+    for (const size_t overhead : {size_t{0}, kTagSize}) {
+        auto superframe =
+            std::make_shared<SuperframeService>(kSlots, kTightSlotMs);
+        NetworkService service(kNodeAddress, queue_, superframe, nullptr);
+        INetworkService::NetworkConfig cfg;
+        cfg.node_address = kNodeAddress;
+        cfg.max_hops = 5;
+        cfg.max_packet_size = 255;
+        cfg.guard_time_ms = kGuardMs;
+        cfg.slots.default_data_slots = 1;
+        cfg.slots.max_network_nodes = 30;
+        cfg.versioned_beacon = overhead != 0;
+        cfg.frame_overhead = static_cast<uint8_t>(overhead);
+        ASSERT_TRUE(service.Configure(cfg));
+
+        const size_t entries = service.ComputeBroadcastSliceCapacity();
+        capacity[overhead != 0 ? 1 : 0] = entries;
+        ASSERT_GT(entries, 0u);
+        EXPECT_TRUE(FitsInSlot(
+            kTxStartLatencyBudgetMs, kGuardMs,
+            (MessageSize(entries) + overhead) * kToaPerByteMs, kTightSlotMs));
+        EXPECT_FALSE(
+            FitsInSlot(kTxStartLatencyBudgetMs, kGuardMs,
+                       (MessageSize(entries + 1) + overhead) * kToaPerByteMs,
+                       kTightSlotMs));
+    }
+    EXPECT_EQ(capacity[0], 6u);
+    EXPECT_EQ(capacity[1], 5u);
+}
+
 TEST_F(RoutingSliceAirtimeTest, UnsentSliceIsBroadcastNextTime) {
     auto skipped = service_->CreateRoutingTableMessage();
     ASSERT_NE(skipped, nullptr);

@@ -207,6 +207,104 @@ TEST(NetworkPresetTest, EstimateFollowsTheSuperframePlan) {
     }
 }
 
+/**
+ * In authenticated mode a preset keeps its packet size and its slot. The
+ * tag takes 4 bytes of the payload, and the plan counts the network time of
+ * the beacon and the tags of the manager's frames.
+ */
+TEST(NetworkPresetTest, AuthenticatedModeCountsTheTagAndTheNetworkTime) {
+    using protocols::lora_mesh::ComputeManagerTxTimeMs;
+    using protocols::lora_mesh::ComputeSlotPlan;
+    using protocols::lora_mesh::SlotPlan;
+    using protocols::lora_mesh::SlotPlanInput;
+
+    for (NetworkPreset preset : kAllPresets) {
+        for (uint8_t sf = 7; sf <= 12; ++sf) {
+            SCOPED_TRACE(std::string(NetworkPresetName(preset)) + " SF" +
+                         std::to_string(sf));
+            const NetworkPresetConfig plain =
+                NetworkPresetConfig::Create(preset, sf);
+            NetworkPresetConfig authenticated = plain;
+            authenticated.protocol.setSecurityMode(
+                security::SecurityMode::kAuthenticated);
+
+            const NetworkFigures plain_figures = plain.Estimate(8, 2, 2);
+            const NetworkFigures figures = authenticated.Estimate(8, 2, 2);
+            EXPECT_EQ(figures.max_packet_size, plain_figures.max_packet_size);
+            EXPECT_EQ(figures.slot_duration_ms, plain_figures.slot_duration_ms);
+            EXPECT_EQ(figures.max_payload_bytes + 4,
+                      plain_figures.max_payload_bytes);
+            // The smallest preset packet holds the 29-byte beacon
+            EXPECT_GE(figures.max_packet_size,
+                      LoRaMeshProtocolConfig::kMinAuthenticatedPacketSize);
+
+            SlotPlanInput input;
+            input.config = authenticated.protocol.getSlotConfig();
+            input.network_creator = true;
+            input.control_slots = 8;
+            input.network_depth = 2;
+            input.slot_duration_ms = figures.slot_duration_ms;
+            input.nm_tx_time_ms = ComputeManagerTxTimeMs(
+                8, input.config.default_data_slots, figures.max_packet_size,
+                [&plain](uint8_t size) {
+                    return TimeOnAirMs(plain.radio, size);
+                },
+                8, 4);
+            const SlotPlan plan = ComputeSlotPlan(input);
+            EXPECT_EQ(figures.superframe_slots, plan.total_superframe_slots);
+            EXPECT_FLOAT_EQ(figures.manager_duty_cycle,
+                            plan.actual_tx_duty_cycle);
+            EXPECT_GE(
+                figures.manager_duty_cycle * figures.superframe_ms,
+                plain_figures.manager_duty_cycle * plain_figures.superframe_ms);
+
+            // A preset that is valid with the mode off is valid with the
+            // mode on. The one exception is LONG_RANGE at SF12: its packet
+            // of 30 bytes leaves the routing table frame no room for the
+            // tag in the slot.
+            if (preset == NetworkPreset::LONG_RANGE && sf == 12) {
+                EXPECT_EQ(plain.Validate(), "");
+                EXPECT_NE(authenticated.Validate().find(
+                              "Slot too short for a routing table frame"),
+                          std::string::npos)
+                    << authenticated.Validate();
+                continue;
+            }
+            EXPECT_EQ(authenticated.Validate().empty(),
+                      plain.Validate().empty())
+                << authenticated.Validate();
+        }
+    }
+}
+
+TEST(NetworkPresetTest, AuthenticatedModeNeedsRoomForItsBeacon) {
+    // LONG_RANGE at SF12 with the mode on: one byte more gives the slot the
+    // next symbol group, which holds the tag of the routing table frame
+    NetworkPresetConfig long_range =
+        NetworkPresetConfig::Create(NetworkPreset::LONG_RANGE, 12);
+    long_range.protocol.setSecurityMode(security::SecurityMode::kAuthenticated);
+    ASSERT_EQ(long_range.protocol.getMaxPacketSize(), 30);
+    EXPECT_FALSE(long_range.IsValid());
+    long_range.protocol.setMaxPacketSize(31);
+    EXPECT_EQ(long_range.Validate(), "");
+    EXPECT_EQ(long_range.Estimate(5, 2, 2).max_payload_bytes, 31 - 10 - 4);
+
+    NetworkPresetConfig config =
+        NetworkPresetConfig::Create(NetworkPreset::LONG_RANGE, 11);
+    config.protocol.setSecurityMode(security::SecurityMode::kAuthenticated);
+    ASSERT_EQ(config.protocol.getMaxPacketSize(), 31);
+    EXPECT_EQ(config.Validate(), "");
+
+    config.protocol.setMaxPacketSize(28);
+    EXPECT_NE(config.Validate().find("minimum 29 bytes"), std::string::npos)
+        << config.Validate();
+
+    // With the mode off a packet of 28 bytes is enough
+    config.protocol.setSecurityMode(security::SecurityMode::kDisabled);
+    config.protocol.setMaxPacketSize(28);
+    EXPECT_EQ(config.Validate(), "");
+}
+
 TEST(NetworkPresetTest, EveryPresetIsValidOrRefusedAtEverySpreadingFactor) {
     for (NetworkPreset preset : kAllPresets) {
         for (uint8_t sf = 7; sf <= 12; ++sf) {
