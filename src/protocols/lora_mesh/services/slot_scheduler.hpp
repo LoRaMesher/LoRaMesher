@@ -20,6 +20,8 @@
 #include <vector>
 
 #include "protocols/lora_mesh/interfaces/i_superframe_service.hpp"
+#include "protocols/lora_mesh/services/slot_plan.hpp"
+#include "types/configurations/slot_config.hpp"
 #include "types/error_codes/result.hpp"
 #include "types/messages/base_header.hpp"
 #include "types/protocols/lora_mesh/network_node_route.hpp"
@@ -33,9 +35,6 @@ namespace lora_mesh {
 
 /// Missed beacons before expanding all sync slots to RX.
 static const uint8_t kExpandListeningThreshold = 2;
-
-/// Minimum number of slots in a superframe.
-static const uint8_t kMinSlots = 16;
 
 /**
  * @brief Owns and shapes the TDMA slot table for a single node.
@@ -61,19 +60,15 @@ class SlotScheduler {
         bool in_network_manager_state = false;
         bool network_creator = false;
         uint8_t current_network_depth = 0;
-        uint8_t number_of_slots_per_superframe = 0;
+        SlotCount number_of_slots_per_superframe = 0;
         uint8_t beacon_node_count = 1;
         uint8_t my_control_slot_index = 0xFF;
         /// Highest control slot index the manager holds for members expected
         /// back after its restart (0 = none)
         uint8_t reserved_control_slot_max = 0;
         uint8_t no_received_sync_beacon_count = 0;
-        uint8_t max_network_nodes = 0;
-        uint8_t max_data_slots = 0;
-        uint8_t default_data_slots = 0;
-        float target_duty_cycle = 0.01f;
-        float min_sleep_fraction = 0.30f;
-        uint8_t churn_margin_slots = 2;
+        /// Layout parameters of the superframe
+        SlotConfig slots;
         /// Current time (ms)
         uint32_t now_ms = 0;
         /// A node heard directly within this window gets RX in its data
@@ -168,6 +163,25 @@ class SlotScheduler {
     void ForEachSlot(
         const std::function<void(const SlotAllocation&)>& visitor) const;
 
+    /// Type of one slot and its position among the discovery slots.
+    struct SlotLookup {
+        SlotAllocation::SlotType type = SlotAllocation::SlotType::SLEEP;
+        /// Discovery slots before the slot, counted in 8 bits (0 unless the
+        /// slot is a discovery slot)
+        uint8_t discovery_index = 0;
+    };
+
+    /**
+     * @brief Look up @p slot in the slot table.
+     *
+     * The table holds the allocation of slot N at position N.
+     *
+     * @param slot Slot number in the superframe.
+     * @return The slot's type and discovery index; SLEEP for a slot past the
+     *         end of the table.
+     */
+    SlotLookup LookUpSlot(uint16_t slot) const;
+
     /// Number of valid slots in the slot table.
     uint16_t GetSlotCount() const;
 
@@ -175,24 +189,14 @@ class SlotScheduler {
     uint8_t GetAllocatedControlSlots() const;
 
    private:
-    /// Aggregated sizing produced by ComputeBandSizes(), consumed downstream.
-    struct SlotPlan {
-        uint8_t control_slots = 0;
-        uint16_t discovery_slots = 0;
-        uint16_t slot_count = 0;
-        uint16_t sync_beacon_slots = 0;
-        uint8_t total_data_slots = 0;
-        uint16_t total_active_slots = 0;
-        uint16_t total_superframe_slots = 0;
-        uint16_t sleep_slots = 0;
-        uint32_t tx_time_ms = 0;
-        float actual_tx_duty_cycle = 0.0f;
-    };
-
     /// Rebuild the table from the current routing nodes and @p ctx.
     Result RebuildSlotTable(const Context& ctx);
 
-    /// Compute band sizes and superframe length from the inputs alone.
+    /// Size of the control band: one slot per node of the network.
+    static uint8_t ComputeControlSlots(
+        const Context& ctx, const std::vector<NetworkNodeRoute>& nodes);
+
+    /// Band sizes and superframe length for @p ctx and the routing @p nodes.
     SlotPlan ComputeBandSizes(const Context& ctx,
                               const std::vector<NetworkNodeRoute>& nodes) const;
 
@@ -225,14 +229,14 @@ class SlotScheduler {
         return {slot_table_.data(), slot_count_};
     }
 
-    static constexpr size_t kMaxSlots = 256;
+    static constexpr size_t kMaxSlots = kMaxSuperframeSlots;
 
     Host host_;
 
     /// Guards the slot table, its size and the allocated band sizes.
     mutable std::mutex mutex_;
 
-    /// Fixed-size slot table — max 256 slots, no heap allocation.
+    /// Fixed-size slot table, no heap allocation.
     std::array<SlotAllocation, kMaxSlots> slot_table_{};
     uint16_t slot_count_ = 0;  ///< Number of valid slots in slot_table_
     uint8_t allocated_control_slots_ =

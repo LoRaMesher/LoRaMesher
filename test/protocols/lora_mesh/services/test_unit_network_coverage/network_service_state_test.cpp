@@ -60,8 +60,8 @@ class NetworkServiceStateCoverageTest : public ::testing::Test {
         config.node_address = addr;
         config.max_hops = 10;
         config.max_packet_size = 255;
-        config.default_data_slots = 4;
-        config.max_network_nodes = 50;
+        config.slots.default_data_slots = 4;
+        config.slots.max_network_nodes = 50;
         config.node_role = role;
         ASSERT_TRUE(service_->Configure(config));
     }
@@ -147,8 +147,8 @@ TEST_F(NetworkServiceStateCoverageTest, ProcessNMClaimNMStateYields) {
     config.node_address = 0x1004;
     config.max_hops = 5;
     config.max_packet_size = 255;
-    config.default_data_slots = 2;
-    config.max_network_nodes = 20;
+    config.slots.default_data_slots = 2;
+    config.slots.max_network_nodes = 20;
     config.node_role = NodeRole::NETWORK_MANAGER;
     ASSERT_TRUE(svc2->Configure(config));
 
@@ -214,8 +214,8 @@ TEST_F(NetworkServiceStateCoverageTest, ProcessNMClaimFaultRecoveryWins) {
     config.node_address = 0x0100;
     config.max_hops = 5;
     config.max_packet_size = 255;
-    config.default_data_slots = 2;
-    config.max_network_nodes = 20;
+    config.slots.default_data_slots = 2;
+    config.slots.max_network_nodes = 20;
     config.node_role = NodeRole::AUTO;
     ASSERT_TRUE(svc->Configure(config));
     svc->SetState(INetworkService::ProtocolState::FAULT_RECOVERY);

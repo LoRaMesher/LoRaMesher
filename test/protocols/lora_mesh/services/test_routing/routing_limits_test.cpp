@@ -171,7 +171,7 @@ TEST_F(RoutingLimitsTests, RoutingTableCapacity) {
 
     // Get max network nodes from config
     auto config = nodes[0]->protocol->GetServiceConfiguration();
-    size_t max_network_nodes = config.network_config.max_network_nodes;
+    size_t max_network_nodes = config.network_config.slots.max_network_nodes;
 
     std::cout << "Max network nodes configured: " << max_network_nodes
               << std::endl;

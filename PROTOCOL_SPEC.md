@@ -526,8 +526,8 @@ SYNC_BEACON = 0x46,  // Multi-hop synchronization beacon
 
 **SYNC_BEACON Format (Optimized)**:
 
-*Message Size*: 20 bytes total (6-byte base header + 14-byte sync fields)
-- **Optimization**: Reduced from 31 bytes (35% size reduction)
+*Message Size*: 21 bytes total (6-byte base header + 15-byte sync fields)
+- **Optimization**: Reduced from 31 bytes (32% size reduction)
 - **Power Impact**: Lower transmission time and energy consumption
 
 ```cpp
@@ -538,9 +538,9 @@ struct SyncBeaconHeader {
     MessageType type = SYNC_BEACON;      // Message type 0x46 (1 byte)
     uint8_t payload_size = 0;            // No payload data (1 byte)
 
-    // Core synchronization fields (7 bytes)
+    // Core synchronization fields (8 bytes)
     uint16_t network_id;                 // Network identifier (2 bytes)
-    uint8_t total_slots;                 // Slots in complete superframe (1 byte)
+    uint16_t total_slots;                // Slots in complete superframe (2 bytes)
     uint16_t slot_duration_ms;           // Individual slot duration (2 bytes) [OPTIMIZED: was 4 bytes]
     AddressType network_manager;         // Network Manager address (2 bytes)
 
@@ -1416,8 +1416,33 @@ A direct neighbour's index comes from its routing-table header
 (`source_control_slot_index`, §3.2.3). The Network Manager holds index 0.
 When two neighbours claim the same index, the most recently heard one owns it.
 An index whose slots would exceed `max_data_slots` gets no data slots.
-`default_data_slots` (default 2) must be configured identically on every node;
-`max_data_slots` defaults to 100.
+
+**Layout parameters** (`SlotConfig`, `types/configurations/slot_config.hpp`).
+One structure holds every value that shapes the superframe. It is read with
+`LoRaMeshProtocolConfig::getSlotConfig()` and replaced as a whole with
+`setSlotConfig()`. The sync beacon announces `total_slots`, `node_count`,
+`max_hops` and the slot duration; every other value is local, so all nodes of
+a network must be configured with the same `SlotConfig`.
+
+| Parameter | Default | Meaning |
+|-----------|---------|---------|
+| `default_data_slots` | 2 | Data slots owned by each node |
+| `max_data_slots` | 100 | Ceiling on the data band |
+| `max_network_nodes` | 50 | Ceiling on the control band (one slot per node) |
+| `discovery_slots_per_hop` | 2 | Discovery slots per hop layer |
+| `churn_margin_slots` | 2 | Extra slots the manager adds (0–32) |
+| `target_duty_cycle` | 0.01 | TX duty cycle the manager sizes the superframe for (0.001–1.0) |
+| `min_sleep_fraction` | 0.30 | Smallest sleep share of the superframe (0.0–0.9) |
+| `min_superframe_slots` | 16 | Smallest superframe the manager announces |
+| `max_superframe_slots` | 512 | Largest superframe the manager announces |
+
+**Superframe size limit.** `total_slots` is a 16-bit field. A node schedules at
+most `LORAMESHER_MAX_SLOTS` slots (build flag, default 512), which sizes its
+slot table (6 bytes per slot) and its saved schedule (5 bytes per slot). A
+node discards a sync beacon that announces more slots than it can schedule,
+so a network with a larger superframe needs every node built with a limit
+that holds it. When the active bands alone exceed the superframe, the tail of
+the layout is cut off and a warning is logged.
 
 ### 5.2 Timing Parameters
 
@@ -1479,9 +1504,9 @@ struct SyncBeaconHeader {
     MessageType type = SYNC_BEACON;      // Message type 0x46 (1 byte)
     uint8_t payload_size = 0;            // No payload data (1 byte)
 
-    // Core synchronization fields (7 bytes)
+    // Core synchronization fields (8 bytes)
     uint16_t network_id;                 // Network identifier (2 bytes)
-    uint8_t total_slots;                 // Slots in complete superframe (1 byte)
+    uint16_t total_slots;                // Slots in complete superframe (2 bytes)
     uint16_t slot_duration_ms;           // Individual slot duration (2 bytes)
     AddressType network_manager;         // Network Manager address (2 bytes)
 
@@ -1493,7 +1518,7 @@ struct SyncBeaconHeader {
     // Network topology field (1 byte)
     uint8_t node_count;                  // Active nodes in network (1 byte)
 };
-// Total: 20 bytes (6 base + 14 sync fields)
+// Total: 21 bytes (6 base + 15 sync fields)
 ```
 
 #### 5.3.1.1 Slot Allocation Updates via Sync Beacon
@@ -1528,7 +1553,7 @@ void ProcessSyncBeaconForSlotUpdates(const SyncBeaconHeader& beacon) {
 - **No Additional Messages**: Leverages existing sync beacon infrastructure
 - **Network-Wide Coordination**: All nodes receive updates simultaneously
 - **Deterministic Timing**: Updates occur at predictable superframe boundaries
-- **Minimal Overhead**: Single byte (`total_slots`) communicates changes
+- **Minimal Overhead**: One field (`total_slots`) communicates changes
 
 #### 5.3.2 Time Synchronization Algorithm
 
@@ -1963,8 +1988,10 @@ Power-Optimized Superframe (TX-time-based, configurable):
 - NM TX Time = ToA(sync_beacon) + ToA(routing_table) + default_data_slots × ToA(max_packet)
 - Minimum Total Slots (TX)    = ceil(NM_TX_time_ms / (slot_duration_ms × target_duty_cycle))
 - Minimum Total Slots (Sleep) = ceil(total_active_slots / (1 − min_sleep_fraction))
-- Superframe Size = max(Minimum Total Slots (TX), kMinSlots,
-                        Minimum Total Slots (Sleep))
+- Superframe Size = min(max(Minimum Total Slots (TX), min_superframe_slots,
+                            Minimum Total Slots (Sleep),
+                            Total Active + churn_margin_slots),
+                        max_superframe_slots)
 - SLEEP Slots = Superframe Size − Total Active
 - Actual TX Duty Cycle = NM_TX_time_ms / (Superframe Size × slot_duration_ms)
 ```
@@ -2109,7 +2136,7 @@ It encodes a resume snapshot, asks the `PrepareSleepCallback` with `requested_st
 `T − M` scaled by the learned clock error. If the application queued a message meanwhile, it erases
 the snapshot and stays up.
 
-**Resume snapshot.** Little-endian, magic `"LMR1"`, format version 4, protected by a CRC-32, and
+**Resume snapshot.** Little-endian, magic `"LMR1"`, format version 5, protected by a CRC-32, and
 embedding the warm-restart snapshot (Section 6.5.1):
 
 | Part | Size (bytes) |
@@ -2117,9 +2144,9 @@ embedding the warm-restart snapshot (Section 6.5.1):
 | Magic, version, length of the embedded snapshot | 6 |
 | Warm-restart snapshot | 21 |
 | Timing: protocol clock, persistent clock (8), wake deadline, superframe start, superframes completed, slot duration (4 each), slot count (2) | 30 |
-| Membership: manager (2), beacon slot count, beacon node count, control slot, data slots, routing-table version (1 each), last sync, last sync beacon, last route cleanup (4 each), light-sleep and deep-sleep clock errors (4, signed ppm) each followed by its sample count (1), schedule offset at the last beacon (2, signed ms) | 31 |
+| Membership: manager (2), beacon slot count (2), beacon node count, control slot, data slots, routing-table version (1 each), last sync, last sync beacon, last route cleanup (4 each), light-sleep and deep-sleep clock errors (4, signed ppm) each followed by its sample count (1), schedule offset at the last beacon (2, signed ms) | 32 |
 | Reliable group stream: started, next sequence | 2 |
-| Slot table: count (2); number (2), type (1), target (2) per slot; control slots (1), discovery slots (2), rebuild pending (1) | 6 + 5 per slot |
+| Slot table: count (2); number (2), type (1), target (2) per slot, in slot order from slot 0; control slots (1), discovery slots (2), rebuild pending (1) | 6 + 5 per slot |
 | Routes: count (1); 22 per route, plus 33 of link statistics and 8 of round-trip time when they hold data | 1 + 22 to 63 per route |
 | Reliable unicast sequence streams: count (1); destination (2), next sequence (1) | 1 + 3 per stream |
 | Delivered reliable messages: count (1); source (2), kind (1), highest sequence (1), bitmap (4), last send timestamp (4) | 1 + 12 per stream |
@@ -2845,7 +2872,7 @@ The base header structure used by all messages:
 
 | Message Type | Additional Fields | Total Size |
 |--------------|-------------------|------------|
-| SYNC_BEACON | network_id(2), total_slots(1), slot_duration_ms(2), network_manager(2), hop_count(1), propagation_delay_ms(4), max_hops(1), node_count(1) | 20 bytes |
+| SYNC_BEACON | network_id(2), total_slots(2), slot_duration_ms(2), network_manager(2), hop_count(1), propagation_delay_ms(4), max_hops(1), node_count(1) | 21 bytes |
 | JOIN_REQUEST | requested_slots(1), next_hop(2), sponsor_address(2), hop_count(1) | 12 bytes |
 | JOIN_RESPONSE | network_id(2), allocated_slots(1), status(1), next_hop(2), target_address(2), control_slot_index(1) | 15 bytes |
 | ROUTE_TABLE | network_manager(2), table_version(1), entry_count(1), source_capabilities(1), source_allocated_slots(1), source_control_slot_index(1) + entries(10 each) | 13+ bytes |
@@ -2881,7 +2908,7 @@ The LoRa PHY ceiling is 255 bytes. LoRaMesher additionally selects an **SF-deriv
 
 **Override semantics:** `max_packet_size` is an upper bound that is itself capped by the SF-derived limit: `LoRaMeshProtocol::Configure()` applies `min(max_packet_size, GetMaxPacketSizeForSf(sf, bw_khz))` for the live radio settings. A value below the cap is kept; a value above it (including the 255 default) is reduced to the cap. When the value was set with `LoRaMeshProtocolConfig::setMaxPacketSize()` and exceeds the cap, `Configure()` also logs a warning; values from the constructor are treated as defaults and are clamped silently.
 
-**Frame overheads (unchanged):** BaseHeader is 6 bytes. Sync beacons are 20 bytes total (6 base + 14 sync-specific) and always fit regardless of SF. DATA/DATA_BROADCAST messages carry an additional 4-byte DataHeader, so the maximum data payload for a given SF is `max_packet_size - 6 (BaseHeader) - 4 (DataHeader)`. Example: at SF10/BW125 the data payload is capped at 41 bytes. DATA_RELIABLE and acknowledged DATA_GROUP carry an extra 5-byte reliable prefix (reducing the payload cap by 5); DATA_GROUP uses a 5-byte extension (one extra flags byte versus broadcast).
+**Frame overheads (unchanged):** BaseHeader is 6 bytes. Sync beacons are 21 bytes total (6 base + 15 sync-specific) and always fit regardless of SF. DATA/DATA_BROADCAST messages carry an additional 4-byte DataHeader, so the maximum data payload for a given SF is `max_packet_size - 6 (BaseHeader) - 4 (DataHeader)`. Example: at SF10/BW125 the data payload is capped at 41 bytes. DATA_RELIABLE and acknowledged DATA_GROUP carry an extra 5-byte reliable prefix (reducing the payload cap by 5); DATA_GROUP uses a 5-byte extension (one extra flags byte versus broadcast).
 
 **Routing fragmentation at high SF:** at SF10–SF12 the per-frame entry budget is smaller than `kMaxRoutingEntries = 24` (≈ 3 entries at SF12/BW125), so the routing layer fragments the table across superframes — see §4.6.
 
@@ -3025,7 +3052,7 @@ Recovery flow when sync is lost:
 
 | Frame Size | SF7 | SF8 | SF9 | SF10 | SF11 | SF12 |
 |------------|-----|-----|-----|------|------|------|
-| 20 bytes (Sync Beacon) | 25ms | 46ms | 82ms | 164ms | 329ms | 658ms |
+| 21 bytes (Sync Beacon) | 25ms | 46ms | 82ms | 164ms | 329ms | 658ms |
 | 50 bytes | 51ms | 103ms | 185ms | 371ms | 741ms | 1.4s |
 | 100 bytes | 82ms | 144ms | 267ms | 535ms | 1.0s | 2.1s |
 | 200 bytes | 144ms | 267ms | 493ms | 989ms | 1.9s | 3.9s |
@@ -3421,7 +3448,7 @@ The LoRaMesher protocol provides a robust, scalable solution for LoRa mesh netwo
 
 ### Technical Specifications
 - **BaseHeader Size**: 6 bytes (destination, source, type, payload_size)
-- **Sync Beacon Size**: 20 bytes total (6 base + 14 sync-specific)
+- **Sync Beacon Size**: 21 bytes total (6 base + 15 sync-specific)
 - **Maximum Data Payload**: 251 bytes (255 max payload - 4 data header extension)
 - **Route Timeout**: Default 180,000 ms (3 minutes)
 - **Memory Footprint**: Designed for resource-constrained MCUs; fits within ESP32's available SRAM

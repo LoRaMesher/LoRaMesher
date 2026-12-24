@@ -10,6 +10,7 @@
 #include <optional>
 #include <vector>
 
+#include "types/configurations/slot_config.hpp"
 #include "types/storage/resume_snapshot.hpp"
 #include "utils/compat/span.hpp"
 
@@ -29,7 +30,7 @@ namespace storage {
  * | 30      | Timing: tick (4), persistent time (8), wake deadline   |
  * |         | (4), superframe start (4), superframes completed (4),  |
  * |         | slot duration (4), total slots (2)                     |
- * | 31      | Member: manager (2), slots per superframe (1), beacon  |
+ * | 32      | Member: manager (2), slots per superframe (2), beacon  |
  * |         | node count (1), control slot (1), data slots (1),      |
  * |         | table version (1), last sync (4), last sync beacon (4),|
  * |         | last route cleanup (4), light-sleep clock error (4,    |
@@ -75,7 +76,7 @@ class ResumeSnapshotCodec {
    public:
     /// Magic "LMR1" read as a little-endian 32-bit value
     static constexpr uint32_t kMagic = 0x31524D4C;
-    static constexpr uint8_t kFormatVersion = 4;
+    static constexpr uint8_t kFormatVersion = 5;
     static constexpr size_t kRouteSize = 22;
     static constexpr size_t kLinkStatsSize = 33;
     static constexpr size_t kPathRttSize = 8;
@@ -87,7 +88,7 @@ class ResumeSnapshotCodec {
     static constexpr size_t kSeenMessageSize = 3;
     static constexpr size_t kMaxSeenMessages = 32;
     static constexpr size_t kSlotSize = 5;
-    static constexpr size_t kMaxSlots = 256;
+    static constexpr size_t kMaxSlots = kMaxSuperframeSlots;
     static constexpr size_t kPendingReliableSize = 29;
     static constexpr size_t kGroupWindowSize = 5;
     static constexpr size_t kMaxPendingReliable = 8;
@@ -130,12 +131,12 @@ class ResumeSnapshotCodec {
      * sequence streams and delivery streams name distinct unicast nodes
      * (delivery streams: per kind) and fit their counts; every delivery
      * stream has delivered its highest sequence; seen messages come from
-     * unicast nodes and fit their count; the slot table fits kMaxSlots and
-     * holds known slot types. Open reliable messages fit their count, go to
-     * another unicast node or to a group, differ in destination or sequence
-     * (group messages: in sequence) and carry at most kMaxPendingPayload
-     * bytes. Only group messages have a window deadline and responders, which
-     * are distinct unicast nodes.
+     * unicast nodes and fit their count; the slot table fits kMaxSlots, is in
+     * slot order and holds known slot types. Open reliable messages fit their
+     * count, go to another unicast node or to a group, differ in destination
+     * or sequence (group messages: in sequence) and carry at most
+     * kMaxPendingPayload bytes. Only group messages have a window deadline
+     * and responders, which are distinct unicast nodes.
      */
     static bool IsValid(const ResumeSnapshot& snapshot);
 };

@@ -38,7 +38,7 @@ class SyncBeaconMessage : public IConvertibleToBaseMessage {
      */
     static std::optional<SyncBeaconMessage> CreateOriginal(
         AddressType dest, AddressType src, uint16_t network_id,
-        uint8_t total_slots, uint16_t slot_duration_ms,
+        uint16_t total_slots, uint16_t slot_duration_ms,
         AddressType network_manager, uint32_t guard_time_ms, uint8_t max_hops,
         uint8_t node_count = 1);
 
@@ -60,7 +60,7 @@ class SyncBeaconMessage : public IConvertibleToBaseMessage {
      */
     static std::optional<SyncBeaconMessage> CreateForwarded(
         AddressType dest, AddressType src, uint16_t network_id,
-        uint8_t total_slots, uint16_t slot_duration_ms,
+        uint16_t total_slots, uint16_t slot_duration_ms,
         AddressType network_manager, uint8_t hop_count,
         uint32_t propagation_delay_ms, uint32_t guard_time_ms,
         uint8_t max_hops);
@@ -90,7 +90,7 @@ class SyncBeaconMessage : public IConvertibleToBaseMessage {
 
     // Core synchronization field getters (optimized)
     uint16_t GetNetworkId() const;
-    uint8_t GetTotalSlots() const;
+    uint16_t GetTotalSlots() const;
     uint16_t GetSlotDuration() const;
     AddressType GetNetworkManager() const;
 
@@ -111,7 +111,7 @@ class SyncBeaconMessage : public IConvertibleToBaseMessage {
     void UpdatePropagationDelay(uint32_t propagation_delay_ms);
 
     // Calculated/derived field getters
-    uint16_t GetSuperframeDuration() const;
+    uint32_t GetSuperframeDuration() const;
 
     /**
      * @brief Gets the source address (current transmitter)

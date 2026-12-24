@@ -79,8 +79,8 @@ class NetworkServiceResumeTest : public ::testing::Test {
         cfg.node_role = role;
         cfg.max_hops = 5;
         cfg.max_packet_size = 255;
-        cfg.default_data_slots = 2;
-        cfg.max_network_nodes = kMaxNodes;
+        cfg.slots.default_data_slots = 2;
+        cfg.slots.max_network_nodes = kMaxNodes;
         EXPECT_TRUE(node->service->Configure(cfg));
         nodes_.push_back(std::move(node));
         return *nodes_.back();
@@ -683,8 +683,8 @@ TEST_F(NetworkServiceResumeTest, RouteOutlivesOneMissedSuperframe) {
     NetworkService manager(kManager, queue, superframe, nullptr);
     INetworkService::NetworkConfig cfg;
     cfg.node_address = kManager;
-    cfg.default_data_slots = 2;
-    cfg.max_network_nodes = kMaxNodes;
+    cfg.slots.default_data_slots = 2;
+    cfg.slots.max_network_nodes = kMaxNodes;
     ASSERT_TRUE(manager.Configure(cfg));
     ASSERT_TRUE(manager.UpdateRouteEntry(kMember, kMember, 1, 200, 2, 0));
 
