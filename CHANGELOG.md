@@ -57,6 +57,14 @@ For #216, give every node of a network the same route timeout.
   See `PROTOCOL_SPEC.md` §5.1.
 - Build flag `LORAMESHER_MAX_SLOTS` (default 512) sets the largest superframe
   a node can schedule.
+- Silent window accessor: `LoraMesher::GetNextSilentWindow(airtime_ms,
+  guard_ms, network_wide_only)` reports the next run of SLEEP slots of this
+  node, the sleep band included, as a start time and a length.
+  `IsSilentWindowValid()` and `GetSilentWindowGeneration()` tell whether an
+  earlier answer still holds after a slot table rebuild. The mesh schedule
+  and the frames on the air are unchanged. `examples/gateway_uplink` uses it
+  to forward mesh data to a second link, which is a stub: the library has no
+  driver for a second radio. See `PROTOCOL_SPEC.md` §5.10.5.
 
 ### Changed
 - The sync beacon announces the superframe size in 16 bits: the beacon grows

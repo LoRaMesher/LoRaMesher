@@ -36,6 +36,7 @@ You can join LoRaMesher's and LoRaChat's developers and users on **[Discord](htt
   - [Sending Packets](#sending-packets)
   - [Reliable and Group Messaging](#reliable-and-group-messaging)
   - [Timing-Aware Sending (TDMA)](#timing-aware-sending-tdma)
+  - [Silent Windows (Second Radio)](#silent-windows-second-radio)
   - [Restarts: OTA Updates and Deep Sleep](#restarts-ota-updates-and-deep-sleep)
   - [Diagnostics & Advanced](#diagnostics--advanced)
   - [Deployment Tips](#deployment-tips)
@@ -90,6 +91,7 @@ You can join LoRaMesher's and LoRaChat's developers and users on **[Discord](htt
 | `examples/battery_optimized_example` | Battery-powered nodes that sleep between TDMA slots |
 | `examples/reliable_example` | Messages must be acknowledged — `SendReliable()` with delivery outcomes |
 | `examples/group_example` | One message to many nodes — `JoinGroup()` / `SendGroup()` with member acknowledgements |
+| `examples/gateway_uplink` | A gateway with a second radio — forwards mesh data in the node's silent windows (`GetNextSilentWindow()`), second link stubbed |
 
 ### Arduino IDE
 
@@ -275,6 +277,53 @@ Both functions return `0` when the node has not yet joined a network — pair th
 > **Light sleep:** the FreeRTOS tick count stops while the MCU light-sleeps, so `vTaskDelay()` and
 > `delay()` end late. Time your waits with `millis()` or `esp_timer_get_time()` instead (see
 > `examples/battery_optimized_example`).
+
+---
+
+### Silent Windows (Second Radio)
+
+A node that carries a second radio (a satellite or cellular modem, another LoRa link) can use it
+while the mesh schedule leaves the node silent. `GetNextSilentWindow()` reports the next run of
+SLEEP slots of this node: the node neither transmits nor listens on the mesh in it.
+
+```cpp
+// Next window that holds a 900 ms transmission, 100 ms clear at each end
+auto window = mesher->GetNextSilentWindow(/*airtime_ms=*/900, /*guard_ms=*/100);
+if (window && window->time_until_start_ms == 0 &&
+    mesher->IsSilentWindowValid(*window)) {
+    second_radio.Send(frame);  // must be over within window->duration_ms
+}
+```
+
+| Field of `SilentWindow` | Meaning |
+|---|---|
+| `time_until_start_ms` | Time until the window starts; `0` means it is open now |
+| `duration_ms` | Length of the window, guards removed |
+| `start_slack_ms` | A transmission of `airtime_ms` may start this long after the start and still ends inside the window |
+| `start_ms` | Start on the library clock (`GetRTOS().getTickCount()`, not `millis()`) |
+| `network_wide` | `true` inside the sleep band, where no node of the network has an active slot |
+| `generation` | `GetSilentWindowGeneration()` at the time of the call |
+
+- **Two kinds of window.** The sleep band of the superframe is SLEEP for every node; pass
+  `network_wide_only = true` to get only that one (for a second link on the same band as the
+  mesh). Without it the answer also uses SLEEP slots that only this node has, such as the data
+  slots of nodes it does not hear, in which other nodes may transmit.
+- **Validity.** The slot table is rebuilt when nodes join or leave. `IsSilentWindowValid(window)`
+  returns `false` once the SLEEP slots changed, the schedule moved by more than the guard, the
+  node lost synchronization, or the window ended. `GetSilentWindowGeneration()` is the counter
+  behind it. Check right before using a window, or simply ask again.
+- **Returns no window** while the node is not a synchronized member of a network, and when no
+  run of SLEEP slots holds `airtime_ms` plus the guards.
+
+What is **not** provided: no driver for a satellite modem or any other second radio, no change to
+the mesh schedule (no slot is reserved, moved or extended for the second link), and no supervision
+of the second radio. The application owns it and must be finished when the window ends: at its
+next active slot the node uses the mesh whatever the second radio is doing. The sleep band is
+silent only for nodes that follow this network's schedule. With `withPrepareSleepCallback()` the
+MCU light-sleeps through SLEEP slots, so veto that sleep while the second radio is in use.
+
+See `examples/gateway_uplink` for a gateway that queues mesh data and forwards it in silent
+windows, with the second link behind a three-method interface and a stub that prints the frames.
 
 ---
 
