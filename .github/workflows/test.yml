@@ -28,6 +28,11 @@ jobs:
           )
         done
 
+    # The library and the simple example with C++ exceptions off, the
+    # default of ESP-IDF
+    - name: Build ESP32 without exceptions
+      run: pio run -e esp32_no_exceptions
+
   build:
     runs-on: ubuntu-24.04
 
