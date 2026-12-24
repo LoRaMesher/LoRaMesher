@@ -658,6 +658,72 @@ TEST_F(LoraMesherInitializationTest, SavedStateSurvivesRebuild) {
     EXPECT_EQ(mesher_->GetNetworkId(), network_id);
 }
 
+/**
+ * @brief Without withTaskWatchdog() no task subscribes, and the progress
+ *        counters still count
+ */
+TEST_F(LoraMesherInitializationTest, TaskHealthWithTheWatchdogSwitchOff) {
+    mesher_ = CreateValidLoraMesher();
+    ASSERT_NE(mesher_, nullptr);
+    EXPECT_FALSE(mesher_->GetTaskHealth().watchdog_enabled);
+    ASSERT_TRUE(mesher_->Start());
+
+    const TaskHealth before = mesher_->GetTaskHealth();
+    std::this_thread::sleep_for(std::chrono::milliseconds(400));
+    const TaskHealth after = mesher_->GetTaskHealth();
+
+    EXPECT_FALSE(after.watchdog_enabled);
+    EXPECT_FALSE(after.watchdog_active);
+    EXPECT_FALSE(after.protocol_task_watched);
+    EXPECT_FALSE(after.superframe_task_watched);
+    EXPECT_FALSE(after.radio_task_watched);
+    EXPECT_GT(after.protocol_task_loops, before.protocol_task_loops);
+    EXPECT_GT(after.watchdog_required_timeout_ms, 0u);
+}
+
+/**
+ * @brief withTaskWatchdog() puts the library's tasks under the watchdog
+ */
+TEST_F(LoraMesherInitializationTest, WithTaskWatchdogSubscribesTheTasks) {
+    mesher_ = LoraMesher::Builder()
+                  .withRadioConfig(radio_config_)
+                  .withPinConfig(pin_config_)
+                  .withLoRaMeshProtocol(mesh_config_)
+                  .withTaskWatchdog(60000)
+                  .Build();
+    ASSERT_NE(mesher_, nullptr);
+    Result start_result = mesher_->Start();
+    ASSERT_TRUE(start_result) << start_result.GetErrorMessage();
+    std::this_thread::sleep_for(std::chrono::milliseconds(400));
+
+    const TaskHealth health = mesher_->GetTaskHealth();
+    EXPECT_TRUE(health.watchdog_enabled);
+    EXPECT_TRUE(health.watchdog_active);
+    EXPECT_EQ(health.watchdog_platform_timeout_ms, 60000u);
+    EXPECT_LE(health.watchdog_required_timeout_ms, 60000u);
+    EXPECT_TRUE(health.protocol_task_watched);
+    EXPECT_TRUE(health.superframe_task_watched);
+}
+
+/**
+ * @brief Start() refuses a watchdog timeout the configuration does not fit
+ */
+TEST_F(LoraMesherInitializationTest, WithTaskWatchdogTooShortFailsStart) {
+    mesher_ = LoraMesher::Builder()
+                  .withRadioConfig(radio_config_)
+                  .withPinConfig(pin_config_)
+                  .withLoRaMeshProtocol(mesh_config_)
+                  .withTaskWatchdog(10)
+                  .Build();
+    ASSERT_NE(mesher_, nullptr);
+    Result start_result = mesher_->Start();
+    ASSERT_FALSE(start_result);
+    EXPECT_NE(start_result.GetErrorMessage().find("too short"),
+              std::string::npos)
+        << start_result.GetErrorMessage();
+    EXPECT_FALSE(mesher_->GetTaskHealth().watchdog_active);
+}
+
 }  // namespace test
 }  // namespace loramesher
 

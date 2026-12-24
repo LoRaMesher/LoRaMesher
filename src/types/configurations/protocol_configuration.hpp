@@ -10,6 +10,7 @@
 #include <string>
 #include "types/configurations/radio_configuration.hpp"
 #include "types/configurations/slot_config.hpp"
+#include "types/configurations/task_watchdog_config.hpp"
 #include "types/messages/base_message.hpp"
 #include "types/power/power_types.hpp"
 #include "types/protocols/lora_mesh/subslot_config.hpp"
@@ -586,6 +587,21 @@ class LoRaMeshProtocolConfig : public BaseProtocolConfig {
     }
 
     /**
+     * @brief Set whether the library tasks subscribe to the platform's task
+     * watchdog
+     *
+     * @param task_watchdog Switch and the timeout the watchdog runs with
+     */
+    void setTaskWatchdog(const TaskWatchdogConfig& task_watchdog) {
+        task_watchdog_ = task_watchdog;
+    }
+
+    /**
+     * @brief Get the task watchdog configuration
+     */
+    const TaskWatchdogConfig& getTaskWatchdog() const { return task_watchdog_; }
+
+    /**
      * @brief Get the subslot config for sync beacon slots
      *
      * @return const SubslotConfig& Sync beacon subslot configuration
@@ -758,6 +774,8 @@ class LoRaMeshProtocolConfig : public BaseProtocolConfig {
     std::shared_ptr<storage::IStateStore> state_store_;
     /// When a member deep-sleeps (disabled by default)
     power::DeepSleepPolicy deep_sleep_policy_;
+    /// Supervision of the library tasks by the task watchdog (off by default)
+    TaskWatchdogConfig task_watchdog_;
 
     /// Subslot config for sync beacon TX slots (ADDRESS_HASH by default).
     /// A deterministic per-superframe hash of the address reshuffles same-hop

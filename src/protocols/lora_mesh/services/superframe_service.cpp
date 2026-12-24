@@ -783,11 +783,14 @@ void SuperframeService::UpdateTaskFunction(void* param) {
 
     // Task loop with queue-based efficient waiting
     SuperframeNotificationType notification;
+    os::TaskProgress& progress = service->update_progress_;
     while (!gate.ShouldExit()) {
         if (!gate.IsRunRequested()) {
+            progress.Leave();
             gate.Park();
             continue;
         }
+        progress.LoopPass();
 
         // Double-check that the notification queue is still valid
         if (!service->notification_queue_) {
@@ -845,6 +848,7 @@ void SuperframeService::UpdateTaskFunction(void* param) {
         rtos.YieldTask();
     }
 
+    progress.Leave();
     utils::TaskMonitor::UnregisterCurrentTask();
     LOG_DEBUG("SuperframeService UpdateTaskFunction exiting");
     gate.SignalExited();

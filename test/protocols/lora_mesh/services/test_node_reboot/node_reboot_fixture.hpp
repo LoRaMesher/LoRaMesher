@@ -109,6 +109,8 @@ class NodeRebootFixture : public RoutingTestFixture {
         bool member_light_sleep = false;
         /// Error of the members' light-sleep clock (parts per million)
         int32_t member_light_sleep_clock_ppm = 0;
+        /// Applied last to the protocol configuration of every node
+        std::function<void(LoRaMeshProtocolConfig&)> extra_config;
     };
 
    protected:
@@ -215,6 +217,9 @@ class NodeRebootFixture : public RoutingTestFixture {
             auto it = stores_.find(address);
             if (it != stores_.end()) {
                 config.setStateStore(it->second);
+            }
+            if (spec_.extra_config) {
+                spec_.extra_config(config);
             }
         };
     }

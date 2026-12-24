@@ -419,6 +419,14 @@ DutyCycleStatus LoraMesher::GetDutyCycleStatus() const {
     return hardware_manager_->GetDutyCycleStatus();
 }
 
+TaskHealth LoraMesher::GetTaskHealth() const {
+    auto protocol = GetLoRaMeshProtocol();
+    if (!protocol) {
+        return {};
+    }
+    return protocol->GetTaskHealth();
+}
+
 uint32_t LoraMesher::GetAirtimeUsedMs() const {
     return GetDutyCycleStatus().airtime_ms;
 }

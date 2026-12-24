@@ -47,6 +47,42 @@ struct NetworkStatus {
 };
 
 /**
+ * @brief Progress of the library's long-lived tasks
+ *
+ * Each counter increases once per pass of the task's own loop and wraps at
+ * 2^32. A task whose counter stands still between two readings that are
+ * further apart than its longest wait is not running its loop. The protocol
+ * task passes at least every 100 ms and the superframe task at least once
+ * per slot while the protocol runs. The radio event task passes once per
+ * radio interrupt, and at least once per second while the task watchdog
+ * switch is on and the radio is not asleep. No counter advances while the
+ * protocol is stopped or paused, or while the MCU sleeps.
+ * Reported by LoraMesher::GetTaskHealth().
+ */
+struct TaskHealth {
+    uint32_t protocol_task_loops = 0;    ///< Loop passes of the protocol task
+    uint32_t superframe_task_loops = 0;  ///< Loop passes of the superframe task
+    uint32_t radio_task_loops = 0;  ///< Loop passes of the radio event task
+
+    /// Whether the task was under the task watchdog at its last loop pass
+    bool protocol_task_watched = false;
+    bool superframe_task_watched = false;  ///< Same, superframe task
+    bool radio_task_watched = false;       ///< Same, radio event task
+
+    /// Whether the task watchdog switch is on (Builder::withTaskWatchdog())
+    bool watchdog_enabled = false;
+    /// Whether the tasks are asked to subscribe. False with the switch on
+    /// when the live superframe needs a longer timeout than the platform's
+    bool watchdog_active = false;
+    /// Shortest watchdog timeout the live configuration needs, in ms. Also
+    /// reported with the switch off, once the node has started
+    uint32_t watchdog_required_timeout_ms = 0;
+    /// Timeout the platform's task watchdog runs with, as stated to the
+    /// builder or as the SDK was built, in ms. 0 when not known
+    uint32_t watchdog_platform_timeout_ms = 0;
+};
+
+/**
  * @brief A stretch of the schedule in which this node is silent
  *
  * The node neither transmits nor listens on the mesh channel in it: every

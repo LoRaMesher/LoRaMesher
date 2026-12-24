@@ -11,6 +11,7 @@
 #include <mutex>
 #include <vector>
 #include "os/rtos.hpp"
+#include "os/task_progress.hpp"
 #include "os/task_run_gate.hpp"
 #include "protocols/lora_mesh/interfaces/i_superframe_service.hpp"
 #include "types/protocols/lora_mesh/slot_allocation.hpp"
@@ -107,6 +108,11 @@ class SuperframeService : public ISuperframeService {
      * @return uint32_t Current schedule epoch
      */
     uint32_t GetScheduleEpoch() const { return schedule_epoch_; }
+
+    /**
+     * @brief Loop counter and task watchdog subscription of the update task
+     */
+    os::TaskProgress& GetTaskProgress() { return update_progress_; }
 
     /**
      * @brief Tell the update task that the MCU woke from sleep
@@ -505,7 +511,8 @@ class SuperframeService : public ISuperframeService {
     uint32_t update_interval_ms_;
     os::TaskHandle_t update_task_handle_;
     os::QueueHandle_t notification_queue_;
-    os::TaskRunGate update_gate_;  ///< Parks and stops the update task
+    os::TaskRunGate update_gate_;       ///< Parks and stops the update task
+    os::TaskProgress update_progress_;  ///< Loop counter of the update task
 
     // Statistics
     std::atomic<uint32_t> superframes_completed_;
