@@ -1504,6 +1504,32 @@ class NetworkService : public INetworkService {
     void HandleForeignBeacon(const SyncBeaconMessage& beacon);
 
     /**
+     * @brief Whether this manager gives its network up to another manager
+     *
+     * True when the beacon announces this node's own network id under another
+     * manager whose address is lower than this node's. A beacon carries no
+     * election priority, so the address alone orders two managers of one
+     * network: both sides reach the same result from each other's beacon. A
+     * forwarded copy of this node's own beacon names this node and never
+     * matches.
+     *
+     * @param beacon Sync beacon heard in NETWORK_MANAGER state
+     * @return true if this node must yield to the beacon's manager
+     */
+    bool YieldsToManagerOfSameNetwork(const SyncBeaconMessage& beacon) const;
+
+    /**
+     * @brief Stop managing the network and look for the given manager
+     *
+     * Enters DISCOVERY without creating a network: the node stops sending
+     * sync beacons, keeps listening for the other manager across the
+     * surrender discovery windows and joins it.
+     *
+     * @param other_manager Manager this node yields to
+     */
+    void YieldNetworkToManager(AddressType other_manager);
+
+    /**
      * @brief Get max hops from routing table
      *
      * @return uint8_t Maximum hops from routing table
