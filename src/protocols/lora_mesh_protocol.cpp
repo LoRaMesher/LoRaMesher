@@ -726,6 +726,10 @@ lora_mesh::INetworkService::ProtocolState LoRaMeshProtocol::GetState() const {
     return network_service_->GetState();
 }
 
+bool LoRaMeshProtocol::IsJoinSuspended() const {
+    return network_service_ && network_service_->IsJoinSuspended();
+}
+
 bool LoRaMeshProtocol::IsSynchronized() const {
     if (!network_service_ || !superframe_service_) {
         return false;  // Services not initialized

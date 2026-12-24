@@ -211,6 +211,11 @@ Result LoraMesher::IsReadyToSend() const {
     return mesh_protocol->IsReadyToSend();
 }
 
+bool LoraMesher::IsJoinSuspended() const {
+    auto mesh_protocol = GetLoRaMeshProtocol();
+    return mesh_protocol && mesh_protocol->IsJoinSuspended();
+}
+
 Result LoraMesher::IsReadyToSend(AddressType destination) const {
     auto mesh_protocol = GetLoRaMeshProtocol();
     if (!mesh_protocol) {

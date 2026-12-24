@@ -153,6 +153,19 @@ class LoraMesher {
     [[nodiscard]] Result IsReadyToSend(AddressType destination) const;
 
     /**
+     * @brief True once the node has given up joining the network it hears
+     *
+     * The network rejected the node (it is full, or the node is beyond its
+     * hop limit), or never answered, in three join rounds in a row. A
+     * NODE_ONLY node then stays in DISCOVERY and asks again about every 256
+     * superframes. A node with another role creates a network of its own,
+     * which clears the flag.
+     *
+     * @return true while the node has given the network up
+     */
+    bool IsJoinSuspended() const;
+
+    /**
      * @brief Generate address from hardware ID without full initialization
      *
      * This static method allows users to determine the auto-generated hardware

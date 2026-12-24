@@ -225,7 +225,8 @@ Two events act from several states and are left out of the diagram:
   - Synchronize with network timing
 - **Transitions**:
   - Join successful → `NORMAL_OPERATION`
-  - Join rejected, or no response within the join timeout (13 superframes) → `FAULT_RECOVERY`
+  - Join rejected, or no response within the join timeout (13 superframes) → `FAULT_RECOVERY`.
+    The round counts as failed and the next one waits (Section 6.3.3, join rounds)
 
 #### NORMAL_OPERATION
 - **Purpose**: Standard data communication and routing
@@ -283,7 +284,7 @@ Two events act from several states and are left out of the diagram:
 | DISCOVERY | NETWORK_MANAGER | Timeout | Role AUTO, no network found after the timeout (after the surrender windows if the node surrendered) |
 | DISCOVERY | FAULT_RECOVERY | Winner Silent | Role NETWORK_MANAGER, surrendered, no beacon through the surrender windows |
 | JOINING | NORMAL_OPERATION | Join Success | JOIN_RESPONSE with status ACCEPTED |
-| JOINING | FAULT_RECOVERY | Join Failed | JOIN_RESPONSE with a rejection, or no response within the join timeout |
+| JOINING | FAULT_RECOVERY | Join Failed | JOIN_RESPONSE with a rejection, or no response within the join timeout. The failed round starts a pause before the next one (Section 6.3.3) |
 | NORMAL_OPERATION | FAULT_RECOVERY | Connection Lost | Missed-beacon counter at `kMaxNoReceivedSyncBeacons` (five consecutive missed beacons) |
 | NETWORK_MANAGER | DISCOVERY | Yield | NM_CLAIM for its own network from a claimant that outranks it, or demotion at run time |
 | FAULT_RECOVERY | NM_ELECTION | Backoff Expired | Election backoff ran out, NM_CLAIM sent |
@@ -2783,6 +2784,22 @@ Within the slot the request uses a `RANDOM` discovery subslot (Slotted ALOHA).
 **Retry state across rejoins:** `join_retry_count` is reset only when the node is accepted, creates its own network, or resets its network state. A node that leaves JOINING on the join timeout and rejoins through DISCOVERY keeps its retry count and first waits `GetRandom() % 2^min(retry_count, 2)` superframes, so joiners that timed out together do not retry in lockstep.
 
 **Join timeout:** 13 superframes (the first superframe plus three attempts at the full 4-superframe window). It is the exit for a sponsor that cannot answer.
+
+**Join rounds:** a join round is one stay in JOINING. A round that ends with a rejection (any status other than ACCEPTED and RETRY_LATER) or on the join timeout is a failed round. The node counts consecutive failed rounds and remembers the `network_id` it asked and that network's superframe length:
+
+| Failed rounds in a row | What the node does |
+|---|---|
+| 1 | Ignores the beacons of that network for 2 superframes, then starts the next round with the first beacon it hears |
+| 2 | The same with 4 superframes |
+| 3 (`kMaxJoinRounds`) | Gives the network up. `IsJoinSuspended()` returns true and a warning is logged |
+
+After the n-th failed round the pause is `2^n` superframes of the network that was asked. The pause only covers that network: a beacon with another `network_id` starts a join at once. An AUTO node does not create a network while a pause runs, nor in the 2 superframes after it, in which it waits for the next beacon of that network.
+
+A node that has given a network up:
+- **NODE_ONLY**: stays in DISCOVERY, ignores the beacons of that network for 256 superframes (`kJoinSuspendedSuperframes`, 34 minutes at an 8 s superframe), then runs one more round. Each further failed round is followed by the same 256 superframes.
+- **AUTO or NETWORK_MANAGER role**: creates a network at its next discovery timeout. That network gets a new `network_id`: a node that was not admitted never takes the id of the network that refused it, so the two are two networks and not one network with two managers.
+
+The count is cleared when the node is accepted, creates a network or resets its network state. A node that is rejected at once gives up about 9 superframes after its first request (rounds at superframes 0, 3 and 8). A node whose requests are never answered gives up after three join timeouts and the two pauses, 45 superframes. Until then it sends about one JOIN_REQUEST every 3 superframes during a round, and none afterwards.
 
 When a node receives `RETRY_LATER` (its message was delivered but NM is busy), the attempt does not count as unanswered: the retry count is kept and the node waits `GetRandom() % 2^max(1, min(retry_count, 2))` superframes, so deferred joiners do not return together.
 

@@ -423,6 +423,10 @@ A node that has just joined owns data slots that its neighbours start listening 
 
 When the destination overload reports `kNoRoute`, `Send()` to that destination returns the same error and transmits nothing.
 
+**A network that does not admit the node**
+
+A node that is rejected (the network is full, or the node is beyond `max_hops`) or never answered waits 2 and then 4 superframes between its join rounds and gives the network up after the third. From then on `mesher->IsJoinSuspended()` returns true. A `NODE_ONLY` node keeps listening and asks again about every 256 superframes. An `AUTO` node creates a network of its own with a new network id, which clears the flag.
+
 **Runtime role changes**
 
 ```cpp
