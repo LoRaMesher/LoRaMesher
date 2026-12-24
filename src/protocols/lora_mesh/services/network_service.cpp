@@ -3737,6 +3737,15 @@ Result NetworkService::ForwardJoinResponseToSponsoredNode(
         LOG_DEBUG(
             "Sponsor added joining node 0x%04X as direct neighbor (hops=1)",
             joining_node);
+
+        // The data band assigns the joiner's slots by its control slot index,
+        // so the next slot table listens to them
+        const uint8_t control_slot_index = join_response.GetControlSlotIndex();
+        if (control_slot_index < config_.max_network_nodes) {
+            routing_table_->SetControlSlotIndex(joining_node,
+                                                control_slot_index);
+            MarkSlotTableDirty();
+        }
     }
 
     // Sanity check: we should be the current destination (sponsor)
