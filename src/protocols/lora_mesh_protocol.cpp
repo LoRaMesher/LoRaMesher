@@ -300,6 +300,11 @@ Result LoRaMeshProtocol::Configure(const LoRaMeshProtocolConfig& config) {
     net_config.min_sleep_fraction = config.getMinSleepFraction();
     net_config.churn_margin_slots = config.getChurnMarginSlots();
     net_config.log_routing_capabilities = config.getLogRoutingCapabilities();
+    net_config.succession_enabled = config.getSuccessionEnabled();
+    net_config.succession_gap_superframes =
+        config.getSuccessionGapSuperframes();
+    net_config.succession_base_missed_beacons =
+        config.getSuccessionBaseMissedBeacons();
     net_config.link_quality_ewma_alpha = config.getLinkQualityEwmaAlpha();
     net_config.consecutive_missed_for_inactivation =
         config.getConsecutiveMissedForInactivation();

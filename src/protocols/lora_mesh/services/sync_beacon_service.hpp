@@ -19,6 +19,7 @@
 
 #include <functional>
 #include <memory>
+#include <optional>
 
 #include "protocols/lora_mesh/interfaces/i_message_queue_service.hpp"
 #include "protocols/lora_mesh/interfaces/i_superframe_service.hpp"
@@ -50,6 +51,8 @@ class SyncBeaconService {
         uint16_t guard_time_ms = 0;           ///< config_.guard_time_ms
         uint16_t slot_count = 0;              ///< total slots in the superframe
         uint8_t allocated_control_slots = 0;  ///< advertised node count
+        /// Manager term appended to original beacons (none: not appended)
+        std::optional<uint8_t> nm_term;
     };
 
     /// Coordinator callbacks. Kept to genuine collaborator operations.

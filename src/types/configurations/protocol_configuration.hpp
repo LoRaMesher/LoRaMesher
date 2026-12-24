@@ -468,6 +468,55 @@ class LoRaMeshProtocolConfig : public BaseProtocolConfig {
                                          static_cast<uint8_t>(32));
     }
 
+    /**
+     * @brief Whether ranked Network Manager succession is enabled
+     *
+     * Off by default. Every node of a network must use the same value.
+     */
+    bool getSuccessionEnabled() const { return succession_enabled_; }
+
+    /**
+     * @brief Enable or disable ranked Network Manager succession
+     *
+     * When enabled, members keep their schedule after the manager is lost
+     * and the member with the lowest control slot index that may manage a
+     * network takes over on the running superframe. Sync beacons and routing
+     * table messages then carry one extra byte, the manager term.
+     */
+    void setSuccessionEnabled(bool enabled) { succession_enabled_ = enabled; }
+
+    /** @brief Superframes between the takeover of consecutive ranks */
+    uint8_t getSuccessionGapSuperframes() const {
+        return succession_gap_superframes_;
+    }
+
+    /**
+     * @brief Set the superframes between consecutive ranks (clamped to 1–32)
+     *
+     * A gap of 2 L - 1 tolerates L - 1 lost beacons in a row. The default 3
+     * tolerates one.
+     */
+    void setSuccessionGapSuperframes(uint8_t superframes) {
+        succession_gap_superframes_ = std::clamp(
+            superframes, static_cast<uint8_t>(1), static_cast<uint8_t>(32));
+    }
+
+    /** @brief Missed beacons after which control slot index 0 takes over */
+    uint8_t getSuccessionBaseMissedBeacons() const {
+        return succession_base_missed_beacons_;
+    }
+
+    /**
+     * @brief Set the base of the takeover threshold (clamped to 1–32)
+     *
+     * A member takes over after base + index * gap superframes without a
+     * sync beacon, index being its control slot index.
+     */
+    void setSuccessionBaseMissedBeacons(uint8_t missed_beacons) {
+        succession_base_missed_beacons_ = std::clamp(
+            missed_beacons, static_cast<uint8_t>(1), static_cast<uint8_t>(32));
+    }
+
     /** @brief Get EWMA alpha for link quality (0.0–1.0, default 0.30) */
     float getLinkQualityEwmaAlpha() const { return link_quality_ewma_alpha_; }
 
@@ -739,6 +788,10 @@ class LoRaMeshProtocolConfig : public BaseProtocolConfig {
         2;  ///< Absolute extra slots reserved by NM to absorb routing churn
     /// When true, RTENTRY log lines include capability/data-slot fields.
     bool log_routing_capabilities_ = false;
+    bool succession_enabled_ = false;         ///< Ranked manager succession
+    uint8_t succession_gap_superframes_ = 3;  ///< Superframes between ranks
+    uint8_t succession_base_missed_beacons_ =
+        2;  ///< Takeover threshold of control slot index 0
     float link_quality_ewma_alpha_ =
         0.30f;  ///< EWMA smoothing factor for link quality
     uint8_t consecutive_missed_for_inactivation_ =

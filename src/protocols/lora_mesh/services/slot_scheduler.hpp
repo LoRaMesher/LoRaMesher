@@ -74,6 +74,9 @@ class SlotScheduler {
         float target_duty_cycle = 0.01f;
         float min_sleep_fraction = 0.30f;
         uint8_t churn_margin_slots = 2;
+        /// Ranked succession: the manager listens in the forwarding sync
+        /// slots for a beacon of another manager of its network
+        bool succession_enabled = false;
         /// Current time (ms)
         uint32_t now_ms = 0;
         /// A node heard directly within this window gets RX in its data

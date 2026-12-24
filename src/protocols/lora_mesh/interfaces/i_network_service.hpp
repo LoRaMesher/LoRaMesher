@@ -90,6 +90,14 @@ class INetworkService {
 
         /// When true, RTENTRY log lines include capability/data-slot fields.
         bool log_routing_capabilities = false;
+
+        /// Ranked manager succession: members keep the schedule when the
+        /// manager is lost and take over in control slot index order
+        bool succession_enabled = false;
+        /// Superframes between the takeover of consecutive ranks
+        uint8_t succession_gap_superframes = 3;
+        /// Missed beacons after which control slot index 0 takes over
+        uint8_t succession_base_missed_beacons = 2;
     };
 
     // Node management methods

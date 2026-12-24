@@ -1264,7 +1264,80 @@ class NetworkService : public INetworkService {
 
     Result ApplyRoleChange(NodeRole new_role) override;
 
+    /**
+     * @brief Become the manager of the running network (ranked succession)
+     *
+     * Starts a new manager term and sends the sync beacons from now on. The
+     * superframe keeps running: its phase, its slot duration and this node's
+     * control slot index do not change, and no member has to rejoin.
+     *
+     * @return Result Error for a NODE_ONLY node or without a superframe
+     */
+    Result TakeOverNetwork();
+
+    /**
+     * @brief Missed sync beacons after which this member takes over
+     *
+     * base + control slot index * gap, capped at 255.
+     */
+    uint8_t GetSuccessionThreshold() const;
+
+    /// Term of the manager this node follows (ranked succession)
+    uint8_t GetNmTerm() const { return nm_term_; }
+
+    /// False until the node learned or started a manager term
+    bool IsNmTermKnown() const { return nm_term_known_; }
+
+    /**
+     * @brief Whether @p term is newer than @p than in serial arithmetic
+     *
+     * Terms wrap at 256. A term is newer when it is 1 to 127 steps ahead,
+     * so two terms 128 apart are not ordered.
+     */
+    static constexpr bool IsNewerTerm(uint8_t term, uint8_t than) {
+        const uint8_t ahead = static_cast<uint8_t>(term - than);
+        return ahead != 0 && ahead < 128;
+    }
+
    private:
+    /// Ranked succession applies to this node: enabled and a member with a
+    /// control slot
+    bool UsesSuccession() const {
+        return config_.succession_enabled && my_control_slot_index_ != 0xFF;
+    }
+
+    /**
+     * @brief Whether the view (term, manager) is strictly better than the
+     * view this node holds
+     *
+     * A newer term wins. In the same term the lower manager address wins.
+     */
+    bool IsBetterView(uint8_t term, AddressType manager) const;
+
+    /**
+     * @brief Stop managing the network and follow another manager
+     *
+     * The node stays in the network as a member with its control slot index
+     * and its data slots.
+     */
+    void YieldToView(uint8_t term, AddressType manager);
+
+    /**
+     * @brief Apply the view carried by a routing table message
+     *
+     * A strictly better view is adopted by a member, and makes a manager
+     * yield.
+     */
+    void ApplyRoutingFrameView(uint8_t term, AddressType manager);
+
+    /// Superframe start of a member without a sync beacon: take over at the
+    /// node's threshold, give the network up past the last possible rank
+    void HandleMissedBeaconsWithSuccession();
+
+    /// Hold every control slot of the announced band whose owner this node
+    /// does not know, so the band keeps its size when this node manages it
+    void HoldAnnouncedControlBand();
+
     /**
      * @brief Get comprehensive link quality for a node
      *
@@ -1593,6 +1666,10 @@ class NetworkService : public INetworkService {
         0xFF;  ///< This node's assigned control slot index (0xFF=unassigned, NM=0, others assigned at join)
     uint8_t beacon_node_count_ =
         1;  ///< Authoritative node count from NM's sync beacon
+
+    // Ranked succession: the view of a node is (nm_term_, network_manager_)
+    uint8_t nm_term_ = 0;         ///< Term of the manager this node follows
+    bool nm_term_known_ = false;  ///< nm_term_ was learned or started
 
     // Local node capabilities
     uint8_t local_capabilities_ = 0;  ///< Local node capabilities bitmap

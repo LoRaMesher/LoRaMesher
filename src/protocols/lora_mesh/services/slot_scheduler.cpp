@@ -269,6 +269,9 @@ void SlotScheduler::FillSlotTableLocked(
                          ctx.network_manager == ctx.node_address)
                             ? SlotAllocation::SlotType::SYNC_BEACON_TX
                             : SlotAllocation::SlotType::SYNC_BEACON_RX;
+        } else if (ctx.succession_enabled && ctx.in_network_manager_state &&
+                   ctx.network_manager == ctx.node_address) {
+            sync_type = SlotAllocation::SlotType::SYNC_BEACON_RX;
         } else if (our_hop_distance == hop_layer) {
             sync_type = SlotAllocation::SlotType::SYNC_BEACON_TX;
         } else if (our_hop_distance == hop_layer + 1) {
