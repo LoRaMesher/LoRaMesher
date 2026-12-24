@@ -19,7 +19,6 @@
 #include "types/messages/loramesher/slot_allocation_message.hpp"
 #include "types/messages/loramesher/slot_request_message.hpp"
 #include "types/messages/loramesher/sync_beacon_message.hpp"
-#include "types/messages/ping_pong/ping_pong_message.hpp"
 
 namespace loramesher {
 namespace test {
@@ -298,6 +297,238 @@ TEST(MessageBoundsTest, JoinResponseMessage) {
     EXPECT_FALSE(JoinResponseMessage::CreateFromSerialized(
                      AnnouncingOneByteMore(*small_frame))
                      .has_value());
+}
+
+// ---------------------------------------------------------------------------
+// GroupMessage
+// ---------------------------------------------------------------------------
+
+TEST(MessageBoundsTest, GroupMessage) {
+    const AddressType kGroup = 0x8001;
+    const size_t max_payload =
+        BaseMessage::kMaxPayloadSize - GroupMessage::kGroupFieldsSize;
+    const std::vector<uint8_t> payload = Pattern(max_payload);
+
+    auto largest = GroupMessage::Create(kGroup, kSrc, 3, 0, 9, payload);
+    ASSERT_TRUE(largest.has_value());
+    BaseMessage base = largest->ToBaseMessage();
+    EXPECT_EQ(base.GetPayload().size(), BaseMessage::kMaxPayloadSize);
+    auto from_base = GroupMessage::CreateFromBaseMessage(base);
+    ASSERT_TRUE(from_base.has_value());
+    EXPECT_EQ(from_base->GetPayload(), payload);
+
+    auto frame = largest->Serialize();
+    ASSERT_TRUE(frame.has_value());
+    EXPECT_EQ(frame->size(), BaseMessage::kMaxSerializedSize);
+    EXPECT_EQ((*frame)[kPayloadSizeOffset], 255);
+
+    // One byte more
+    EXPECT_FALSE(
+        GroupMessage::Create(kGroup, kSrc, 3, 0, 9, Pattern(max_payload + 1))
+            .has_value());
+
+    // Announced length larger than the bytes present: the group message is
+    // parsed from a BaseMessage, which refuses such a frame
+    EXPECT_FALSE(BaseMessage::CreateFromSerialized(WithLastByteMissing(*frame))
+                     .has_value());
+
+    // A payload shorter than the group fields
+    std::vector<uint8_t> short_payload(GroupMessage::kGroupFieldsSize - 1, 0);
+    auto short_base = BaseMessage::Create(kGroup, kSrc, MessageType::DATA_GROUP,
+                                          short_payload);
+    ASSERT_TRUE(short_base.has_value());
+    EXPECT_FALSE(GroupMessage::CreateFromBaseMessage(*short_base).has_value());
+}
+
+// ---------------------------------------------------------------------------
+// RoutingTableMessage
+// ---------------------------------------------------------------------------
+
+TEST(MessageBoundsTest, RoutingTableMessage) {
+    std::vector<RoutingTableEntry> entries;
+    for (uint8_t i = 0; i < RoutingTableMessage::kMaxRoutingEntries; ++i) {
+        entries.emplace_back(static_cast<AddressType>(0x0100 + i), 1, 200, 2);
+    }
+
+    auto largest = RoutingTableMessage::Create(kDest, kSrc, 0x0001, 7, entries);
+    ASSERT_TRUE(largest.has_value());
+    BaseMessage base = largest->ToBaseMessage();
+    const size_t payload_size = RoutingTableHeader::RoutingTableFieldsSize() +
+                                entries.size() * RoutingTableEntry::Size();
+    ASSERT_LE(payload_size, BaseMessage::kMaxPayloadSize);
+    EXPECT_EQ(base.GetPayload().size(), payload_size);
+    auto from_base = RoutingTableMessage::CreateFromBaseMessage(base);
+    ASSERT_TRUE(from_base.has_value());
+    EXPECT_EQ(from_base->GetEntries().size(), entries.size());
+
+    auto frame = largest->Serialize();
+    ASSERT_TRUE(frame.has_value());
+    EXPECT_EQ(frame->size(), BaseHeader::Size() + payload_size);
+    auto parsed = RoutingTableMessage::CreateFromSerialized(*frame);
+    ASSERT_TRUE(parsed.has_value());
+    EXPECT_EQ(parsed->GetEntries().size(), entries.size());
+
+    // One entry more
+    entries.emplace_back(static_cast<AddressType>(0x0200), 1, 200, 2);
+    EXPECT_FALSE(RoutingTableMessage::Create(kDest, kSrc, 0x0001, 7, entries)
+                     .has_value());
+    // A frame whose entry count is above the limit
+    const size_t entry_count_offset = BaseHeader::Size() + 3;
+    auto too_many = *frame;
+    too_many[entry_count_offset] = RoutingTableMessage::kMaxRoutingEntries + 1;
+    too_many.resize(too_many.size() + RoutingTableEntry::Size(), 0);
+    EXPECT_FALSE(
+        RoutingTableMessage::CreateFromSerialized(too_many).has_value());
+    auto base_too_many = BaseMessage::CreateFromSerialized(
+        AnnouncingOneByteMore(WithOneByteMore(*frame)));
+    ASSERT_TRUE(base_too_many.has_value());
+    base_too_many->MutablePayload()[3] =
+        RoutingTableMessage::kMaxRoutingEntries + 1;
+    EXPECT_FALSE(
+        RoutingTableMessage::CreateFromBaseMessage(*base_too_many).has_value());
+
+    // Announced length larger than the bytes present
+    EXPECT_FALSE(
+        RoutingTableMessage::CreateFromSerialized(WithLastByteMissing(*frame))
+            .has_value());
+    EXPECT_FALSE(
+        RoutingTableMessage::CreateFromSerialized(AnnouncingOneByteMore(*frame))
+            .has_value());
+
+    // Announced payload shorter than the entries the header counts
+    auto short_announce = *frame;
+    short_announce[kPayloadSizeOffset] =
+        static_cast<uint8_t>(short_announce[kPayloadSizeOffset] - 1);
+    EXPECT_FALSE(
+        RoutingTableMessage::CreateFromSerialized(short_announce).has_value());
+}
+
+// ---------------------------------------------------------------------------
+// Fixed-size messages
+// ---------------------------------------------------------------------------
+
+TEST(MessageBoundsTest, SyncBeaconMessage) {
+    auto beacon = SyncBeaconMessage::CreateOriginal(
+        kBroadcastAddress, kSrc, 0xABCD, 20, 1000, kSrc, 50, 3, 2);
+    ASSERT_TRUE(beacon.has_value());
+    const size_t frame_size =
+        BaseHeader::Size() + SyncBeaconHeader::SyncBeaconFieldsSize();
+
+    BaseMessage base = beacon->ToBaseMessage();
+    EXPECT_EQ(base.GetPayload().size(),
+              SyncBeaconHeader::SyncBeaconFieldsSize());
+    EXPECT_TRUE(SyncBeaconMessage::CreateFromBaseMessage(base).has_value());
+
+    auto frame = beacon->Serialize();
+    ASSERT_TRUE(frame.has_value());
+    EXPECT_EQ(frame->size(), frame_size);
+    auto parsed = SyncBeaconMessage::CreateFromSerialized(*frame);
+    ASSERT_TRUE(parsed.has_value());
+    EXPECT_EQ(parsed->GetTotalSlots(), 20);
+
+    // A byte after the announced payload is not part of the beacon
+    EXPECT_TRUE(SyncBeaconMessage::CreateFromSerialized(WithOneByteMore(*frame))
+                    .has_value());
+    // Longer than any frame
+    std::vector<uint8_t> oversize = *frame;
+    oversize.resize(BaseMessage::kMaxSerializedSize + 1, 0);
+    EXPECT_FALSE(SyncBeaconMessage::CreateFromSerialized(oversize).has_value());
+
+    // Announced length larger than the bytes present
+    EXPECT_FALSE(
+        SyncBeaconMessage::CreateFromSerialized(WithLastByteMissing(*frame))
+            .has_value());
+    EXPECT_FALSE(
+        SyncBeaconMessage::CreateFromSerialized(AnnouncingOneByteMore(*frame))
+            .has_value());
+
+    // Announced payload shorter than the beacon fields
+    auto short_announce = *frame;
+    short_announce[kPayloadSizeOffset] =
+        static_cast<uint8_t>(SyncBeaconHeader::SyncBeaconFieldsSize() - 1);
+    EXPECT_FALSE(
+        SyncBeaconMessage::CreateFromSerialized(short_announce).has_value());
+}
+
+TEST(MessageBoundsTest, NMClaimMessage) {
+    auto claim = NMClaimMessage::Create(kSrc, 5, 3, 0xABCD);
+    ASSERT_TRUE(claim.has_value());
+
+    BaseMessage base = claim->ToBaseMessage();
+    EXPECT_EQ(base.GetPayload().size(), NMClaimHeader::NMClaimFieldsSize());
+    EXPECT_TRUE(NMClaimMessage::CreateFromBaseMessage(base).has_value());
+
+    auto frame = claim->Serialize();
+    ASSERT_TRUE(frame.has_value());
+    EXPECT_EQ(frame->size(),
+              BaseHeader::Size() + NMClaimHeader::NMClaimFieldsSize());
+    auto parsed = NMClaimMessage::CreateFromSerialized(*frame);
+    ASSERT_TRUE(parsed.has_value());
+    EXPECT_EQ(parsed->GetNetworkId(), 0xABCD);
+
+    // A byte after the announced payload is not part of the claim, and the
+    // parsed claim announces its own fixed size
+    auto longer = AnnouncingOneByteMore(WithOneByteMore(*frame));
+    auto parsed_longer = NMClaimMessage::CreateFromSerialized(longer);
+    ASSERT_TRUE(parsed_longer.has_value());
+    EXPECT_EQ(parsed_longer->Serialize(), frame);
+
+    std::vector<uint8_t> oversize = *frame;
+    oversize.resize(BaseMessage::kMaxSerializedSize + 1, 0);
+    EXPECT_FALSE(NMClaimMessage::CreateFromSerialized(oversize).has_value());
+
+    // Announced length larger than the bytes present
+    EXPECT_FALSE(
+        NMClaimMessage::CreateFromSerialized(WithLastByteMissing(*frame))
+            .has_value());
+    EXPECT_FALSE(
+        NMClaimMessage::CreateFromSerialized(AnnouncingOneByteMore(*frame))
+            .has_value());
+
+    // Another message type with the same length
+    auto other_type = *frame;
+    other_type[BaseHeader::Size() - 2] =
+        static_cast<uint8_t>(MessageType::SLOT_REQUEST);
+    EXPECT_FALSE(NMClaimMessage::CreateFromSerialized(other_type).has_value());
+}
+
+TEST(MessageBoundsTest, SlotRequestMessage) {
+    auto request = SlotRequestMessage::Create(kDest, kSrc, 3);
+    ASSERT_TRUE(request.has_value());
+
+    BaseMessage base = request->ToBaseMessage();
+    EXPECT_EQ(base.GetPayload().size(), 1u);
+    EXPECT_TRUE(SlotRequestMessage::CreateFromBaseMessage(base).has_value());
+
+    // The serialized form is the payload alone and carries no length field
+    auto bytes = request->Serialize();
+    ASSERT_TRUE(bytes.has_value());
+    EXPECT_EQ(bytes->size(), request->GetTotalSize());
+    EXPECT_TRUE(SlotRequestMessage::CreateFromSerialized(*bytes).has_value());
+    EXPECT_FALSE(SlotRequestMessage::CreateFromSerialized({}).has_value());
+
+    auto empty = BaseMessage::Create(kDest, kSrc, MessageType::SLOT_REQUEST,
+                                     std::span<const uint8_t>());
+    ASSERT_TRUE(empty.has_value());
+    EXPECT_FALSE(SlotRequestMessage::CreateFromBaseMessage(*empty).has_value());
+}
+
+TEST(MessageBoundsTest, SlotAllocationMessage) {
+    auto allocation = SlotAllocationMessage::Create(kDest, kSrc, 0xABCD, 2, 5);
+    ASSERT_TRUE(allocation.has_value());
+
+    BaseMessage base = allocation->ToBaseMessage();
+    EXPECT_EQ(base.GetPayload().size(), allocation->GetTotalSize());
+
+    // The serialized form is the payload alone and carries no length field
+    auto bytes = allocation->Serialize();
+    ASSERT_TRUE(bytes.has_value());
+    EXPECT_EQ(bytes->size(), allocation->GetTotalSize());
+    EXPECT_TRUE(
+        SlotAllocationMessage::CreateFromSerialized(*bytes).has_value());
+    EXPECT_FALSE(
+        SlotAllocationMessage::CreateFromSerialized(WithLastByteMissing(*bytes))
+            .has_value());
 }
 
 }  // namespace test
