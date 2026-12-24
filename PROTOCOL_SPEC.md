@@ -1929,6 +1929,10 @@ Where:
 
 **Subslotted TX** (DISCOVERY_TX, SYNC_BEACON_TX for non-NM): if the check fails with the subslot offset, the node retries with `pre_tx_delay = 0` (immediate TX, bypassing the subslot). If it still does not fit, the message is re-queued for the next slot attempt.
 
+#### 5.7.8 Late Slot Handling
+
+A node acts on a slot only while that slot is the current one. When the protocol task reaches a slot transition after the slot has ended (after `Pause()` and `Resume()`, or after an application callback that ran past a slot boundary), it performs the superframe-start bookkeeping carried by that transition and skips the slot's radio action. Frames queued for the skipped slot stay queued for the node's next slot of that type.
+
 ### 5.8 Power-Aware Slot Allocation
 
 #### 5.8.1 Slot Types and Power States
