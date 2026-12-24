@@ -270,12 +270,13 @@ TEST_F(TaskWatchdogTest, TaskThatStopsLoopingIsDetected) {
                              formed_network_id_));
     ASSERT_TRUE(Mock()->GetWatchdogTrips().empty()) << DescribeTrips();
 
-    // The member's protocol task never returns from its data callback
+    // The member's protocol task stays in its data callback until the task
+    // is deleted
     std::atomic<bool> entered{false};
     member.protocol->SetDataReceivedCallback(
         [&entered](AddressType, const std::vector<uint8_t>&) {
             entered = true;
-            while (true) {
+            while (!GetRTOS().ShouldStopOrPause()) {
                 GetRTOS().delay(1000);
             }
         });
