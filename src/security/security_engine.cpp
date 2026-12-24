@@ -13,16 +13,12 @@
 #include <utility>
 
 #include "types/messages/message_type.hpp"
+#include "types/messages/wire_version.hpp"
 
 namespace loramesher {
 namespace security {
 
 namespace {
-
-/// Layout flag of a beacon that carries a network time and a tag
-constexpr uint8_t kLayoutFlagProtected = 0x02;
-constexpr uint8_t kLayoutFlagsMask = 0x1F;
-constexpr uint8_t kWireVersion = 1;
 
 /// Offsets inside a JOIN_REQUEST and a JOIN_RESPONSE, tag excluded
 constexpr size_t kJoinRequestHopCountOffset = 11;
@@ -451,7 +447,7 @@ std::optional<uint32_t> SecurityEngine::NewJoinChallenge() {
 SealStatus SecurityEngine::SealBeacon(std::vector<uint8_t>& frame,
                                       uint32_t tx_start_ms) {
     if (frame.size() != kBeaconPlainSize ||
-        (frame[kBeaconVerFlagsOffset] & kLayoutFlagProtected) == 0) {
+        (frame[kBeaconVerFlagsOffset] & wire::kLayoutFlagProtected) == 0) {
         return SealStatus::kDropped;
     }
     if (gate_.locked() || !gate_.synced()) {
@@ -565,8 +561,14 @@ OpenStatus SecurityEngine::OpenBeacon(std::vector<uint8_t>& frame,
     }
     const uint8_t ver_flags = frame[kBeaconVerFlagsOffset];
     const uint8_t config_hash = frame[kBeaconConfigHashOffset];
-    if ((ver_flags >> 5) != kWireVersion ||
-        (ver_flags & kLayoutFlagsMask) != kLayoutFlagProtected ||
+    // The layout must be the protected one, with no flag this firmware
+    // does not know
+    const uint8_t layout_flags = wire::GetLayoutFlags(ver_flags);
+    const uint8_t known_flags =
+        wire::kSupportedLayoutFlags | wire::kLayoutFlagProtected;
+    if (wire::GetWireVersion(ver_flags) != wire::kWireVersion ||
+        (layout_flags & wire::kLayoutFlagProtected) == 0 ||
+        (layout_flags & ~known_flags) != 0 ||
         (config_hash != 0 && config_hash_ != 0 &&
          config_hash != config_hash_) ||
         gate_.locked()) {

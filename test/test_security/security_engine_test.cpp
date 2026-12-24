@@ -8,6 +8,7 @@
 
 #include <gtest/gtest.h>
 
+#include <algorithm>
 #include <memory>
 #include <optional>
 #include <set>
@@ -17,6 +18,7 @@
 #include "security/memory_security_store.hpp"
 #include "security/security_engine.hpp"
 #include "security_test_util.hpp"
+#include "types/messages/wire_version.hpp"
 
 namespace loramesher {
 namespace security {
@@ -1006,6 +1008,34 @@ TEST_F(SecurityEngineTest, BeaconWithoutTheProtectedLayoutIsDropped) {
     EXPECT_EQ(Send(manager_, short_beacon, 0, 0).status, SealStatus::kDropped);
 }
 
+// Rule B1. The engine reads the layout flags with the constants of the wire
+// format: the PROTECTED flag must be set, and a flag this firmware does not
+// know refuses the beacon before any tag check.
+TEST_F(SecurityEngineTest, BeaconWithAnUnknownLayoutFlagIsRefusedBeforeTheTag) {
+    FormNetwork();
+    ASSERT_TRUE(
+        manager_.engine->ManagerSuperframeStart(Sched(3), SuperframeStart(3)));
+    const uint8_t known =
+        wire::kSupportedLayoutFlags | wire::kLayoutFlagProtected;
+    uint8_t unknown = 0;
+    for (uint8_t bit = 0; bit < wire::kLayoutFlagBits; ++bit) {
+        if ((known & (1u << bit)) == 0) {
+            unknown = static_cast<uint8_t>(1u << bit);
+            break;
+        }
+    }
+    ASSERT_NE(unknown, 0);
+
+    // The manager seals a beacon with one more flag, so its tag is valid
+    std::vector<uint8_t> plain = PlainBeacon(kManager, kManager);
+    plain[6] = wire::MakeVerFlags(wire::kWireVersion, known | unknown);
+    Sent sent = Send(manager_, plain, 3, 0);
+    ASSERT_EQ(sent.status, SealStatus::kSealed);
+    const uint32_t calls = FrameTagger::TotalCmacCalls();
+    EXPECT_EQ(Receive(node_a_, sent.frame, 3, 0), OpenStatus::kGateRefused);
+    EXPECT_EQ(FrameTagger::TotalCmacCalls(), calls);
+}
+
 // --- Terms ------------------------------------------------------------------
 
 // Section 13 test 14. Lean: safe_manager_time_unique, risk_manager_term_in_ram.
@@ -1135,7 +1165,8 @@ TEST_F(SecurityEngineTest, ManagerWithoutTheNextTermIsSilent) {
     ASSERT_TRUE(manager_.engine->ManagerSuperframeStart(
         Sched(kSfMax + 2), SuperframeStart(kSfMax + 2)));
     EXPECT_TRUE(manager_.engine->gate().synced());
-    Sent beacon = Send(manager_, PlainBeacon(kManager, kManager), kSfMax + 2, 0);
+    Sent beacon =
+        Send(manager_, PlainBeacon(kManager, kManager), kSfMax + 2, 0);
     ASSERT_EQ(beacon.status, SealStatus::kSealed);
     EXPECT_EQ(BeaconNetTime(beacon.frame), MakeNetTime(2, 0));
     EXPECT_EQ(Send(manager_, PlainData(kNodeA, kManager), kSfMax + 2, 7).status,
