@@ -1476,7 +1476,7 @@ Result LoRaMeshProtocol::TrySendGuardedMessage(
 
     if (!CanFitInSlot(static_cast<uint8_t>(message->GetTotalSize()),
                       guard_time_ms)) {
-        Result requeue_result = message_queue_service_->AddMessageToQueue(
+        Result requeue_result = message_queue_service_->RequeueMessage(
             slot_type, std::move(message));
         if (!requeue_result) {
             LOG_ERROR("Failed to re-queue guarded message: %s",
@@ -1554,7 +1554,7 @@ Result LoRaMeshProtocol::TrySendSubslottedMessage(
 
     if (!use_subslot) {
         if (!CanFitInSlot(msg_size)) {
-            Result requeue_result = message_queue_service_->AddMessageToQueue(
+            Result requeue_result = message_queue_service_->RequeueMessage(
                 slot_type, std::move(message));
             if (!requeue_result) {
                 LOG_ERROR("Failed to re-queue subslotted message: %s",
