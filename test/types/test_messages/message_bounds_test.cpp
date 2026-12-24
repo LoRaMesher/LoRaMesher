@@ -200,5 +200,55 @@ TEST(MessageBoundsTest, BroadcastMessage) {
     EXPECT_EQ(with_tail->GetPayload(), Pattern(5));
 }
 
+// ---------------------------------------------------------------------------
+// JoinRequestMessage
+// ---------------------------------------------------------------------------
+
+TEST(MessageBoundsTest, JoinRequestMessage) {
+    const size_t max_info = BaseMessage::kMaxPayloadSize -
+                            JoinRequestHeader::JoinRequestFieldsSize();
+
+    auto largest = JoinRequestMessage::Create(kDest, kSrc, 2, Pattern(max_info),
+                                              0x0002, 0x0003, 1);
+    ASSERT_TRUE(largest.has_value());
+    BaseMessage base = largest->ToBaseMessage();
+    EXPECT_EQ(base.GetPayload().size(), BaseMessage::kMaxPayloadSize);
+    auto from_base = JoinRequestMessage::CreateFromBaseMessage(base);
+    ASSERT_TRUE(from_base.has_value());
+    EXPECT_EQ(from_base->GetAdditionalInfo(), Pattern(max_info));
+
+    auto frame = largest->Serialize();
+    ASSERT_TRUE(frame.has_value());
+    EXPECT_EQ(frame->size(), BaseMessage::kMaxSerializedSize);
+    auto parsed = JoinRequestMessage::CreateFromSerialized(*frame);
+    ASSERT_TRUE(parsed.has_value());
+    EXPECT_EQ(parsed->GetAdditionalInfo(), Pattern(max_info));
+    EXPECT_EQ(parsed->GetHeader().GetSponsorAddress(), 0x0003);
+    EXPECT_EQ(parsed->ToBaseMessage().GetPayload().size(),
+              BaseMessage::kMaxPayloadSize);
+    // The parsed message announces the information it carries
+    EXPECT_EQ(parsed->Serialize(), frame);
+
+    // One byte more
+    EXPECT_FALSE(
+        JoinRequestMessage::Create(kDest, kSrc, 2, Pattern(max_info + 1))
+            .has_value());
+    EXPECT_FALSE(
+        JoinRequestMessage::CreateFromSerialized(WithOneByteMore(*frame))
+            .has_value());
+
+    // Announced length larger than the bytes present
+    EXPECT_FALSE(
+        JoinRequestMessage::CreateFromSerialized(WithLastByteMissing(*frame))
+            .has_value());
+    auto small = JoinRequestMessage::Create(kDest, kSrc, 2);
+    ASSERT_TRUE(small.has_value());
+    auto small_frame = small->Serialize();
+    ASSERT_TRUE(small_frame.has_value());
+    EXPECT_FALSE(JoinRequestMessage::CreateFromSerialized(
+                     AnnouncingOneByteMore(*small_frame))
+                     .has_value());
+}
+
 }  // namespace test
 }  // namespace loramesher

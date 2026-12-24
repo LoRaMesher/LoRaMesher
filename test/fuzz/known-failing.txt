@@ -9,7 +9,6 @@
 #
 # Stack buffer overflow in ToBaseMessage(): a frame parsed from a byte vector
 # with more payload than a BaseMessage holds is serialised again.
-fuzz_codec_join_request/crash-e93558d02f9ff31ea6694c70ed564107949991e4       # AddressSanitizer: stack-buffer-overflow, JoinRequestMessage::ToBaseMessage
 fuzz_codec_join_response/crash-5a4487c74a87b97d5da356826700202770d46ab1      # AddressSanitizer: stack-buffer-overflow, JoinResponseMessage::ToBaseMessage
 #
 # A sync beacon announces fewer slots than the layout the node computes from
