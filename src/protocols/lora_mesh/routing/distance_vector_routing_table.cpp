@@ -1164,7 +1164,7 @@ bool DistanceVectorRoutingTable::ApplyAdvertisedEntry(
 
 bool DistanceVectorRoutingTable::AddAdvertisedNode(
     const RoutingTableEntry& entry, const RouteAdvertisement& advertisement) {
-    if (!MakeRoomForNode()) {
+    if (!MakeRoomForNode(advertisement.via)) {
         return false;  // Skip this entry if we can't make space
     }
 
@@ -1269,23 +1269,28 @@ bool DistanceVectorRoutingTable::WouldExceedLimit() const {
     return max_nodes_ > 0 && nodes_.size() >= max_nodes_;
 }
 
-bool DistanceVectorRoutingTable::MakeRoomForNode() {
-    return !WouldExceedLimit() || RemoveOldestNode();
+bool DistanceVectorRoutingTable::MakeRoomForNode(AddressType keep_address) {
+    return !WouldExceedLimit() || RemoveOldestNode(keep_address);
 }
 
-bool DistanceVectorRoutingTable::RemoveOldestNode() {
+bool DistanceVectorRoutingTable::RemoveOldestNode(AddressType keep_address) {
     if (nodes_.empty()) {
         return false;
     }
 
-    // Find oldest non-manager node
+    // Find the non-manager node seen longest ago. Timestamps are compared by
+    // their signed difference, which orders them across the wrap of the
+    // millisecond counter.
     auto oldest_it = nodes_.end();
-    uint32_t oldest_time = UINT32_MAX;
 
     for (auto it = nodes_.begin(); it != nodes_.end(); ++it) {
-        // Don't remove network manager
-        if (!it->is_network_manager && it->last_seen < oldest_time) {
-            oldest_time = it->last_seen;
+        if (it->is_network_manager ||
+            (keep_address != 0 &&
+             it->routing_entry.destination == keep_address)) {
+            continue;
+        }
+        if (oldest_it == nodes_.end() ||
+            static_cast<int32_t>(it->last_seen - oldest_it->last_seen) < 0) {
             oldest_it = it;
         }
     }
