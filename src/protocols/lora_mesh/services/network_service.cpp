@@ -199,12 +199,7 @@ SlotScheduler::Context NetworkService::MakeSlotContext() const {
     ctx.my_control_slot_index = my_control_slot_index_;
     ctx.reserved_control_slot_max = GetHighestReservedControlSlot();
     ctx.no_received_sync_beacon_count = no_received_sync_beacon_count_;
-    ctx.max_network_nodes = config_.max_network_nodes;
-    ctx.max_data_slots = config_.max_data_slots;
-    ctx.default_data_slots = config_.default_data_slots;
-    ctx.target_duty_cycle = target_duty_cycle_;
-    ctx.min_sleep_fraction = min_sleep_fraction_;
-    ctx.churn_margin_slots = churn_margin_slots_;
+    ctx.slots = config_.slots;
     ctx.now_ms = GetRTOS().getTickCount();
     ctx.direct_reception_window_ms =
         superframe_service_ ? kDirectReceptionWindowSuperframes *
@@ -416,7 +411,7 @@ Result NetworkService::ProcessRoutingTableMessage(const BaseMessage& message,
     // A neighbour's own report of its control slot index is authoritative;
     // the data band assigns its slots by that index.
     if (source_control_slot_index != 0xFF) {
-        if (source_control_slot_index < config_.max_network_nodes) {
+        if (source_control_slot_index < config_.slots.max_network_nodes) {
             routing_changed |= routing_table_->SetControlSlotIndex(
                 source, source_control_slot_index);
         } else {
@@ -438,7 +433,7 @@ Result NetworkService::ProcessRoutingTableMessage(const BaseMessage& message,
     for (const auto& entry : entries) {
         if (entry.control_slot_index != 0xFF &&
             !is_active_neighbour(entry.destination)) {
-            if (entry.control_slot_index >= config_.max_network_nodes) {
+            if (entry.control_slot_index >= config_.slots.max_network_nodes) {
                 LOG_WARNING(
                     "Ignoring out-of-range control slot index %d for 0x%04X "
                     "from 0x%04X",
@@ -727,7 +722,8 @@ storage::NetworkSnapshot NetworkService::CaptureSnapshot() const {
     auto add_member = [&](AddressType address, uint8_t index) {
         if (address == node_address_ || address == 0 ||
             address == kBroadcastAddress ||
-            index >= config_.max_network_nodes || used_indices.test(index)) {
+            index >= config_.slots.max_network_nodes ||
+            used_indices.test(index)) {
             return;
         }
         for (const auto& reservation : snapshot.reservations) {
@@ -773,7 +769,8 @@ Result NetworkService::ApplySnapshot(const storage::NetworkSnapshot& snapshot) {
         std::lock_guard<std::mutex> lock(reservations_mutex_);
         control_slot_reservations_.clear();
         for (const auto& reservation : snapshot.reservations) {
-            if (reservation.control_slot_index < config_.max_network_nodes) {
+            if (reservation.control_slot_index <
+                config_.slots.max_network_nodes) {
                 control_slot_reservations_.push_back(
                     {reservation.address, reservation.control_slot_index,
                      expires_at_ms});
@@ -843,7 +840,7 @@ Result NetworkService::ApplyResumeSnapshot(
                       "A network manager does not resume as a member");
     }
     if (!storage::ResumeSnapshotCodec::IsValid(snapshot) ||
-        snapshot.routes.size() > config_.max_network_nodes) {
+        snapshot.routes.size() > config_.slots.max_network_nodes) {
         return Result(LoraMesherErrorCode::kInvalidParameter,
                       "Invalid resume snapshot");
     }
@@ -1294,18 +1291,16 @@ Result NetworkService::Configure(const NetworkConfig& config) {
     {
         std::lock_guard<std::mutex> lock(network_mutex_);
         config_ = config;
+        config_.slots = config.slots.Sanitized();
     }
     node_address_ = config.node_address;
     node_role_ = config.node_role;
     if (routing_table_) {
         routing_table_->SetLogRoutingCapabilities(
             config.log_routing_capabilities);
-        routing_table_->SetMaxNodes(config.max_network_nodes);
+        routing_table_->SetMaxNodes(config.slots.max_network_nodes);
         routing_table_->SetMaxHops(config.max_hops);
     }
-    target_duty_cycle_ = config.target_duty_cycle;
-    min_sleep_fraction_ = config.min_sleep_fraction;
-    churn_margin_slots_ = config.churn_margin_slots;
     ewma_alpha_fixed_ = static_cast<uint8_t>(
         std::clamp(config.link_quality_ewma_alpha, 0.05f, 0.95f) * 256.0f);
     consecutive_missed_for_inactivation_ =
@@ -1420,7 +1415,7 @@ Result NetworkService::JoinNetwork(AddressType manager_address) {
     LOG_INFO("Joining network with manager 0x%04X", manager_address);
 
     // Send join request
-    return SendJoinRequest(manager_address, config_.default_data_slots);
+    return SendJoinRequest(manager_address, config_.slots.default_data_slots);
 }
 
 Result NetworkService::SlotTableToSuperframe() {
@@ -1486,7 +1481,7 @@ Result NetworkService::CreateNetwork() {
     my_control_slot_index_ = 0;  // NM always has slot index 0
 
     // Initialize local data slots for network creator
-    SetLocalAllocatedDataSlots(config_.default_data_slots);
+    SetLocalAllocatedDataSlots(config_.slots.default_data_slots);
 
     superframe_service_->SetSynchronized(true);
 
@@ -1497,7 +1492,7 @@ Result NetworkService::CreateNetwork() {
     // uint8_t current_capabilities = GetLocalNodeCapabilities();
     // NetworkNodeRoute manager_node(node_address_, 100, last_sync_time_, true,
     //                               current_capabilities,
-    //                               config_.default_data_slots);
+    //                               config_.slots.default_data_slots);
     // if (!routing_table_->AddNode(manager_node)) {
     //     LOG_ERROR("Failed to add network manager node 0x%04X to routing table",
     //               node_address_);
@@ -1574,8 +1569,8 @@ Result NetworkService::PerformTimingSynchronization(
         original_timing, estimated_nm_time);
 
     // Update superframe configuration to match network manager
-    uint16_t superframe_duration = sync_beacon.GetSuperframeDuration();
-    uint8_t total_slots = sync_beacon.GetTotalSlots();
+    uint32_t superframe_duration = sync_beacon.GetSuperframeDuration();
+    SlotCount total_slots = sync_beacon.GetTotalSlots();
     uint16_t slot_duration = sync_beacon.GetSlotDuration();
 
     LOG_DEBUG(
@@ -1748,15 +1743,9 @@ uint32_t NetworkService::CalculateTimeOnAir(uint8_t message_size) const {
 
 uint32_t NetworkService::CalculateNMTxTimeMs(uint8_t rt_node_count,
                                              uint8_t nm_data_slots) const {
-    uint8_t sync_size = static_cast<uint8_t>(
-        BaseHeader::Size() + SyncBeaconHeader::SyncBeaconFieldsSize());
-    uint8_t rt_entries = (rt_node_count > 0) ? rt_node_count - 1 : 0;
-    uint8_t rt_size = static_cast<uint8_t>(std::min(
-        BaseHeader::Size() + RoutingTableHeader::RoutingTableFieldsSize() +
-            rt_entries * RoutingTableEntry::Size(),
-        static_cast<size_t>(255)));
-    return CalculateTimeOnAir(sync_size) + CalculateTimeOnAir(rt_size) +
-           nm_data_slots * CalculateTimeOnAir(config_.max_packet_size);
+    return ComputeManagerTxTimeMs(
+        rt_node_count, nm_data_slots, config_.max_packet_size,
+        [this](uint8_t size) { return CalculateTimeOnAir(size); });
 }
 
 uint32_t NetworkService::CalculateMinSlotDuration() const {
@@ -1764,15 +1753,7 @@ uint32_t NetworkService::CalculateMinSlotDuration() const {
     if (max_toa == 0) {
         return ISuperframeService::DEFAULT_SLOT_DURATION_MS;
     }
-
-    // Slot must fit: guard_time + ToA(max_packet) + processing margin.
-    // Margin covers superframe detection latency (20 ms) + task scheduling.
-    static constexpr uint32_t kProcessingMarginMs = 50;
-    uint32_t raw = max_toa + config_.guard_time_ms + kProcessingMarginMs;
-
-    // Round up to the nearest 50 ms
-    static constexpr uint32_t kRoundMs = 50;
-    return ((raw + kRoundMs - 1) / kRoundMs) * kRoundMs;
+    return ComputeSlotDurationMs(max_toa, config_.guard_time_ms);
 }
 
 uint8_t NetworkService::CalculateLinkStability(const NetworkNodeRoute& node) {
@@ -2720,7 +2701,8 @@ Result NetworkService::ProcessSlotRequest(const BaseMessage& message,
     }
 
     // Determine allocation
-    uint8_t available_slots = config_.max_data_slots - GetAllocatedDataSlots();
+    uint8_t available_slots =
+        config_.slots.max_data_slots - GetAllocatedDataSlots();
     uint8_t allocated_slots = std::min(requested_slots, available_slots);
 
     if (allocated_slots > 0) {
@@ -2992,7 +2974,7 @@ Result NetworkService::PerformNMElection() {
     return Result::Success();
 }
 
-void NetworkService::SetNumberOfSlotsPerSuperframe(uint8_t slots) {
+void NetworkService::SetNumberOfSlotsPerSuperframe(SlotCount slots) {
     number_of_slots_per_superframe_ = slots;
 }
 
@@ -3022,7 +3004,7 @@ std::pair<bool, uint8_t> NetworkService::ShouldAcceptJoin(
 
     // Check network capacity including already-pending joins
     if (routing_table_->GetSize() + pending_node_count >=
-        config_.max_network_nodes) {
+        config_.slots.max_network_nodes) {
         LOG_WARNING("Network at capacity, rejecting node 0x%04X", node_address);
         return {false, 0};
     }
@@ -3035,11 +3017,11 @@ std::pair<bool, uint8_t> NetworkService::ShouldAcceptJoin(
 
     // Check available slots accounting for pending joins
     uint8_t allocated_data_slots = GetAllocatedDataSlots();
-    uint8_t total_committed =
-        (allocated_data_slots + pending_slot_count > config_.max_data_slots)
-            ? config_.max_data_slots
-            : allocated_data_slots + pending_slot_count;
-    uint8_t available_slots = config_.max_data_slots - total_committed;
+    uint8_t total_committed = (allocated_data_slots + pending_slot_count >
+                               config_.slots.max_data_slots)
+                                  ? config_.slots.max_data_slots
+                                  : allocated_data_slots + pending_slot_count;
+    uint8_t available_slots = config_.slots.max_data_slots - total_committed;
     if (available_slots == 0) {
         LOG_WARNING("No slots available, rejecting node 0x%04X", node_address);
         return {false, 0};
@@ -3074,7 +3056,7 @@ uint8_t NetworkService::GetAllocatedDataSlots() const {
     }
 
     return static_cast<uint8_t>(std::min<uint16_t>(
-        total_allocated, static_cast<uint16_t>(config_.max_data_slots)));
+        total_allocated, static_cast<uint16_t>(config_.slots.max_data_slots)));
 }
 
 uint32_t NetworkService::GetJoinTimeout() {
@@ -3092,15 +3074,19 @@ namespace {
  * @brief Whether a sync beacon's schedule parameters are internally consistent
  *
  * Every node lays out its superframe from the beacon, so a beacon announcing a
- * depth beyond the protocol limit, or a sync band that cannot fit in the
- * announced superframe, is discarded as a whole.
+ * depth beyond the protocol limit, a superframe larger than this node can
+ * schedule, or a sync band that cannot fit in the announced superframe, is
+ * discarded as a whole.
  */
 bool IsPlausibleSyncBeacon(const SyncBeaconMessage& beacon) {
     const uint8_t depth = beacon.GetMaxHops();
     if (depth > LoRaMeshProtocolConfig::kMaxHopsLimit) {
         return false;
     }
-    const uint8_t total_slots = beacon.GetTotalSlots();
+    const SlotCount total_slots = beacon.GetTotalSlots();
+    if (total_slots > kMaxSuperframeSlots) {
+        return false;
+    }
     return total_slots == 0 || static_cast<uint16_t>(depth) + 1 <= total_slots;
 }
 
@@ -3256,7 +3242,7 @@ Result NetworkService::ProcessSyncBeacon(const BaseMessage& message,
 
         // Ignore an empty (corrupt) superframe size; otherwise adopt the
         // NM-announced slot count.
-        uint8_t total_slots = sync_beacon.GetTotalSlots();
+        SlotCount total_slots = sync_beacon.GetTotalSlots();
         if (total_slots != 0 &&
             total_slots != number_of_slots_per_superframe_) {
             SetNumberOfSlotsPerSuperframe(total_slots);
@@ -3270,7 +3256,7 @@ Result NetworkService::ProcessSyncBeacon(const BaseMessage& message,
         // Store authoritative node count from NM's sync beacon, clamped to the
         // configured maximum so a corrupt beacon can't overflow our schedule.
         uint8_t node_count = std::min<uint8_t>(sync_beacon.GetNodeCount(),
-                                               config_.max_network_nodes);
+                                               config_.slots.max_network_nodes);
         if (node_count != beacon_node_count_) {
             beacon_node_count_ = node_count;
             params_changed = true;
@@ -3317,7 +3303,7 @@ Result NetworkService::ProcessSyncBeacon(const BaseMessage& message,
                 }
                 bool route_updated = routing_table_->UpdateRoute(
                     beacon_source, beacon_nm, our_hop_count_to_nm,
-                    beacon_quality, config_.default_data_slots, 0,
+                    beacon_quality, config_.slots.default_data_slots, 0,
                     current_time);
                 if (route_updated) {
                     LOG_DEBUG(
@@ -3360,7 +3346,7 @@ Result NetworkService::ProcessSyncBeacon(const BaseMessage& message,
         // Add the source as a direct neighbor, but only mark as NM if it actually is
         bool is_network_manager = (source == network_manager);
         UpdateNetworkNode(source, is_network_manager,
-                          config_.default_data_slots);
+                          config_.slots.default_data_slots);
 
         // Adopt the Network Manager's superframe timing for the join schedule
         Result sync_result = PerformTimingSynchronization(
@@ -3574,7 +3560,7 @@ void NetworkService::HandleDiscoverySlotStart(uint8_t discovery_index) {
     }
 
     Result result =
-        SendJoinRequest(network_manager_, config_.default_data_slots);
+        SendJoinRequest(network_manager_, config_.slots.default_data_slots);
     if (!result) {
         LOG_ERROR("Failed to send JoinRequest: %s",
                   result.GetErrorMessage().c_str());

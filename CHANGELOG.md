@@ -7,6 +7,38 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+The on-air sync beacon changes: every node of a network must run the same
+version. A node on 2.0.0 does not reject the new beacon, it misreads it.
+
+### Added
+- `SlotConfig` holds every parameter that shapes the superframe in one place.
+  `LoRaMeshProtocolConfig::getSlotConfig()` / `setSlotConfig()` read and
+  replace it as a whole; the existing setters keep working. New parameters:
+  `discovery_slots_per_hop`, `min_superframe_slots` and
+  `max_superframe_slots`. All nodes of a network must use the same values.
+  See `PROTOCOL_SPEC.md` §5.1.
+- Build flag `LORAMESHER_MAX_SLOTS` (default 512) sets the largest superframe
+  a node can schedule.
+- Network presets: `NetworkPresetConfig::Create(NetworkPreset, radio)` returns
+  a radio and a protocol configuration for one kind of network (`BALANCED`,
+  `BATTERY_SENSOR`, `LOW_LATENCY`, `HIGH_THROUGHPUT`, `LONG_RANGE`,
+  `LARGE_NETWORK`). `Validate()` refuses a combination that cannot keep its
+  duty cycle or that leaves its sub-band of the 863 to 870 MHz band, and
+  `Estimate()` gives the superframe, delay, capacity and radio time for a
+  network size. See `README.md` "Network presets" and
+  `examples/preset_example`.
+
+### Changed
+- The sync beacon announces the superframe size in 16 bits: the beacon grows
+  from 20 to 21 bytes and a superframe can hold up to 512 slots (was 255).
+  A Network Manager whose duty cycle, sleep fraction or active bands need
+  more than 255 slots now announces the longer superframe.
+- The slot table takes 3 kB of RAM (was 1.5 kB). The saved state of a member
+  that deep-sleeps takes 5 bytes per slot, so a superframe near 512 slots may
+  not fit an `RtcStateStore` (4096 bytes); the node then does not deep-sleep.
+- Resume snapshots use format version 5. A snapshot saved by 2.0.0 is
+  discarded and the node rejoins.
+
 ## [2.0.0] - 2026-12-10
 
 The on-air protocol changes: every node of a network must run 2.x.

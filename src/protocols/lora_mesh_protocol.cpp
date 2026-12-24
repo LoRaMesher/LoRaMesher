@@ -115,8 +115,8 @@ Result LoRaMeshProtocol::Init(
     // the configured node limit.
     auto routing_table =
         std::make_unique<lora_mesh::DistanceVectorRoutingTable>(
-            node_address,
-            lora_mesh::INetworkService::NetworkConfig{}.max_network_nodes);
+            node_address, lora_mesh::INetworkService::NetworkConfig{}
+                              .slots.max_network_nodes);
 
     // Create network service
     network_service_ = std::make_shared<lora_mesh::NetworkService>(
@@ -296,9 +296,6 @@ Result LoRaMeshProtocol::Configure(const LoRaMeshProtocolConfig& config) {
         service_config_.network_config;
     net_config.node_address = config.getNodeAddress();
     net_config.node_role = config.getNodeRole();
-    net_config.target_duty_cycle = config.getTargetDutyCycle();
-    net_config.min_sleep_fraction = config.getMinSleepFraction();
-    net_config.churn_margin_slots = config.getChurnMarginSlots();
     net_config.log_routing_capabilities = config.getLogRoutingCapabilities();
     net_config.link_quality_ewma_alpha = config.getLinkQualityEwmaAlpha();
     net_config.consecutive_missed_for_inactivation =
@@ -1899,11 +1896,7 @@ LoRaMeshProtocol::ServiceConfiguration LoRaMeshProtocol::CreateServiceConfig(
     service_config.network_config.node_timeout_ms = 300000;
     service_config.network_config.max_hops = config.getMaxHops();
     service_config.network_config.max_packet_size = config.getMaxPacketSize();
-    service_config.network_config.default_data_slots =
-        config.getDefaultDataSlots();
-    service_config.network_config.max_network_nodes =
-        config.getMaxNetworkNodes();
-    service_config.network_config.max_data_slots = config.getMaxDataSlots();
+    service_config.network_config.slots = config.getSlotConfig();
     service_config.network_config.guard_time_ms = config.getGuardTime();
     service_config.network_config.log_routing_capabilities =
         config.getLogRoutingCapabilities();
@@ -1934,11 +1927,7 @@ LoRaMeshProtocol::CreateServiceConfigForTest(
     service_config.network_config.guard_time_ms = config.getGuardTime();
     service_config.network_config.max_hops = config.getMaxHops();
     service_config.network_config.max_packet_size = config.getMaxPacketSize();
-    service_config.network_config.default_data_slots =
-        config.getDefaultDataSlots();
-    service_config.network_config.max_network_nodes =
-        config.getMaxNetworkNodes();
-    service_config.network_config.max_data_slots = config.getMaxDataSlots();
+    service_config.network_config.slots = config.getSlotConfig();
 
     // Message queue configuration
     service_config.message_queue_size = 10;

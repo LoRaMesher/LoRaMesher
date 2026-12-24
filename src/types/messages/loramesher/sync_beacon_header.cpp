@@ -9,7 +9,7 @@
 namespace loramesher {
 
 SyncBeaconHeader::SyncBeaconHeader(AddressType dest, AddressType src,
-                                   uint16_t network_id, uint8_t total_slots,
+                                   uint16_t network_id, uint16_t total_slots,
                                    uint16_t slot_duration_ms,
                                    AddressType network_manager)
     : BaseHeader(dest, src, MessageType::SYNC_BEACON,
@@ -22,10 +22,13 @@ SyncBeaconHeader::SyncBeaconHeader(AddressType dest, AddressType src,
       propagation_delay_ms_(0),  // No delay for original transmission
       max_hops_(5) {}            // Default network diameter
 
-SyncBeaconHeader::SyncBeaconHeader(
-    AddressType dest, AddressType src, uint16_t network_id, uint8_t total_slots,
-    uint16_t slot_duration_ms, AddressType network_manager, uint8_t hop_count,
-    uint32_t propagation_delay_ms, uint8_t max_hops, uint8_t node_count)
+SyncBeaconHeader::SyncBeaconHeader(AddressType dest, AddressType src,
+                                   uint16_t network_id, uint16_t total_slots,
+                                   uint16_t slot_duration_ms,
+                                   AddressType network_manager,
+                                   uint8_t hop_count,
+                                   uint32_t propagation_delay_ms,
+                                   uint8_t max_hops, uint8_t node_count)
     : BaseHeader(dest, src, MessageType::SYNC_BEACON,
                  SyncBeaconHeader::SyncBeaconFieldsSize()),
       network_id_(network_id),
@@ -37,7 +40,7 @@ SyncBeaconHeader::SyncBeaconHeader(
       max_hops_(max_hops),
       node_count_(node_count) {}
 
-Result SyncBeaconHeader::SetSyncInfo(uint16_t network_id, uint8_t total_slots,
+Result SyncBeaconHeader::SetSyncInfo(uint16_t network_id, uint16_t total_slots,
                                      uint16_t slot_duration_ms) {
     // Validate parameters
     if (total_slots == 0) {
@@ -95,7 +98,7 @@ Result SyncBeaconHeader::Serialize(utils::ByteSerializer& serializer) const {
 
     // Serialize optimized sync beacon specific fields
     serializer.WriteUint16(network_id_);
-    serializer.WriteUint8(total_slots_);
+    serializer.WriteUint16(total_slots_);
     serializer.WriteUint16(slot_duration_ms_);  // Optimized from uint32_t
     serializer.WriteUint16(network_manager_);
     serializer.WriteUint8(hop_count_);
@@ -125,7 +128,7 @@ std::optional<SyncBeaconHeader> SyncBeaconHeader::Deserialize(
 
     // Deserialize optimized sync beacon specific fields
     auto network_id = deserializer.ReadUint16();
-    auto total_slots = deserializer.ReadUint8();
+    auto total_slots = deserializer.ReadUint16();
     auto slot_duration_ms =
         deserializer.ReadUint16();  // Optimized from uint32_t
     auto network_manager = deserializer.ReadUint16();

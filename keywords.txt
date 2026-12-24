@@ -11,6 +11,9 @@ Builder	KEYWORD1
 PinConfig	KEYWORD1
 RadioConfig	KEYWORD1
 LoRaMeshProtocolConfig	KEYWORD1
+NetworkPreset	KEYWORD1
+NetworkPresetConfig	KEYWORD1
+NetworkFigures	KEYWORD1
 PingPongProtocolConfig	KEYWORD1
 Result	KEYWORD1
 RouteEntry	KEYWORD1

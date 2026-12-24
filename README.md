@@ -40,6 +40,7 @@ You can join LoRaMesher's and LoRaChat's developers and users on **[Discord](htt
   - [Diagnostics & Advanced](#diagnostics--advanced)
   - [Deployment Tips](#deployment-tips)
 - [Configuration](#configuration)
+  - [Network presets](#network-presets)
 - [Testing & Analysis](#testing--analysis)
   - [PlatformIO (recommended)](#platformio-recommended)
   - [CMake](#cmake)
@@ -495,9 +496,60 @@ Add these defines before including `loramesher.h` (or in `platformio.ini` as `bu
 #define LOGGER_BUFFER_SIZE 256
 ```
 
+### Network presets
+
+A preset configures a network by what it is for. It sets the spreading factor, the bandwidth, the largest packet and the superframe layout, so a sketch only gives the pins and the radio of the board:
+
+```cpp
+// Radio type of the board, at the frequency and power the presets were chosen for
+RadioConfig board(RadioType::kSx1276, kPresetFrequencyMhz);
+board.setPower(kPresetPowerDbm);
+
+NetworkPresetConfig config =
+    NetworkPresetConfig::Create(NetworkPreset::BATTERY_SENSOR, board);
+if (!config.IsValid()) {
+    // config.Validate() says what to change
+}
+config.protocol.setNodeRole(NodeRole::NODE_ONLY);  // per-node values go here
+
+auto mesher = LoraMesher::Builder()
+    .withPinConfig(pins)
+    .withRadioConfig(config.radio)
+    .withLoRaMeshProtocol(config.protocol)
+    .Build();
+```
+
+All nodes of a network must use the same preset and the same spreading factor. `config.radio` and `config.protocol` are ordinary configurations, so any value can still be changed before `Build()`.
+
+| Preset | Meant for | Wrong for | Radio | Packet, data slots | Superframe | Delay per hop | Messages per node and hour | Radio on | Max nodes |
+|---|---|---|---|---|---|---|---|---|---|
+| `BALANCED` | Mains relays with battery leaves | Relays on small batteries, payloads above 75 bytes | SF7, 125 kHz | 85 bytes, 3 slots | 68.0 s (272 slots of 250 ms) | up to 68 s | 159 of 75 bytes | 11.0 % | 33 |
+| `BATTERY_SENSOR` | A few small readings per hour on battery | Commands in seconds, payloads above 44 bytes | SF7, 125 kHz | 54 bytes, 1 slot | 72.0 s (288 slots of 250 ms) | up to 72 s | 50 of 44 bytes | 8.3 % | 50 |
+| `LOW_LATENCY` | Commands and alarms in a small network | Battery leaves, answers within seconds | SF7, 125 kHz | 54 bytes, 1 slot | 33.5 s (134 slots of 250 ms) | up to 34 s | 107 of 44 bytes | 17.9 % | 16 |
+| `HIGH_THROUGHPUT` | Images and files: camera traps, data loggers | Commands, more than 12 nodes, any spreading factor above 7 | SF7, 125 kHz | 242 bytes, 6 slots | 250.5 s (501 slots of 500 ms) | up to 4.2 min | 86 of 232 bytes (480 kB per day) | 7.8 % | 12 |
+| `LONG_RANGE` | Few nodes far apart | Anything that must arrive within minutes, payloads above 20 bytes | SF12, 125 kHz | 30 bytes, 1 slot | 724.5 s (414 slots of 1750 ms) | up to 12.1 min | 5 of 20 bytes | 5.8 % | 15 |
+| `LARGE_NETWORK` | Up to 50 nodes on mains or large batteries | Small batteries (radio on 21 % at 50 nodes) | SF7, 125 kHz | 106 bytes, 3 slots | 76.8 s (256 slots of 300 ms) | up to 77 s | 141 of 96 bytes | 11.7 % | 50 |
+
+The figures are for 10 nodes, 3 hops deep, coding rate 4/5, and come from the code that sizes the superframe. A message waits for the next data slot of its sender, so every hop towards the Network Manager can cost up to one superframe. "Radio on" is the share of slots in which an idle leaf that hears 2 neighbours is not asleep. Every preset plans the Network Manager for a 1 % TX duty cycle: it reaches 1.00 % in all presets except `BATTERY_SENSOR` (0.46 %). `config.Estimate(node_count, network_depth)` returns the same figures for your own network size, spreading factor and coding rate. A small network is faster: with 5 nodes, 2 hops deep, the superframe of `LOW_LATENCY` is 26.5 s and that of `LONG_RANGE` 9.3 min.
+
+**Packet size.** A slot is as long as the largest packet, so the largest packet decides how long every node listens. That is why most presets use a small packet. A payload above the "of N bytes" of the table is refused by `Send()`: choose the preset by the largest message of the application, or raise `config.protocol.setMaxPacketSize()` and check `Estimate()` again.
+
+**Spreading factor.** A second argument of `Create(preset, spreading_factor)`, or a third of `Create(preset, radio, spreading_factor)`, selects another spreading factor (7 to 12). `LONG_RANGE` shortens its packet with every step: 39 bytes at SF9, 34 at SF10, 31 at SF11 and 30 at SF12. `BALANCED` and `LARGE_NETWORK` cannot keep the 1 % duty cycle with their maximum node count at SF10, SF11 and SF12: `Validate()` then names the largest node count that works (17, 12 and 11), to set with `config.protocol.setMaxNetworkNodes()`. `HIGH_THROUGHPUT` is refused at every spreading factor above 7.
+
+**Frequency and power.** The values were chosen for a 125 kHz channel centred at 869.9 MHz (`kPresetFrequencyMhz`), in the 869.7 to 870.0 MHz sub-band of the European 863 to 870 MHz band, with a 1 % duty cycle and 14 dBm (`kPresetPowerDbm`). `Create(preset)` sets both. `Create(preset, radio)` keeps the frequency and the power of the radio you pass. Between 863 and 870 MHz `Validate()` refuses a channel that does not lie inside one sub-band, a target duty cycle above that of the sub-band and a configured power above that of the sub-band. `RadioConfig` starts at 17 dBm, which `Validate()` refuses at 869.9 MHz. The power is compared as configured, without antenna gain. Other frequencies are not checked. None of this is a statement of legal compliance: the rules that apply where the network runs are your responsibility.
+
+**Variants.** Two changes that the presets leave to you because they need another frequency:
+
+| Change | Settings | Result with 5 nodes, 2 hops deep |
+|---|---|---|
+| Faster `LOW_LATENCY` on a 500 kHz channel (about 6 dB less range) | `radio.setBandwidth(500)`, `radio.setFrequency(866.5)`, `protocol.setMaxPacketSize(124)` | Superframe 9.2 s (46 slots of 200 ms), payload 114 bytes, radio on 37 % |
+| Faster `LOW_LATENCY` in the 10 % sub-band | `radio.setFrequency(869.525)`, `protocol.setTargetDutyCycle(0.1)`, `min_sleep_fraction = 0` | Superframe 5.25 s (21 slots of 250 ms), payload 44 bytes, radio on 81 % |
+
+See `examples/preset_example`.
+
 ### Spreading factor and `max_packet_size`
 
-LoRaMesher selects a default `max_packet_size` from the active spreading factor and bandwidth so that time-on-air — and therefore TDMA slot duration — stays within practical bounds at high SF. At BW 125 kHz:
+LoRaMesher selects a default `max_packet_size` from the active spreading factor and bandwidth so that time-on-air — and therefore TDMA slot duration — stays within practical bounds at high SF.
 
 | SF | Default `max_packet_size` |
 |----|---------------------------|

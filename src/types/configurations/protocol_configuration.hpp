@@ -9,6 +9,7 @@
 #include <memory>
 #include <string>
 #include "types/configurations/radio_configuration.hpp"
+#include "types/configurations/slot_config.hpp"
 #include "types/messages/base_message.hpp"
 #include "types/power/power_types.hpp"
 #include "types/protocols/lora_mesh/subslot_config.hpp"
@@ -224,12 +225,13 @@ class LoRaMeshProtocolConfig : public BaseProtocolConfig {
           route_timeout_(route_timeout),
           max_hops_(max_hops),
           max_packet_size_(max_packet_size),
-          default_data_slots_(default_data_slots),
           joining_timeout_ms_(joining_timeout_ms),
-          max_network_nodes_(max_network_nodes),
-          max_data_slots_(max_data_slots),
           guard_time_ms_(guard_time_ms),
-          wake_up_guard_ms_(wake_up_guard_ms) {}
+          wake_up_guard_ms_(wake_up_guard_ms) {
+        slot_config_.default_data_slots = default_data_slots;
+        slot_config_.max_network_nodes = max_network_nodes;
+        slot_config_.max_data_slots = max_data_slots;
+    }
 
     /**
      * @brief Get the protocol type
@@ -338,7 +340,9 @@ class LoRaMeshProtocolConfig : public BaseProtocolConfig {
      * 
      * @return uint8_t Number of data slots
      */
-    uint8_t getDefaultDataSlots() const { return default_data_slots_; }
+    uint8_t getDefaultDataSlots() const {
+        return slot_config_.default_data_slots;
+    }
 
     /**
      * @brief Sets the default number of slots to request when joining
@@ -346,7 +350,7 @@ class LoRaMeshProtocolConfig : public BaseProtocolConfig {
      * @param num_slots Number of slots to request
      */
     void setDefaultDataSlots(uint8_t num_slots) {
-        default_data_slots_ = num_slots;
+        slot_config_.default_data_slots = num_slots;
     }
 
     /**
@@ -370,7 +374,9 @@ class LoRaMeshProtocolConfig : public BaseProtocolConfig {
      * 
      * @return uint8_t Maximum number of nodes
      */
-    uint8_t getMaxNetworkNodes() const { return max_network_nodes_; }
+    uint8_t getMaxNetworkNodes() const {
+        return slot_config_.max_network_nodes;
+    }
 
     /**
      * @brief Set the maximum number of nodes in the network
@@ -378,7 +384,7 @@ class LoRaMeshProtocolConfig : public BaseProtocolConfig {
      * @param max_nodes Maximum number of nodes
      */
     void setMaxNetworkNodes(uint8_t max_nodes) {
-        max_network_nodes_ = max_nodes;
+        slot_config_.max_network_nodes = max_nodes;
     }
 
     /**
@@ -386,14 +392,35 @@ class LoRaMeshProtocolConfig : public BaseProtocolConfig {
      *
      * @return uint8_t Maximum total data slots
      */
-    uint8_t getMaxDataSlots() const { return max_data_slots_; }
+    uint8_t getMaxDataSlots() const { return slot_config_.max_data_slots; }
 
     /**
      * @brief Set the maximum total data slots allocatable in the superframe
      *
      * @param max_slots Maximum total data slots
      */
-    void setMaxDataSlots(uint8_t max_slots) { max_data_slots_ = max_slots; }
+    void setMaxDataSlots(uint8_t max_slots) {
+        slot_config_.max_data_slots = max_slots;
+    }
+
+    /**
+     * @brief Get every parameter that shapes the superframe
+     *
+     * @return const SlotConfig& Layout parameters of the superframe
+     */
+    const SlotConfig& getSlotConfig() const { return slot_config_; }
+
+    /**
+     * @brief Set every parameter that shapes the superframe at once
+     *
+     * All nodes of a network must use the same values. Values outside their
+     * range are clamped.
+     *
+     * @param slot_config Layout parameters of the superframe
+     */
+    void setSlotConfig(const SlotConfig& slot_config) {
+        slot_config_ = slot_config.Sanitized();
+    }
 
     /**
      * @brief Get the TX guard time for RX readiness
@@ -430,19 +457,21 @@ class LoRaMeshProtocolConfig : public BaseProtocolConfig {
     }
 
     /** @brief Get the target TX duty cycle (0.0–1.0, default 0.01 = 1%) */
-    float getTargetDutyCycle() const { return target_duty_cycle_; }
+    float getTargetDutyCycle() const { return slot_config_.target_duty_cycle; }
 
     /** @brief Set the target TX duty cycle (0.001–1.0) */
     void setTargetDutyCycle(float duty_cycle) {
-        target_duty_cycle_ = std::clamp(duty_cycle, 0.001f, 1.0f);
+        slot_config_.target_duty_cycle = std::clamp(duty_cycle, 0.001f, 1.0f);
     }
 
     /** @brief Get the minimum sleep fraction (0.0–1.0, default 0.30 = 30%) */
-    float getMinSleepFraction() const { return min_sleep_fraction_; }
+    float getMinSleepFraction() const {
+        return slot_config_.min_sleep_fraction;
+    }
 
     /** @brief Set the minimum sleep fraction (0.0–0.9) */
     void setMinSleepFraction(float fraction) {
-        min_sleep_fraction_ = std::clamp(fraction, 0.0f, 0.9f);
+        slot_config_.min_sleep_fraction = std::clamp(fraction, 0.0f, 0.9f);
     }
 
     /**
@@ -460,12 +489,14 @@ class LoRaMeshProtocolConfig : public BaseProtocolConfig {
     }
 
     /** @brief Get the churn margin (absolute extra slots, default 2) */
-    uint8_t getChurnMarginSlots() const { return churn_margin_slots_; }
+    uint8_t getChurnMarginSlots() const {
+        return slot_config_.churn_margin_slots;
+    }
 
     /** @brief Set the churn margin (absolute extra slots, clamped to 0–32) */
     void setChurnMarginSlots(uint8_t slots) {
-        churn_margin_slots_ = std::clamp(slots, static_cast<uint8_t>(0),
-                                         static_cast<uint8_t>(32));
+        slot_config_.churn_margin_slots =
+            std::min(slots, SlotConfig::kMaxChurnMarginSlots);
     }
 
     /** @brief Get EWMA alpha for link quality (0.0–1.0, default 0.30) */
@@ -722,21 +753,12 @@ class LoRaMeshProtocolConfig : public BaseProtocolConfig {
     uint8_t max_packet_size_ = 255;  ///< Maximum packet size
     bool max_packet_size_user_set_ =
         false;  ///< True when setMaxPacketSize() was called
-    uint8_t default_data_slots_ = 2;  ///< Data slots allocated to each node
     uint32_t joining_timeout_ms_ =
-        hello_interval_ * 3;  ///< Joining timeout in ms
-    uint8_t max_network_nodes_ =
-        50;  ///< Maximum number of nodes in the network
-    uint8_t max_data_slots_ =
-        100;  ///< Ceiling on total data slots allocatable in the superframe
+        hello_interval_ * 3;       ///< Joining timeout in ms
+    SlotConfig slot_config_;       ///< Layout parameters of the superframe
     uint32_t guard_time_ms_ = 50;  ///< TX guard time for RX readiness in ms
     uint32_t wake_up_guard_ms_ =
         20;  ///< Guard time before slot boundary for MCU wake-up
-    float target_duty_cycle_ = 0.01f;  ///< Target TX duty cycle (default 1%)
-    float min_sleep_fraction_ =
-        0.30f;  ///< Minimum fraction of superframe as sleep
-    uint8_t churn_margin_slots_ =
-        2;  ///< Absolute extra slots reserved by NM to absorb routing churn
     /// When true, RTENTRY log lines include capability/data-slot fields.
     bool log_routing_capabilities_ = false;
     float link_quality_ewma_alpha_ =
