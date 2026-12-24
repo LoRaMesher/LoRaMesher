@@ -115,6 +115,38 @@ TEST(LoRaAirtimeTest, StaleDefaultSfLdroOnlyMisestimatesAtSf11AndSf12Bw125) {
     }
 }
 
+// ---------------------------------------------------------------------------
+// Air time table of PROTOCOL_SPEC.md section 9.3: BW 125 kHz, CR 4/5,
+// 8-symbol preamble, CRC on, explicit header, LDRO by the automatic rule.
+// ---------------------------------------------------------------------------
+
+TEST(LoRaAirtimeTest, ProtocolSpecAirTimeTable) {
+    struct Row {
+        uint16_t bytes;
+        uint32_t ms[6];  // SF7..SF12
+    };
+
+    static constexpr Row kTable[] = {
+        {20, {57, 103, 185, 371, 741, 1319}},
+        {50, {98, 175, 329, 616, 1315, 2302}},
+        {100, {174, 308, 554, 1026, 2216, 3940}},
+        {200, {318, 564, 1005, 1845, 4018, 7217}},
+        {255, {400, 707, 1250, 2296, 5001, 9019}},
+    };
+    constexpr float kBw = 125.0f;
+    constexpr uint8_t kCr = 5;
+
+    for (const Row& row : kTable) {
+        for (uint8_t sf = 7; sf <= 12; ++sf) {
+            EXPECT_EQ(CalculateTimeOnAirMs(sf, kBw, kCr, row.bytes, kPreamble,
+                                           kCrc, kExplicitHeader,
+                                           ShouldEnableLdro(sf, kBw)),
+                      row.ms[sf - 7])
+                << row.bytes << " bytes at SF" << static_cast<int>(sf);
+        }
+    }
+}
+
 }  // namespace
 }  // namespace airtime
 }  // namespace loramesher
