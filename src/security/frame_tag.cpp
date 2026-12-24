@@ -3,6 +3,10 @@
  * @brief Seal and open of a frame as a byte buffer
  */
 
+#include "security/build_options.hpp"
+
+#if LORAMESHER_ENABLE_AUTHENTICATED_MODE
+
 #include "security/frame_tag.hpp"
 
 #include <atomic>
@@ -173,3 +177,5 @@ uint32_t FrameTagger::TotalCmacCalls() {
 
 }  // namespace security
 }  // namespace loramesher
+
+#endif  // LORAMESHER_ENABLE_AUTHENTICATED_MODE

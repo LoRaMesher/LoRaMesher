@@ -3,6 +3,10 @@
  * @brief Portable AES-128 block encryption
  */
 
+#include "security/build_options.hpp"
+
+#if LORAMESHER_ENABLE_AUTHENTICATED_MODE
+
 #include "security/software_aes128.hpp"
 
 #include <cstring>
@@ -111,3 +115,5 @@ void SoftwareAes128::EncryptBlock(const uint8_t* in, uint8_t* out) {
 
 }  // namespace security
 }  // namespace loramesher
+
+#endif  // LORAMESHER_ENABLE_AUTHENTICATED_MODE

@@ -3,6 +3,10 @@
  * @brief Derivation of the traffic keys from a network key or a node key
  */
 
+#include "security/build_options.hpp"
+
+#if LORAMESHER_ENABLE_AUTHENTICATED_MODE
+
 #include "security/kdf.hpp"
 
 namespace loramesher {
@@ -70,3 +74,5 @@ CryptoStatus DeriveRecoveryKeys(const ICryptoBackend& backend,
 
 }  // namespace security
 }  // namespace loramesher
+
+#endif  // LORAMESHER_ENABLE_AUTHENTICATED_MODE

@@ -3,6 +3,10 @@
  * @brief Join challenges and the sponsor table
  */
 
+#include "security/build_options.hpp"
+
+#if LORAMESHER_ENABLE_AUTHENTICATED_MODE
+
 #include "security/join_challenge.hpp"
 
 namespace loramesher {
@@ -76,3 +80,5 @@ void SponsorTable::Clear() {
 
 }  // namespace security
 }  // namespace loramesher
+
+#endif  // LORAMESHER_ENABLE_AUTHENTICATED_MODE

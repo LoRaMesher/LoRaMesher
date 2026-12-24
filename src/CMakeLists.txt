@@ -62,6 +62,10 @@ elseif(BUILD_DESKTOP)
     # Define DEBUG for test builds to enable mock infrastructure
     if(BUILD_TESTING)
         target_compile_definitions(loramesher_lib PUBLIC DEBUG)
+        # The tests cover the authenticated mode, which a build leaves out
+        # by default
+        target_compile_definitions(loramesher_lib PUBLIC
+            LORAMESHER_ENABLE_AUTHENTICATED_MODE=1)
     endif()
 
     # Set output name and version properties

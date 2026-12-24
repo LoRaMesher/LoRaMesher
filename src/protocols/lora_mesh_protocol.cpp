@@ -387,6 +387,13 @@ Result LoRaMeshProtocol::Configure(const LoRaMeshProtocolConfig& config) {
 }
 
 Result LoRaMeshProtocol::ConfigureSecurity() {
+#if !LORAMESHER_ENABLE_AUTHENTICATED_MODE
+    // The node does not start without the protection it was asked for
+    config_.clearNetworkKey();
+    return Result(LoraMesherErrorCode::kSecurityNotBuilt,
+                  "This build has no authenticated mode: compile with "
+                  "LORAMESHER_ENABLE_AUTHENTICATED_MODE=1");
+#else
     security::Key128 key{};
     if (!config_.network_key_.Take(key)) {
         // A second Configure() finds the key consumed and keeps the state
@@ -424,6 +431,7 @@ Result LoRaMeshProtocol::ConfigureSecurity() {
     }
     security::EraseKey(key);
     return result;
+#endif  // LORAMESHER_ENABLE_AUTHENTICATED_MODE
 }
 
 void LoRaMeshProtocol::SetSecurityEventCallback(

@@ -821,7 +821,7 @@ All messages use little-endian byte order and are serialized using the following
 
 ### 3.4 Authenticated Mode
 
-Authenticated mode adds a 4-byte authentication tag to every frame. The tag is made with a 16-byte network key that is installed on every node. The mode is off by default. With the mode off, the frames are the frames of the sections above, byte for byte, and no code of this section runs.
+Authenticated mode adds a 4-byte authentication tag to every frame. The tag is made with a 16-byte network key that is installed on every node. The mode is off by default. With the mode off, the frames are the frames of the sections above, byte for byte, and no code of this section runs. The code of the mode is part of a build only when it is compiled with `LORAMESHER_ENABLE_AUTHENTICATED_MODE=1`. A node built without it that is configured for the mode does not start.
 
 The mode authenticates frames. It does not hide them: every header and every payload stays readable by anyone with a LoRa receiver. Section 3.4.9 lists what the mode does not do.
 

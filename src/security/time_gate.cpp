@@ -3,6 +3,10 @@
  * @brief Marks, windows, floor, lock and check cap of one node
  */
 
+#include "security/build_options.hpp"
+
+#if LORAMESHER_ENABLE_AUTHENTICATED_MODE
+
 #include "security/time_gate.hpp"
 
 namespace loramesher {
@@ -129,3 +133,5 @@ bool TimeGate::InCache(uint32_t tag) const {
 
 }  // namespace security
 }  // namespace loramesher
+
+#endif  // LORAMESHER_ENABLE_AUTHENTICATED_MODE

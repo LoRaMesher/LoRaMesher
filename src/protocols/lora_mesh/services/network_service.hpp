@@ -888,7 +888,7 @@ class NetworkService : public INetworkService {
      *
      * @param engine State of the authenticated mode, or nullptr
      */
-    void SetSecurityEngine(std::shared_ptr<security::SecurityEngine> engine);
+    void SetSecurityEngine(security::SecurityEngineHandle engine);
 
     /**
      * @brief Schedule of the superframe in progress, for the network time
@@ -2006,7 +2006,7 @@ class NetworkService : public INetworkService {
 
     IncompatibleNetworkCallback incompatible_network_callback_;
     /// Authenticated mode of the node, nullptr with the mode off
-    std::shared_ptr<security::SecurityEngine> security_engine_;
+    security::SecurityEngineHandle security_engine_;
     /// Sync beacons refused as incompatible
     uint32_t incompatible_beacon_count_ = 0;
     /// Networks and reasons already reported to the application

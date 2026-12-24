@@ -718,6 +718,25 @@ security::SecurityStats stats = mesher->GetSecurityStats();
 size_t max_payload = mesher->GetMaxDataPayloadSize();   // 4 bytes less than with the mode off
 ```
 
+**Building with the mode.** The code of the mode is left out of the build by default, so a node that does not use it pays no flash for it. Set `LORAMESHER_ENABLE_AUTHENTICATED_MODE=1` for the whole build to include it:
+
+- PlatformIO: add the flag to `platformio.ini`.
+
+  ```ini
+  build_flags =
+      -DLORAMESHER_ENABLE_AUTHENTICATED_MODE=1
+  ```
+
+- Arduino IDE (ESP32 core): create a file named `build_opt.h` next to your sketch with this one line.
+
+  ```
+  -DLORAMESHER_ENABLE_AUTHENTICATED_MODE=1
+  ```
+
+- ESP-IDF or CMake: add `LORAMESHER_ENABLE_AUTHENTICATED_MODE=1` to the compile definitions of the project.
+
+In a build without the flag, `withNetworkKey()` and `setSecurityMode()` still compile. A node that is configured for the mode does not start: `Start()` returns `kSecurityNotBuilt`. It never runs without tags in place of the mode you asked for. `security::MemorySecurityStore` and `security::NvsSecurityStore` exist only in a build with the flag. Every node of a network must be built with the flag, because a node without it drops tagged frames at the radio.
+
 **What this mode does not do.**
 
 - It does not encrypt. Anyone with a LoRa receiver can read every payload and every header. Encrypt in your application if the content is private.
@@ -728,7 +747,7 @@ size_t max_payload = mesher->GetMaxDataPayloadSize();   // 4 bytes less than wit
 - A node that powers up waits two superframes after joining before it exchanges data.
 - The key lives in the flash of the device. Protecting the flash is the job of the platform (flash encryption, secure boot).
 
-The mode is off by default. A protected node and an unprotected node ignore each other.
+The mode is off by default, also in a build that includes it. A protected node and an unprotected node ignore each other.
 
 Things to know before you turn it on:
 

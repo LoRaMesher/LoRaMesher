@@ -3,6 +3,10 @@
  * @brief Security record store in ESP32 non-volatile storage (flash)
  */
 
+#include "security/build_options.hpp"
+
+#if LORAMESHER_ENABLE_AUTHENTICATED_MODE
+
 #include "security/nvs_security_store.hpp"
 
 #if defined(ESP_PLATFORM)
@@ -75,3 +79,5 @@ Result NvsSecurityStore::Store(const SecurityRecord& record) {
 }  // namespace loramesher
 
 #endif  // ESP_PLATFORM
+
+#endif  // LORAMESHER_ENABLE_AUTHENTICATED_MODE

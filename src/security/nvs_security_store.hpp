@@ -5,6 +5,10 @@
 
 #pragma once
 
+#include "security/build_options.hpp"
+
+#if LORAMESHER_ENABLE_AUTHENTICATED_MODE
+
 #if defined(ESP_PLATFORM)
 
 #include <string>
@@ -42,3 +46,5 @@ class NvsSecurityStore : public ISecurityStore {
 }  // namespace loramesher
 
 #endif  // ESP_PLATFORM
+
+#endif  // LORAMESHER_ENABLE_AUTHENTICATED_MODE

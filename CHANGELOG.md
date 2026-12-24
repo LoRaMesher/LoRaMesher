@@ -18,6 +18,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `withSecurityStore()`. The mode authenticates frames and does not encrypt
   them. Its limits are listed in the README. With the mode off the frames
   and the behaviour are unchanged.
+- The code of authenticated mode is compiled only with
+  `LORAMESHER_ENABLE_AUTHENTICATED_MODE=1` (default 0). In a build without
+  it a node that is configured for the mode does not start and reports
+  `kSecurityNotBuilt`.
 - Resume snapshots of a node in authenticated mode use format version 6
   and are 31 bytes longer. Snapshots of a node with the mode off stay at
   version 5.

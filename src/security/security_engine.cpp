@@ -3,6 +3,10 @@
  * @brief Authenticated mode of one node
  */
 
+#include "security/build_options.hpp"
+
+#if LORAMESHER_ENABLE_AUTHENTICATED_MODE
+
 #include "security/security_engine.hpp"
 
 #include <algorithm>
@@ -799,3 +803,5 @@ bool SecurityEngine::Restore(std::span<const uint8_t> snapshot,
 
 }  // namespace security
 }  // namespace loramesher
+
+#endif  // LORAMESHER_ENABLE_AUTHENTICATED_MODE

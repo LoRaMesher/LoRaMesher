@@ -82,8 +82,10 @@ Result LoraMesher::InitializeProtocol() {
     if (!active_protocol_) {
         // An incomplete setup of the authenticated mode is reported as such
         const Result& last_error = protocol_manager_->GetLastError();
-        if (!last_error && last_error.getErrorCode() ==
-                               LoraMesherErrorCode::kSecurityNotConfigured) {
+        if (!last_error && (last_error.getErrorCode() ==
+                                LoraMesherErrorCode::kSecurityNotConfigured ||
+                            last_error.getErrorCode() ==
+                                LoraMesherErrorCode::kSecurityNotBuilt)) {
             return last_error;
         }
         return Result(LoraMesherErrorCode::kConfigurationError,

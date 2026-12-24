@@ -998,7 +998,7 @@ class LoRaMeshProtocol : public Protocol {
         0;  ///< GetTimeInSlot() at slot boundary (from SlotTransitionData)
 
     /// Authenticated mode of the node, nullptr with the mode off
-    std::shared_ptr<security::SecurityEngine> security_engine_;
+    security::SecurityEngineHandle security_engine_;
     security::SecurityEventCallback security_event_callback_;
     /// Tag checks allowed in the slot in progress
     uint8_t tag_check_cap_ = 2;

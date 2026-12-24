@@ -7,12 +7,14 @@
 #pragma once
 
 #include <array>
+#include <cstddef>
 #include <cstdint>
 #include <memory>
 #include <mutex>
 #include <optional>
 #include <vector>
 
+#include "security/build_options.hpp"
 #include "security/fail_counter.hpp"
 #include "security/frame_tag.hpp"
 #include "security/join_challenge.hpp"
@@ -55,6 +57,22 @@ enum class OpenStatus : uint8_t {
     kAuthFailed,    ///< The tag did not verify
 };
 
+/// Size of the engine's part of a resume snapshot, in bytes
+constexpr size_t kEngineSnapshotSize = 31;
+
+/// Superframe timing of a node as the engine needs it
+struct EngineSchedule {
+    uint32_t superframe_start_ms = 0;  ///< Tick at which a superframe began
+    uint32_t slot_duration_ms = 0;
+    uint16_t total_slots = 0;
+
+    uint32_t Duration() const { return slot_duration_ms * total_slots; }
+
+    bool IsValid() const { return slot_duration_ms != 0 && total_slots != 0; }
+};
+
+#if LORAMESHER_ENABLE_AUTHENTICATED_MODE
+
 /**
  * @brief Everything the authenticated mode keeps for one node
  *
@@ -69,20 +87,10 @@ enum class OpenStatus : uint8_t {
 class SecurityEngine {
    public:
     /// Size of the engine's part of a resume snapshot, in bytes
-    static constexpr size_t kSnapshotSize = 31;
+    static constexpr size_t kSnapshotSize = kEngineSnapshotSize;
 
     /// Superframe timing of the node
-    struct Schedule {
-        uint32_t superframe_start_ms = 0;  ///< Tick at which a superframe began
-        uint32_t slot_duration_ms = 0;
-        uint16_t total_slots = 0;
-
-        uint32_t Duration() const { return slot_duration_ms * total_slots; }
-
-        bool IsValid() const {
-            return slot_duration_ms != 0 && total_slots != 0;
-        }
-    };
+    using Schedule = EngineSchedule;
 
     /**
      * @param node_address Address of this node
@@ -227,6 +235,9 @@ class SecurityEngine {
 
     const TimeGate& gate() const { return gate_; }
 
+    /// Highest network time the node has seen in a beacon it followed
+    uint32_t SeenNetTime() const { return gate_.seen(); }
+
     const MemberTime& member() const { return member_; }
 
     uint32_t beacon_fwd_high() const { return beacon_fwd_high_; }
@@ -287,6 +298,122 @@ class SecurityEngine {
     mutable std::mutex stats_mutex_;
     SecurityStats stats_;
 };
+
+/// How the protocol holds its engine. Null while the mode is off.
+using SecurityEngineHandle = std::shared_ptr<SecurityEngine>;
+
+#else  // LORAMESHER_ENABLE_AUTHENTICATED_MODE
+
+/**
+ * @brief Stand-in for the engine in a build without the authenticated mode
+ *
+ * Such a build never creates an engine. The class has the members the
+ * protocol calls, so the protocol compiles the same way in both builds, and
+ * none of them does anything.
+ */
+class SecurityEngine {
+   public:
+    static constexpr size_t kSnapshotSize = kEngineSnapshotSize;
+
+    using Schedule = EngineSchedule;
+
+    void SetConfigHash(uint8_t /*config_hash*/) {}
+
+    void SetJoinTimeoutSuperframes(uint32_t /*superframes*/) {}
+
+    SecurityStats GetStats() const { return SecurityStats{}; }
+
+    Result StartTerm(uint16_t /*network_id*/, const Schedule& /*schedule*/,
+                     uint32_t /*now_ms*/) {
+        return NotBuilt();
+    }
+
+    Result ManagerSuperframeStart(const Schedule& /*schedule*/,
+                                  uint32_t /*now_ms*/) {
+        return NotBuilt();
+    }
+
+    BeaconVerdict OnBeacon(uint16_t /*network_id*/, uint16_t /*owner*/,
+                           uint32_t /*net_time*/, uint32_t /*now_ms*/) {
+        return BeaconVerdict::kRefuse;
+    }
+
+    void AnchorToBeacon(uint32_t /*net_time*/, uint32_t /*rx_ms*/,
+                        const Schedule& /*schedule*/) {}
+
+    void AdoptTentative(uint16_t /*network_id*/, uint16_t /*owner*/,
+                        uint32_t /*net_time*/) {}
+
+    void LeaveNetwork() {}
+
+    SealStatus Seal(std::vector<uint8_t>& /*frame*/, uint32_t /*tx_start_ms*/,
+                    uint32_t /*airtime_ms*/) {
+        return SealStatus::kDropped;
+    }
+
+    OpenStatus Open(std::vector<uint8_t>& /*frame*/, uint32_t /*rx_end_ms*/,
+                    uint32_t /*airtime_ms*/, uint8_t /*check_cap*/) {
+        return OpenStatus::kMalformed;
+    }
+
+    void StartSlot() {}
+
+    std::optional<uint32_t> NewJoinChallenge() { return std::nullopt; }
+
+    std::array<uint8_t, kSnapshotSize> Capture() { return {}; }
+
+    void Unlock() {}
+
+    bool Restore(std::span<const uint8_t> /*snapshot*/, uint16_t /*network_id*/,
+                 uint32_t /*elapsed_superframes*/,
+                 const Schedule& /*schedule*/) {
+        return false;
+    }
+
+    uint32_t SeenNetTime() const { return 0; }
+
+    void CountMalformed(uint32_t /*frames*/) {}
+
+   private:
+    static Result NotBuilt() {
+        return Result(LoraMesherErrorCode::kSecurityNotBuilt,
+                      "This build has no authenticated mode");
+    }
+};
+
+/**
+ * @brief How the protocol holds its engine in a build without the mode
+ *
+ * Always null, and known to be null at compile time, so the compiler drops
+ * every branch of the protocol that asks for the engine.
+ */
+class SecurityEngineHandle {
+   public:
+    constexpr SecurityEngineHandle() = default;
+
+    constexpr SecurityEngineHandle(std::nullptr_t) {}
+
+    constexpr explicit operator bool() const { return false; }
+
+    SecurityEngine* operator->() const {
+        static SecurityEngine stand_in;
+        return &stand_in;
+    }
+
+    void reset() {}
+
+    friend constexpr bool operator==(const SecurityEngineHandle&,
+                                     std::nullptr_t) {
+        return true;
+    }
+
+    friend constexpr bool operator!=(const SecurityEngineHandle&,
+                                     std::nullptr_t) {
+        return false;
+    }
+};
+
+#endif  // LORAMESHER_ENABLE_AUTHENTICATED_MODE
 
 }  // namespace security
 }  // namespace loramesher

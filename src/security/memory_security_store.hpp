@@ -5,6 +5,10 @@
 
 #pragma once
 
+#include "security/build_options.hpp"
+
+#if LORAMESHER_ENABLE_AUTHENTICATED_MODE
+
 #include <array>
 #include <cstdint>
 
@@ -76,3 +80,5 @@ class MemorySecurityStore : public ISecurityStore {
 
 }  // namespace security
 }  // namespace loramesher
+
+#endif  // LORAMESHER_ENABLE_AUTHENTICATED_MODE

@@ -3,6 +3,10 @@
  * @brief CTR and CMAC built on any AES-128 block encryption
  */
 
+#include "security/build_options.hpp"
+
+#if LORAMESHER_ENABLE_AUTHENTICATED_MODE
+
 #include "security/aes_modes.hpp"
 
 namespace loramesher {
@@ -99,3 +103,5 @@ void Cmac(IAes128Block& cipher, std::span<const uint8_t> message,
 
 }  // namespace security
 }  // namespace loramesher
+
+#endif  // LORAMESHER_ENABLE_AUTHENTICATED_MODE

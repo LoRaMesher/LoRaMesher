@@ -240,7 +240,7 @@ SyncBeaconService::Context NetworkService::MakeSyncContext() const {
     ctx.config_hash = config_.slots.ConfigHash();
     if (security_engine_) {
         ctx.has_net_time = true;
-        ctx.net_time = security_engine_->gate().seen();
+        ctx.net_time = security_engine_->SeenNetTime();
     }
     return ctx;
 }
@@ -1680,8 +1680,7 @@ Result NetworkService::CreateNetwork() {
     return Result::Success();
 }
 
-void NetworkService::SetSecurityEngine(
-    std::shared_ptr<security::SecurityEngine> engine) {
+void NetworkService::SetSecurityEngine(security::SecurityEngineHandle engine) {
     security_engine_ = std::move(engine);
     if (security_engine_) {
         security_engine_->SetConfigHash(config_.slots.ConfigHash());

@@ -3,6 +3,10 @@
  * @brief Encoding of the security record
  */
 
+#include "security/build_options.hpp"
+
+#if LORAMESHER_ENABLE_AUTHENTICATED_MODE
+
 #include "security/security_store.hpp"
 
 namespace loramesher {
@@ -81,3 +85,5 @@ std::optional<SecurityRecord> DecodeSecurityRecord(
 
 }  // namespace security
 }  // namespace loramesher
+
+#endif  // LORAMESHER_ENABLE_AUTHENTICATED_MODE
