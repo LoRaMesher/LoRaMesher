@@ -279,6 +279,33 @@ TEST_F(NodeRebootTest, SnapshotIsConsumedByTheBoot) {
     EXPECT_NE(NetworkIdOf(manager), formed_network_id_);
 }
 
+TEST_F(NodeRebootTest, SnapshotRefusedAtOneBootIsNotUsedByTheNext) {
+    NetworkSpec spec;
+    spec.member_role = NodeRole::NODE_ONLY;
+    auto nodes = BuildNetwork(spec);
+    ASSERT_NO_FATAL_FAILURE(StartAndFormNetwork(nodes));
+    TestNode& manager = *nodes.front();
+    auto& store = *stores_.at(manager.address);
+
+    // A reset after which the store hands out nothing
+    ASSERT_TRUE(SaveNodeState(manager));
+    store.RefuseLoads(true);
+    ASSERT_NO_FATAL_FAILURE(RebootNode(manager, superframe_ms_ * 2, false));
+    store.RefuseLoads(false);
+    EXPECT_FALSE(store.Load().has_value());
+    ASSERT_TRUE(
+        WaitForHealthyNetwork(nodes, manager.address, RecoveryBudgetMs(nodes)))
+        << DescribeNetwork(nodes);
+    EXPECT_NE(NetworkIdOf(manager), formed_network_id_);
+
+    // A later reset without saving must not bring the old snapshot back
+    ASSERT_NO_FATAL_FAILURE(RebootNode(manager, superframe_ms_ * 2, false));
+    ASSERT_TRUE(
+        WaitForHealthyNetwork(nodes, manager.address, RecoveryBudgetMs(nodes)))
+        << DescribeNetwork(nodes);
+    EXPECT_NE(NetworkIdOf(manager), formed_network_id_);
+}
+
 TEST_F(NodeRebootTest, CorruptedSnapshotFallsBackToColdStart) {
     NetworkSpec spec;
     spec.member_role = NodeRole::NODE_ONLY;

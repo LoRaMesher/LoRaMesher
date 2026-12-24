@@ -2828,7 +2828,10 @@ deep-sleep policy saves a resume snapshot instead and rejoins only when it canno
 configures an `IStateStore` (`LoRaMeshProtocolConfig::setStateStore()`,
 `LoraMesher::Builder::withStateStore()`) and calls `SaveState()` right before the reset and before
 `Stop()`, which clears the network state. `Start()` reads the store once, erases it and applies the
-snapshot, so a snapshot is never applied twice (a crash after a warm start is a cold start).
+snapshot, so a snapshot is never applied twice (a crash after a warm start is a cold start). The
+store is erased also when it returns nothing, as `RtcStateStore` does after a reset that is neither
+a software reset nor a deep-sleep wake-up, so a later start never applies a snapshot of an earlier
+run.
 
 #### 6.5.1 Snapshot Contents
 
