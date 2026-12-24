@@ -7,10 +7,11 @@
  * - Sends periodic "Hello" messages to peers
  * - Displays routing table and network status
  *
- * Uses std::cout for output (consistent with library internals).
+ * Prints with Serial.printf, which keeps the C++ stream library out of the
+ * firmware image.
  */
 
-#include <iostream>
+#include <Arduino.h>
 
 #include "loramesher.hpp"
 
@@ -79,13 +80,13 @@ constexpr uint32_t kLoopIntervalMs = 10000;
  * @param data   Received payload bytes
  */
 void OnDataReceived(AddressType source, const std::vector<uint8_t>& data) {
-    std::cout << "Received data from: 0x" << std::hex << source << std::dec
-              << " (" << data.size() << " bytes)" << std::endl;
+    Serial.printf("Received data from: 0x%x (%u bytes)\n", source,
+                  static_cast<unsigned>(data.size()));
 
     for (size_t i = 0; i < data.size(); ++i) {
-        std::cout << std::hex << static_cast<int>(data[i]) << " ";
+        Serial.printf("%x ", data[i]);
     }
-    std::cout << std::dec << (data.empty() ? "(no data)" : "") << std::endl;
+    Serial.printf("%s\n", data.empty() ? "(no data)" : "");
 }
 
 // =============================================================================
@@ -95,31 +96,30 @@ void OnDataReceived(AddressType source, const std::vector<uint8_t>& data) {
 /** @brief Prints all entries in the routing table */
 void printRoutingTable() {
     auto routes = mesher->GetRoutingTable();
-    std::cout << "Routing table has " << routes.size()
-              << " entries:" << std::endl;
+    Serial.printf("Routing table has %u entries:\n",
+                  static_cast<unsigned>(routes.size()));
     for (const auto& route : routes) {
-        std::cout << "  Destination: 0x" << std::hex << route.destination
-                  << ", Next hop: 0x" << route.next_hop
-                  << ", Hops: " << std::dec << static_cast<int>(route.hop_count)
-                  << ", Valid: " << (route.is_valid ? "yes" : "no")
-                  << std::endl;
+        Serial.printf(
+            "  Destination: 0x%x, Next hop: 0x%x, Hops: %u, Valid: %s\n",
+            route.destination, route.next_hop, route.hop_count,
+            route.is_valid ? "yes" : "no");
     }
 }
 
 /** @brief Prints network synchronization status */
 void printNetworkStatus() {
     auto status = mesher->GetNetworkStatus();
-    std::cout << "Network status: State="
-              << static_cast<int>(status.current_state) << ", Manager=0x"
-              << std::hex << status.network_manager << ", Slot=" << std::dec
-              << status.current_slot << ", Nodes=" << status.connected_nodes
-              << std::endl;
+    Serial.printf("Network status: State=%d, Manager=0x%x, Slot=%u, Nodes=%u\n",
+                  static_cast<int>(status.current_state),
+                  status.network_manager, status.current_slot,
+                  static_cast<unsigned>(status.connected_nodes));
 
     if (status.is_synchronized) {
-        std::cout << "Node is synchronized, last sync "
-                  << status.time_since_last_sync_ms << " ms ago." << std::endl;
+        Serial.printf(
+            "Node is synchronized, last sync %lu ms ago.\n",
+            static_cast<unsigned long>(status.time_since_last_sync_ms));
     } else {
-        std::cout << "Node is not synchronized." << std::endl;
+        Serial.printf("Node is not synchronized.\n");
     }
 }
 
@@ -142,8 +142,8 @@ bool sendTestMessage() {
 
     Result ready = mesher->IsReadyToSend(dest);
     if (!ready) {
-        std::cerr << "Not ready to send to 0x" << std::hex << dest << std::dec
-                  << ": " << ready.GetErrorMessage() << std::endl;
+        Serial.printf("Not ready to send to 0x%x: %s\n", dest,
+                      ready.GetErrorMessage().c_str());
         return false;
     }
 
@@ -152,14 +152,13 @@ bool sendTestMessage() {
         dest, std::vector<uint8_t>(message.begin(), message.end()));
 
     if (result) {
-        std::cout << "Sent message to 0x" << std::hex << dest << std::dec
-                  << std::endl;
+        Serial.printf("Sent message to 0x%x\n", dest);
         counter_address++;
         return true;
     }
 
-    std::cerr << "Failed to send message: " << result.GetErrorMessage()
-              << std::endl;
+    Serial.printf("Failed to send message: %s\n",
+                  result.GetErrorMessage().c_str());
     return false;
 }
 
@@ -204,8 +203,8 @@ void ConfigureAndUseLoraMesher() {
     // Step 6: Start the mesh network
     Result init_result = mesher->Start();
     if (!init_result) {
-        std::cerr << "Failed to start LoraMesher: "
-                  << init_result.GetErrorMessage() << std::endl;
+        Serial.printf("Failed to start LoraMesher: %s\n",
+                      init_result.GetErrorMessage().c_str());
         return;
     }
 
@@ -216,13 +215,13 @@ void ConfigureAndUseLoraMesher() {
             [](bool route_updated, AddressType destination,
                AddressType next_hop, uint8_t hop_count) {
                 if (route_updated) {
-                    std::cout << "Route updated - Destination: 0x" << std::hex
-                              << destination << ", Next hop: 0x" << next_hop
-                              << ", Hops: " << std::dec
-                              << static_cast<int>(hop_count) << std::endl;
+                    Serial.printf(
+                        "Route updated - Destination: 0x%x, Next hop: 0x%x, "
+                        "Hops: %u\n",
+                        destination, next_hop, hop_count);
                 } else {
-                    std::cout << "Route removed for destination: 0x" << std::hex
-                              << destination << std::endl;
+                    Serial.printf("Route removed for destination: 0x%x\n",
+                                  destination);
                 }
             });
     }

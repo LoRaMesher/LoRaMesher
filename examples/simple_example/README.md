@@ -125,8 +125,7 @@ std::string message = "Your custom message here";
 void OnDataReceived(AddressType source, const std::vector<uint8_t>& data) {
     // Convert to string
     std::string text(data.begin(), data.end());
-    std::cout << "Message from 0x" << std::hex << source
-              << ": " << text << std::endl;
+    Serial.printf("Message from 0x%x: %s\n", source, text.c_str());
 
     // Add your processing logic here
     if (text == "ping") {

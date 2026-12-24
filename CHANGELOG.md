@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+- The examples print with `Serial.printf` and no longer include `<iostream>`.
+  The firmware image of `simple_example` for `ttgo-lora32-v1` goes from
+  854,192 to 622,640 bytes and its static RAM from 31,504 to 24,368 bytes.
+  The printed text is the same.
+
 ## [3.0.0] - 2026-12-24
 
 ### BREAKING

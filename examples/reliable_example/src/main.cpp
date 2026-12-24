@@ -13,8 +13,9 @@
  * only after the previous one has been delivered or has failed.
  */
 
+#include <Arduino.h>
+
 #include <atomic>
-#include <iostream>
 #include <string>
 
 #include "loramesher.hpp"
@@ -95,17 +96,17 @@ void OnDeliveryResult(const LoraMesher::DeliveryResult& result) {
 
     switch (result.outcome) {
         case Outcome::Delivered:
-            std::cout << "Message seq=" << static_cast<int>(result.id.seq)
-                      << " to 0x" << std::hex << result.id.dest
-                      << " delivered (acknowledged by 0x" << result.by
-                      << std::dec << ", RTT " << result.rtt_ms << " ms)"
-                      << std::endl;
+            Serial.printf(
+                "Message seq=%u to 0x%x delivered (acknowledged by 0x%x, "
+                "RTT %lu ms)\n",
+                result.id.seq, result.id.dest, result.by,
+                static_cast<unsigned long>(result.rtt_ms));
             break;
         case Outcome::Failed:
-            std::cout << "Message seq=" << static_cast<int>(result.id.seq)
-                      << " to 0x" << std::hex << result.id.dest << std::dec
-                      << " failed: no acknowledgement after all retries"
-                      << std::endl;
+            Serial.printf(
+                "Message seq=%u to 0x%x failed: no acknowledgement after all "
+                "retries\n",
+                result.id.seq, result.id.dest);
             break;
         case Outcome::GroupWindowClosed:
             // Reported only for group sends.
@@ -122,10 +123,8 @@ void OnDeliveryResult(const LoraMesher::DeliveryResult& result) {
  */
 void OnDataReceived(const ReceivedData& message) {
     std::string text(message.payload.begin(), message.payload.end());
-    std::cout << "Received from 0x" << std::hex << message.source << std::dec
-              << " (seq=" << static_cast<int>(message.seq)
-              << ", hops=" << static_cast<int>(message.hops) << "): " << text
-              << std::endl;
+    Serial.printf("Received from 0x%x (seq=%u, hops=%u): %s\n", message.source,
+                  message.seq, message.hops, text.c_str());
 }
 
 // =============================================================================
@@ -139,7 +138,7 @@ void OnDataReceived(const ReceivedData& message) {
 bool sendReliableMessage() {
     auto routes = mesher->GetRoutingTable();
     if (routes.empty()) {
-        std::cout << "No peers known yet" << std::endl;
+        Serial.printf("No peers known yet\n");
         return false;
     }
 
@@ -151,8 +150,8 @@ bool sendReliableMessage() {
 
     Result ready = mesher->IsReadyToSend(dest);
     if (!ready) {
-        std::cout << "Not ready to send to 0x" << std::hex << dest << std::dec
-                  << ": " << ready.GetErrorMessage() << std::endl;
+        Serial.printf("Not ready to send to 0x%x: %s\n", dest,
+                      ready.GetErrorMessage().c_str());
         return false;
     }
 
@@ -169,14 +168,12 @@ bool sendReliableMessage() {
     LoraMesher::MessageId id = mesher->SendReliable(dest, payload, options);
     if (id.source == 0) {
         awaiting_outcome = false;
-        std::cerr << "SendReliable to 0x" << std::hex << dest << std::dec
-                  << " was rejected" << std::endl;
+        Serial.printf("SendReliable to 0x%x was rejected\n", dest);
         return false;
     }
 
     // The outcome arrives later through OnDeliveryResult with this id.
-    std::cout << "Sent \"" << text << "\" to 0x" << std::hex << dest << std::dec
-              << " (seq=" << static_cast<int>(id.seq) << ")" << std::endl;
+    Serial.printf("Sent \"%s\" to 0x%x (seq=%u)\n", text.c_str(), dest, id.seq);
     return true;
 }
 
@@ -210,8 +207,8 @@ void ConfigureAndUseLoraMesher() {
 
     Result start_result = mesher->Start();
     if (!start_result) {
-        std::cerr << "Failed to start LoraMesher: "
-                  << start_result.GetErrorMessage() << std::endl;
+        Serial.printf("Failed to start LoraMesher: %s\n",
+                      start_result.GetErrorMessage().c_str());
     }
 }
 

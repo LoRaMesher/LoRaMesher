@@ -117,8 +117,7 @@ Replace the stub in `ReceiveTask`:
 if (result == os::QueueResult::kOk && msg != nullptr) {
     // Convert payload to string
     std::string text(msg->data.begin(), msg->data.end());
-    std::cout << "From 0x" << std::hex << msg->source
-              << ": " << text << std::endl;
+    Serial.printf("From 0x%x: %s\n", msg->source, text.c_str());
 
     // Respond to the sender
     std::string reply = "ACK";
