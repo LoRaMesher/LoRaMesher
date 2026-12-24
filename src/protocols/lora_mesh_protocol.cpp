@@ -763,6 +763,10 @@ Result LoRaMeshProtocol::IsReadyToSend() const {
         return Result(LoraMesherErrorCode::kInvalidState,
                       "Waiting for a beacon after resuming");
     }
+    if (network_service_->IsAnnouncingJoin()) {
+        return Result(LoraMesherErrorCode::kInvalidState,
+                      "Joined: neighbours listen from the second sync beacon");
+    }
     const uint8_t data_slots = GetDataSlotsPerSuperframe();
     if (data_slots == 0) {
         return Result(LoraMesherErrorCode::kInvalidState,

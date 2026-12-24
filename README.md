@@ -402,13 +402,16 @@ NetworkStatus status = mesher->GetNetworkStatus();
 ```cpp
 if (Result r = mesher->IsReadyToSend(); !r) {
     // Not synchronized, no TX slot allocated, wrong protocol state,
-    // waiting for a beacon after a deep-sleep resume, or (kQueueFull) the
-    // queue already holds what the node's data slots carry in a superframe.
+    // waiting for a beacon after a deep-sleep resume, in the first
+    // superframe after joining, or (kQueueFull) the queue already holds
+    // what the node's data slots carry in a superframe.
 }
 if (Result r = mesher->IsReadyToSend(dst); !r) {
     // Same checks plus self-send rejection and route lookup.
 }
 ```
+
+A node that has just joined owns data slots that its neighbours start listening to one superframe later, at their next sync beacon. `IsReadyToSend()` of the new node is not ready for that superframe. A message sent anyway in that superframe is likely lost, so wait for `IsReadyToSend` or use `SendReliable`.
 
 A non-Success result for the destination overload does not preclude `Send()` from succeeding — direct delivery to a one-hop neighbor is attempted as a best-effort fallback.
 

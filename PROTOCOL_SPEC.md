@@ -2718,6 +2718,19 @@ void ProcessSyncBeacon(const SyncBeaconHeader& beacon) {
 }
 ```
 
+**Readiness after a join.** A member listens to the data slots of a direct neighbour once it holds
+an active direct route to it and knows its control slot, and it adds those receive slots when it
+rebuilds its slot table at a sync beacon. A new member announces its control slot in its first
+routing table message, in the superframe that starts with its first sync beacon as a member. The
+nodes around it rebuild at the following beacon, and the new member schedules them on the same
+terms. The schedule is not changed for this. `IsReadyToSend()` of the new member returns
+`kInvalidState` from the join until its second sync beacon as a member (`kJoinAnnounceBeacons`),
+which is one superframe after the first, so an application does not send into slots nobody listens
+to. Nodes that send to the new member are not held back.
+
+`Send()` itself is not blocked. A frame queued in that first superframe is transmitted and is
+heard only by a node that already listens to the sender, such as the sponsor of the join.
+
 #### 6.3.3 RETRY_LATER Behavior and Join Backoff
 
 When the Network Manager receives a join request while the pending join queue is full (3 requests buffered), it responds with `RETRY_LATER`. This tells the joining node to try again in a future superframe.

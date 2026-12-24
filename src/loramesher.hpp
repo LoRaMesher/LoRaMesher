@@ -129,6 +129,9 @@ class LoraMesher {
      * synchronized, and at least one TX data slot is allocated. Otherwise
      * returns a Result whose error code identifies the unmet condition.
      *
+     * A node that has just joined is not ready until its second sync beacon
+     * as a member: its neighbours start listening to its data slots then.
+     *
      * @return Result Success if Send() / SendBroadcast() is expected to
      *                succeed at the API boundary
      */

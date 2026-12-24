@@ -104,6 +104,12 @@ Behaviour changes a user can notice:
   slot after it ended (after `Pause()` and `Resume()`, or after a callback
   that ran past a slot boundary), the node no longer transmits in the slot
   that is current by then. Its frames wait for its next slot (#211).
+- **`IsReadyToSend()` waits one superframe after a join.** The neighbours of
+  a new member start listening to its data slots at the sync beacon after
+  its first routing table message. Until then `IsReadyToSend()` of the new
+  member returns `kInvalidState`. It used to report ready while a message
+  sent in that superframe was lost. `Send()` and the schedule are unchanged
+  (#230).
 - **Frames with an invalid address are dropped.** A received frame whose
   source is not a unicast address (`0x0001`–`0x7FFF`) is discarded before any
   handler runs (#194), and a DATA_GROUP frame whose destination is not a
