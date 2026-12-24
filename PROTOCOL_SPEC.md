@@ -235,8 +235,8 @@ Two events act from several states and are left out of the diagram:
   - Maintain routing tables
   - Participate in network synchronization
 - **Transitions**:
-  - The missed-beacon counter reaches `kMaxNoReceivedSyncBeacons` (5), which is four consecutive
-    missed beacons (Section 5.9) → `FAULT_RECOVERY`
+  - The missed-beacon counter reaches `kMaxNoReceivedSyncBeacons` (5), which is five consecutive
+    superframes that ended without a sync beacon (Section 5.9) → `FAULT_RECOVERY`
 
 #### NETWORK_MANAGER
 - **Purpose**: Coordinate network timing and topology
@@ -284,7 +284,7 @@ Two events act from several states and are left out of the diagram:
 | DISCOVERY | FAULT_RECOVERY | Winner Silent | Role NETWORK_MANAGER, surrendered, no beacon through the surrender windows |
 | JOINING | NORMAL_OPERATION | Join Success | JOIN_RESPONSE with status ACCEPTED |
 | JOINING | FAULT_RECOVERY | Join Failed | JOIN_RESPONSE with a rejection, or no response within the join timeout |
-| NORMAL_OPERATION | FAULT_RECOVERY | Connection Lost | Missed-beacon counter at `kMaxNoReceivedSyncBeacons` (four consecutive missed beacons) |
+| NORMAL_OPERATION | FAULT_RECOVERY | Connection Lost | Missed-beacon counter at `kMaxNoReceivedSyncBeacons` (five consecutive missed beacons) |
 | NETWORK_MANAGER | DISCOVERY | Yield | NM_CLAIM for its own network from a claimant that outranks it, or demotion at run time |
 | FAULT_RECOVERY | NM_ELECTION | Backoff Expired | Election backoff ran out, NM_CLAIM sent |
 | FAULT_RECOVERY | DISCOVERY | Surrender | NM_CLAIM from a claimant that outranks the node |
@@ -2328,7 +2328,7 @@ routing broadcasts keep listing its neighbours with their link qualities.
 
 Implemented. When a node misses `kExpandListeningThreshold` (2) consecutive sync beacons, all sync beacon SLEEP and TX slots are temporarily converted to SYNC_BEACON_RX. This allows the node to hear beacons from any hop layer, recovering from cases where a hop-distance change left the slot table with wrong RX assignments (e.g., a node heard the NM directly, updated to hop=1, then lost the direct link). Normal slot allocation is restored automatically when the next beacon is received and triggers `UpdateSlotTable()`.
 
-If the missed-beacon counter reaches `kMaxNoReceivedSyncBeacons` (5) the node enters FAULT_RECOVERY and starts a weighted staggered-backoff timer. The counter is incremented at every superframe start, before the beacon of that superframe can arrive, and is cleared when a beacon is processed. It therefore reads 2 after one missed beacon (the listening expansion above) and 5 after four consecutive missed beacons:
+If the missed-beacon counter reaches `kMaxNoReceivedSyncBeacons` (5) the node enters FAULT_RECOVERY and starts a weighted staggered-backoff timer. A beacon counts as missed when its superframe has ended without it: at each superframe start the counter is incremented if the superframe that just ended brought no beacon, and it is cleared when a beacon is processed. A beacon that arrives up to half a superframe before the node's own superframe start belongs to the superframe that starts. The counter therefore reads 2 after two consecutive missed beacons (the listening expansion above, which then covers the next three superframes) and 5 after five. The node enters FAULT_RECOVERY at the start of the sixth superframe after the last beacon it heard, and the election backoff starts then:
 
 ```
 listen_window  = max(kElectionListenWindowMs (5 000 ms),
@@ -3151,8 +3151,8 @@ void ResetNetworkState();
 
 Recovery flow when sync is lost:
 1. Node detects sync beacon timeout
-2. When the missed-beacon counter reaches 2 (one missed beacon, Section 5.9): expands all sync beacon slots to SYNC_BEACON_RX (may recover here)
-3. When the counter reaches 5 (four consecutive missed beacons): transitions to `FAULT_RECOVERY` state
+2. When the missed-beacon counter reaches 2 (two consecutive missed beacons, Section 5.9): expands all sync beacon slots to SYNC_BEACON_RX (may recover here)
+3. When the counter reaches 5 (five consecutive missed beacons): transitions to `FAULT_RECOVERY` state
 4. Clears stale routing information via `RemoveInactiveNodes()`
 5. Resets synchronization state
 6. Role NODE_ONLY: returns to `DISCOVERY` state to rejoin network. Role AUTO or NETWORK_MANAGER:

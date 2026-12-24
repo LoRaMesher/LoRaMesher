@@ -510,10 +510,10 @@ class NodeRebootFixture : public RoutingTestFixture {
                 return node->name + " is in another network";
             }
             // Members must follow the manager's current superframe: the
-            // counter is 1 from each superframe start until its beacon arrives
+            // counter is 0 unless a superframe ended without its beacon
             const uint8_t missed = node->protocol->GetNetworkServiceForTest()
                                        ->GetMissedSyncBeaconCount();
-            if (node != manager_node && missed > 1) {
+            if (node != manager_node && missed > 0) {
                 return node->name + " missed " + std::to_string(missed) +
                        " sync beacons";
             }

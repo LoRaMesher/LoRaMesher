@@ -289,15 +289,24 @@ TEST_F(NetworkServiceResumeTest, DeepSleepNeedsASettledMember) {
     Node& member = MakeSettledMember();
     EXPECT_EQ(member.service->GetDeepSleepBlocker(), nullptr);
 
-    // A superframe without a beacon
+    // A superframe that ends without a beacon: the member has to settle
+    // again before it may deep-sleep
+    ASSERT_TRUE(member.service->HandleSuperframeStart());
+    ASSERT_EQ(member.service->GetMissedSyncBeaconCount(), 0u);
+    mock_->advanceTime(20000);
     ASSERT_TRUE(member.service->HandleSuperframeStart());
     ASSERT_GT(member.service->GetMissedSyncBeaconCount(), 0u);
-    EXPECT_STREQ(member.service->GetDeepSleepBlocker(), "missed sync beacons");
+    EXPECT_STREQ(member.service->GetDeepSleepBlocker(),
+                 "settling after joining");
 
-    mock_->advanceTime(1000);
-    ASSERT_TRUE(member.service->ProcessReceivedMessage(
-        Beacon(), GetRTOS().getTickCount()));
-    mock_->advanceTime(19000);
+    for (int i = 0; i < 3; ++i) {
+        mock_->advanceTime(1000);
+        ASSERT_TRUE(member.service->ProcessReceivedMessage(
+            Beacon(), GetRTOS().getTickCount()));
+        mock_->advanceTime(19000);
+        ASSERT_TRUE(member.service->HandleSuperframeStart());
+    }
+    EXPECT_EQ(member.service->GetMissedSyncBeaconCount(), 0u);
     EXPECT_EQ(member.service->GetDeepSleepBlocker(), nullptr);
 }
 
@@ -602,6 +611,10 @@ TEST_F(NetworkServiceResumeTest, BeaconJustBeforeTheSuperframeStartIsNotAMiss) {
 
 TEST_F(NetworkServiceResumeTest, SuperframeWithoutItsBeaconIsAMiss) {
     Node& member = MakeSettledMember();
+    // The beacon of a superframe is missed once that superframe has ended
+    ASSERT_TRUE(member.service->HandleSuperframeStart());
+    EXPECT_EQ(member.service->GetMissedSyncBeaconCount(), 0u);
+    mock_->advanceTime(20000);
     ASSERT_TRUE(member.service->HandleSuperframeStart());
     EXPECT_EQ(member.service->GetMissedSyncBeaconCount(), 1u);
     mock_->advanceTime(20000);

@@ -299,6 +299,28 @@ TEST_F(NetworkServiceStateCoverageTest,
               INetworkService::ProtocolState::FAULT_RECOVERY);
 }
 
+TEST_F(NetworkServiceStateCoverageTest, FaultRecoveryAfterFiveLostBeacons) {
+    Configure();
+    service_->SetState(INetworkService::ProtocolState::NORMAL_OPERATION);
+
+    // The first start opens a superframe whose beacon can still arrive.
+    // Each later start closes one superframe that brought no beacon.
+    service_->HandleSuperframeStart();
+    EXPECT_EQ(service_->GetMissedSyncBeaconCount(), 0u);
+    for (uint8_t lost = 1; lost < kMaxNoReceivedSyncBeacons; lost++) {
+        service_->HandleSuperframeStart();
+        EXPECT_EQ(service_->GetMissedSyncBeaconCount(), lost);
+        EXPECT_EQ(service_->GetState(),
+                  INetworkService::ProtocolState::NORMAL_OPERATION)
+            << "left the network after " << static_cast<int>(lost)
+            << " lost beacons";
+    }
+    service_->HandleSuperframeStart();
+    EXPECT_EQ(service_->GetMissedSyncBeaconCount(), kMaxNoReceivedSyncBeacons);
+    EXPECT_EQ(service_->GetState(),
+              INetworkService::ProtocolState::FAULT_RECOVERY);
+}
+
 // ─── ResetNetworkState: resets to INITIALIZING ───────────────────────────────
 
 TEST_F(NetworkServiceStateCoverageTest, ResetNetworkStateResetsAll) {

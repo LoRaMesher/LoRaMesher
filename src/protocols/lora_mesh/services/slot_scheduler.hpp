@@ -33,7 +33,8 @@ namespace loramesher {
 namespace protocols {
 namespace lora_mesh {
 
-/// Missed beacons before expanding all sync slots to RX.
+/// Consecutive superframes that ended without a sync beacon before all sync
+/// slots are expanded to RX.
 static const uint8_t kExpandListeningThreshold = 2;
 
 /**

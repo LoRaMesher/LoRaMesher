@@ -47,8 +47,9 @@ namespace loramesher {
 namespace protocols {
 namespace lora_mesh {
 
-static const uint8_t kMaxNoReceivedSyncBeacons =
-    5;  ///< Max number of superframes without receiving sync beacons
+/// Consecutive superframes that end without a sync beacon before a member
+/// enters FAULT_RECOVERY
+static const uint8_t kMaxNoReceivedSyncBeacons = 5;
 
 /// Cross-network NM merge (Path A) is disabled: its detection depends on the
 /// TDMA phase of the two networks and can converge to the wrong NM. See
@@ -467,7 +468,11 @@ class NetworkService : public INetworkService {
     uint8_t GetMyControlSlotIndex() const { return my_control_slot_index_; }
 
     /**
-     * @brief Consecutive superframes without a sync beacon (members only)
+     * @brief Consecutive superframes that ended without a sync beacon
+     *        (members only)
+     *
+     * A superframe is counted when it ends, so the value never includes the
+     * superframe whose beacon can still arrive.
      */
     uint8_t GetMissedSyncBeaconCount() const {
         return no_received_sync_beacon_count_;
@@ -1602,7 +1607,9 @@ class NetworkService : public INetworkService {
     SlotCount number_of_slots_per_superframe_ =
         0;  ///< Number of allocated slots x superframe, received from sync beacon
     uint8_t no_received_sync_beacon_count_ =
-        0;  ///< Count of nº superframes without receiving sync beacons
+        0;  ///< Consecutive superframes that ended without a sync beacon
+    /// The running superframe has brought no sync beacon so far
+    bool sync_beacon_outstanding_ = false;
 
     // Join request buffering for superframe coordination
     static constexpr size_t kMaxPendingJoins = 3;
