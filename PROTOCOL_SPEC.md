@@ -168,6 +168,7 @@ stateDiagram-v2
     JOINING --> FAULT_RECOVERY : Join rejected or timeout
     NORMAL_OPERATION --> FAULT_RECOVERY : Sync beacons missed
     NETWORK_MANAGER --> DISCOVERY : Yield or demotion
+    NETWORK_MANAGER --> JOINING : Own network under a lower-address manager
     FAULT_RECOVERY --> NM_ELECTION : Election backoff expired
     FAULT_RECOVERY --> DISCOVERY : No election or stronger claim
     FAULT_RECOVERY --> NETWORK_MANAGER : No election (role NETWORK_MANAGER)
@@ -177,7 +178,8 @@ stateDiagram-v2
 ```
 
 A member never becomes manager directly: it passes through `FAULT_RECOVERY` and `NM_ELECTION`.
-A manager never becomes a member directly: it passes through `DISCOVERY` and `JOINING`.
+A manager never becomes a member directly: it passes through `JOINING`, and through `DISCOVERY`
+first unless a sync beacon made it yield.
 No state ends the protocol. `Stop()` does, and it returns the node to `INITIALIZING`.
 
 Two events act from several states and are left out of the diagram:
@@ -251,6 +253,9 @@ Two events act from several states and are left out of the diagram:
   - NM_CLAIM for its own network received from a claimant that outranks it (Section 5.9), or
     demotion at run time (`SetNodeRole(NODE_ONLY)` or `SetNodeRole(AUTO)`) → `DISCOVERY`. The node stops sending
     beacons and joins the next network it hears like any other node.
+  - Sync beacon received that carries the node's own `network_id` and names another manager with a
+    lower address (Section 5.9) → `JOINING`. The node stops sending beacons and joins that manager
+    with the beacon it heard.
 
 #### FAULT_RECOVERY
 - **Purpose**: Handle connection loss and network failures
@@ -287,6 +292,7 @@ Two events act from several states and are left out of the diagram:
 | JOINING | FAULT_RECOVERY | Join Failed | JOIN_RESPONSE with a rejection, or no response within the join timeout. The failed round starts a pause before the next one (Section 6.3.3) |
 | NORMAL_OPERATION | FAULT_RECOVERY | Connection Lost | Missed-beacon counter at `kMaxNoReceivedSyncBeacons` (five consecutive missed beacons) |
 | NETWORK_MANAGER | DISCOVERY | Yield | NM_CLAIM for its own network from a claimant that outranks it, or demotion at run time |
+| NETWORK_MANAGER | JOINING | Yield | Sync beacon with its own `network_id` that names a manager with a lower address |
 | FAULT_RECOVERY | NM_ELECTION | Backoff Expired | Election backoff ran out, NM_CLAIM sent |
 | FAULT_RECOVERY | DISCOVERY | Surrender | NM_CLAIM from a claimant that outranks the node |
 | FAULT_RECOVERY | DISCOVERY | Restart Discovery | No election pending, role AUTO or NODE_ONLY |
@@ -2390,6 +2396,36 @@ A claimant outranks a node when its `election_priority` is lower, or when both p
 and the claimant's 16-bit address (the NM_CLAIM source) is lower. Two different nodes never tie, so
 of two nodes that hear each other's claim exactly one yields. A node in NETWORK_MANAGER state
 applies the same order to every claim it does not ignore.
+
+**On receiving a SYNC_BEACON** (in NETWORK_MANAGER):
+- If the beacon carries a non-zero `network_id` different from ours → ignore (§10.6.9)
+- Else if it names this node as network manager → ignore: it is a forwarded copy of our own beacon
+- Else another node manages the same network. This happens when two claimants of one election did
+  not hear each other's NM_CLAIM. The beacon carries no `election_priority`, so the two managers are
+  ordered by their 16-bit address alone and each of them computes the same winner from the other's
+  beacon, direct or forwarded. If the beacon's manager address is lower than ours → yield: stop the
+  beacons, clear pending joins, and join that manager with this beacon (DISCOVERY and JOINING in one
+  step). If the join does not complete, the node keeps listening through the surrender windows of
+  Section 2.2 before it may manage a network again. If the beacon's manager address is higher → keep
+  the network and send nothing: the other manager yields when it hears one of our beacons.
+
+The address order of two managers can differ from the claim order above, where the role comes first:
+a manager with the NETWORK_MANAGER role yields to an AUTO manager with a lower address. If the two
+managers also exchange NM_CLAIMs at that moment, both can yield, and the network then elects again
+after `kMaxNoReceivedSyncBeacons`. A manager only hears the other while its own schedule has a
+receive slot open, so the repair time depends on the offset between the two superframes. A routing
+table message names the sender's manager but carries no `network_id`, so it does not trigger this
+rule: a manager of another network in range must not be taken for a second manager of ours.
+
+**Limit**: two nodes that take over the same lost network keep its superframe phase, so both send
+their beacon in slot 0 at the same instant. Neither is listening then, and a node in range of both
+receives two overlapping frames. As long as the two schedules stay aligned no beacon of one manager
+reaches the other, directly or forwarded, and this rule has nothing to act on. The two managers that
+do get separated by it are those whose beacons travel different paths or start at different times:
+a node that claimed the network before its relay had rejoined, and a node that created a network of
+its own after a link outage. The first of these takes a join timeout longer when the relay is
+still joining as the second manager appears: in the simulated case that join ran into the join
+timeout before the relay became a member.
 
 **Election priority** (lower = wins):
 ```

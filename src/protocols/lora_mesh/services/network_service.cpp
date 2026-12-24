@@ -3279,26 +3279,33 @@ bool IsPlausibleSyncBeacon(const SyncBeaconMessage& beacon) {
 
 Result NetworkService::ProcessSyncBeacon(const BaseMessage& message,
                                          uint32_t reception_timestamp) {
-    // NETWORK_MANAGER special case: only react to foreign-network beacons.
-    // We never synchronize to another node's superframe when we are the NM,
-    // but we do need to detect and respond to foreign networks.
+    // A manager never synchronizes to another node's superframe. It reacts to
+    // a beacon in two cases: a foreign network (merge path), and its own
+    // network announced under another manager.
     if (state_ == ProtocolState::NETWORK_MANAGER) {
         auto nm_beacon_opt = SyncBeaconMessage::CreateFromBaseMessage(message);
-        if (nm_beacon_opt.has_value()) {
-            const auto& sb = nm_beacon_opt.value();
-            uint16_t bid = sb.GetNetworkId();
-            if (network_id_ != 0 && bid != 0 && bid != network_id_) {
-                if (kNetworkMergeEnabled) {
-                    HandleForeignBeacon(sb);
-                } else {
-                    LOG_DEBUG(
-                        "Foreign network 0x%04X detected (ours: 0x%04X); merge "
-                        "disabled — see docs/todo_network_merge.md",
-                        bid, network_id_.load());
-                }
-            }
+        if (!nm_beacon_opt.has_value()) {
+            return Result::Success();
         }
-        return Result::Success();
+        const auto& sb = nm_beacon_opt.value();
+        uint16_t bid = sb.GetNetworkId();
+        if (network_id_ != 0 && bid != 0 && bid != network_id_) {
+            if (kNetworkMergeEnabled) {
+                HandleForeignBeacon(sb);
+            } else {
+                LOG_DEBUG(
+                    "Foreign network 0x%04X detected (ours: 0x%04X); merge "
+                    "disabled — see docs/todo_network_merge.md",
+                    bid, network_id_.load());
+            }
+            return Result::Success();
+        }
+        if (!YieldsToManagerOfSameNetwork(sb)) {
+            return Result::Success();
+        }
+        // The beacon that made this node yield is processed below like any
+        // beacon heard in DISCOVERY, so the join starts with it
+        YieldNetworkToManager(sb.GetNetworkManager());
     }
 
     // Process sync beacons in discovery, joining, normal operation, fault
@@ -4297,6 +4304,47 @@ Result NetworkService::SendNMClaim() {
     LOG_INFO("Queued NM_CLAIM (priority=%d, network_id=0x%04X)",
              election_priority_, network_id_.load());
     return Result::Success();
+}
+
+bool NetworkService::YieldsToManagerOfSameNetwork(
+    const SyncBeaconMessage& beacon) const {
+    const AddressType other_manager = beacon.GetNetworkManager();
+    // A beacon naming this node is a forwarded copy of its own beacon
+    if (network_id_ == 0 || beacon.GetNetworkId() != network_id_ ||
+        !IsUnicastAddress(other_manager) || other_manager == node_address_ ||
+        network_manager_ != node_address_) {
+        return false;
+    }
+    if (!IsPlausibleSyncBeacon(beacon)) {
+        return false;
+    }
+    // A beacon carries no election priority, so two managers of one network
+    // are ordered by address alone: both compute the same winner
+    return other_manager < node_address_;
+}
+
+void NetworkService::YieldNetworkToManager(AddressType other_manager) {
+    LOG_WARNING(
+        "Network 0x%04X is also managed by 0x%04X, which outranks this node: "
+        "yielding and joining it",
+        network_id_.load(), other_manager);
+    surrendered_in_election_ = true;
+    surrender_discovery_retries_ = 0;
+    election_deadline_ms_.reset();
+    nm_election_start_ms_.reset();
+    network_found_ = false;
+    network_creator_ = false;
+    selected_sponsor_ = 0;
+    // The manager kept no beacon reception time of its own
+    last_sync_beacon_received_ = 0;
+    pending_joins_.clear();
+    {
+        std::lock_guard<std::mutex> lock(reservations_mutex_);
+        control_slot_reservations_.clear();
+    }
+    discovery_start_time_ = GetRTOS().getTickCount();
+    SetDiscoverySlots();
+    SetState(ProtocolState::DISCOVERY);
 }
 
 void NetworkService::HandleForeignBeacon(const SyncBeaconMessage& beacon) {

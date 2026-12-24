@@ -170,6 +170,11 @@ Behaviour changes a user can notice:
 - Routes to a node that left the network expire. Mentions by other neighbours
   no longer keep them alive (#181), and routes to it that loop between the
   remaining nodes die out (#182).
+- Two managers of one network: a Network Manager that hears a sync beacon of
+  its own network naming another manager with a lower address stops its
+  beacons and joins that manager. It used to ignore the beacon, and the
+  network stayed split. Two managers that send their beacons at the same
+  instant still do not find each other (#242).
 - Network Manager election: two claims with the same priority are ordered by
   address, so exactly one node yields (#166).
 - Network Manager election: a node with the `NETWORK_MANAGER` role always
