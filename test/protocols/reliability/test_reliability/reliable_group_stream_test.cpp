@@ -243,6 +243,58 @@ TEST_F(ReliableGroupStreamTest, MemberReceivesMessageReturningInsideWindow) {
     ExpectReportedAndReceived(kOwnMessages + 1);
 }
 
+/**
+ * @brief A copy that follows a lost ACK is acknowledged again and delivered
+ *        once.
+ */
+TEST_F(ReliableGroupStreamTest, RetransmissionIsAcknowledgedAndDeliveredOnce) {
+    const auto id = sender_.messaging->SendGroupReliable(
+        kMemberGroup, payload_, /*max_retries=*/1, /*window_ms=*/0);
+    ASSERT_EQ(id.source, kSender);
+
+    // The first attempt reaches the member and its ACK is lost
+    ASSERT_EQ(sender_.queued.size(), 1u);
+    EXPECT_TRUE(
+        member_.messaging->ProcessGroupMessage(sender_.queued[0], now_ms_));
+    sender_.queued.clear();
+    member_.queued.clear();
+    ASSERT_EQ(member_.delivered_seqs.size(), 1u);
+
+    for (int i = 0; i < 4 && sender_.queued.empty(); ++i) {
+        now_ms_ += kSuperframeMs;
+        sender_.messaging->ProcessReliableTimers();
+    }
+    ASSERT_EQ(sender_.queued.size(), 1u) << "no retransmission was queued";
+    EXPECT_TRUE(
+        member_.messaging->ProcessGroupMessage(sender_.queued[0], now_ms_));
+
+    EXPECT_EQ(member_.delivered_seqs.size(), 1u)
+        << "the retransmission was delivered again";
+    EXPECT_EQ(std::count_if(member_.queued.begin(), member_.queued.end(),
+                            [](const BaseMessage& frame) {
+                                return frame.GetType() == MessageType::ACK;
+                            }),
+              1)
+        << "the retransmission was not acknowledged";
+}
+
+/**
+ * @brief A node that has joined no group keeps no state for the group
+ *        messages it relays.
+ */
+TEST_F(ReliableGroupStreamTest, NodeOutsideEveryGroupKeepsNoGroupStream) {
+    ASSERT_TRUE(member_.messaging->LeaveGroup(kMemberGroup));
+
+    for (int i = 0; i < 3; ++i) {
+        SendAcknowledged(kOtherGroup, /*member_hears=*/true);
+    }
+
+    storage::ResumeSnapshot snapshot;
+    member_.messaging->CaptureResumeState(snapshot);
+    EXPECT_TRUE(snapshot.delivery_streams.empty());
+    EXPECT_TRUE(member_.delivered_seqs.empty());
+}
+
 }  // namespace test
 }  // namespace lora_mesh
 }  // namespace protocols

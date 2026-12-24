@@ -138,6 +138,11 @@ bool ReliableMessaging::IsMemberOfGroup(AddressType group) const {
     return IsMemberOfGroupLocked(group);
 }
 
+bool ReliableMessaging::HasJoinedAGroup() const {
+    std::lock_guard<std::mutex> lock(mutex_);
+    return group_count_ != 0;
+}
+
 bool ReliableMessaging::IsMemberOfGroupLocked(AddressType group) const {
     for (uint8_t i = 0; i < group_count_; ++i) {
         if (groups_[i] == group) {
@@ -201,9 +206,14 @@ bool ReliableMessaging::AcceptReliable(AddressType source,
                                        reliability::StreamKind kind,
                                        uint8_t msg_seq, uint32_t send_ts) {
     const uint32_t restart_regression_ms = MaxReliableTimeout();
+    // Two attempts of one message are at most the largest timeout apart, plus
+    // the superframes an attempt can wait to be queued: twice the largest
+    // timeout covers both
+    const uint32_t idle_restart_ms = static_cast<uint32_t>(std::min<uint64_t>(
+        2ull * restart_regression_ms, static_cast<uint64_t>(INT32_MAX)));
     std::lock_guard<std::mutex> lock(mutex_);
     return delivery_windows_.Accept(source, kind, msg_seq, send_ts,
-                                    restart_regression_ms);
+                                    restart_regression_ms, idle_restart_ms);
 }
 
 Result ReliableMessaging::ProcessGroupMessage(
@@ -254,6 +264,13 @@ Result ReliableMessaging::ProcessGroupMessage(
                        prefix->send_ts);
             deliver = AcceptReliable(source, reliability::StreamKind::kGroup,
                                      prefix->msg_seq, prefix->send_ts);
+        } else if (HasJoinedAGroup()) {
+            // A sender numbers its acknowledged messages to every group from
+            // one counter. A node that is in some group follows the whole
+            // stream, so the sequences used for other groups do not look
+            // like a gap when the counter comes round
+            AcceptReliable(source, reliability::StreamKind::kGroup,
+                           prefix->msg_seq, prefix->send_ts);
         }
     }
 
