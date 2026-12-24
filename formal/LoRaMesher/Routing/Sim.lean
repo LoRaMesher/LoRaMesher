@@ -18,6 +18,7 @@ def Net.at (net : Net) (a : Addr) (f : Table → Table) : Net :=
 def Net.get (net : Net) (a : Addr) : Table :=
   (net.find? fun t => t.self == a).getD { self := a }
 
+-- mirrors: src/protocols/lora_mesh/services/network_service.cpp::NetworkService::CreateRoutingTableMessage
 /-- NS:1367-1405 `CreateRoutingTableMessage` with a slice capacity of 24
     entries (`kMaxRoutingEntries`), followed by the pre-send callback
     `NotifyLocalRoutingBroadcast`. Returns the sender and the entries. -/
@@ -25,6 +26,7 @@ def broadcastOf (fx : Bool) (s : Table) : Table × List Entry :=
   let r := s.nextSlice fx s.self 24
   (r.1.notifyLocalBroadcast, r.2)
 
+-- mirrors: src/protocols/lora_mesh/services/network_service.cpp::NetworkService::ProcessRoutingTableMessage
 /-- NS:342-412 `NetworkService::ProcessRoutingTableMessage`: local link
     quality is read from the entries, the absent threshold is 1 when the table
     is not sliced, `max_hops` is the configured one. Source capabilities and
@@ -39,6 +41,7 @@ def Net.send (fx : Bool) (maxHops : UInt8) (net : Net) (s : Addr) (rx : List Add
   let net1 := net.at s fun _ => b.1
   rx.foldl (fun acc r => acc.at r (receive fx maxHops s b.2 ts)) net1
 
+-- mirrors: src/protocols/lora_mesh/services/network_service.cpp::NetworkService::HandleSuperframeStart
 /-- NS:3440-3464 `HandleSuperframeStart` on every node: link statistics, then
     route cleanup. -/
 def Net.superframeStart (fx : Bool) (net : Net) (now routeTimeout nodeTimeout : UInt32) : Net :=

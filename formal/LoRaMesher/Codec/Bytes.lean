@@ -22,30 +22,36 @@ abbrev Bytes := List UInt8
 
 /-! ## Serializer (`ByteSerializer`, byte_operations.h:47-131) -/
 
+-- mirrors: src/utils/byte_operations.h::ByteSerializer::WriteUint8
 /-- `ByteSerializer::WriteUint8`, byte_operations.h:99-104. -/
 def w8 (v : UInt8) : Bytes := [v]
 
+-- mirrors: src/utils/byte_operations.h::ByteSerializer::WriteUint16
 /-- `ByteSerializer::WriteUint16`, byte_operations.h:71-77:
 `data[o++] = value & 0xFF; data[o++] = (value >> 8) & 0xFF`. -/
 def w16 (v : UInt16) : Bytes := [v.toUInt8, (v >>> 8).toUInt8]
 
+-- mirrors: src/utils/byte_operations.h::ByteSerializer::WriteUint32
 /-- `ByteSerializer::WriteUint32`, byte_operations.h:84-92. -/
 def w32 (v : UInt32) : Bytes :=
   [v.toUInt8, (v >>> 8).toUInt8, (v >>> 16).toUInt8, (v >>> 24).toUInt8]
 
 /-! ## Deserializer (`ByteDeserializer`, byte_operations.h:137-260) -/
 
+-- mirrors: src/utils/byte_operations.h::ByteDeserializer::ReadUint8
 /-- `ByteDeserializer::ReadUint8`, byte_operations.h:166-172. -/
 def r8 : Bytes → Option (UInt8 × Bytes)
   | b :: r => some (b, r)
   | [] => none
 
+-- mirrors: src/utils/byte_operations.h::ByteDeserializer::ReadUint16
 /-- `ByteDeserializer::ReadUint16`, byte_operations.h:150-159:
 `buffer[o] | (buffer[o+1] << 8)`. -/
 def r16 : Bytes → Option (UInt16 × Bytes)
   | b0 :: b1 :: r => some (b0.toUInt16 ||| (b1.toUInt16 <<< 8), r)
   | _ => none
 
+-- mirrors: src/utils/byte_operations.h::ByteDeserializer::ReadUint32
 /-- `ByteDeserializer::ReadUint32`, byte_operations.h:179-190. -/
 def r32 : Bytes → Option (UInt32 × Bytes)
   | b0 :: b1 :: b2 :: b3 :: r =>
@@ -53,6 +59,8 @@ def r32 : Bytes → Option (UInt32 × Bytes)
         (b3.toUInt32 <<< 24), r)
   | _ => none
 
+-- mirrors: src/utils/byte_operations.h::ByteDeserializer::ReadBytes
+-- mirrors: src/utils/byte_operations.h::ByteDeserializer::ReadBytesAsSpan
 /-- `ByteDeserializer::ReadBytesAsSpan` / `ReadBytes`,
 byte_operations.h:197-224. -/
 def rBytes (n : Nat) (bs : Bytes) : Option (Bytes × Bytes) :=

@@ -27,6 +27,7 @@ inductive Msg where
   | nmClaim (m : NMClaimMsg)
   deriving DecidableEq, Repr
 
+-- mirrors: src/protocols/lora_mesh/services/network_service.cpp::NetworkService::ProcessReceivedMessage (type dispatch)
 /-- The `switch` of `ProcessReceivedMessage` followed by the handler's
 `CreateFromBaseMessage`. `SLOT_ALLOCATION` has a handler whose body is
 commented out (network_service.cpp:2749-2770) and parses nothing. Every

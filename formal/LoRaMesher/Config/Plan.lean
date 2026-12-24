@@ -71,9 +71,12 @@ def kBaseHeader : Nat := 6
     one byte shorter. -/
 def kSyncBeaconBytes : Nat := kBaseHeader + 15
 def kSyncBeaconBytesMain : Nat := kBaseHeader + 14
+-- mirrors: src/types/messages/loramesher/routing_table_entry.hpp::RoutingTableEntry::Size
+-- mirrors: src/types/messages/loramesher/routing_table_header.hpp::RoutingTableHeader::RoutingTableFieldsSize
 /-- routing_table_header.hpp:126-133 (7 bytes) and
     routing_table_entry.hpp:65-74 (10 bytes per entry). -/
 def routingBytes (entries : Nat) : Nat := kBaseHeader + 7 + entries * 10
+-- mirrors: src/types/messages/loramesher/data_header.hpp::DataHeader::DataFieldsSize
 /-- data_header.hpp:102-104: next hop 2, TTL 1, sequence 1 after the base
     header. `Send` rejects `size + 10 > max_packet_size`
     (network_service.cpp:2442-2452). -/
@@ -87,6 +90,7 @@ def payloadMax (pkt : Nat) (reliable : Bool := false) : Nat :=
 
 /-! ## Time on air the manager plans with -/
 
+-- mirrors: src/protocols/lora_mesh/services/network_service.cpp::NetworkService::CalculateNMTxTimeMs (design study)
 /-- network_service.cpp:1744-1755, `CalculateNMTxTimeMs(control, data)`:
     one beacon, one routing frame sized for `control - 1` entries and capped
     at 255 bytes (not at `max_packet_size`), and one largest packet per own

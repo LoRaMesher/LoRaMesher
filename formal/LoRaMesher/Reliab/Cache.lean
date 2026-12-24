@@ -22,23 +22,30 @@ structure Cache where
   entries : Nat → Option Key
   head : Nat
 
+-- mirrors: src/protocols/lora_mesh/services/message_cache.hpp::MessageCache::Reset
 /-- A cache after construction or `Reset()` (message_cache.hpp:84-88). -/
 def Cache.empty : Cache := { entries := fun _ => none, head := 0 }
 
+-- mirrors: src/protocols/lora_mesh/services/message_cache.hpp::MessageCache::Record
+-- mirrors: src/protocols/lora_mesh/services/message_cache.hpp::MessageCache::RecordLocked
 /-- `RecordLocked` (message_cache.hpp:141-144). -/
 def Cache.record (c : Cache) (k : Key) : Cache :=
   { entries := fun i => if i = c.head then some k else c.entries i,
     head := (c.head + 1) % cacheCap }
 
+-- mirrors: src/protocols/lora_mesh/services/message_cache.hpp::MessageCache::Contains
+-- mirrors: src/protocols/lora_mesh/services/message_cache.hpp::MessageCache::ContainsLocked
 /-- `ContainsLocked` (message_cache.hpp:132-139). -/
 def Cache.contains (c : Cache) (k : Key) : Bool :=
   (List.range cacheCap).any (fun i => c.entries i == some k)
 
+-- mirrors: src/protocols/lora_mesh/services/message_cache.hpp::MessageCache::RecordIfNew
 /-- `RecordIfNew` (message_cache.hpp:68-75): the new cache and `true` when the
     entry was new. -/
 def Cache.recordIfNew (c : Cache) (k : Key) : Cache × Bool :=
   if c.contains k then (c, false) else (c.record k, true)
 
+-- mirrors: src/protocols/lora_mesh/services/message_cache.hpp::MessageCache::NextSeq
 /-- `NextSeq` (message_cache.hpp:34-37): the counter after the call is also
     the value returned. -/
 def nextSeq (last : UInt8) : UInt8 := last + 1

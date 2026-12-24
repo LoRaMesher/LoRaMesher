@@ -111,9 +111,11 @@ def outranks (cfg : Cfg) (n : Node) (theirPrio : UInt8) (theirAddr : Addr) : Boo
   if cfg.fixTie then yieldsToFixed ⟨theirPrio, theirAddr⟩ ⟨n.electionPriority, n.addr⟩
   else decide (theirPrio > n.electionPriority)
 
+-- mirrors: src/protocols/lora_mesh/services/network_service.cpp::NetworkService::ResetNetworkState
 /-- network_service.cpp:3877-3943, `ResetNetworkState` (cold start). -/
 def reset (n : Node) : Node := { addr := n.addr, role := n.role }
 
+-- mirrors: src/protocols/lora_mesh/services/network_service.cpp::NetworkService::CreateNetwork
 /-- network_service.cpp:1445-1541, `CreateNetwork`. `rnd` is
     `GetRTOS().GetRandom() & 0xFFFF`. Failures of the superframe service are
     not modelled. Note that `election_deadline_ms_` is not touched. -/
@@ -132,6 +134,7 @@ def createNetwork (cfg : Cfg) (rnd : UInt16) (n : Node) : Node :=
     controlSlot := 0
     state := .networkManager }
 
+-- mirrors: src/protocols/lora_mesh/services/network_service.cpp::NetworkService::StartDiscovery
 /-- network_service.cpp:659-709, `StartDiscovery`, without the warm restart
     branch. -/
 def startDiscovery (cfg : Cfg) (rnd : UInt16) (n : Node) : Node :=
@@ -139,20 +142,24 @@ def startDiscovery (cfg : Cfg) (rnd : UInt16) (n : Node) : Node :=
   if n.role = .networkManager then createNetwork cfg rnd n
   else { n with state := .discovery }
 
+-- mirrors: src/protocols/lora_mesh/services/network_service.cpp::NetworkService::StartElectionBackoff
 /-- network_service.cpp:4003-4047, `StartElectionBackoff`. -/
 def startElectionBackoff (cfg : Cfg) (n : Node) : Node :=
   if n.role = .nodeOnly then { n with electionPending := false }
   else { n with electionPriority := prioOf cfg n.role n.addr, electionPending := true }
 
+-- mirrors: src/protocols/lora_mesh/services/network_service.cpp::NetworkService::SendNMClaim
 /-- network_service.cpp:4075-4098, `SendNMClaim`. -/
 def claimOf (n : Node) : Msg := .nmClaim n.addr n.electionPriority n.networkId
 
+-- mirrors: src/protocols/lora_mesh/services/network_service.cpp::NetworkService::CheckElectionBackoff
 /-- network_service.cpp:4059-4073, `CheckElectionBackoff` when the deadline
     has been reached. -/
 def electionBackoffExpired (n : Node) : Node × List Msg :=
   if n.state ≠ .faultRecovery || !n.electionPending then (n, [])
   else ({ n with electionPending := false, state := .nmElection }, [claimOf n])
 
+-- mirrors: src/protocols/lora_mesh/services/network_service.cpp::NetworkService::ProcessNMClaim
 /-- The surrender block shared by network_service.cpp:4133-4148,
     4187-4202. -/
 def surrender (n : Node) (netId : UInt16) : Node :=
@@ -164,6 +171,8 @@ def surrender (n : Node) (netId : UInt16) : Node :=
     selectedSponsor := 0
     state := .discovery }
 
+-- mirrors: src/protocols/lora_mesh/services/network_service.cpp::NetworkService::PerformDiscovery
+-- mirrors: src/protocols/lora_mesh_protocol.cpp::LoRaMeshProtocol::ProtocolTaskFunction (state effects only)
 /-- network_service.cpp:2878-2938, `PerformDiscovery` when the discovery
     window has ended (protocol task, lora_mesh_protocol.cpp:1196-1203), without
     the warm restart branch. -/
@@ -179,17 +188,20 @@ def discoveryTimeout (cfg : Cfg) (rnd : UInt16) (n : Node) : Node :=
       else createNetwork cfg rnd n
   else createNetwork cfg rnd n
 
+-- mirrors: src/protocols/lora_mesh/services/network_service.cpp::NetworkService::PerformJoining
 /-- network_service.cpp:2940-2956, `PerformJoining` when the join timeout has
     elapsed. -/
 def joinTimeout (n : Node) : Node :=
   if n.state = .joining then { n with state := .faultRecovery } else n
 
+-- mirrors: src/protocols/lora_mesh_protocol.cpp::LoRaMeshProtocol::ProtocolTaskFunction (state effects only)
 /-- lora_mesh_protocol.cpp:1214-1230: the protocol task wakes in
     FAULT_RECOVERY, the backoff has not expired. Without a pending election the
     node restarts discovery. -/
 def taskTick (cfg : Cfg) (rnd : UInt16) (n : Node) : Node :=
   if n.state = .faultRecovery && !n.electionPending then startDiscovery cfg rnd n else n
 
+-- mirrors: src/protocols/lora_mesh/services/network_service.cpp::NetworkService::PerformNMElection
 /-- network_service.cpp:2969-2993, `PerformNMElection` when the counter-claim
     window (two slots) has closed. -/
 def electionWindowClosed (cfg : Cfg) (rnd : UInt16) (n : Node) : Node :=
@@ -202,6 +214,7 @@ def electionWindowClosed (cfg : Cfg) (rnd : UInt16) (n : Node) : Node :=
              state := .discovery }
   else createNetwork cfg rnd n
 
+-- mirrors: src/protocols/lora_mesh/services/network_service.cpp::NetworkService::HandleSuperframeStart
 /-- network_service.cpp:3536-3561, `HandleSuperframeStart` in
     NORMAL_OPERATION when no beacon arrived for the superframe.
     `kMaxNoReceivedSyncBeacons` is 5. -/
@@ -212,6 +225,7 @@ def superframeNoBeacon (cfg : Cfg) (n : Node) : Node :=
     if n.missedBeacons ≥ 5 then startElectionBackoff cfg { n with state := .faultRecovery }
     else n
 
+-- mirrors: src/protocols/lora_mesh/services/network_service.cpp::NetworkService::ProcessNMClaim
 /-- network_service.cpp:4108-4218, `ProcessNMClaim`, without the warm
     restart branch. -/
 def processNMClaim (cfg : Cfg) (n : Node) (src : Addr) (prio : UInt8) (netId : UInt16) :
@@ -226,11 +240,13 @@ def processNMClaim (cfg : Cfg) (n : Node) (src : Addr) (prio : UInt8) (netId : U
     electionBackoffExpired n
   else (n, [])
 
+-- mirrors: src/protocols/lora_mesh/services/network_service.cpp::NetworkService::StartJoining
 /-- network_service.cpp:1098-1134, `StartJoining`. -/
 def startJoining (n : Node) : Node :=
   if n.state = .normalOperation then n
   else { n with state := .joining, networkFound := true, networkCreator := false }
 
+-- mirrors: src/protocols/lora_mesh/services/network_service.cpp::NetworkService::ProcessSyncBeacon
 /-- network_service.cpp:3109-3424, `ProcessSyncBeacon`. Not modelled: the
     plausibility check, the "too soon after the previous beacon" filter (both
     only drop beacons), timing synchronisation, routes, the warm restart
@@ -262,6 +278,7 @@ def processSyncBeacon (cfg : Cfg) (n : Node) (src nm : Addr) (bid : UInt16) :
       ({ n with missedBeacons := 0 },
         if n.state = .normalOperation then [.syncBeacon n.addr nm n.networkId] else [])
 
+-- mirrors: src/protocols/lora_mesh/services/network_service.cpp::NetworkService::ProcessJoinResponse
 /-- network_service.cpp:2075-2193, `ProcessJoinResponse`. The relay branches
     (3710-3871) need NORMAL_OPERATION or NETWORK_MANAGER state. The routing
     table is abstracted: the next hop toward the sponsor is the sponsor. -/
@@ -293,6 +310,8 @@ def processJoinResponse (cfg : Cfg) (n : Node) (src dest target nextHop : Addr)
     | .retryLater => (n, [])
     | .rejected => ({ n with selectedSponsor := 0, state := .faultRecovery }, [])
 
+-- mirrors: src/protocols/lora_mesh/services/network_service.cpp::NetworkService::ProcessJoinRequest
+-- mirrors: src/protocols/lora_mesh/services/network_service.cpp::NetworkService::SendJoinResponse (output message only)
 /-- network_service.cpp:1856-2073, `ProcessJoinRequest`, and 2195-2267,
     `SendJoinResponse`. The manager branch is taken when
     `network_manager_ == node_address_`: neither the protocol state nor the
@@ -313,6 +332,7 @@ def processJoinRequest (cfg : Cfg) (n : Node) (src dest sponsor nextHop : Addr) 
   else
     (n, [.joinResponse n.addr src 0 0 .accepted n.networkId ctrl])
 
+-- mirrors: src/protocols/lora_mesh/services/network_service.cpp::NetworkService::ApplyRoleChange
 /-- network_service.cpp:4220-4297, `ApplyRoleChange`. -/
 def applyRoleChange (cfg : Cfg) (rnd : UInt16) (n : Node) (newRole : Role) : Node × List Msg :=
   if n.role = newRole then (n, [])
@@ -371,6 +391,7 @@ inductive Event where
   | reboot
   deriving DecidableEq, Repr
 
+-- mirrors: src/protocols/lora_mesh/services/network_service.cpp::NetworkService::ProcessReceivedMessage (events)
 /-- One step of one node: new state and the frames it queues. -/
 def step (cfg : Cfg) (rnd : UInt16) (n : Node) : Event → Node × List Msg
   | .start => if n.state = .initializing then (startDiscovery cfg rnd n, []) else (n, [])

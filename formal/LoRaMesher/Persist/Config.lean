@@ -45,6 +45,7 @@ structure MeshConfig where
   isNetworkManagerRole : Bool := false
   deepSleep : DeepSleepPolicy := {}
 
+-- mirrors: src/types/configurations/protocol_configuration.hpp::LoRaMeshProtocolConfig::ValidateDeepSleepPolicy
 /-- `ValidateDeepSleepPolicy` returns the empty string. -/
 def deepSleepAccepted (c : MeshConfig) : Bool :=
   if !c.deepSleep.enabled then true
@@ -54,6 +55,7 @@ def deepSleepAccepted (c : MeshConfig) : Bool :=
   else if c.deepSleep.clockDriftPpm > 100000 || c.deepSleep.calibratedDriftPpm > 100000 then false
   else true
 
+-- mirrors: src/types/configurations/protocol_configuration.hpp::LoRaMeshProtocolConfig::Validate
 /-- `LoRaMeshProtocolConfig::Validate` returns the empty string. -/
 def accepted (c : MeshConfig) : Bool :=
   if c.nodeAddress != 0 && !isUnicastAddress c.nodeAddress then false
@@ -69,6 +71,7 @@ def accepted (c : MeshConfig) : Bool :=
 
 /-! ## Deep sleep margin -/
 
+-- mirrors: src/types/power/power_types.hpp::DeepSleepPolicy::SleepClockAllowanceMs
 /-- `SleepClockAllowanceMs`: `ceil(until * ppm / 10^6)` in 64 bits, saturated
 to 32 bits. -/
 def sleepClockAllowanceMs (p : DeepSleepPolicy) (untilActiveMs : UInt32) (calibrated : Bool) :
@@ -77,6 +80,7 @@ def sleepClockAllowanceMs (p : DeepSleepPolicy) (untilActiveMs : UInt32) (calibr
   let drift : UInt64 := (untilActiveMs.toUInt64 * ppm + 999999) / 1000000
   (if drift ≤ 0xFFFFFFFF then drift else 0xFFFFFFFF).toUInt32
 
+-- mirrors: src/types/power/power_types.hpp::DeepSleepPolicy::WakeMarginMs
 /-- `WakeMarginMs`: boot time, wake-up guard and the clock allowance, in 64
 bits, saturated to 32 bits. -/
 def wakeMarginMs (p : DeepSleepPolicy) (untilActiveMs wakeUpGuardMs : UInt32) (calibrated : Bool) :
@@ -85,6 +89,7 @@ def wakeMarginMs (p : DeepSleepPolicy) (untilActiveMs wakeUpGuardMs : UInt32) (c
     (sleepClockAllowanceMs p untilActiveMs calibrated).toUInt64
   (if m ≤ 0xFFFFFFFF then m else 0xFFFFFFFF).toUInt32
 
+-- mirrors: src/protocols/lora_mesh_protocol.cpp::LoRaMeshProtocol::TryDeepSleep
 /-- The sleep length `TryDeepSleep` computes, or `none` when the run is too
 short (`until_active_ms <= margin || until_active_ms - margin < min_sleep_ms`). -/
 def deepSleepLength (c : MeshConfig) (untilActiveMs : UInt32) (calibrated : Bool) : Option UInt32 :=
@@ -188,6 +193,8 @@ theorem deepSleepLength_sound (c : MeshConfig) (untilActiveMs sleepMs : UInt32)
 `bw_khz >= 249.9`, or lower. -/
 inductive BwClass | wide500 | wide250 | narrow
 
+-- mirrors: src/types/configurations/protocol_configuration.hpp::LoRaMeshProtocolConfig::ApplySfDerivedDefaults (called function)
+-- mirrors: src/types/configurations/radio_configuration.cpp::RadioConfig::GetMaxPacketSizeForSf
 /-- `RadioConfig::GetMaxPacketSizeForSf`. -/
 def maxPacketSizeForSf (sf : UInt8) (bw : BwClass) : UInt8 :=
   let base : UInt32 := if sf == 7 || sf == 8 then 242 else if sf == 9 then 115 else 51

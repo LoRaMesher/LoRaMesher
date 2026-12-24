@@ -26,6 +26,7 @@ structure SlotAllocation where
   target : Addr
   deriving DecidableEq, Repr
 
+-- mirrors: src/types/protocols/lora_mesh/slot_allocation.cpp::SlotAllocation::IsTxSlot
 /-- `SlotAllocation::IsTxSlot` (slot_allocation.cpp:13-16). -/
 def SlotType.isTx : SlotType → Bool
   | .tx | .discoveryTx | .controlTx | .syncBeaconTx => true
@@ -40,6 +41,7 @@ def kBroadcast : Addr := 0xFFFF
 def effIdx (ctx : Ctx) (n : NodeView) : UInt8 :=
   if n.idx == 0xFF && n.addr == ctx.networkManager then 0 else n.idx
 
+-- mirrors: src/protocols/lora_mesh/services/slot_scheduler.cpp::SlotScheduler::FindDataSlotOwner
 /-- One iteration of the loop of `FindDataSlotOwner` (slot_scheduler.cpp:220-243).
     The state is `(owner, owner_last_seen)`. -/
 def ownerStep (ctx : Ctx) (ci : UInt8) (o : Addr × UInt32) (n : NodeView) : Addr × UInt32 :=
@@ -48,6 +50,7 @@ def ownerStep (ctx : Ctx) (ci : UInt8) (o : Addr × UInt32) (n : NodeView) : Add
   else if o.1 == 0 || n.lastSeen > o.2 then (n.addr, n.lastSeen)
   else o
 
+-- mirrors: src/protocols/lora_mesh/services/slot_scheduler.cpp::SlotScheduler::FindDataSlotOwner
 /-- `SlotScheduler::FindDataSlotOwner` (slot_scheduler.cpp:215-245). -/
 def findDataSlotOwner (ctx : Ctx) (nodes : List NodeView) (ci : UInt8) : Addr :=
   (nodes.foldl (ownerStep ctx ci) (0, 0)).1
@@ -87,6 +90,7 @@ def dataSlot (ctx : Ctx) (nodes : List NodeView) (k : Nat) : SlotType × Addr :=
     let owner := findDataSlotOwner ctx nodes ci
     if owner != 0 then (.rx, owner) else (.sleep, 0)
 
+-- mirrors: src/protocols/lora_mesh/services/slot_scheduler.cpp::SlotScheduler::FillSlotTableLocked
 /-- `for (i = 0; i < n && slot_index < slot_count_; i++) AllocateSlot(mk i)`:
     the loops of phases 1 to 3. `fuel` is `n - i`. The accumulator is the
     table written so far, so `slot_index` is its length. -/
@@ -98,12 +102,14 @@ def phaseLoop (slotCount : Nat) (mk : Nat → SlotType × Addr) :
       phaseLoop slotCount mk fuel (i + 1) (acc ++ [mkSlot acc.length (mk i)])
     else acc
 
+-- mirrors: src/protocols/lora_mesh/services/slot_scheduler.cpp::SlotScheduler::FillSlotTableLocked
 /-- `for (i = 0; i < n; i++) AllocateSlot(type, 0)`: the loops of phases 4
     and 5, which do not test `slot_index` (slot_scheduler.cpp:321-328). -/
 def plainLoop (ta : SlotType × Addr) : Nat → List SlotAllocation → List SlotAllocation
   | 0, acc => acc
   | n + 1, acc => plainLoop ta n (acc ++ [mkSlot acc.length ta])
 
+-- mirrors: src/protocols/lora_mesh/services/slot_scheduler.cpp::SlotScheduler::FillSlotTableLocked
 /-- `SlotScheduler::FillSlotTableLocked` (slot_scheduler.cpp:247-329). -/
 def fillSlotTable (ctx : Ctx) (nodes : List NodeView) (plan : Plan) (hop : UInt8) :
     List SlotAllocation :=
@@ -118,6 +124,7 @@ def fillSlotTable (ctx : Ctx) (nodes : List NodeView) (plan : Plan) (hop : UInt8
   let t4 := plainLoop (.sleep, 0) sleepToWrite t3
   plainLoop (.discoveryRx, 0) discoveryReserve t4
 
+-- mirrors: src/protocols/lora_mesh/services/slot_scheduler.cpp::SlotScheduler::RebuildSlotTable
 /-- `SlotScheduler::RebuildSlotTable` without logging and notification
     (slot_scheduler.cpp:331-338): plan, then fill. -/
 def rebuild (ctx : Ctx) (nodes : List NodeView) (fl : FloatInputs) (hop : UInt8) :

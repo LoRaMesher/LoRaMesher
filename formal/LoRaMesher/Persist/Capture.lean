@@ -12,6 +12,7 @@ namespace LoRaMesher.Persist
 
 /-! ## CaptureSnapshot -/
 
+-- mirrors: src/protocols/lora_mesh/services/network_service.cpp::NetworkService::CaptureSnapshot
 /-- The lambda `add_member` (`network_service.cpp:726-739`). `used_indices`
 starts with bit 0 set and gets the bit of every reservation added, so
 `used_indices.test(index)` is `index == 0` or "some reservation has it". -/
@@ -22,6 +23,8 @@ def addMember (node : UInt16) (maxNodes : UInt8) (acc : List Reservation) (c : R
   else if acc.any (fun r => r.address == c.address) then acc
   else acc ++ [c]
 
+-- mirrors: src/protocols/lora_mesh/services/network_service.cpp::NetworkService::CaptureSnapshot
+-- mirrors: src/protocols/lora_mesh_protocol.cpp::LoRaMeshProtocol::SaveState
 /-- `NetworkService::CaptureSnapshot`. `tableNodes` are the (address, control
 slot) pairs of the routing table in iteration order, `held` the reservations
 the manager still holds from an earlier warm restart. A member returns before

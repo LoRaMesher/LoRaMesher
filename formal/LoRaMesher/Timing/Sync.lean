@@ -26,12 +26,14 @@ structure Beacon where
   maxHops : UInt8
   deriving DecidableEq, Repr
 
+-- mirrors: src/protocols/lora_mesh/services/network_service.cpp::IsPlausibleSyncBeacon
 /-- `network_service.cpp:3098-3105`, `IsPlausibleSyncBeacon`
   (`kMaxHopsLimit` is 16, `protocol_configuration.hpp:198`). -/
 def isPlausible (b : Beacon) : Bool :=
   if b.maxHops > 16 then false
   else b.totalSlots == 0 || decide (b.maxHops.toNat + 1 ≤ b.totalSlots.toNat)
 
+-- mirrors: src/protocols/lora_mesh/services/network_service.cpp::NetworkService::ProcessSyncBeacon
 /-- `network_service.cpp:3166-3172`, the "one beacon per superframe" limiter of
   `ProcessSyncBeacon`: true means the beacon is ignored.
   `current_time < last_sync_beacon_received_ + GetSuperframeDuration() / 2 &&
@@ -39,21 +41,25 @@ def isPlausible (b : Beacon) : Bool :=
 def beaconTooSoon (now last sfDur : UInt32) : Bool :=
   decide (now < last + sfDur / 2) && last != 0
 
+-- mirrors: src/protocols/lora_mesh/services/sync_beacon_service.cpp::SyncBeaconService::SetSyncBeaconPreSendCallback
 /-- `sync_beacon_service.cpp:24-44`, the pre-send callback: the delay field is
   `GetTimeSinceSuperframeStart() + 1`, written right before transmission. -/
 def delayField (sender : Sf) (txTime : UInt32) : UInt32 :=
   timeSinceStart sender txTime + 1
 
+-- mirrors: src/protocols/lora_mesh/services/network_service.cpp::NetworkService::PerformTimingSynchronization
 /-- `network_service.cpp:1561-1565`: `estimated_nm_time =
   reception_timestamp - propagation_delay - time_on_air`. -/
 def estimatedStart (rx prop toa : UInt32) : UInt32 := rx - prop - toa
 
+-- mirrors: src/protocols/lora_mesh/services/superframe_service.cpp::SuperframeService::UpdateSuperframeConfig
 /-- `superframe_service.cpp:276-304`, `UpdateSuperframeConfig` with
   `update_superframe = false`. Returns the state and whether it succeeded. -/
 def updateConfig (s : Sf) (total : UInt16) (dur : UInt32) : Sf × Bool :=
   if total = 0 then (s, false)
   else ({ s with total := total, dur := if dur ≠ 0 then dur else s.dur }, true)
 
+-- mirrors: src/protocols/lora_mesh/services/superframe_service.cpp::SuperframeService::SynchronizeWith
 /-- `superframe_service.cpp:468-582`, `SynchronizeWith` (no synchronisation
   already in progress). Returns the state and whether it succeeded. -/
 def synchronizeWith (s : Sf) (ext : UInt32) (slot : UInt16) (now : UInt32) : Sf × Bool :=
@@ -77,6 +83,7 @@ inductive SyncResult where
   | resynced (s : Sf) (ok : Bool)
   deriving DecidableEq, Repr
 
+-- mirrors: src/protocols/lora_mesh/services/network_service.cpp::NetworkService::PerformTimingSynchronization
 /-- The part of `PerformTimingSynchronization` after the drift check
   (`network_service.cpp:1624-1679`): stop, update the configuration, compute
   the manager's slot, `SynchronizeWith`, start again. -/
@@ -93,6 +100,7 @@ def resync (s : Sf) (b : Beacon) (rx toa now : UInt32) : SyncResult :=
       -- StartSuperframe (superframe_service.cpp:66-83)
       .resynced (if s1.updateStart then { s1 with start := now, last := 0xFFFF } else s1) false
 
+-- mirrors: src/protocols/lora_mesh/services/network_service.cpp::NetworkService::PerformTimingSynchronization
 /-- `network_service.cpp:1543-1679`, `PerformTimingSynchronization`.
   `synced` is `IsSynchronized()`, `nSlots` is `number_of_slots_per_superframe_`,
   `guard` is `config_.guard_time_ms`, `rx` the reception timestamp, `toa` the
@@ -107,10 +115,15 @@ def performSync (s : Sf) (synced : Bool) (nSlots : UInt8) (guard : UInt32)
     else resync s b rx toa now
   else resync s b rx toa now
 
+-- mirrors: src/protocols/lora_mesh/services/sync_beacon_service.cpp::SyncBeaconService::ShouldForwardSyncBeacon
 /-- `sync_beacon_service.cpp:156-177`, `ShouldForwardSyncBeacon` (normal
   operation). -/
 def shouldForward (b : Beacon) : Bool := decide (b.hop < b.maxHops)
 
+-- mirrors: src/protocols/lora_mesh/services/sync_beacon_service.cpp::SyncBeaconService::ForwardSyncBeacon
+-- mirrors: src/types/messages/loramesher/sync_beacon_header.cpp::SyncBeaconHeader::CreateForwardedBeacon
+-- mirrors: src/types/messages/loramesher/sync_beacon_message.cpp::SyncBeaconMessage::CreateForwarded
+-- mirrors: src/types/messages/loramesher/sync_beacon_message.cpp::SyncBeaconMessage::CreateForwardedBeacon
 /-- `sync_beacon_header.cpp:76-87`, `CreateForwardedBeacon`: `hop_count_ + 1`
   stored in a uint8, `propagation_delay_ms_ + processing_delay` in a uint32. -/
 def forwarded (b : Beacon) (processingDelay : UInt32) : Beacon :=

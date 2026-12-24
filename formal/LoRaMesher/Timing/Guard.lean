@@ -15,6 +15,7 @@ def kRxProcessingMarginMs : Nat := 20
 /-- `slot_tx_budget.hpp:21`, `kTxStartLatencyBudgetMs`. -/
 def kTxStartLatencyBudgetMs : UInt32 := 100
 
+-- mirrors: src/protocols/lora_mesh/services/slot_tx_budget.hpp::FitsInSlot
 /-- `slot_tx_budget.hpp:34-39`, `FitsInSlot`. The sum is computed in
   `uint64_t`, so it cannot overflow. -/
 def fitsInSlot (timeInSlot guard toa slot : UInt32) : Bool :=
@@ -32,16 +33,19 @@ theorem fitsInSlot_iff (t g toa slot : UInt32) :
   simp only [UInt64.toNat_add, UInt32.toNat_toUInt64, h20]
   omega
 
+-- mirrors: src/protocols/lora_mesh_protocol.cpp::LoRaMeshProtocol::CanFitInSlot
 /-- `lora_mesh_protocol.cpp:1391-1422`, `CanFitInSlot`. `delay` is the guard
   time for a guarded transmission. -/
 def canFitInSlot (toa timeInSlot delay slot : UInt32) : Bool :=
   if toa > slot then false else fitsInSlot timeInSlot delay toa slot
 
+-- mirrors: src/protocols/lora_mesh/services/network_service.cpp::NetworkService::CalculateMinSlotDuration
 /-- `network_service.cpp:1762-1776`, `CalculateMinSlotDuration`
   (1000 is `DEFAULT_SLOT_DURATION_MS`). -/
 def minSlotDuration (maxToa guard : UInt32) : UInt32 :=
   if maxToa = 0 then 1000 else ((maxToa + guard + 50 + 50 - 1) / 50) * 50
 
+-- mirrors: src/protocols/lora_mesh_protocol.cpp::LoRaMeshProtocol::ComputeWaitUntilSlot
 /-- `lora_mesh_protocol.cpp:2030-2053`, `ComputeWaitUntilSlot`. The C++ tests
   `static_cast<int32_t>(slot_start_ms - now_ms) > 0`. -/
 def computeWaitUntilSlot (slotStart now sfDur guard : UInt32) : UInt32 :=

@@ -12,6 +12,7 @@ import LoRaMesher.Basic
 
 namespace LoRaMesher.Timing
 
+-- mirrors: src/utils/time_utils.hpp::TimeReached
 /-- `src/utils/time_utils.hpp:19-21`, `TimeReached`:
   `static_cast<int32_t>(now - deadline) >= 0`. In two's complement (guaranteed
   since C++20) the cast is non-negative exactly when the unsigned wrapping
@@ -38,6 +39,7 @@ theorem timeReached_shift (now deadline c : UInt32) :
 theorem timeReached_across_wrap :
     timeReached 5 0xFFFFFFF0 = true ∧ timeReached 0xFFFFFFF0 5 = false := by decide
 
+-- mirrors: src/utils/time_utils.hpp::WrapToPeriod
 /-- `src/utils/time_utils.hpp:30-42`, `WrapToPeriod`. The C++ computes in
   `int64_t` with the truncating `%`, here `Int.tmod`. `-period / 2` is the
   truncating division of a negative number, equal to `-(period / 2)`.

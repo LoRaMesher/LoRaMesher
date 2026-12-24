@@ -62,11 +62,14 @@ def F32.ge (a b : F32) : Bool :=
   let e := min a.e b.e
   decide (a.m * 2 ^ (a.e - e).toNat ≥ b.m * 2 ^ (b.e - e).toNat)
 
+-- mirrors: src/utils/lora_airtime.hpp::ShouldEnableLdro
 /-- `lora_airtime.hpp:18-25`, `ShouldEnableLdro`, for a positive bandwidth
   given in whole kHz: `float(1 << sf) / bandwidth_khz >= 16.0f`. -/
 def shouldEnableLdro (sf bwKhz : Nat) : Bool :=
   (F32.div (F32.ofNat (2 ^ sf)) (F32.ofNat bwKhz)).ge (F32.ofNat 16)
 
+-- mirrors: src/protocols/lora_mesh/services/network_service.cpp::NetworkService::CalculateTimeOnAir (called function)
+-- mirrors: src/utils/lora_airtime.hpp::CalculateTimeOnAirMs
 /-- `lora_airtime.hpp:43-78`, `CalculateTimeOnAirMs`, for a positive bandwidth
   given in whole kHz. The integer part (`numerator`, `denominator`, `blocks`,
   `payload_symbols`) is `int` arithmetic, here `Int`. -/

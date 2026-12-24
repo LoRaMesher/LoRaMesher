@@ -32,11 +32,13 @@ structure RoutingEntry where
   nextHop : UInt16
   deriving DecidableEq, Repr
 
+-- mirrors: src/types/messages/loramesher/routing_table_entry.hpp::RoutingTableEntry::Serialize
 /-- `RoutingTableEntry::Serialize`, routing_table_entry.hpp:82-92. -/
 def RoutingEntry.write (e : RoutingEntry) : Bytes :=
   w16 e.dest ++ w8 e.hopCount ++ w8 e.linkQuality ++ w8 e.allocatedDataSlots ++
     w8 e.capabilities ++ w8 e.controlSlotIndex ++ w8 e.receptionQuality ++ w16 e.nextHop
 
+-- mirrors: src/types/messages/loramesher/routing_table_entry.hpp::RoutingTableEntry::Deserialize
 /-- `RoutingTableEntry::Deserialize`, routing_table_entry.hpp:100-122. -/
 def RoutingEntry.read (bs : Bytes) : Option (RoutingEntry × Bytes) :=
   (r16 bs).bind fun d =>
@@ -118,6 +120,7 @@ theorem readEntries_some {n : Nat} {bs : Bytes} {es : List RoutingEntry} {r : By
 /-- `RoutingTableMessage::kMaxRoutingEntries`, routing_table_message.hpp:94. -/
 def kMaxRoutingEntries : Nat := 24
 
+-- mirrors: src/types/messages/loramesher/routing_table_header.hpp::RoutingTableHeader::RoutingTableFieldsSize
 /-- `RoutingTableHeader::RoutingTableFieldsSize()`,
 routing_table_header.hpp:126-133. -/
 def kRoutingFieldsSize : Nat := 7
@@ -135,15 +138,18 @@ structure RoutingMsg where
   entries : List RoutingEntry
   deriving DecidableEq, Repr
 
+-- mirrors: src/types/messages/loramesher/routing_table_message.cpp::RoutingTableMessage::Create
 /-- What `RoutingTableMessage::Create` (routing_table_message.cpp:90-119)
 accepts. -/
 def RoutingMsg.Valid (m : RoutingMsg) : Prop := m.entries.length ≤ kMaxRoutingEntries
 
+-- mirrors: src/types/messages/loramesher/routing_table_header.cpp::RoutingTableHeader::Serialize (field layout)
 /-- The seven header bytes (routing_table_message.cpp:254-259). -/
 def RoutingMsg.fields (m : RoutingMsg) : Bytes :=
   w16 m.networkManager ++ w8 m.tableVersion ++ w8 (UInt8.ofNat m.entries.length) ++
     w8 m.sourceCapabilities ++ w8 m.sourceAllocatedDataSlots ++ w8 m.sourceControlSlotIndex
 
+-- mirrors: src/types/messages/loramesher/routing_table_message.cpp::RoutingTableMessage::ToBaseMessage
 /-- `RoutingTableMessage::ToBaseMessage`, routing_table_message.cpp:238-270.
 A payload over 255 bytes gives a message with an empty payload. -/
 def RoutingMsg.toBase (m : RoutingMsg) : BaseMessage :=
@@ -151,6 +157,7 @@ def RoutingMsg.toBase (m : RoutingMsg) : BaseMessage :=
     ⟨m.dest, m.src, MsgType.routeTable, []⟩
   else ⟨m.dest, m.src, MsgType.routeTable, m.fields ++ writeEntries m.entries⟩
 
+-- mirrors: src/types/messages/loramesher/routing_table_message.cpp::RoutingTableMessage::Serialize
 /-- `RoutingTableMessage::Serialize`, routing_table_message.cpp:272-302,
 through `RoutingTableHeader::Serialize`. The size byte is the one of the
 header constructor (routing_table_header.cpp:15-17):
@@ -163,6 +170,9 @@ def RoutingMsg.serialize (m : RoutingMsg) : Option Bytes :=
           UInt8.ofNat (kRoutingFieldsSize + 10 * (UInt8.ofNat m.entries.length).toNat)⟩) ++
       m.fields ++ writeEntries m.entries)
 
+-- mirrors: src/types/messages/loramesher/routing_table_header.cpp::RoutingTableHeader::Deserialize (field parse)
+-- mirrors: src/types/messages/loramesher/routing_table_message.cpp::RoutingTableMessage::CreateFromBaseMessage
+-- mirrors: src/types/messages/loramesher/routing_table_message.cpp::RoutingTableMessage::CreateFromSerialized
 /-- `RoutingTableMessage::CreateFromBaseMessage`,
 routing_table_message.cpp:23-88. Order of the checks as in the C++: type,
 seven header bytes present, entry count at most 24, payload long enough for
@@ -297,19 +307,23 @@ structure JoinRequestMsg where
   info : Bytes
   deriving DecidableEq, Repr
 
+-- mirrors: src/types/messages/loramesher/join_request_header.hpp::JoinRequestHeader::JoinRequestFieldsSize
 /-- `JoinRequestHeader::JoinRequestFieldsSize()`,
 join_request_header.hpp:123-128. -/
 def kJoinRequestFieldsSize : Nat := 6
 
+-- mirrors: src/types/messages/loramesher/join_request_message.cpp::JoinRequestMessage::Create
 /-- The bound under which the message fits a `BaseMessage`. The firmware
 does NOT check it in `JoinRequestMessage::Create`
 (join_request_message.cpp:19-30). Every caller in the firmware passes an
 empty `additional_info`. -/
 def JoinRequestMsg.Valid (m : JoinRequestMsg) : Prop := m.info.length ≤ 249
 
+-- mirrors: src/types/messages/loramesher/join_request_header.cpp::JoinRequestHeader::Serialize (field layout)
 def JoinRequestMsg.fields (m : JoinRequestMsg) : Bytes :=
   w8 m.requestedSlots ++ w16 m.nextHop ++ w16 m.sponsor ++ w8 m.hopCount
 
+-- mirrors: src/types/messages/loramesher/join_request_message.cpp::JoinRequestMessage::ToBaseMessage
 /-- `JoinRequestMessage::ToBaseMessage`, join_request_message.cpp:140-164.
 Faithful only when `Valid` holds: the C++ writes into a 255-byte stack
 buffer with a declared capacity of `6 + info.size()`. -/
@@ -323,11 +337,15 @@ parameter receives `additional_info.size()`, and
 def JoinRequestMsg.declaredSize (m : JoinRequestMsg) : UInt8 :=
   UInt8.ofNat (kJoinRequestFieldsSize + (UInt8.ofNat m.info.length).toNat)
 
+-- mirrors: src/types/messages/loramesher/join_request_message.cpp::JoinRequestMessage::Serialize
 /-- `JoinRequestMessage::Serialize`, join_request_message.cpp:166-184. -/
 def JoinRequestMsg.serialize (m : JoinRequestMsg) : Bytes :=
   (BaseHeader.write ⟨m.dest, m.src, MsgType.joinRequest, m.declaredSize⟩) ++
     m.fields ++ m.info
 
+-- mirrors: src/types/messages/loramesher/join_request_header.cpp::JoinRequestHeader::Deserialize (field parse)
+-- mirrors: src/types/messages/loramesher/join_request_message.cpp::JoinRequestMessage::CreateFromSerialized
+-- mirrors: src/types/messages/loramesher/join_request_message.cpp::JoinRequestMessage::CreateFromBaseMessage
 /-- `JoinRequestMessage::CreateFromBaseMessage`,
 join_request_message.cpp:68-106. -/
 def JoinRequestMsg.fromBase (b : BaseMessage) : Option JoinRequestMsg :=
@@ -411,15 +429,18 @@ structure JoinResponseMsg where
   info : Bytes
   deriving DecidableEq, Repr
 
+-- mirrors: src/types/messages/loramesher/join_response_header.hpp::JoinResponseHeader::JoinResponseFieldsSize
 /-- `JoinResponseHeader::JoinResponseFieldsSize()`,
 join_response_header.hpp:143-150. -/
 def kJoinResponseFieldsSize : Nat := 9
 
+-- mirrors: src/types/messages/loramesher/join_response_message.cpp::JoinResponseMessage::Create
 /-- Not checked by `JoinResponseMessage::Create`
 (join_response_message.cpp:19-31). Every caller passes an empty
 `superframe_info`. -/
 def JoinResponseMsg.Valid (m : JoinResponseMsg) : Prop := m.info.length ≤ 246
 
+-- mirrors: src/types/messages/loramesher/join_response_header.cpp::JoinResponseHeader::Serialize (field layout)
 def JoinResponseMsg.fields (m : JoinResponseMsg) : Bytes :=
   w16 m.networkId ++ w8 m.allocatedSlots ++ w8 m.status ++ w16 m.nextHop ++
     w16 m.target ++ w8 m.controlSlotIndex
@@ -434,6 +455,7 @@ def JoinResponseMsg.frame (m : JoinResponseMsg) : Bytes :=
   (BaseHeader.write ⟨m.dest, m.src, MsgType.joinResponse, m.declaredSize⟩) ++
     m.fields ++ m.info
 
+-- mirrors: src/types/messages/loramesher/join_response_message.cpp::JoinResponseMessage::ToBaseMessage
 /-- `JoinResponseMessage::ToBaseMessage`, join_response_message.cpp:150-179:
 serialize the whole frame, parse it back with
 `BaseMessage::CreateFromSerialized`, fall back to an empty message. -/
@@ -442,9 +464,13 @@ def JoinResponseMsg.toBase (m : JoinResponseMsg) : BaseMessage :=
   | some b => b
   | none => ⟨m.dest, m.src, MsgType.joinResponse, []⟩
 
+-- mirrors: src/types/messages/loramesher/join_response_message.cpp::JoinResponseMessage::Serialize
 /-- `JoinResponseMessage::Serialize`, join_response_message.cpp:181-190. -/
 def JoinResponseMsg.serialize (m : JoinResponseMsg) : Bytes := m.toBase.serialize
 
+-- mirrors: src/types/messages/loramesher/join_response_header.cpp::JoinResponseHeader::Deserialize (field parse)
+-- mirrors: src/types/messages/loramesher/join_response_message.cpp::JoinResponseMessage::CreateFromSerialized
+-- mirrors: src/types/messages/loramesher/join_response_message.cpp::JoinResponseMessage::CreateFromBaseMessage
 /-- `JoinResponseMessage::CreateFromBaseMessage`,
 join_response_message.cpp:69-112. -/
 def JoinResponseMsg.fromBase (b : BaseMessage) : Option JoinResponseMsg :=
@@ -542,10 +568,12 @@ structure SyncBeaconMsg where
   nodeCount : UInt8
   deriving DecidableEq, Repr
 
+-- mirrors: src/types/messages/loramesher/sync_beacon_header.hpp::SyncBeaconHeader::SyncBeaconFieldsSize
 /-- `SyncBeaconHeader::SyncBeaconFieldsSize()`,
 sync_beacon_header.hpp:166-175. -/
 def kSyncBeaconFieldsSize : Nat := 14
 
+-- mirrors: src/types/messages/loramesher/sync_beacon_message.cpp::SyncBeaconMessage::CreateOriginal
 /-- What the constructors of the sending side guarantee:
 `SyncBeaconMessage::CreateOriginal` (sync_beacon_message.cpp:17-40) refuses
 `total_slots == 0` and `slot_duration_ms == 0`, and so does
@@ -556,6 +584,8 @@ def SyncBeaconMsg.Valid (m : SyncBeaconMsg) : Prop :=
 instance (m : SyncBeaconMsg) : Decidable m.Valid := by
   unfold SyncBeaconMsg.Valid; infer_instance
 
+-- mirrors: src/protocols/lora_mesh/services/sync_beacon_service.cpp::SyncBeaconService::SendSyncBeacon
+-- mirrors: src/types/messages/loramesher/sync_beacon_message.cpp::SyncBeaconMessage::CreateOriginal
 /-- `SyncBeaconMessage::CreateOriginal`, sync_beacon_message.cpp:17-40. -/
 def SyncBeaconMsg.createOriginal (dest src networkId : UInt16) (totalSlots : UInt8)
     (slotDurationMs networkManager : UInt16) (guardTimeMs : UInt32)
@@ -565,6 +595,7 @@ def SyncBeaconMsg.createOriginal (dest src networkId : UInt16) (totalSlots : UIn
   else some ⟨dest, src, networkId, totalSlots, slotDurationMs, networkManager, 0,
     guardTimeMs, maxHops, nodeCount⟩
 
+-- mirrors: src/types/messages/loramesher/sync_beacon_header.cpp::SyncBeaconHeader::Serialize (field layout)
 /-- `SyncBeaconHeader::Serialize` after the base header,
 sync_beacon_header.cpp:97-104. -/
 def SyncBeaconMsg.fields (m : SyncBeaconMsg) : Bytes :=
@@ -573,11 +604,13 @@ def SyncBeaconMsg.fields (m : SyncBeaconMsg) : Bytes :=
 
 @[simp] theorem SyncBeaconMsg.fields_length (m : SyncBeaconMsg) : m.fields.length = 14 := rfl
 
+-- mirrors: src/types/messages/loramesher/sync_beacon_message.cpp::SyncBeaconMessage::Serialize
 /-- `SyncBeaconMessage::Serialize`, sync_beacon_message.cpp:230-243. The
 size byte is the constant 14 (sync_beacon_header.cpp:15-16, 29-30). -/
 def SyncBeaconMsg.serialize (m : SyncBeaconMsg) : Bytes :=
   (BaseHeader.write ⟨m.dest, m.src, MsgType.syncBeacon, 14⟩) ++ m.fields
 
+-- mirrors: src/types/messages/loramesher/sync_beacon_message.cpp::SyncBeaconMessage::ToBaseMessage
 /-- `SyncBeaconMessage::ToBaseMessage`, sync_beacon_message.cpp:202-228:
 serialize, parse back, fall back to an empty message. -/
 def SyncBeaconMsg.toBase (m : SyncBeaconMsg) : BaseMessage :=
@@ -585,6 +618,9 @@ def SyncBeaconMsg.toBase (m : SyncBeaconMsg) : BaseMessage :=
   | some b => b
   | none => ⟨m.dest, m.src, MsgType.syncBeacon, []⟩
 
+-- mirrors: src/types/messages/loramesher/sync_beacon_header.cpp::SyncBeaconHeader::Deserialize (field parse)
+-- mirrors: src/types/messages/loramesher/sync_beacon_message.cpp::SyncBeaconMessage::CreateFromSerialized
+-- mirrors: src/types/messages/loramesher/sync_beacon_message.cpp::SyncBeaconMessage::CreateFromBaseMessage
 /-- `SyncBeaconMessage::CreateFromBaseMessage`,
 sync_beacon_message.cpp:87-120. There is no check of the message type and no
 check of any field value. Bytes after the fourteenth are ignored. -/
@@ -663,6 +699,7 @@ theorem SyncBeaconMsg.wire_roundtrip (m : SyncBeaconMsg) :
 
 /-! ## NM_CLAIM -/
 
+-- mirrors: src/types/messages/loramesher/nm_claim_message.hpp::NMClaimMessage::Create (structure)
 /-- `NMClaimMessage` with its header (nm_claim_header.hpp:97-99). -/
 structure NMClaimMsg where
   dest : UInt16
@@ -672,18 +709,24 @@ structure NMClaimMsg where
   networkId : UInt16
   deriving DecidableEq, Repr
 
+-- mirrors: src/types/messages/loramesher/nm_claim_header.hpp::NMClaimHeader::Serialize (field layout)
 def NMClaimMsg.fields (m : NMClaimMsg) : Bytes :=
   w8 m.priority ++ w8 m.networkNodeCount ++ w16 m.networkId
 
+-- mirrors: src/types/messages/loramesher/nm_claim_message.hpp::NMClaimMessage::ToBaseMessage
 /-- `NMClaimMessage::ToBaseMessage`, nm_claim_message.hpp:106-117. -/
 def NMClaimMsg.toBase (m : NMClaimMsg) : BaseMessage :=
   ⟨m.dest, m.src, MsgType.nmClaim, m.fields⟩
 
+-- mirrors: src/types/messages/loramesher/nm_claim_message.hpp::NMClaimMessage::Serialize
 /-- `NMClaimMessage::Serialize`, nm_claim_message.hpp:119-126, through
 `NMClaimHeader::Serialize` (nm_claim_header.hpp:48-56). -/
 def NMClaimMsg.serialize (m : NMClaimMsg) : Bytes :=
   (BaseHeader.write ⟨m.dest, m.src, MsgType.nmClaim, 4⟩) ++ m.fields
 
+-- mirrors: src/types/messages/loramesher/nm_claim_header.hpp::NMClaimHeader::Deserialize (field parse)
+-- mirrors: src/types/messages/loramesher/nm_claim_message.hpp::NMClaimMessage::CreateFromBaseMessage
+-- mirrors: src/types/messages/loramesher/nm_claim_message.hpp::NMClaimMessage::CreateFromSerialized
 /-- `NMClaimMessage::CreateFromBaseMessage`, nm_claim_message.hpp:47-71. -/
 def NMClaimMsg.fromBase (b : BaseMessage) : Option NMClaimMsg :=
   if b.type == MsgType.nmClaim then
@@ -735,6 +778,7 @@ theorem NMClaimMsg.wire_roundtrip (m : NMClaimMsg) :
 
 /-! ## SLOT_REQUEST -/
 
+-- mirrors: src/types/messages/loramesher/slot_request_message.cpp::SlotRequestMessage::Create (structure)
 /-- `SlotRequestMessage`, slot_request_message.hpp:109-111. -/
 structure SlotRequestMsg where
   dest : UInt16
@@ -742,6 +786,8 @@ structure SlotRequestMsg where
   requestedSlots : UInt8
   deriving DecidableEq, Repr
 
+-- mirrors: src/types/messages/loramesher/slot_request_message.cpp::SlotRequestMessage::ToBaseMessage
+-- mirrors: src/types/messages/loramesher/slot_request_message.cpp::SlotRequestMessage::Serialize
 /-- `SlotRequestMessage::ToBaseMessage`, slot_request_message.cpp:66-81.
 `BaseMessage::Create` cannot fail here (one byte, valid type), so the
 fallback branch is dead. -/
@@ -750,6 +796,8 @@ def SlotRequestMsg.toBase (m : SlotRequestMsg) : BaseMessage :=
   | some b => b
   | none => ⟨m.dest, m.src, MsgType.slotRequest, []⟩
 
+-- mirrors: src/types/messages/loramesher/slot_request_message.cpp::SlotRequestMessage::CreateFromSerialized
+-- mirrors: src/types/messages/loramesher/slot_request_message.cpp::SlotRequestMessage::CreateFromBaseMessage
 /-- `SlotRequestMessage::CreateFromBaseMessage`,
 slot_request_message.cpp:42-59. -/
 def SlotRequestMsg.fromBase (b : BaseMessage) : Option SlotRequestMsg :=

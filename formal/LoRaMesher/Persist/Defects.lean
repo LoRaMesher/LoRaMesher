@@ -22,6 +22,7 @@ namespace LoRaMesher.Persist
 def cacheRecord (cache : List SeenMessage) (m : SeenMessage) : List SeenMessage :=
   (cache ++ [m]).drop ((cache ++ [m]).length - 32)
 
+-- mirrors: src/protocols/lora_mesh_protocol.cpp::LoRaMeshProtocol::TryDeepSleep
 /-- `ProcessBroadcastMessage` as far as the cache is concerned
 (`network_service.cpp:2603-2613`): the node ignores its own broadcasts and
 records every other (source, sequence) pair it has not seen. The source
@@ -262,6 +263,7 @@ theorem fixed_rtc_budget (s : ResumeSnapshot) (b : Bytes) (h : encodeResume s = 
 
 /-! ## A blob the store refuses to load is not erased -/
 
+-- mirrors: src/types/storage/rtc_state_store.cpp::ResetKeepsRtcMemory
 /-- `esp_reset_reason()` as `RtcStateStore::Load` sees it
 (`rtc_state_store.cpp:34-37`). -/
 inductive ResetReason
@@ -270,11 +272,13 @@ inductive ResetReason
   | other
 deriving DecidableEq, Repr
 
+-- mirrors: src/types/storage/rtc_state_store.cpp::RtcStateStore::Load
 /-- `RtcStateStore::Load` (`rtc_state_store.cpp:53-62`). `buf` is the content
 of the RTC buffer when it carries a valid marker, `none` otherwise. -/
 def rtcLoad (reason : ResetReason) (buf : Option Bytes) : Option Bytes :=
   if reason = .deepSleep ∨ reason = .software then buf else none
 
+-- mirrors: src/protocols/lora_mesh_protocol.cpp::LoRaMeshProtocol::RestoreState
 /-- The store side of `LoRaMeshProtocol::RestoreState`
 (`lora_mesh_protocol.cpp:826-836`): returns the blob handed to the decoder
 and the RTC buffer afterwards. `Clear()` runs only after a successful

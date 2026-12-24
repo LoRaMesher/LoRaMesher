@@ -23,6 +23,8 @@ namespace LoRaMesher.Persist
 
 /-! ## Types -/
 
+-- mirrors: src/types/storage/resume_snapshot_codec.cpp::FloatBits
+-- mirrors: src/types/storage/resume_snapshot_codec.cpp::FloatFromBits
 /-- `storage::ResumeTiming` (`resume_snapshot.hpp:28-53`). -/
 structure Timing where
   tickAtSave : UInt32
@@ -41,6 +43,7 @@ structure SleepClock where
   samples : UInt8
 deriving DecidableEq, Repr
 
+-- mirrors: src/types/storage/resume_snapshot_codec.cpp::ReadSleepClock
 /-- The `int32_t` with these bits lies in `[-kMaxPpm, kMaxPpm]`, `kMaxPpm = 50000`
 (`resume_snapshot_codec.cpp:256-259`). `0xFFFF3CB0` is `2^32 - 50000`. -/
 def ppmOk (bits : UInt32) : Bool := decide (bits ≤ 50000) || decide (0xFFFF3CB0 ≤ bits)
@@ -203,6 +206,7 @@ def hasRtt (srttMs rttvarMs : UInt32) : Bool := srttMs != 0 || rttvarMs != 0
 SYNC_BEACON_RX = 9. -/
 def isKnownSlotType (t : UInt8) : Bool := decide (1 ≤ t) && decide (t ≤ 9)
 
+-- mirrors: src/types/storage/resume_snapshot_codec.cpp::IsValidPendingReliable
 /-- `IsValidPendingReliable` (`resume_snapshot_codec.cpp:343-363`). -/
 def isValidPending (p : Pending) (node : UInt16) : Bool :=
   if p.payload.length > 246 then false
@@ -216,6 +220,7 @@ def isValidPending (p : Pending) (node : UInt16) : Bool :=
 def pendingId (p : Pending) : UInt16 × UInt8 :=
   (if isGroupAddress p.destination then 0 else p.destination, p.sequence)
 
+-- mirrors: src/types/storage/resume_snapshot_codec.cpp::ResumeSnapshotCodec::IsValid
 /-- `ResumeSnapshotCodec::IsValid` (`resume_snapshot_codec.cpp:391-472`). -/
 def isValidResume (s : ResumeSnapshot) : Bool :=
   isValid s.network && !s.network.wasManager &&
@@ -246,6 +251,7 @@ def wTiming (t : Timing) : Bytes :=
   wU32 t.tickAtSave ++ wU64 t.persistentUs ++ wU32 t.wakeDeadline ++ wU32 t.superframeStart ++
   wU32 t.superframesCompleted ++ wU32 t.slotDurationMs ++ wU16 t.totalSlots
 
+-- mirrors: src/types/storage/resume_snapshot_codec.cpp::WriteSleepClock
 /-- `WriteSleepClock` (`resume_snapshot_codec.cpp:247-251`). -/
 def wClock (c : SleepClock) : Bytes := wU32 c.ppm ++ wU8 c.samples
 
@@ -260,6 +266,7 @@ def wGroup (g : Option UInt8) : Bytes :=
 
 def wSlot (s : Slot) : Bytes := wU16 s.slotNumber ++ wU8 s.type ++ wU16 s.target
 
+-- mirrors: src/types/storage/resume_snapshot_codec.cpp::WriteLinkStats
 /-- `WriteLinkStats` (`resume_snapshot_codec.cpp:67-84`), 33 bytes. -/
 def wStats (s : LinkStats) : Bytes :=
   wU32 s.messagesExpected ++ wU32 s.messagesReceived ++ wU32 s.lastMessageTime ++
@@ -268,10 +275,12 @@ def wStats (s : LinkStats) : Bytes :=
   wU8 s.inactiveProbeCount ++ wU32 s.rssiBits ++ wU32 s.snrBits ++ wU32 s.window ++
   wU8 s.position ++ wU8 s.totalExpected
 
+-- mirrors: src/types/storage/resume_snapshot_codec.cpp::WriteRoute
 /-- Flags byte of a route (`resume_snapshot_codec.cpp:179-183`). -/
 def routeFlags (r : Route) : UInt8 :=
   bit r.isManager 1 ||| bit r.isActive 2 ||| bit (hasHistory r.stats) 4 ||| bit (hasRtt r.srttMs r.rttvarMs) 8
 
+-- mirrors: src/types/storage/resume_snapshot_codec.cpp::WriteRoute
 /-- `WriteRoute` (`resume_snapshot_codec.cpp:175-205`). -/
 def wRoute (r : Route) : Bytes :=
   wU16 r.destination ++ wU16 r.nextHop ++ wU8 r.hopCount ++ wU8 r.linkQuality ++
@@ -292,6 +301,7 @@ def wSeen (m : SeenMessage) : Bytes := wU16 m.source ++ wU8 m.sequence
 def pendingFlags (p : Pending) : UInt8 :=
   bit p.exponentialBackoff 1 ||| bit p.requeue 2 ||| bit p.requeueIsRetry 4
 
+-- mirrors: src/types/storage/resume_snapshot_codec.cpp::WritePendingReliable
 /-- `WritePendingReliable` (`resume_snapshot_codec.cpp:273-303`). -/
 def wPending (p : Pending) : Bytes :=
   wU16 p.destination ++ wU8 p.sequence ++ wU8 (pendingFlags p) ++ wU8 p.retriesLeft ++
@@ -308,6 +318,7 @@ def kResumeMagic : UInt32 := 0x31524D4C
 /-- `ResumeSnapshotCodec::kFormatVersion`. -/
 def kResumeVersion : UInt8 := 4
 
+-- mirrors: src/types/storage/resume_snapshot_codec.cpp::ResumeSnapshotCodec::Encode
 /-- Everything after the embedded warm restart blob and before the CRC
 (`resume_snapshot_codec.cpp:491-555`). -/
 def wBody (s : ResumeSnapshot) : Bytes :=
@@ -325,6 +336,7 @@ def wBody (s : ResumeSnapshot) : Bytes :=
 def resumePayload (s : ResumeSnapshot) (nb : Bytes) : Bytes :=
   wU32 kResumeMagic ++ wU8 kResumeVersion ++ wU8 (UInt8.ofNat nb.length) ++ nb ++ wBody s
 
+-- mirrors: src/types/storage/resume_snapshot_codec.cpp::ResumeSnapshotCodec::Encode
 /-- `ResumeSnapshotCodec::Encode` (`resume_snapshot_codec.cpp:474-561`). -/
 def encodeResume (s : ResumeSnapshot) : Option Bytes :=
   if !isValidResume s then none else
@@ -382,6 +394,7 @@ def pSlot : P Slot := do
   let c ← u16
   pure ⟨a, b, c⟩
 
+-- mirrors: src/types/storage/resume_snapshot_codec.cpp::ReadLinkStats
 /-- `ReadLinkStats` (`resume_snapshot_codec.cpp:140-162`): `SetState` must
 accept the window. -/
 def pStats : P LinkStats := do
@@ -404,6 +417,7 @@ def pStats : P LinkStats := do
   P.guard (windowOk s)
   pure s
 
+-- mirrors: src/types/storage/resume_snapshot_codec.cpp::ReadRoute
 /-- `ReadRoute` (`resume_snapshot_codec.cpp:207-245`). -/
 def pRoute : P Route := do
   let dest ← u16
@@ -452,6 +466,7 @@ def pSeen : P SeenMessage := do
   let b ← u8
   pure ⟨a, b⟩
 
+-- mirrors: src/types/storage/resume_snapshot_codec.cpp::ReadPendingReliable
 /-- `ReadPendingReliable` (`resume_snapshot_codec.cpp:305-340`). -/
 def pPending : P Pending := do
   let dest ← u16
@@ -477,6 +492,7 @@ def pPending : P Pending := do
   pure ⟨dest, seq, payload, rl, mr, cr, mcr, t, ct, mt, rd, nd, (flags &&& 1) != 0,
     (flags &&& 2) != 0, (flags &&& 4) != 0, win.1, win.2⟩
 
+-- mirrors: src/types/storage/resume_snapshot_codec.cpp::ResumeSnapshotCodec::Decode
 /-- The reads of `ResumeSnapshotCodec::Decode` after the CRC check
 (`resume_snapshot_codec.cpp:576-703`). -/
 def pResume : P ResumeSnapshot := do
@@ -512,6 +528,7 @@ def pResume : P ResumeSnapshot := do
     pure ⟨network, timing, member, ⟨slots, cslots, dslots, (sflags &&& 1) != 0⟩, routes, seqs,
       group, dels, seen, pend⟩
 
+-- mirrors: src/types/storage/resume_snapshot_codec.cpp::ResumeSnapshotCodec::Decode
 /-- `ResumeSnapshotCodec::Decode` (`resume_snapshot_codec.cpp:563-710`): CRC
 over everything but the last four bytes, then the reads, then "no byte left"
 (`AtEnd`) and the content rules. -/

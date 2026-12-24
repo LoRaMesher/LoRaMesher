@@ -23,6 +23,7 @@ stream it is part of"). -/
     member of its group, the message sequence and the send timestamp. -/
 abbrev GroupArrival := Bool × UInt8 × UInt32
 
+-- mirrors: src/protocols/lora_mesh/services/reliable_messaging.cpp::ReliableMessaging::ProcessGroupMessage
 /-- Reliable part of `ReliableMessaging::ProcessGroupMessage`
     (reliable_messaging.cpp:241-264) for the stream of one sender. Returns the
     stream, whether an ACK is queued and whether the payload is delivered. -/
@@ -207,10 +208,12 @@ def Slot.free : Slot :=
 /-- A table after construction: `kCapacity = 32` free slots. -/
 def Windows.empty : Windows := { slots := List.replicate 32 Slot.free, useClock := 0 }
 
+-- mirrors: src/protocols/reliability/delivery_windows.cpp::DeliveryWindows::Find
 /-- `DeliveryWindows::Find` (delivery_windows.cpp:112-120). -/
 def Windows.find (w : Windows) (source : Addr) (group : Bool) : Option Nat :=
   w.slots.findIdx? (fun s => s.valid && s.source == source && s.group == group)
 
+-- mirrors: src/protocols/reliability/delivery_windows.cpp::DeliveryWindows::Allocate
 /-- The slot chosen by `DeliveryWindows::Allocate` (delivery_windows.cpp:
     122-132): the first free slot, otherwise the first one with the smallest
     `last_used`. -/
@@ -221,6 +224,7 @@ def allocIdx : List Slot → Nat → Nat → UInt32 → Nat
       else if s.lastUsed < oldestUsed then allocIdx rest (i + 1) i s.lastUsed
       else allocIdx rest (i + 1) oldest oldestUsed
 
+-- mirrors: src/protocols/reliability/delivery_windows.cpp::DeliveryWindows::Accept
 /-- `DeliveryWindows::Accept` (delivery_windows.cpp:14-57). -/
 def Windows.accept (w : Windows) (source : Addr) (group : Bool) (seq : UInt8)
     (ts regression : UInt32) : Windows × Bool :=

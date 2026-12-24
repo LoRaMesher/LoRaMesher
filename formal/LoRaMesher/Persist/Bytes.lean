@@ -218,6 +218,7 @@ def crcBit (crc : UInt32) : UInt32 :=
 def crcByte (crc : UInt32) (b : UInt8) : UInt32 :=
   crcBit (crcBit (crcBit (crcBit (crcBit (crcBit (crcBit (crcBit (crc ^^^ b.toUInt32))))))))
 
+-- mirrors: src/types/storage/snapshot_codec.cpp::SnapshotCodec::Crc32
 /-- `SnapshotCodec::Crc32` (`snapshot_codec.cpp:142-151`): CRC-32 IEEE 802.3,
 reflected, start `0xFFFFFFFF`, final complement. -/
 def crc32 (data : Bytes) : UInt32 := ~~~ (data.foldl crcByte 0xFFFFFFFF)

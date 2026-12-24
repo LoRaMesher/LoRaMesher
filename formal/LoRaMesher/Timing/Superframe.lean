@@ -26,13 +26,18 @@ structure Sf where
   updateStart : Bool
   deriving DecidableEq, Repr
 
+-- mirrors: src/protocols/lora_mesh/services/superframe_service.cpp::SuperframeService::GetSuperframeDuration
+-- mirrors: src/types/protocols/lora_mesh/superframe.cpp::Superframe::GetSuperframeDuration
 /-- `superframe_service.cpp:318-320`, `GetSuperframeDuration`:
   `total_slots_ * slot_duration_ms_` in `uint32_t` (wraps). -/
 def sfDuration (s : Sf) : UInt32 := s.total.toUInt32 * s.dur
 
+-- mirrors: src/protocols/lora_mesh/services/superframe_service.cpp::SuperframeService::GetSuperframeEndTime
 /-- `superframe_service.cpp:322-325`, `GetSuperframeEndTime`. -/
 def sfEnd (s : Sf) : UInt32 := s.start + sfDuration s
 
+-- mirrors: src/protocols/lora_mesh/services/superframe_service.cpp::SuperframeService::GetCurrentSlot
+-- mirrors: src/types/protocols/lora_mesh/superframe.cpp::Superframe::GetCurrentSlot
 /-- `superframe_service.cpp:363-394`, `GetCurrentSlot`, branch `auto_advance_`
   (the default, the only one the protocol uses while running). Same formula in
   `superframe.cpp:44-53`. The service is assumed running. -/
@@ -40,26 +45,34 @@ def currentSlot (s : Sf) (now : UInt32) : UInt16 :=
   if now < s.start then 0
   else (((now - s.start) / s.dur) % s.total.toUInt32).toUInt16
 
+-- mirrors: src/protocols/lora_mesh/services/superframe_service.cpp::SuperframeService::GetSlotStartTime
+-- mirrors: src/types/protocols/lora_mesh/superframe.cpp::Superframe::GetSlotStartTime
 /-- `superframe_service.cpp:632-634`, `GetSlotStartTime`. -/
 def slotStart (s : Sf) (slot : UInt16) : UInt32 := s.start + slot.toUInt32 * s.dur
 
+-- mirrors: src/protocols/lora_mesh/services/superframe_service.cpp::SuperframeService::GetSlotEndTime
+-- mirrors: src/types/protocols/lora_mesh/superframe.cpp::Superframe::GetSlotEndTime
 /-- `superframe_service.cpp:636-638`, `GetSlotEndTime`. -/
 def slotEnd (s : Sf) (slot : UInt16) : UInt32 := slotStart s slot + s.dur
 
+-- mirrors: src/protocols/lora_mesh/services/superframe_service.cpp::SuperframeService::GetTimeInSlot
 /-- `superframe_service.cpp:451-466`, `GetTimeInSlot`. -/
 def timeInSlot (s : Sf) (now : UInt32) : UInt32 :=
   let st := s.start + (currentSlot s now).toUInt32 * s.dur
   if now < st then 0 else now - st
 
+-- mirrors: src/protocols/lora_mesh/services/superframe_service.cpp::SuperframeService::GetTimeRemainingInSlot
 /-- `superframe_service.cpp:435-449`, `GetTimeRemainingInSlot`. -/
 def timeRemainingInSlot (s : Sf) (now : UInt32) : UInt32 :=
   let e := slotEnd s (currentSlot s now)
   if now ≥ e then 0 else e - now
 
+-- mirrors: src/protocols/lora_mesh/services/superframe_service.cpp::SuperframeService::GetTimeSinceSuperframeStart
 /-- `superframe_service.cpp:984-996`, `GetTimeSinceSuperframeStart`. -/
 def timeSinceStart (s : Sf) (now : UInt32) : UInt32 :=
   if now < s.start then 0 else now - s.start
 
+-- mirrors: src/protocols/lora_mesh/services/superframe_service.cpp::SuperframeService::IsUnhandledSlot
 /-- `superframe_service.cpp:327-340`, `IsUnhandledSlot`. Returns
   (unhandled, new_superframe). -/
 def isUnhandled (s : Sf) (cur : UInt16) (now : UInt32) : Bool × Bool :=
@@ -67,12 +80,14 @@ def isUnhandled (s : Sf) (cur : UInt16) (now : UInt32) : Bool × Bool :=
   else if cur = s.last then (false, false)
   else (decide (now ≥ sfEnd s), decide (now ≥ sfEnd s))
 
+-- mirrors: src/protocols/lora_mesh/services/superframe_service.cpp::SuperframeService::HandleNewSuperframe
 /-- `superframe_service.cpp:184-227`, `HandleNewSuperframe` (timing fields). -/
 def handleNew (s : Sf) (now : UInt32) : Sf :=
   if s.updateStart then { s with start := now, last := 0 }
   else if now ≥ sfEnd s then { s with start := s.start + sfDuration s, last := 0 }
   else { s with last := 0 }
 
+-- mirrors: src/protocols/lora_mesh/services/superframe_service.cpp::SuperframeService::UpdateSuperframeState
 /-- `superframe_service.cpp:640-675`, `UpdateSuperframeState`, with
   `auto_advance_` true. Returns the new state and the slot callback that fired,
   if any: `(slot, new_superframe)`. -/
@@ -84,6 +99,7 @@ def step (s : Sf) (now : UInt32) : Sf × Option (UInt16 × Bool) :=
     else ({ s with last := cur }, some (cur, false))
   else (s, none)
 
+-- mirrors: src/protocols/lora_mesh/services/superframe_service.cpp::SuperframeService::CalculateNextEventTimeout
 /-- `superframe_service.cpp:867-925`, `CalculateNextEventTimeout` (running). -/
 def nextEventTimeout (s : Sf) (now : UInt32) : UInt32 :=
   let cur := currentSlot s now

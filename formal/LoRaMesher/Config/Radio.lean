@@ -27,6 +27,7 @@ structure Radio where
 def toa (r : Radio) (payload : Nat) : Nat :=
   calculateTimeOnAirMs r.sf r.bw r.cr payload 8 true true (shouldEnableLdro r.sf r.bw)
 
+-- mirrors: src/types/configurations/radio_configuration.cpp::RadioConfig::GetMaxPacketSizeForSf
 /-- radio_configuration.cpp:125-159, `RadioConfig::GetMaxPacketSizeForSf`:
     242 / 115 / 51 bytes at 125 kHz, doubled at 250 kHz, four times at
     500 kHz, capped at 255. -/

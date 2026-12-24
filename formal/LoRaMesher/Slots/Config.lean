@@ -46,6 +46,7 @@ theorem defect_accepted_config_overflows_superframe :
     (layout plan).n3 = 152 ∧ (layout plan).dr = 0 ∧ (layout plan).sl = 0 := by
   decide
 
+-- mirrors: src/types/configurations/protocol_configuration.hpp::LoRaMeshProtocolConfig::Validate
 /-- Proposed validation rule, on configuration values only: the worst-case
     active band (depth at `max_hops`, every control index in use) plus the
     churn margin fits in 255 slots. -/

@@ -37,6 +37,7 @@ structure Manager where
   localSlots : UInt8
   deriving DecidableEq, Repr
 
+-- mirrors: src/protocols/lora_mesh/services/network_service.cpp::NetworkService::GetAllocatedDataSlots
 /-- network_service.cpp:3057-3078, `GetAllocatedDataSlots`: sum in
     `uint16_t`, clamp to `max_data_slots`, cast to `uint8_t`. -/
 def allocatedDataSlots (cfg : JoinCfg) (m : Manager) : UInt8 :=
@@ -46,16 +47,19 @@ def allocatedDataSlots (cfg : JoinCfg) (m : Manager) : UInt8 :=
   let total := if selfActive then total else total + m.localSlots.toUInt16
   (if total ≤ cfg.maxDataSlots.toUInt16 then total else cfg.maxDataSlots.toUInt16).toUInt8
 
+-- mirrors: src/protocols/lora_mesh/services/network_service.cpp::NetworkService::ShouldAcceptJoin
 /-- network_service.cpp:3038-3041: `total_committed`, `int` arithmetic
     clamped to `max_data_slots`. -/
 def committed (cfg : JoinCfg) (allocated pendingSlots : UInt8) : UInt8 :=
   if allocated.toNat + pendingSlots.toNat > cfg.maxDataSlots.toNat then cfg.maxDataSlots
   else allocated + pendingSlots
 
+-- mirrors: src/protocols/lora_mesh/services/network_service.cpp::NetworkService::ShouldAcceptJoin
 /-- network_service.cpp:3049: `std::min(requested_slots, available_slots)`. -/
 def grant (requested available : UInt8) : UInt8 :=
   if requested ≤ available then requested else available
 
+-- mirrors: src/protocols/lora_mesh/services/network_service.cpp::NetworkService::ShouldAcceptJoin
 /-- network_service.cpp:3019-3055, `ShouldAcceptJoin`. The node count is
     `size_t` arithmetic. -/
 def shouldAcceptJoin (cfg : JoinCfg) (m : Manager) (requested hops : UInt8)
@@ -78,6 +82,7 @@ inductive Verdict where
   | accepted (slots : UInt8)
   deriving DecidableEq, Repr
 
+-- mirrors: src/protocols/lora_mesh/services/network_service.cpp::NetworkService::UpdateNetworkNode (partial)
 /-- `UpdateRoute` then `UpdateNetworkNode` (network_service.cpp:2043-2063):
     a new joiner becomes an active entry at once, before the superframe
     boundary. An existing entry gets the new slot count unless it is 0
@@ -87,6 +92,7 @@ def upsert (table : List Entry) (src : Addr) (slots : UInt8) : List Entry :=
     table.map (fun e => if e.addr == src && slots != 0 then { e with slots := slots } else e)
   else table ++ [⟨src, slots, true⟩]
 
+-- mirrors: src/protocols/lora_mesh/services/network_service.cpp::NetworkService::ProcessJoinRequest
 /-- network_service.cpp:1901-1960 and 2025-2070, the manager branch of
     `ProcessJoinRequest`. `kMaxPendingJoins` is 3. `pending_slot_count` is a
     `uint8_t` accumulated with `+=`. `hopCount + 1` is a `uint8_t`. -/
@@ -102,6 +108,8 @@ def processJoinRequest (cfg : JoinCfg) (m : Manager) (src : Addr) (requested hop
       ({ m with pending := m.pending ++ [(src, requested)], table := upsert m.table src alloc },
         .accepted alloc)
 
+-- mirrors: src/protocols/lora_mesh/services/network_service.cpp::NetworkService::HandleSuperframeStart
+-- mirrors: src/protocols/lora_mesh/services/network_service.cpp::NetworkService::ApplyPendingJoin
 /-- network_service.cpp:3586-3644, `ApplyPendingJoin` at the superframe
     boundary, as far as admission sees it: the pending list is cleared. -/
 def superframeStart (m : Manager) : Manager := { m with pending := [] }

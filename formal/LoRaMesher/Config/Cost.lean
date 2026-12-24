@@ -203,6 +203,7 @@ def listenSlots (p : Plan) (d hop nb : Nat) (manager : Bool) : Nat :=
 def txSlots (p : Plan) (d hop : Nat) (manager : Bool) : Nat :=
   (if manager ∨ hop < p.sync then 1 else 0) + 1 + d
 
+-- mirrors: src/protocols/lora_mesh/services/network_service.cpp::NetworkService::ComputeBroadcastSliceCapacity (design study)
 /-- network_service.cpp:1328-1353, `ComputeBroadcastSliceCapacity`: routing
     entries per control frame. At most 24, at most what `max_packet_size`
     holds, reduced until `100 + guard + ToA + 20 <= slot`. -/

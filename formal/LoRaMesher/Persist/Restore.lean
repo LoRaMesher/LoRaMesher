@@ -19,14 +19,17 @@ namespace LoRaMesher.Persist
 
 /-! ## Sleep clock correction -/
 
+-- mirrors: src/types/power/sleep_clock_calibration.hpp::SleepClockCalibration::ClockRate
 /-- `ClockRate()`: `uint64_t(int64_t(1000000) + ppm_)`. `bits` are the bits of
 the `int32_t`. For a negative value the 64-bit sum is `1000000 + bits - 2^32`. -/
 def clockRate (bits : UInt32) : UInt64 :=
   if bits ≤ 0x7FFFFFFF then 1000000 + bits.toUInt64 else 1000000 + bits.toUInt64 - 4294967296
 
+-- mirrors: src/types/power/sleep_clock_calibration.hpp::SleepClockCalibration::RoundedDivide
 /-- `RoundedDivide`: `(numerator + denominator / 2) / denominator` in 64 bits. -/
 def roundedDivide (n d : UInt64) : UInt64 := (n + d / 2) / d
 
+-- mirrors: src/types/power/sleep_clock_calibration.hpp::SleepClockCalibration::ToRealMs
 /-- `ToRealMs`: `RoundedDivide(clock_ms * 1000000, ClockRate())`. -/
 def toRealMs (bits : UInt32) (clockMs : UInt64) : UInt64 :=
   roundedDivide (clockMs * 1000000) (clockRate bits)
@@ -95,6 +98,7 @@ theorem toRealMs_zero_ppm (clockMs : UInt64) (hc : clockMs.toNat < 2 ^ 44) :
 
 /-! ## Resume decision -/
 
+-- mirrors: src/protocols/lora_mesh_protocol.cpp::LoRaMeshProtocol::ResumeAfterDeepSleep
 /-- `ResumeAfterDeepSleep` up to `ContinueTickCountFrom`
 (`lora_mesh_protocol.cpp:874-896`). Returns the protocol clock the node
 continues from and the corrected sleep length, or `none` when it does not
@@ -169,6 +173,7 @@ structure SuperframeState where
   lastSlot : UInt16
 deriving DecidableEq, Repr
 
+-- mirrors: src/protocols/lora_mesh/services/superframe_service.cpp::SuperframeService::ResumeAt
 /-- `SuperframeService::ResumeAt` (`superframe_service.cpp:119-150`), without
 the `is_running_` test. All arithmetic is 32-bit, as in the C++
 (`total_slots * slot_duration_ms` promotes the 16-bit count to 32 bits). -/
@@ -254,6 +259,8 @@ theorem resumeAt_accepts (now lastStart : UInt32) (totalSlots : UInt16) (slotMs 
 
 /-! ## Sequence numbers -/
 
+-- mirrors: src/protocols/lora_mesh/services/message_cache.hpp::MessageCache::RestoreLastSeq
+-- mirrors: src/protocols/lora_mesh/services/network_service.cpp::NetworkService::ApplySnapshot (sequence part only)
 /-- `ApplySnapshot`, warm restart: `RestoreLastSeq(uint8_t(last_sequence + kCapacity))`,
 `kCapacity = 32` (`network_service.cpp:758-761`). -/
 def warmRestartSeq (snapshotLast : UInt8) : UInt8 := snapshotLast + 32

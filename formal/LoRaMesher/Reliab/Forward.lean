@@ -9,6 +9,11 @@ import LoRaMesher.Reliab.Cache
 
 namespace LoRaMesher.Reliab
 
+-- mirrors: src/protocols/lora_mesh/services/network_service.cpp::NetworkService::ProcessDataMessage
+-- mirrors: src/protocols/lora_mesh/services/network_service.cpp::NetworkService::ForwardDataMessage
+-- mirrors: src/types/messages/loramesher/broadcast_message.cpp::BroadcastMessage::CreateForwarded
+-- mirrors: src/types/messages/loramesher/data_message.cpp::DataMessage::CreateForwarded
+-- mirrors: src/types/messages/loramesher/group_message.cpp::GroupMessage::CreateForwarded
 /-- TTL of the forwarded copy, `DataMessage::CreateForwarded`
     (src/types/messages/loramesher/data_message.cpp:47-58), the same test as
     `GroupMessage::CreateForwarded` (group_message.cpp:81-90). -/
@@ -68,6 +73,9 @@ inductive Action where
   | forward (nextHop : Addr) (ttl : UInt8)  -- relay: queued, then recorded as seen
   deriving DecidableEq, Repr
 
+-- mirrors: src/protocols/lora_mesh/services/network_service.cpp::NetworkService::FindNextHop
+-- mirrors: src/protocols/lora_mesh/services/network_service.cpp::NetworkService::ProcessDataMessage
+-- mirrors: src/protocols/lora_mesh/services/network_service.cpp::NetworkService::ForwardDataMessage
 /-- `ProcessDataMessage` (network_service.cpp:2296-2380) with
     `ForwardDataMessage` (2382-2426). `cached` is `message_cache_.Contains(
     source, seq)`, `route` is `FindNextHop(destination)` (0 when none). -/
@@ -128,6 +136,7 @@ theorem no_ping_pong (self source dest : Addr) (seq ttl : UInt8) (route : Addr) 
   rw [duplicate_detected_within_31 c (source, seq) others hh hl]
   simp [dataAction, hs, hd]
 
+-- mirrors: src/protocols/lora_mesh/services/network_service.cpp::NetworkService::HopsFromTtl
 /-- `NetworkService::HopsFromTtl` (network_service.cpp:2524-2534). -/
 def hopsFromTtl (initial remaining : UInt8) : UInt8 :=
   if initial ≥ remaining then initial - remaining + 1 else 1
@@ -145,6 +154,8 @@ theorem hopsFromTtl_eq (initial remaining : UInt8) (h : remaining.toNat ≤ init
   simp only [this, ↓reduceIte, UInt8.toNat_add, UInt8.toNat_sub]
   simp; omega
 
+-- mirrors: src/protocols/lora_mesh/services/network_service.cpp::NetworkService::ProcessBroadcastMessage
+-- mirrors: src/protocols/lora_mesh/services/reliable_messaging.cpp::ReliableMessaging::ProcessGroupMessage
 /-- Flood decision of DATA_BROADCAST and DATA_GROUP
     (`ProcessBroadcastMessage`, network_service.cpp:2604-2627, and
     `ProcessGroupMessage`, reliable_messaging.cpp:225-271): `(processed,

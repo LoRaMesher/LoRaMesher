@@ -28,6 +28,7 @@ inductive Step where
   | kept (e : Entry)  -- no attempt left the node, entry still tracked
   deriving DecidableEq, Repr
 
+-- mirrors: src/protocols/reliability/reliable_delivery.cpp::ReliableDelivery::Attempt
 /-- `ReliableDelivery::Attempt` (reliable_delivery.cpp:93-134), deadlines and
     backoff left out (see `Time` and `Rtt`). `queued` is the result of
     `host_.send_attempt`. -/
@@ -38,6 +39,8 @@ def attempt (e : Entry) (isRetry queued : Bool) : Step :=
                             requeue := true, requeueIsRetry := isRetry }
   else Step.sent { e with requeue := false, consecutiveRequeues := 0 }
 
+-- mirrors: src/protocols/lora_mesh/services/reliable_messaging.cpp::ReliableMessaging::ProcessReliableTimers (called function)
+-- mirrors: src/protocols/reliability/reliable_delivery.cpp::ReliableDelivery::Tick
 /-- Body of the loop of `ReliableDelivery::Tick` for an entry whose deadline is
     reached (reliable_delivery.cpp:175-186). -/
 def tick (e : Entry) (queued : Bool) : Step :=
@@ -158,11 +161,13 @@ theorem group_entry_stays (e : Entry) (queued : Bool) (hg : e.collectMultiple = 
 
 /-! ### Sequence allocation -/
 
+-- mirrors: src/protocols/reliability/reliable_delivery.cpp::ReliableDelivery::PendingSeqSpan
 /-- `ReliableDelivery::PendingSeqSpan` (reliable_delivery.cpp:285-296) over the
     sequences of the pending messages of one stream. -/
 def pendingSeqSpan (pending : List UInt8) (seq : UInt8) : UInt8 :=
   pending.foldl (fun span s => if span < seq - s then seq - s else span) 0
 
+-- mirrors: src/protocols/lora_mesh/services/reliable_messaging.cpp::ReliableMessaging::AllocateMessageSeq
 /-- `ReliableMessaging::AllocateMessageSeq` (reliable_messaging.cpp:417-424)
     for a stream whose counter is `next`: the sequence handed out and the new
     counter, or `none` when the stream is busy. -/
@@ -216,6 +221,8 @@ structure MessageId where
   dest : Addr
   deriving DecidableEq, Repr
 
+-- mirrors: src/protocols/lora_mesh/services/reliable_messaging.cpp::ReliableMessaging::ProcessAckMessage
+-- mirrors: src/protocols/reliability/reliable_delivery.cpp::ReliableDelivery::FindEntry
 /-- `ReliableDelivery::FindEntry` (reliable_delivery.cpp:25-32) over the ids of
     the valid entries. -/
 def findEntry (pending : List MessageId) (id : MessageId) : Option MessageId :=
@@ -230,6 +237,8 @@ theorem ack_matches_same_id (pending : List MessageId) (id e : MessageId)
   have := List.find?_some h
   simpa using this
 
+-- mirrors: src/protocols/lora_mesh/services/reliable_messaging.cpp::ReliableMessaging::SendReliable (partial)
+-- mirrors: src/protocols/reliability/reliable_delivery.cpp::ReliableDelivery::Track
 /-- `Track` refuses an id that is already pending (reliable_delivery.cpp:
     63-66), so the pending ids stay pairwise distinct. -/
 def track (pending : List MessageId) (id : MessageId) : Option (List MessageId) :=

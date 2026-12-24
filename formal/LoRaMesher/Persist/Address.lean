@@ -22,14 +22,17 @@ structure AddrConfig where
   legacyMac : Bool := true
   restrictUnicast : Bool := true
 
+-- mirrors: src/utils/address_generator.cpp::AddressGenerator::FoldToUnicastRange
 /-- `FoldToUnicastRange`: clear the high bit, map 0 to 1. -/
 def foldToUnicast (a : UInt16) : UInt16 :=
   if (a &&& 0x7FFF) == 0 then 1 else a &&& 0x7FFF
 
+-- mirrors: src/utils/address_generator.cpp::AddressGenerator::IsValidAddress
 /-- `IsValidAddress`. -/
 def isValidAddress (a : UInt16) (avoidReserved restrictUnicast : Bool) : Bool :=
   !(avoidReserved && (a == 0 || a == 0xFFFF)) && !(restrictUnicast && isGroupAddress a)
 
+-- mirrors: src/utils/address_generator.cpp::AddressGenerator::GenerateFromHardwareId
 /-- The reserved and group-range handling applied to a raw address
 (`address_generator.cpp:43-53` and `85-95`). -/
 def adjust (cfg : AddrConfig) (a : UInt16) : UInt16 :=
@@ -37,6 +40,7 @@ def adjust (cfg : AddrConfig) (a : UInt16) : UInt16 :=
   else if cfg.avoidReserved then (if a == 0 then 1 else if a == 0xFFFF then 0xFFFE else a)
   else a
 
+-- mirrors: src/utils/address_generator.cpp::AddressGenerator::GenerateFallback
 /-- The loop of `GenerateFallback` with `fuel` attempts left out of 10. The
 C++ counts `attempts` up and stops when the address is valid or `attempts`
 reaches 10. Returns the address and the number of attempts made. -/
@@ -49,6 +53,8 @@ def fallbackLoop (cfg : AddrConfig) (draws : Nat → UInt16) : Nat → Nat → U
     then fallbackLoop cfg draws fuel (attempts + 1)
     else (a, attempts + 1)
 
+-- mirrors: src/loramesher.cpp::LoraMesher::ResolveNodeAddress (called function)
+-- mirrors: src/utils/address_generator.cpp::AddressGenerator::GenerateFallback
 /-- `GenerateFallback`: after the loop, `attempts >= max_attempts` replaces the
 address by 0x0001 (also when the tenth attempt was valid). -/
 def generateFallback (cfg : AddrConfig) (draws : Nat → UInt16) : UInt16 :=
@@ -64,13 +70,18 @@ def crc16Byte (crc : UInt16) (b : UInt8) : UInt16 :=
   crc16Bit (crc16Bit (crc16Bit (crc16Bit (crc16Bit (crc16Bit (crc16Bit (crc16Bit
     (crc ^^^ (b.toUInt16 <<< 8)))))))))
 
+-- mirrors: src/utils/address_generator.cpp::AddressGenerator::CalculateCRC16
 /-- `CalculateCRC16` (CCITT, start 0xFFFF). -/
 def crc16 (data : List UInt8) : UInt16 := data.foldl crc16Byte 0xFFFF
 
+-- mirrors: src/utils/address_generator.cpp::AddressGenerator::CalculateFNV1a
 /-- `CalculateFNV1a` (16-bit variant of the code). -/
 def fnv1a (data : List UInt8) : UInt16 :=
   data.foldl (fun h b => (h ^^^ b.toUInt16) * 0x0193) 0x2B4C
 
+-- mirrors: src/loramesher.cpp::LoraMesher::GenerateAddressFromHardware (called function)
+-- mirrors: src/loramesher.cpp::LoraMesher::ResolveNodeAddress (called function)
+-- mirrors: src/utils/address_generator.cpp::AddressGenerator::GenerateFromHardwareId
 /-- `GenerateFromHardwareId`. `hw = none` is a null pointer or zero length. -/
 def generate (cfg : AddrConfig) (hw : Option (List UInt8)) (draws : Nat → UInt16) : UInt16 :=
   match hw with

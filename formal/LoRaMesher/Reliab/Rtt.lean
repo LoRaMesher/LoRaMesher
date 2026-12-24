@@ -13,6 +13,7 @@ structure PathRtt where
   rttvar : UInt32 := 0
   deriving DecidableEq, Repr
 
+-- mirrors: src/protocols/reliability/rtt_estimator.hpp::HasRttSample
 /-- `HasRttSample` (src/protocols/reliability/rtt_estimator.hpp:23-25). -/
 def hasRttSample (rtt : PathRtt) : Bool := rtt.srtt != 0
 
@@ -34,6 +35,7 @@ theorem atLeast1_eq (x : UInt32) (h : 1 ≤ x.toNat) : atLeast1 x = x := by
   · rename_i h'; rw [UInt32.lt_iff_toNat_lt] at h'; simp at h'; omega
   · rfl
 
+-- mirrors: src/protocols/reliability/rtt_estimator.hpp::AddRttSample
 /-- `AddRttSample` (rtt_estimator.hpp:36-51). The products are taken in
     64 bits (`3ull * ...`, `7ull * ...`) and cast back to 32 bits. -/
 def addRttSample (rtt : PathRtt) (sample : UInt32) : PathRtt :=
@@ -55,6 +57,7 @@ theorem toNat_maxU64 (a b : UInt64) : (maxU64 a b).toNat = max a.toNat b.toNat :
 theorem toNat_minU64 (a b : UInt64) : (minU64 a b).toNat = min a.toNat b.toNat := by
   unfold minU64; split <;> rename_i h <;> rw [UInt64.lt_iff_toNat_lt] at h <;> omega
 
+-- mirrors: src/protocols/reliability/rtt_estimator.hpp::ComputeRto
 /-- `ComputeRto` (rtt_estimator.hpp:62-71). -/
 def computeRto (rtt : PathRtt) (fallback floor max : UInt32) : UInt32 :=
   let rto : UInt64 :=
@@ -124,6 +127,7 @@ theorem computeRto_in_bounds (rtt : PathRtt) (fallback floor max : UInt32)
   simp only [UInt64.toNat_toUInt32, toNat_minU64, toNat_maxU64, UInt32.toNat_toUInt64]
   omega
 
+-- mirrors: src/protocols/lora_mesh/services/reliable_messaging.cpp::ReliableMessaging::MaxReliableTimeout
 /-- `ReliableMessaging::MaxReliableTimeout` (reliable_messaging.cpp:310-319),
     with `kMaxTimeoutSuperframesPerHop = 4`, `kTimeoutFloorMs = 500` and
     `SuperframeOrDefault()` already applied to `superframe`. -/
@@ -141,6 +145,7 @@ theorem maxReliableTimeout_ge_floor (maxHops : UInt8) (superframe : UInt32) :
   simp
   omega
 
+-- mirrors: src/protocols/reliability/reliable_delivery.cpp::ReliableDelivery::Attempt
 /-- Exponential backoff of `ReliableDelivery::Attempt`
     (reliable_delivery.cpp:123-129). `maxTimeout = 0` means unbounded. -/
 def backoff (current maxTimeout : UInt32) : UInt32 :=

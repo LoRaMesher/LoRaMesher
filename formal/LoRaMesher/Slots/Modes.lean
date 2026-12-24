@@ -13,6 +13,7 @@ namespace LoRaMesher.Slots
     (i_superframe_service.hpp:105). -/
 def kDefaultDiscoverySlotCount : UInt32 := 10
 
+-- mirrors: src/protocols/lora_mesh/services/slot_scheduler.cpp::SlotScheduler::SetDiscoverySlots
 /-- New `slot_count_` of `SetDiscoverySlots` (slot_scheduler.cpp:471-475):
     `static_cast<uint16_t>(std::max(10u, static_cast<uint32_t>(slot_count_)))`. -/
 def discoverySlotCount (slotCount : UInt16) : UInt16 :=
@@ -31,6 +32,7 @@ theorem discoverySlotCount_in_bounds (slotCount : UInt16) (h : slotCount.toNat �
     simp only [UInt32.lt_iff_toNat_lt, UInt16.toNat_toUInt32, UInt32.toNat_toUInt16,
       UInt32.toNat_ofNat, Nat.reducePow, Nat.reduceMod] at h1 ⊢ <;> omega
 
+-- mirrors: src/protocols/lora_mesh/services/slot_scheduler.cpp::SlotScheduler::SetJoiningSlots
 /-- One iteration of the loop of `SetJoiningSlots` (slot_scheduler.cpp:511-569).
     The flag is `discovery_tx_added != 0`. -/
 def joinStep (nm : Addr) (added : Bool) (s : SlotAllocation) : Bool × SlotAllocation :=
@@ -45,6 +47,7 @@ def joinStep (nm : Addr) (added : Bool) (s : SlotAllocation) : Bool × SlotAlloc
   | .tx | .rx => (added, { s with type := .sleep, target := 0 })
   | .sleep => (added, s)
 
+-- mirrors: src/protocols/lora_mesh/services/slot_scheduler.cpp::SlotScheduler::SetJoiningSlots
 /-- The loop of `SetJoiningSlots` over the active slots. -/
 def joiningSlots (nm : Addr) : Bool → List SlotAllocation → List SlotAllocation
   | _, [] => []

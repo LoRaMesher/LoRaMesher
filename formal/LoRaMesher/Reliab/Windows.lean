@@ -18,6 +18,7 @@ structure Stream where
   lastTs : UInt32
   deriving DecidableEq, Repr
 
+-- mirrors: src/protocols/reliability/delivery_windows.cpp::DeliveryWindows::Start
 /-- `DeliveryWindows::Start` (delivery_windows.cpp:138-142). -/
 def Stream.start (seq : UInt8) (ts : UInt32) : Stream :=
   { highest := seq, bitmap := 1, lastTs := ts }
@@ -48,6 +49,7 @@ def Stream.acceptCore (st : Stream) (seq : UInt8) (ts : UInt32) : Stream × Bool
       if st.bitmap &&& bit != 0 then (st, false)
       else ({ st with bitmap := st.bitmap ||| bit }, true)
 
+-- mirrors: src/protocols/reliability/delivery_windows.cpp::DeliveryWindows::Accept
 /-- `DeliveryWindows::Accept` for a stream that already exists
     (delivery_windows.cpp:24-56). Returns the stream and `true` when the
     message is new (to be delivered). -/

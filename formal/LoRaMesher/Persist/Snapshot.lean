@@ -13,6 +13,7 @@ namespace LoRaMesher.Persist
 
 /-! ## Address classes -/
 
+-- mirrors: src/types/storage/snapshot_codec.cpp::IsUnicast
 /-- `IsUnicast` of `snapshot_codec.cpp:21-23` (file-local helper): every
 address except 0 and broadcast. It accepts the group range. -/
 def isUnicastCodec (a : UInt16) : Bool := a != 0 && a != 0xFFFF
@@ -48,6 +49,7 @@ def kSnapMagic : UInt32 := 0x31534D4C
 /-- `SnapshotCodec::kFormatVersion`. -/
 def kSnapVersion : UInt8 := 1
 
+-- mirrors: src/types/storage/snapshot_codec.cpp::SnapshotCodec::IsValid
 /-- The reservation loop of `SnapshotCodec::IsValid` (`snapshot_codec.cpp:43-60`).
 `usedIdx` is the `std::bitset<256> used_indices`, `usedAddr` the
 `std::set<AddressType> used_addresses`. -/
@@ -59,6 +61,7 @@ def resLoop (node : UInt16) : List UInt8 → List UInt16 → List Reservation �
     else if usedIdx.contains r.slot || usedAddr.contains r.address then false
     else resLoop node (r.slot :: usedIdx) (r.address :: usedAddr) rs
 
+-- mirrors: src/types/storage/snapshot_codec.cpp::SnapshotCodec::IsValid
 /-- `SnapshotCodec::IsValid` (`snapshot_codec.cpp:32-61`). -/
 def isValid (s : NetworkSnapshot) : Bool :=
   isUnicastCodec s.nodeAddress &&
@@ -81,10 +84,13 @@ def snapHeader (s : NetworkSnapshot) : Bytes :=
 /-- Everything the CRC covers: header and reservations. -/
 def snapPayload (s : NetworkSnapshot) : Bytes := snapHeader s ++ wList wRes s.reservations
 
+-- mirrors: src/protocols/lora_mesh_protocol.cpp::LoRaMeshProtocol::SaveState
+-- mirrors: src/types/storage/snapshot_codec.cpp::SnapshotCodec::Encode
 /-- `SnapshotCodec::Encode` (`snapshot_codec.cpp:63-90`). -/
 def encode (s : NetworkSnapshot) : Option Bytes :=
   if isValid s then some (snapPayload s ++ wU32 (crc32 (snapPayload s))) else none
 
+-- mirrors: src/types/storage/snapshot_codec.cpp::SnapshotCodec::EncodedSize
 /-- `SnapshotCodec::EncodedSize` (`snapshot_codec.cpp:27-30`). -/
 def encodedSize (s : NetworkSnapshot) : Nat := 17 + s.reservations.length * 3 + 4
 
@@ -113,6 +119,7 @@ def pSnapHeader : P (NetworkSnapshot × UInt8) := do
   let count ← u8
   pure (⟨node, (flags &&& 1) != 0, net, seq, depth, sf, []⟩, count)
 
+-- mirrors: src/types/storage/snapshot_codec.cpp::SnapshotCodec::Decode
 /-- `SnapshotCodec::Decode` up to and including the CRC check
 (`snapshot_codec.cpp:92-135`). -/
 def decodeRaw (data : Bytes) : Option NetworkSnapshot :=
@@ -131,6 +138,7 @@ def decodeRaw (data : Bytes) : Option NetworkSnapshot :=
         else some ⟨s.nodeAddress, s.wasManager, s.networkId, s.lastSequence, s.networkDepth,
           s.superframeMs, res⟩
 
+-- mirrors: src/types/storage/snapshot_codec.cpp::SnapshotCodec::Decode
 /-- `SnapshotCodec::Decode` (`snapshot_codec.cpp:92-140`): the content rules
 are checked last. -/
 def decode (data : Bytes) : Option NetworkSnapshot :=

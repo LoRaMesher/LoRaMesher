@@ -14,11 +14,13 @@ namespace LoRaMesher.Reliab
     (`BaseMessage::GetTotalSize()`: 6-byte base header plus payload). -/
 abbrev Msg := Nat
 
+-- mirrors: src/protocols/lora_mesh/services/message_queue_service.cpp::MessageQueueService::AddMessageToQueue
 /-- `AddMessageToQueue` (message_queue_service.cpp:20-59) for one slot type.
     `none` is the `kQueueFull` result. `max = 0` means no limit. -/
 def enqueue (max : Nat) (q : List Msg) (m : Msg) : Option (List Msg) :=
   if max > 0 ∧ q.length ≥ max then none else some (q ++ [m])
 
+-- mirrors: src/protocols/lora_mesh/services/message_queue_service.cpp::MessageQueueService::ExtractMessageOfType
 /-- `ExtractMessageOfType` (message_queue_service.cpp:61-84). -/
 def extract (q : List Msg) : Option (Msg × List Msg) :=
   match q with
@@ -47,6 +49,7 @@ theorem extract_fifo (max : Nat) (a : Msg) (q q' : List Msg) (m : Msg)
     (h : enqueue max (a :: q) m = some q') : extract q' = some (a, q ++ [m]) := by
   rw [enqueue_some max _ _ m h]; rfl
 
+-- mirrors: src/protocols/lora_mesh_protocol.cpp::LoRaMeshProtocol::TrySendGuardedMessage
 /-- One TX slot (`TrySendGuardedMessage`): the head is extracted, sent when
     `CanFitInSlot` holds, otherwise put back with `AddMessageToQueue`, at the
     BACK. Returns the queue, the packet transmitted, and the packet dropped
@@ -195,12 +198,16 @@ theorem defect_unsendable_packet_blocks (fits : Msg → Bool) (max : Nat) (n : N
       simp [txSlot, extract, hf, he]
     simp only [txSlots, this, ih, List.append_nil]
 
+-- mirrors: src/protocols/lora_mesh/services/network_service.cpp::NetworkService::SendData
+-- mirrors: src/protocols/lora_mesh_protocol.cpp::LoRaMeshProtocol::SendData (via the service)
 /-- How such a packet gets in. `NetworkService::SendData`
     (network_service.cpp:2445-2457): the payload plus the 10 header bytes must
     fit `max_packet_size`. -/
 def sendData (maxPacket max : Nat) (q : List Msg) (payload : Nat) : Option (List Msg) :=
   if payload + 10 > maxPacket then none else enqueue max q (payload + 10)
 
+-- mirrors: src/protocols/lora_mesh/services/network_service.cpp::NetworkService::SendBroadcast
+-- mirrors: src/protocols/lora_mesh_protocol.cpp::LoRaMeshProtocol::SendBroadcast (via the service)
 /-- `NetworkService::SendBroadcast` (network_service.cpp:2630-2667): the only
     size test is the one of `BroadcastMessage::Create` (payload at most 251
     bytes, broadcast_message.cpp:23). `max_packet_size` is not consulted. -/

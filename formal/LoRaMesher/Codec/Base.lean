@@ -41,6 +41,8 @@ def defined : List UInt8 :=
    syncBeacon, nmClaim]
 end MsgType
 
+-- mirrors: src/types/messages/base_header.cpp::BaseHeader::IsValidMessageType
+-- mirrors: src/types/messages/message_type.hpp::IsValidType
 /-- `message_type::IsValidType`, message_type.hpp:143-160. The main type
 (high nibble) must be one of the four categories and the subtype (low
 nibble) must not be zero. -/
@@ -63,10 +65,13 @@ structure BaseHeader where
 /-- `BaseHeader::Size()`, base_header.hpp:149-154. -/
 def BaseHeader.size : Nat := 6
 
+-- mirrors: src/types/messages/base_header.cpp::BaseHeader::Serialize
+-- mirrors: src/types/messages/base_header.cpp::BaseHeader::Serialize#2
 /-- `BaseHeader::Serialize(ByteSerializer&)`, base_header.cpp:39-46. -/
 def BaseHeader.write (h : BaseHeader) : Bytes :=
   w16 h.dest ++ w16 h.src ++ w8 h.type ++ w8 h.payloadSize
 
+-- mirrors: src/types/messages/base_header.cpp::BaseHeader::Deserialize
 /-- `BaseHeader::Deserialize`, base_header.cpp:56-90. The type byte is
 validated before the payload size is read. -/
 def BaseHeader.read (bs : Bytes) : Option (BaseHeader × Bytes) :=
@@ -104,6 +109,7 @@ theorem BaseHeader.read_some {bs : Bytes} {h : BaseHeader} {r : Bytes}
 
 /-! ## BaseMessage (base_message.hpp:26-255, base_message.cpp) -/
 
+-- mirrors: src/types/messages/base_message.hpp::BaseMessage::MutablePayload
 /-- `BaseMessage`: header fields plus the payload held in the fixed array
 `payload_data_[255]` with its `uint8_t payload_size_`
 (base_message.hpp:247-251). The payload is a list here. `Valid` states the
@@ -122,6 +128,8 @@ def kMaxPayloadSize : Nat := 255
 length` of `RadioLibRadio::HandleInterrupt`, radiolib_radio.cpp:530). -/
 def kLoRaMaxFrame : Nat := 255
 
+-- mirrors: src/types/messages/base_message.cpp::BaseMessage::Create
+-- mirrors: src/types/messages/base_message.cpp::BaseMessage::ValidateInputs
 /-- What `BaseMessage::ValidateInputs` (base_message.cpp:147-164) checks. -/
 def BaseMessage.Valid (m : BaseMessage) : Prop :=
   isValidType m.type = true ∧ m.payload.length ≤ kMaxPayloadSize
@@ -129,6 +137,7 @@ def BaseMessage.Valid (m : BaseMessage) : Prop :=
 instance (m : BaseMessage) : Decidable m.Valid := by
   unfold BaseMessage.Valid; infer_instance
 
+-- mirrors: src/types/messages/base_message.cpp::BaseMessage::Create
 /-- `BaseMessage::Create`, base_message.cpp:88-101, with
 `ValidateInputs`. -/
 def BaseMessage.create (dest src : UInt16) (type : UInt8) (data : Bytes) :
@@ -142,10 +151,21 @@ def BaseMessage.create (dest src : UInt16) (type : UInt8) (data : Bytes) :
 def BaseMessage.header (m : BaseMessage) : BaseHeader :=
   ⟨m.dest, m.src, m.type, UInt8.ofNat m.payload.length⟩
 
+-- mirrors: src/types/messages/base_message.cpp::BaseMessage::Serialize
+-- mirrors: src/types/messages/loramesher/slot_request_message.cpp::SlotRequestMessage::Serialize
 /-- `BaseMessage::Serialize`, base_message.cpp:128-145. -/
 def BaseMessage.serialize (m : BaseMessage) : Bytes :=
   m.header.write ++ m.payload
 
+-- mirrors: src/types/messages/base_message.cpp::BaseMessage::CreateFromSerialized
+-- mirrors: src/types/messages/loramesher/broadcast_message.cpp::BroadcastMessage::CreateFromSerialized
+-- mirrors: src/types/messages/loramesher/data_message.cpp::DataMessage::CreateFromSerialized
+-- mirrors: src/types/messages/loramesher/join_request_message.cpp::JoinRequestMessage::CreateFromSerialized
+-- mirrors: src/types/messages/loramesher/join_response_message.cpp::JoinResponseMessage::CreateFromSerialized
+-- mirrors: src/types/messages/loramesher/nm_claim_message.hpp::NMClaimMessage::CreateFromSerialized
+-- mirrors: src/types/messages/loramesher/routing_table_message.cpp::RoutingTableMessage::CreateFromSerialized
+-- mirrors: src/types/messages/loramesher/slot_request_message.cpp::SlotRequestMessage::CreateFromSerialized
+-- mirrors: src/types/messages/loramesher/sync_beacon_message.cpp::SyncBeaconMessage::CreateFromSerialized
 /-- `BaseMessage::CreateFromSerialized`, base_message.cpp:103-126. Bytes
 after the declared payload are ignored. -/
 def BaseMessage.parse (data : Bytes) : Option BaseMessage :=

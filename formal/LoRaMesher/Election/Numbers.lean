@@ -37,6 +37,7 @@ def maxPacket (sf : Nat) : Nat :=
     (`slotMs_matches_timing`). -/
 def slotMs (sf : Nat) : Nat := ((toa sf (maxPacket sf) + 50 + 50 + 49) / 50) * 50
 
+-- mirrors: src/types/messages/loramesher/routing_table_entry.hpp::RoutingTableEntry::Size
 /-- Sizes of the frames used here, in bytes: base header 6
     (base_header.hpp:154-159), SYNC_BEACON fields 14
     (sync_beacon_header.hpp:166-175), NM_CLAIM fields 4
@@ -46,6 +47,7 @@ def syncBeaconBytes : Nat := 6 + 14
 def nmClaimBytes : Nat := 6 + 4
 def routingBytes (entries : Nat) : Nat := min (6 + 7 + entries * 10) 255
 
+-- mirrors: src/protocols/lora_mesh/services/network_service.cpp::NetworkService::CalculateNMTxTimeMs (design study)
 /-- network_service.cpp:1750-1760, `CalculateNMTxTimeMs` for `n` control
     slots and 2 data slots of the manager. The routing frame is sized from
     the node count and capped at 255 bytes there, not at `max_packet_size`. -/
@@ -108,6 +110,7 @@ def backoffMs (t hops : Nat) (configuredManager : Bool) (addrLow jitter : Nat) :
   listenWindowMs t hops + (if configuredManager then 0 else kElectionListenWindowMs)
     + kElectionListenWindowMs * addrLow / 256 + jitter
 
+-- mirrors: src/protocols/lora_mesh/services/network_service.cpp::NetworkService::GetNMElectionTimeout (design study)
 /-- network_service.cpp:2958-2967, the counter-claim window of NM_ELECTION. -/
 def claimWindowMs (sf : Nat) : Nat := 2 * slotMs sf
 

@@ -28,6 +28,7 @@ taken from the frame. -/
 /-- `LoRaMeshProtocolConfig::kMaxHopsLimit`, protocol_configuration.hpp:198. -/
 def kMaxHopsLimit : UInt8 := 16
 
+-- mirrors: src/protocols/lora_mesh/services/network_service.cpp::IsPlausibleSyncBeacon
 /-- `IsPlausibleSyncBeacon`, network_service.cpp:3098-3105. -/
 def isPlausibleSyncBeacon (b : SyncBeaconMsg) : Bool :=
   if kMaxHopsLimit < b.maxHops then false
@@ -72,6 +73,7 @@ inductive BeaconOutcome where
   | divisionByZero
   deriving DecidableEq, Repr
 
+-- mirrors: src/protocols/lora_mesh/services/network_service.cpp::NetworkService::ProcessSyncBeacon
 /-- The path of one frame: `RadioLibRadio::HandleInterrupt`,
 `NetworkService::ProcessReceivedMessage`, `ProcessSyncBeacon`
 (network_service.cpp:3108-3428) and `PerformTimingSynchronization`
@@ -230,6 +232,7 @@ sends have the same check (reliable_messaging.cpp:171-176, 471, 531).
 `NetworkService::SendBroadcast` (network_service.cpp:2630-2669) has none: the
 only bound is the 251 bytes of `BroadcastMessage::Create`. -/
 
+-- mirrors: src/protocols/lora_mesh/services/network_service.cpp::NetworkService::SendBroadcast
 /-- The size-relevant part of `NetworkService::SendBroadcast`,
 network_service.cpp:2630-2669: `BroadcastMessage::Create` then
 `EnqueueForTransmission` of `ToBaseMessage()`. `none` is an error result. -/
@@ -250,6 +253,7 @@ structure TxEnv where
   /-- `config_.getGuardTime()`. -/
   guardMs : UInt32
 
+-- mirrors: src/protocols/lora_mesh_protocol.cpp::LoRaMeshProtocol::CanFitInSlot
 /-- `LoRaMeshProtocol::CanFitInSlot`, lora_mesh_protocol.cpp:1392-1423, with
 `FitsInSlot` (slot_tx_budget.hpp:34-39, 64-bit sum, no wrap). -/
 def canFitInSlot (env : TxEnv) (messageSize : UInt8) (timeInSlotMs delayMs : UInt32) : Bool :=
@@ -267,6 +271,7 @@ inductive TxOutcome where
   | radioError
   deriving DecidableEq, Repr
 
+-- mirrors: src/protocols/lora_mesh_protocol.cpp::LoRaMeshProtocol::TrySendGuardedMessage
 /-- `LoRaMeshProtocol::TrySendGuardedMessage`,
 lora_mesh_protocol.cpp:1425-1448, on the TX queue. The size handed to
 `CanFitInSlot` is `static_cast<uint8_t>(message->GetTotalSize())`
@@ -503,6 +508,7 @@ theorem fragile_join_response_size_wraps (m : JoinResponseMsg) (h : m.info.lengt
     rw [h]; decide
   · unfold JoinResponseMsg.Valid; omega
 
+-- mirrors: src/protocols/lora_mesh/services/sync_beacon_service.cpp::SyncBeaconService::SendSyncBeacon
 /-- `SyncBeaconService::SendSyncBeacon`, sync_beacon_service.cpp:74:
 `static_cast<uint16_t>(superframe_service_->GetSlotDuration())`. The slot
 duration is a `uint32_t` in the node and a `uint16_t` on the wire. -/

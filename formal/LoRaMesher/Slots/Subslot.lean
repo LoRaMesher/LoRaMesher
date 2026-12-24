@@ -38,6 +38,7 @@ def trailingBase (slot : UInt32) : UInt32 :=
 def trailingGuard (slot totalGuard : UInt32) : UInt32 :=
   if totalGuard + trailingBase slot ≥ slot then 0 else trailingBase slot
 
+-- mirrors: src/protocols/lora_mesh/services/subslot_scheduler.cpp::SubslotScheduler::ComputeTiming
 /-- The `compute_layout` lambda (subslot_scheduler.cpp:29-47). `some (sd, txw)`
     is `true` with `subslot_duration = sd` and `tx_window = txw`. -/
 def computeLayout (slot guard : UInt32) (n : UInt8) : Option (UInt32 × UInt32) :=
@@ -48,6 +49,7 @@ def computeLayout (slot guard : UInt32) (n : UInt8) : Option (UInt32 × UInt32) 
     (guard + (slot - n.toUInt32 * guard - trailingGuard slot (n.toUInt32 * guard)) / n.toUInt32,
      (slot - n.toUInt32 * guard - trailingGuard slot (n.toUInt32 * guard)) / n.toUInt32)
 
+-- mirrors: src/protocols/lora_mesh/services/subslot_scheduler.cpp::SubslotScheduler::ComputeTiming
 /-- The search loop (subslot_scheduler.cpp:60-75), `n` counting down from
     `num_subslots`. Returns `effective_subslots` (1 when nothing fits). -/
 def searchSubslots (slot guard toa : UInt32) : Nat → UInt8
@@ -67,6 +69,7 @@ def assignedSubslot (id : UInt16) (eff : UInt8) : UInt8 := (id % eff.toUInt16).t
     (subslot_scheduler.cpp:93-95). -/
 def startOffset (a : UInt8) (sd guard : UInt32) : UInt32 := a.toUInt32 * sd + guard
 
+-- mirrors: src/protocols/lora_mesh/services/subslot_scheduler.cpp::SubslotScheduler::ComputeTiming
 /-- Body of `ComputeTiming` after the subslot count is chosen
     (subslot_scheduler.cpp:78-119). -/
 def timingFor (slot : UInt32) (cfg : SubslotConfig) (id : UInt16) (toa : UInt32) (eff : UInt8) :
@@ -81,6 +84,8 @@ def timingFor (slot : UInt32) (cfg : SubslotConfig) (id : UInt16) (toa : UInt32)
       ⟨assignedSubslot id eff, startOffset (assignedSubslot id eff) sd cfg.guardTimeMs, sd, txw,
         true⟩
 
+-- mirrors: src/protocols/lora_mesh/services/subslot_scheduler.cpp::SubslotScheduler::ComputeTiming
+-- mirrors: src/protocols/lora_mesh_protocol.cpp::LoRaMeshProtocol::TrySendSubslottedMessage
 /-- `SubslotScheduler::ComputeTiming` (subslot_scheduler.cpp:16-119). -/
 def computeTiming (slot : UInt32) (cfg : SubslotConfig) (id : UInt16) (toa : UInt32) :
     SubslotTiming :=
@@ -94,6 +99,8 @@ def computeTiming (slot : UInt32) (cfg : SubslotConfig) (id : UInt16) (toa : UIn
 /-- `kRxProcessingMarginMs` (slot_tx_budget.hpp:16). -/
 def kRxProcessingMarginMs : UInt64 := 20
 
+-- mirrors: src/protocols/lora_mesh/services/slot_tx_budget.hpp::FitsInSlot
+-- mirrors: src/protocols/lora_mesh_protocol.cpp::LoRaMeshProtocol::TrySendSubslottedMessage
 /-- `FitsInSlot` (slot_tx_budget.hpp:35-40): the sum is formed in 64 bits. -/
 def fitsInSlot (timeInSlot guard toa slot : UInt32) : Bool :=
   timeInSlot.toUInt64 + guard.toUInt64 + toa.toUInt64 + kRxProcessingMarginMs ≤ slot.toUInt64

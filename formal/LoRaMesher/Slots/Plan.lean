@@ -129,6 +129,7 @@ def slotCountOf (ctx : Ctx) (totalSuperframe : UInt16) : UInt16 :=
   if totalSuperframe < ctx.slotsPerSuperframe.toUInt16 then ctx.slotsPerSuperframe.toUInt16
   else totalSuperframe
 
+-- mirrors: src/protocols/lora_mesh/services/slot_scheduler.cpp::SlotScheduler::ComputeBandSizes
 /-- `SlotScheduler::ComputeBandSizes` (slot_scheduler.cpp:82-213). -/
 def computeBandSizes (ctx : Ctx) (nodes : List NodeView) (fl : FloatInputs) : Plan :=
   let control := controlSlots ctx nodes

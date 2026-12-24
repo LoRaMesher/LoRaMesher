@@ -22,11 +22,13 @@ structure NmJoinState where
   reservations : List UInt8 -- control_slot_reservations_ indices
   deriving DecidableEq, Repr
 
+-- mirrors: src/protocols/lora_mesh/services/network_service.cpp::NetworkService::FindLowestAvailableControlSlot
 /-- The bits set in `used_indices` (network_service.cpp:3958-3971). -/
 def usedIndices (st : NmJoinState) : List UInt8 :=
   (if st.myIdx != 0xFF then [st.myIdx] else [])
     ++ st.nodeIdx.filter (· != 0xFF) ++ st.reservations
 
+-- mirrors: src/protocols/lora_mesh/services/network_service.cpp::NetworkService::FindLowestAvailableControlSlot
 /-- `NetworkService::FindLowestAvailableControlSlot`
     (network_service.cpp:3957-3978): lowest index in 0..254 not in use, else
     255. -/
@@ -35,6 +37,7 @@ def findLowestAvailableControlSlot (st : NmJoinState) : UInt8 :=
   | some i => i.toUInt8
   | none => 255
 
+-- mirrors: src/protocols/lora_mesh/services/network_service.cpp::NetworkService::ShouldAcceptJoin
 /-- Capacity test of `ShouldAcceptJoin` (network_service.cpp:3024-3028):
     `routing_table_->GetSize() + pending_node_count >= max_network_nodes`
     rejects. The sizes are `size_t`, compared without wrap. -/
@@ -47,6 +50,7 @@ def capacityOk (st : NmJoinState) : Bool :=
 def processJoin (st : NmJoinState) : Option UInt8 :=
   if capacityOk st then some (findLowestAvailableControlSlot st) else none
 
+-- mirrors: src/protocols/lora_mesh/routing/distance_vector_routing_table.cpp::DistanceVectorRoutingTable::SetControlSlotIndex
 /-- State after an accepted join. The routing table refuses an index at or
     above its node limit and keeps 0xFF
     (distance_vector_routing_table.cpp:611-614). -/
@@ -55,6 +59,7 @@ def afterJoin (st : NmJoinState) (idx : UInt8) : NmJoinState :=
     if idx != 0xFF && st.maxNodes.toNat > 0 && idx.toNat ≥ st.maxNodes.toNat then 0xFF else idx
   { st with nodeIdx := st.nodeIdx ++ [stored], pending := st.pending + 1 }
 
+-- mirrors: src/protocols/lora_mesh/services/network_service.cpp::NetworkService::ApplyPendingJoin
 /-- `ApplyPendingJoin` at the superframe boundary empties the pending list
     (network_service.cpp:3586-3640). -/
 def afterBoundary (st : NmJoinState) : NmJoinState := { st with pending := 0 }

@@ -23,6 +23,7 @@ namespace LoRaMesher.Codec
 def isDataHeaderType (t : UInt8) : Bool :=
   t == MsgType.data || t == MsgType.dataReliable || t == MsgType.ack
 
+-- mirrors: src/types/messages/loramesher/data_header.hpp::DataHeader::DataFieldsSize
 /-- `DataHeader::DataFieldsSize()`, data_header.hpp:102-104. -/
 def kDataFieldsSize : Nat := 4
 
@@ -38,11 +39,13 @@ structure DataMsg where
   payload : Bytes
   deriving DecidableEq, Repr
 
+-- mirrors: src/types/messages/loramesher/data_message.cpp::DataMessage::Create
 /-- What `DataMessage::Create` (data_message.cpp:18-41) accepts: a type of
 the DataHeader family and at most `255 - 4 = 251` payload bytes. -/
 def DataMsg.Valid (m : DataMsg) : Prop :=
   isDataHeaderType m.type = true ∧ m.payload.length ≤ 251
 
+-- mirrors: src/types/messages/loramesher/data_message.cpp::DataMessage::Create
 /-- `DataMessage::Create`, data_message.cpp:18-41. -/
 def DataMsg.create (dest src nextHop : UInt16) (payload : Bytes) (ttl seq type : UInt8) :
     Option DataMsg :=
@@ -51,14 +54,17 @@ def DataMsg.create (dest src nextHop : UInt16) (payload : Bytes) (ttl seq type :
     else some ⟨dest, src, nextHop, ttl, seq, type, payload⟩
   else none
 
+-- mirrors: src/types/messages/loramesher/data_header.cpp::DataHeader::Serialize (field layout)
 /-- The DataHeader fields as written by `ToBaseMessage` and
 `DataHeader::Serialize`. -/
 def DataMsg.fields (m : DataMsg) : Bytes := w16 m.nextHop ++ w8 m.ttl ++ w8 m.seq
 
+-- mirrors: src/types/messages/loramesher/data_message.cpp::DataMessage::ToBaseMessage
 /-- `DataMessage::ToBaseMessage`, data_message.cpp:173-194. -/
 def DataMsg.toBase (m : DataMsg) : BaseMessage :=
   ⟨m.dest, m.src, m.type, m.fields ++ m.payload⟩
 
+-- mirrors: src/types/messages/loramesher/data_message.cpp::DataMessage::Serialize
 /-- `DataMessage::Serialize`, data_message.cpp:196-214, through
 `DataHeader::Serialize` (data_header.cpp:23-36). The payload size byte is
 the one the `DataHeader` constructor computed (data_header.cpp:10-13):
@@ -71,6 +77,9 @@ def DataMsg.serialize (m : DataMsg) : Bytes :=
         UInt8.ofNat (kDataFieldsSize + (UInt8.ofNat m.payload.length).toNat)⟩) ++
     m.fields ++ m.payload
 
+-- mirrors: src/types/messages/loramesher/data_header.cpp::DataHeader::Deserialize (field parse)
+-- mirrors: src/types/messages/loramesher/data_message.cpp::DataMessage::CreateFromSerialized
+-- mirrors: src/types/messages/loramesher/data_message.cpp::DataMessage::CreateFromBaseMessage
 /-- `DataMessage::CreateFromBaseMessage`, data_message.cpp:95-131. -/
 def DataMsg.fromBase (b : BaseMessage) : Option DataMsg :=
   if isDataHeaderType b.type then
@@ -186,14 +195,17 @@ structure BroadcastMsg where
 /-- `kBroadcastAddress`, base_header.hpp:22. -/
 def kBroadcastAddress : UInt16 := 0xFFFF
 
+-- mirrors: src/types/messages/loramesher/broadcast_message.cpp::BroadcastMessage::Create
 /-- What `BroadcastMessage::Create` (broadcast_message.cpp:19-32) accepts. -/
 def BroadcastMsg.Valid (m : BroadcastMsg) : Prop := m.payload.length ≤ 251
 
+-- mirrors: src/types/messages/loramesher/broadcast_message.cpp::BroadcastMessage::ToBaseMessage
 /-- `BroadcastMessage::ToBaseMessage`, broadcast_message.cpp:138-159. -/
 def BroadcastMsg.toBase (m : BroadcastMsg) : BaseMessage :=
   ⟨kBroadcastAddress, m.src, MsgType.dataBroadcast,
     w16 kBroadcastAddress ++ w8 m.ttl ++ w8 m.seq ++ m.payload⟩
 
+-- mirrors: src/types/messages/loramesher/broadcast_message.cpp::BroadcastMessage::Serialize
 /-- `BroadcastMessage::Serialize`, broadcast_message.cpp:161-183. The size
 byte is `static_cast<uint8_t>(kBroadcastFieldsSize + payload_.size())`. -/
 def BroadcastMsg.serialize (m : BroadcastMsg) : Bytes :=
@@ -201,6 +213,8 @@ def BroadcastMsg.serialize (m : BroadcastMsg) : Bytes :=
     w8 (UInt8.ofNat (4 + m.payload.length)) ++
     w16 kBroadcastAddress ++ w8 m.ttl ++ w8 m.seq ++ m.payload
 
+-- mirrors: src/types/messages/loramesher/broadcast_message.cpp::BroadcastMessage::CreateFromSerialized
+-- mirrors: src/types/messages/loramesher/broadcast_message.cpp::BroadcastMessage::CreateFromBaseMessage
 /-- `BroadcastMessage::CreateFromBaseMessage`, broadcast_message.cpp:92-125.
 The destination and the next hop are read and dropped. -/
 def BroadcastMsg.fromBase (b : BaseMessage) : Option BroadcastMsg :=
@@ -286,6 +300,7 @@ structure GroupMsg where
   payload : Bytes
   deriving DecidableEq, Repr
 
+-- mirrors: src/types/messages/loramesher/group_message.cpp::GroupMessage::Create
 /-- What `GroupMessage::Create` (group_message.cpp:24-43) accepts: a group
 address and at most `255 - 5 = 250` payload bytes. -/
 def GroupMsg.Valid (m : GroupMsg) : Prop :=
@@ -294,17 +309,20 @@ def GroupMsg.Valid (m : GroupMsg) : Prop :=
 /-- What the parser guarantees. It is `Valid` without the address check. -/
 def GroupMsg.Parsed (m : GroupMsg) : Prop := m.payload.length ≤ 250
 
+-- mirrors: src/types/messages/loramesher/group_message.cpp::GroupMessage::ToBaseMessage
 /-- `GroupMessage::ToBaseMessage`, group_message.cpp:92-110. -/
 def GroupMsg.toBase (m : GroupMsg) : BaseMessage :=
   ⟨m.group, m.src, MsgType.dataGroup,
     w16 kBroadcastAddress ++ w8 m.ttl ++ w8 m.flags ++ w8 m.seq ++ m.payload⟩
 
+-- mirrors: src/types/messages/loramesher/group_message.cpp::GroupMessage::Serialize
 /-- `GroupMessage::Serialize`, group_message.cpp:112-135. -/
 def GroupMsg.serialize (m : GroupMsg) : Bytes :=
   w16 m.group ++ w16 m.src ++ w8 MsgType.dataGroup ++
     w8 (UInt8.ofNat (5 + m.payload.length)) ++
     w16 kBroadcastAddress ++ w8 m.ttl ++ w8 m.flags ++ w8 m.seq ++ m.payload
 
+-- mirrors: src/types/messages/loramesher/group_message.cpp::GroupMessage::CreateFromBaseMessage
 /-- `GroupMessage::CreateFromBaseMessage`, group_message.cpp:45-79. The
 destination is copied into `group_` without the `IsGroupAddress` check that
 `Create` applies. -/
@@ -384,10 +402,12 @@ structure AckPayload where
   echoTimestamp : UInt32
   deriving DecidableEq, Repr
 
+-- mirrors: src/types/messages/loramesher/ack_payload.hpp::AckPayload::Serialize
 /-- `AckPayload::Serialize`, ack_payload.hpp:48-55. -/
 def AckPayload.write (a : AckPayload) : Bytes :=
   w8 a.ackedSeq ++ w8 a.flags ++ w32 a.echoTimestamp
 
+-- mirrors: src/types/messages/loramesher/ack_payload.hpp::AckPayload::Deserialize
 /-- `AckPayload::Deserialize`, ack_payload.hpp:63-76. Bytes after the sixth
 are ignored. -/
 def AckPayload.read (data : Bytes) : Option AckPayload :=

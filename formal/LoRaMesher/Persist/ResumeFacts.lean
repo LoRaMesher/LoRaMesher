@@ -17,14 +17,17 @@ theorem wList_length {α : Type} (w : α → Bytes) (l : List α) :
     simp only [wList, List.flatMap_cons, List.length_append, List.map_cons, List.sum_cons] at *
     omega
 
+-- mirrors: src/types/storage/resume_snapshot_codec.cpp::RouteSize
 /-- `RouteSize` (`resume_snapshot_codec.cpp:164-173`). -/
 def routeSize (r : Route) : Nat :=
   22 + (if hasHistory r.stats then 33 else 0) + (if hasRtt r.srttMs r.rttvarMs then 8 else 0)
 
+-- mirrors: src/types/storage/resume_snapshot_codec.cpp::PendingReliableSize
 /-- `PendingReliableSize` (`resume_snapshot_codec.cpp:263-271`). -/
 def pendingSize (p : Pending) : Nat :=
   29 + p.payload.length + (if isGroupAddress p.destination then 5 + p.responders.length * 2 else 0)
 
+-- mirrors: src/types/storage/resume_snapshot_codec.cpp::ResumeSnapshotCodec::EncodedSize
 /-- `ResumeSnapshotCodec::EncodedSize` (`resume_snapshot_codec.cpp:367-381`):
 `kPrefixSize = 6`, `kStateSize = 69`, three count bytes, the CRC, two more
 count bytes. -/

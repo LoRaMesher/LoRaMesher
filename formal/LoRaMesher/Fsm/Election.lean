@@ -16,6 +16,7 @@ inductive Role where
   | nodeOnly
   deriving DecidableEq, Repr
 
+-- mirrors: src/protocols/lora_mesh/services/network_service.cpp::NetworkService::ComputeElectionPriority
 /-- network_service.cpp:3986-4001, `ComputeElectionPriority`.
     Lower value wins. `role_base + addr_component` is computed in `int`, cast
     to `uint16_t`, clamped to 0xFE and cast to `uint8_t`. -/
@@ -166,6 +167,7 @@ structure Cand where
   addr : Addr
   deriving DecidableEq, Repr
 
+-- mirrors: src/protocols/lora_mesh/services/network_service.cpp::NetworkService::ProcessNMClaim
 /-- network_service.cpp:4127 and 4182: `their_priority < election_priority_`.
     `ours` yields to `theirs`. The address of the claimant is read
     (network_service.cpp:4116) and used for logging only. -/

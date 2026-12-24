@@ -29,14 +29,17 @@ structure Window where
   total : UInt8 := 0
 deriving DecidableEq, Repr, Inhabited
 
+-- mirrors: src/types/protocols/lora_mesh/sliding_window_pdr.hpp::SlidingWindowPDR::PopCount
 /-- PDR:108-121 `PopCount`. The portable loop: add the low bit, shift right,
     at most 32 times. -/
 def popCountGo : Nat → Nat → Nat
   | 0, _ => 0
   | f + 1, n => n % 2 + popCountGo f (n / 2)
 
+-- mirrors: src/types/protocols/lora_mesh/sliding_window_pdr.hpp::SlidingWindowPDR::PopCount
 def popCount (v : UInt32) : Nat := popCountGo 32 v.toNat
 
+-- mirrors: src/types/protocols/lora_mesh/sliding_window_pdr.hpp::SlidingWindowPDR::Expect
 /-- PDR:28-34 `Expect`. `(position_ + 1) % WindowSize` is computed in `int`. -/
 def Window.expect (w : Window) : Window :=
   let p : UInt8 := ((w.position.toNat + 1) % 16).toUInt8
@@ -44,10 +47,12 @@ def Window.expect (w : Window) : Window :=
     position := p
     total := if w.total < 16 then w.total + 1 else w.total }
 
+-- mirrors: src/types/protocols/lora_mesh/sliding_window_pdr.hpp::SlidingWindowPDR::Received
 /-- PDR:41 `Received`. -/
 def Window.received (w : Window) : Window :=
   { w with window := w.window ||| ((1 : UInt32) <<< w.position.toUInt32) }
 
+-- mirrors: src/types/protocols/lora_mesh/sliding_window_pdr.hpp::SlidingWindowPDR::GetPDR
 /-- PDR:51-60 `GetPDR`. `count` is cast to `uint8_t`, the product and the
     quotient are computed in `int`, the result is cast to `uint8_t`. -/
 def Window.pdr (w : Window) : UInt8 :=
@@ -57,6 +62,7 @@ def Window.pdr (w : Window) : UInt8 :=
     let eff := if w.total < 16 then w.total.toNat else 16
     (count * 255 / eff).toUInt8
 
+-- mirrors: src/types/protocols/lora_mesh/sliding_window_pdr.hpp::SlidingWindowPDR::IsReady
 /-- PDR:65 `IsReady`. -/
 def Window.isReady (w : Window) : Bool := w.total ≥ 16
 
@@ -79,10 +85,12 @@ structure Stats where
   window : Window := {}
 deriving DecidableEq, Repr, Inhabited
 
+-- mirrors: src/types/protocols/lora_mesh/network_node_route.cpp::NetworkNodeRoute::LinkQualityStats::IsUnidirectional
 /-- NNR:52-55 `IsUnidirectional`. -/
 def Stats.isUnidirectional (s : Stats) : Bool :=
   s.remoteQ == 0 && s.remoteAbsentStreak > 0 && s.expected ≥ 3
 
+-- mirrors: src/types/protocols/lora_mesh/network_node_route.cpp::NetworkNodeRoute::LinkQualityStats::CalculateQuality
 /-- NNR:15-50 `CalculateQuality`. -/
 def Stats.quality (s : Stats) : UInt8 :=
   if s.received < 3 then
@@ -97,12 +105,15 @@ def Stats.quality (s : Stats) : UInt8 :=
     else if s.isUnidirectional then 1
     else localQ
 
+-- mirrors: src/types/protocols/lora_mesh/network_node_route.cpp::NetworkNodeRoute::LinkQualityStats::RecordLocalBroadcast
 /-- NNR:57-61 `RecordLocalBroadcast`. -/
 def Stats.recordLocalBroadcast (s : Stats) : Stats :=
   if s.received > 0 && s.localBroadcasts < 255 then
     { s with localBroadcasts := s.localBroadcasts + 1 }
   else s
 
+-- mirrors: src/protocols/lora_mesh/services/network_service.cpp::NetworkService::ScheduleRoutingMessageExpectations
+-- mirrors: src/types/protocols/lora_mesh/network_node_route.cpp::NetworkNodeRoute::LinkQualityStats::ExpectMessage
 /-- NNR:77-88 `ExpectMessage`. The decay is computed in `int` and fits. The
     two increments wrap as `uint32_t` and `uint8_t`. -/
 def Stats.expect (s : Stats) : Stats :=
@@ -114,6 +125,7 @@ def Stats.expect (s : Stats) : Stats :=
            consecutiveMissed := s.consecutiveMissed + 1
            window := s.window.expect }
 
+-- mirrors: src/types/protocols/lora_mesh/network_node_route.cpp::NetworkNodeRoute::LinkQualityStats::ReceivedMessage
 /-- NNR:90-111 `ReceivedMessage`. -/
 def Stats.receivedMsg (s : Stats) (now : UInt32) : Stats :=
   let s1 : Stats :=
@@ -126,6 +138,7 @@ def Stats.receivedMsg (s : Stats) (now : UInt32) : Stats :=
             ewma := ((s1.alpha.toNat * 255 + (256 - s1.alpha.toNat) * s1.ewma.toNat) / 256).toUInt8
             window := s1.window.received }
 
+-- mirrors: src/types/protocols/lora_mesh/network_node_route.cpp::NetworkNodeRoute::LinkQualityStats::UpdateRemoteQuality
 /-- NNR:113-152 `UpdateRemoteQuality`. `kRemoteUpAlpha = 51`,
     `kRemoteDownAlpha = 192`, `kUnidirectionalGraceBroadcasts = 4`. -/
 def Stats.updateRemote (s : Stats) (quality absentThreshold : UInt8) : Stats :=
@@ -177,19 +190,23 @@ structure Node where
   csi : UInt8 := 0xFF
 deriving DecidableEq, Repr, Inhabited
 
+-- mirrors: src/types/protocols/lora_mesh/network_node_route.cpp::NetworkNodeRoute::IsExpired
 /-- NNR:196-199 `IsExpired`. Unsigned 32-bit subtraction. -/
 def Node.isExpired (n : Node) (now timeout : UInt32) : Bool :=
   now - n.lastSeen > timeout
 
+-- mirrors: src/types/protocols/lora_mesh/network_node_route.cpp::NetworkNodeRoute::IsDirectNeighbor
 /-- NNR:201-203 `IsDirectNeighbor`. -/
 def Node.isDirectNeighbor (n : Node) : Bool := n.hop == 1 && n.active
 
+-- mirrors: src/types/protocols/lora_mesh/network_node_route.cpp::NetworkNodeRoute::CalculateRouteCost
 /-- NNR:211-222 `CalculateRouteCost`. `hop_count * 65536u` is `uint32_t`
     (at most 255 * 65536, no overflow). -/
 def routeCost (hop q : UInt8) : UInt16 :=
   if q == 0 then 65535
   else (min (hop.toUInt32 * 65536 / q.toUInt32) 65535).toUInt16
 
+-- mirrors: src/types/protocols/lora_mesh/network_node_route.cpp::NetworkNodeRoute::IsBetterRouteThan
 /-- NNR:224-245 `IsBetterRouteThan`, `this` = (active₁, hop₁, q₁). -/
 def isBetterRoute (a1 : Bool) (h1 q1 : UInt8) (a2 : Bool) (h2 q2 : UInt8) : Bool :=
   if a1 && !a2 then true
@@ -199,10 +216,12 @@ def isBetterRoute (a1 : Bool) (h1 q1 : UInt8) (a2 : Bool) (h2 q2 : UInt8) : Bool
     let c2 := routeCost h2 q2
     if c1 != c2 then c1 < c2 else h1 < h2
 
+-- mirrors: src/types/protocols/lora_mesh/network_node_route.cpp::NetworkNodeRoute::UpdateRouteInfo
 /-- NNR:280-312 `UpdateRouteInfo` (the `path_rtt` reset is left out). -/
 def Node.updateRouteInfo (n : Node) (nh : Addr) (hop q : UInt8) (now : UInt32) : Node :=
   { n with nextHop := nh, hop := hop, q := q, lastSeen := now, lastUpdated := now, active := true }
 
+-- mirrors: src/types/protocols/lora_mesh/network_node_route.cpp::NetworkNodeRoute::ToRoutingTableEntry
 /-- NNR:374-385 `ToRoutingTableEntry`.
     FIX: `reception_quality` is cleared when there are fewer than
     `kMinSamplesForQuality` direct receptions. The firmware keeps whatever
@@ -235,6 +254,8 @@ structure Table where
   pendingPriority : Nat := 0
 deriving DecidableEq, Repr
 
+-- mirrors: src/protocols/lora_mesh/routing/distance_vector_routing_table.cpp::DistanceVectorRoutingTable::GetNode
+-- mirrors: src/protocols/lora_mesh/routing/distance_vector_routing_table.cpp::DistanceVectorRoutingTable::GetNode#2
 /-- DV:1189-1207 `GetNode`: first node with that destination. -/
 def getNode (nodes : List Node) (a : Addr) : Option Node :=
   nodes.find? (fun n => n.dest == a)
@@ -245,10 +266,12 @@ def modFirst (a : Addr) (f : Node → Node) : List Node → List Node
   | [] => []
   | n :: ns => if n.dest == a then f n :: ns else n :: modFirst a f ns
 
+-- mirrors: src/protocols/lora_mesh/routing/distance_vector_routing_table.cpp::DistanceVectorRoutingTable::WouldExceedLimit
 /-- DV:1257-1259 `WouldExceedLimit`. -/
 def Table.wouldExceed (t : Table) : Bool :=
   t.maxNodes > 0 && t.nodes.length ≥ t.maxNodes
 
+-- mirrors: src/protocols/lora_mesh/routing/distance_vector_routing_table.cpp::DistanceVectorRoutingTable::RemoveOldestNode
 /-- DV:1266-1276, the search loop of `RemoveOldestNode`: index of the first
     non-manager node with the smallest raw `last_seen` below the running
     minimum, which starts at `UINT32_MAX`. -/
@@ -275,6 +298,7 @@ def eraseFirst (a : Addr) : List Node → List Node
   | [] => []
   | n :: ns => if n.dest == a then ns else n :: eraseFirst a ns
 
+-- mirrors: src/protocols/lora_mesh/routing/distance_vector_routing_table.cpp::DistanceVectorRoutingTable::RemoveOldestNode
 /-- DV:1261-1290 `RemoveOldestNode`. Returns the table and the C++ result.
     With `fx`, `now` is the current time and `protect` the address that must
     survive (the source of the message being processed, 0 for none). -/
@@ -288,12 +312,15 @@ def Table.removeOldest (fx : Bool) (now : UInt32) (protect : Addr) (t : Table) :
     | some i => ({ t with nodes := t.nodes.eraseIdx i }, true)
     | none => (t, false)
 
+-- mirrors: src/protocols/lora_mesh/routing/distance_vector_routing_table.cpp::DistanceVectorRoutingTable::CalculateComprehensiveLinkQuality
 /-- DV:1292-1307 `CalculateComprehensiveLinkQuality`. -/
 def comprehensiveQuality (nodes : List Node) (a : Addr) : UInt8 :=
   match getNode nodes a with
   | some n => if n.stats.received > 0 then n.stats.quality else n.q
   | none => 128
 
+-- mirrors: src/protocols/lora_mesh/routing/distance_vector_routing_table.cpp::DistanceVectorRoutingTable::FindNextHop
+-- mirrors: src/protocols/lora_mesh/services/network_service.cpp::NetworkService::FindNextHop
 /-- DV:32-63 `FindNextHop`. 0 means no route. -/
 def Table.findNextHop (t : Table) (dst : Addr) : Addr :=
   if dst == t.self then t.self
@@ -306,6 +333,8 @@ def Table.findNextHop (t : Table) (dst : Addr) : Addr :=
       else acc
     (t.nodes.foldl step (0, 65535, 255)).1
 
+-- mirrors: src/protocols/lora_mesh/routing/distance_vector_routing_table.cpp::DistanceVectorRoutingTable::RemoveInactiveNodes
+-- mirrors: src/protocols/lora_mesh/services/network_service.cpp::NetworkService::RemoveInactiveNodes
 /-- DV:333-375 `RemoveInactiveNodes`.
     FIX: when a direct neighbour is marked inactive by the timeout, the active
     multi-hop routes through it are marked inactive too, as
@@ -324,18 +353,21 @@ def Table.removeInactive (fx : Bool) (t : Table) (now routeTimeout nodeTimeout :
     else marked
   { t with nodes := cascaded.filter fun n => !n.isExpired now nodeTimeout }
 
+-- mirrors: src/protocols/lora_mesh/routing/distance_vector_routing_table.cpp::DistanceVectorRoutingTable::RefreshRoute
 /-- DV:321-331 `RefreshRoute`. -/
 def Table.refreshRoute (t : Table) (dst : Addr) (now : UInt32) : Table :=
   match getNode t.nodes dst with
   | some n => if n.active then { t with nodes := modFirst dst (fun m => { m with lastSeen := now }) t.nodes } else t
   | none => t
 
+-- mirrors: src/protocols/lora_mesh/routing/distance_vector_routing_table.cpp::DistanceVectorRoutingTable::DegradeRouteQuality
 /-- DV:549-557 `DegradeRouteQuality`. -/
 def Table.degradeRouteQuality (t : Table) (dst : Addr) (q : UInt8) : Table :=
   { t with nodes := modFirst dst (fun m => if m.q > q then { m with q := q } else m) t.nodes }
 
 /-! ## Broadcast slicing -/
 
+-- mirrors: src/protocols/lora_mesh/routing/distance_vector_routing_table.cpp::DistanceVectorRoutingTable::GetNextBroadcastSlice
 /-- DV:465-492, the priority part of a slice: the entries and the next
     priority cursor. `hasNormal` reserves one place for the normal rotation. -/
 def priorityPart (prio : List Entry) (hasNormal : Bool) (cursorP maxEntries : Nat) : List Entry × Nat :=
@@ -350,6 +382,7 @@ def priorityPart (prio : List Entry) (hasNormal : Bool) (cursorP maxEntries : Na
        (c + pb) % prio.length)
   else ([], cursorP)
 
+-- mirrors: src/protocols/lora_mesh/routing/distance_vector_routing_table.cpp::DistanceVectorRoutingTable::GetNextBroadcastSlice
 /-- DV:494-504, the normal part of a slice with `nb` places left: the
     entries and the next normal cursor. -/
 def normalPart (normal : List Entry) (cursorN nb : Nat) : List Entry × Nat :=
@@ -359,6 +392,7 @@ def normalPart (normal : List Entry) (cursorN nb : Nat) : List Entry × Nat :=
     ((normal.drop s).take (e - s), if e ≥ normal.length then 0 else e)
   else ([], cursorN)
 
+-- mirrors: src/protocols/lora_mesh/routing/distance_vector_routing_table.cpp::DistanceVectorRoutingTable::GetNextBroadcastSlice
 /-- DV:430-508 `GetNextBroadcastSlice`. Returns the table (pending cursors
     written) and the slice. `prio.getD` never falls back to the default, see
     `Slice.lean`.
@@ -378,11 +412,13 @@ def Table.nextSlice (fx : Bool) (t : Table) (exclude : Addr) (maxEntries : Nat) 
     let n := normalPart normal t.cursorNormal (maxEntries - p.1.length)
     ({ t with pendingNormal := n.2, pendingPriority := p.2 }, p.1 ++ n.1)
 
+-- mirrors: src/protocols/lora_mesh/routing/distance_vector_routing_table.cpp::DistanceVectorRoutingTable::NotifyLocalRoutingBroadcast
 /-- DV:793-799 `NotifyLocalRoutingBroadcast`. -/
 def Table.notifyLocalBroadcast (t : Table) : Table :=
   { t with cursorNormal := t.pendingNormal, cursorPriority := t.pendingPriority
            nodes := t.nodes.map fun n => { n with stats := n.stats.recordLocalBroadcast } }
 
+-- mirrors: src/types/messages/loramesher/routing_table_message.cpp::RoutingTableMessage::GetReceptionQualityFor
 /-- RTM:213-228 `GetReceptionQualityFor`. -/
 def receptionQualityFor (entries : List Entry) (a : Addr) : UInt8 :=
   match entries.find? (fun e => e.dest == a && e.rq > 0) with
@@ -391,6 +427,7 @@ def receptionQualityFor (entries : List Entry) (a : Addr) : UInt8 :=
 
 /-! ## Link statistics, once per superframe -/
 
+-- mirrors: src/protocols/lora_mesh/routing/distance_vector_routing_table.cpp::DistanceVectorRoutingTable::UpdateLinkStatistics
 /-- DV:688-790, the body of the loop of `UpdateLinkStatistics` for the node at
     index `i`. `kMaxInactiveProbes = 32`, `kMinExpectedForDegradation = 5`,
     `kMinMessagesBeforeInvalidation = 1`, `kReactivationQualityThreshold = 64`.
@@ -439,12 +476,14 @@ def Table.linkStatsAt (t : Table) (i : Nat) : Table :=
       else n2
     { t with nodes := others.set i n3 }
 
+-- mirrors: src/protocols/lora_mesh/routing/distance_vector_routing_table.cpp::DistanceVectorRoutingTable::UpdateLinkStatistics
 /-- DV:685-791 `UpdateLinkStatistics`. -/
 def Table.updateLinkStatistics (t : Table) : Table :=
   (List.range t.nodes.length).foldl Table.linkStatsAt t
 
 /-! ## Processing a received routing table -/
 
+-- mirrors: src/protocols/lora_mesh/routing/distance_vector_routing_table.cpp::DistanceVectorRoutingTable::ProcessRoutingTableMessage
 /-- DV:811-963, the first part of `ProcessRoutingTableMessage`: the source as
     a direct neighbour. `prev_hop_it` is looked up after the source node was
     written, but it only reads `hop_count`, `is_active` and `next_hop`, which
@@ -524,6 +563,7 @@ def entryCaps (src : Addr) (e : Entry) (n1 : Node) : Node :=
     { n1 with caps := e.caps }
   else n1
 
+-- mirrors: src/protocols/lora_mesh/routing/distance_vector_routing_table.cpp::DistanceVectorRoutingTable::ProcessRoutingTableMessage
 /-- DV:1027-1140 in full: route decision (`entryRoute`, DV:1033-1124),
     capability propagation, then the refresh of `last_seen` (DV:1140). -/
 def entryUpdate (fx : Bool) (src : Addr) (ts : UInt32) (reactThr : UInt8) (oldAlive : Bool)
@@ -532,6 +572,7 @@ def entryUpdate (fx : Bool) (src : Addr) (ts : UInt32) (reactThr : UInt8) (oldAl
   if fx then (if n2.nextHop == src then { n2 with lastSeen := ts } else n2)
   else { n2 with lastSeen := ts }
 
+-- mirrors: src/protocols/lora_mesh/routing/distance_vector_routing_table.cpp::DistanceVectorRoutingTable::ProcessRoutingTableMessage
 /-- DV:995-1182, the body of the entries loop of `ProcessRoutingTableMessage`.
     `RecallCapabilities` is modelled as 0 (capability memory left out).
 
@@ -571,6 +612,8 @@ def Table.processEntry (fx : Bool) (t : Table) (src : Addr) (ts : UInt32) (maxHo
               nextHop := src, lastUpdated := ts, lastSeen := ts, active := true }
           { t1 with nodes := t1.nodes ++ [n] }
 
+-- mirrors: src/protocols/lora_mesh/routing/distance_vector_routing_table.cpp::DistanceVectorRoutingTable::ProcessRoutingTableMessage
+-- mirrors: src/protocols/lora_mesh/services/network_service.cpp::NetworkService::ProcessRoutingTableMessage
 /-- DV:801-1185 `ProcessRoutingTableMessage`. -/
 def Table.process (fx : Bool) (t : Table) (src : Addr) (entries : List Entry) (ts : UInt32)
     (llq maxHops srcCaps srcSlots absentThr : UInt8) : Table :=
@@ -586,6 +629,7 @@ def Table.process (fx : Bool) (t : Table) (src : Addr) (entries : List Entry) (t
 
 /-! ## `UpdateRoute` (join and sync-beacon callers) -/
 
+-- mirrors: src/protocols/lora_mesh/routing/distance_vector_routing_table.cpp::DistanceVectorRoutingTable::UpdateRoute
 /-- DV:65-216 `UpdateRoute`. The existing-node branch is the same code as in
     the entries loop except that `last_seen` is only written by the three
     branches (no unconditional refresh), so it is modelled apart. -/
