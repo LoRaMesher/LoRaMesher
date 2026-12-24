@@ -24,6 +24,7 @@
 #include "types/configurations/protocol_configuration.hpp"
 #include "types/protocols/protocol.hpp"
 #include "utils/compat/span.hpp"
+#include "utils/packet_log.hpp"
 
 namespace loramesher {
 namespace protocols {
@@ -867,6 +868,17 @@ class LoRaMeshProtocol : public Protocol {
     /// @param message_size  Serialized size in bytes
     /// @param min_delay_ms  Delay always waited before transmitting (guard time)
     bool CanEverFitInSlot(size_t message_size, uint32_t min_delay_ms) const;
+
+    /// Whether the PKT_TX and PKT_RX lines are written: INFO is compiled in
+    /// and passes the run-time level.
+    bool PacketLogEnabled() const;
+
+    /// Sets the slot and superframe of a record to the position of the
+    /// node's schedule at record.time_ms.
+    void FillSchedulePosition(utils::PacketLogRecord& record) const;
+
+    /// Hands a frame to the radio and writes its PKT_TX line with the result.
+    Result SendToRadio(const BaseMessage& message);
 
     /// Extracts a queued message and sends it with guard-time + ToA check.
     /// A message that fits no slot is discarded.

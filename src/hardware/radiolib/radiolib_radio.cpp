@@ -571,14 +571,6 @@ void RadioLibRadio::HandleInterrupt() {
         return;
     }
 
-    LOG_INFO(
-        "PKT_RX src=0x%04X dst=0x%04X type=0x%02X size=%u rssi=%.1f snr=%.1f",
-        static_cast<unsigned>(message_optional->GetHeader().GetSource()),
-        static_cast<unsigned>(message_optional->GetHeader().GetDestination()),
-        static_cast<unsigned>(message_optional->GetHeader().GetType()),
-        static_cast<unsigned>(length), static_cast<double>(last_packet_rssi_),
-        static_cast<double>(last_packet_snr_));
-
     // Add to queue if there's space
     if (GetRTOS().getQueueMessagesWaiting(receive_queue_) >= kMaxQueueSize) {
         LOG_ERROR("Receive queue full");
