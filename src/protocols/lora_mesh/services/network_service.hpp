@@ -509,6 +509,8 @@ class NetworkService : public INetworkService {
         /// Accepted join response without a control slot index a member can
         /// hold
         kJoinResponse,
+        /// Saved resume state with a value outside what this node can hold
+        kResumeSnapshot,
         kCount
     };
 
@@ -525,6 +527,19 @@ class NetworkService : public INetworkService {
         return range_check_failures_[static_cast<size_t>(reason)].load(
             std::memory_order_relaxed);
     }
+
+    /**
+     * @brief Whether this node can resume the membership saved in @p snapshot
+     *
+     * Checks the snapshot as ResumeSnapshotCodec::IsValid() does, and its
+     * counts and indices against what this node can hold: the routes fit the
+     * routing table and the control slot index is one a member can hold. A
+     * refused snapshot is counted (RangeCheckFailure::kResumeSnapshot).
+     *
+     * @param snapshot Decoded resume snapshot
+     * @return true if ApplyResumeSnapshot() would not refuse its content
+     */
+    bool IsResumeSnapshotUsable(const storage::ResumeSnapshot& snapshot) const;
 
     /**
      * @brief Consecutive superframes that ended without a sync beacon

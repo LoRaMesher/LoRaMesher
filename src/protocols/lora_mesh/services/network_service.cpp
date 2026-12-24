@@ -883,8 +883,7 @@ Result NetworkService::ApplyResumeSnapshot(
         return Result(LoraMesherErrorCode::kInvalidParameter,
                       "A network manager does not resume as a member");
     }
-    if (!storage::ResumeSnapshotCodec::IsValid(snapshot) ||
-        snapshot.routes.size() > config_.slots.max_network_nodes) {
+    if (!IsResumeSnapshotUsable(snapshot)) {
         return Result(LoraMesherErrorCode::kInvalidParameter,
                       "Invalid resume snapshot");
     }
@@ -958,6 +957,19 @@ bool NetworkService::IsMemberControlSlotIndex(uint8_t index,
     }
     // One sync slot per hop layer precedes the control band
     return static_cast<size_t>(network_depth) + 1 + index < kMaxSuperframeSlots;
+}
+
+bool NetworkService::IsResumeSnapshotUsable(
+    const storage::ResumeSnapshot& snapshot) const {
+    const bool usable =
+        storage::ResumeSnapshotCodec::IsValid(snapshot) &&
+        snapshot.routes.size() <= config_.slots.max_network_nodes &&
+        IsMemberControlSlotIndex(snapshot.member.control_slot_index,
+                                 snapshot.network.network_depth);
+    if (!usable) {
+        CountRangeCheckFailure(RangeCheckFailure::kResumeSnapshot);
+    }
+    return usable;
 }
 
 const char* NetworkService::GetDeepSleepBlocker() const {

@@ -301,6 +301,64 @@ TEST_F(NetworkServiceResumeTest, UnusableSnapshotChangesNothing) {
     EXPECT_TRUE(refused(kMember, NodeRole::NODE_ONLY, bad_streams));
 }
 
+TEST_F(NetworkServiceResumeTest, SnapshotWithAnUnusableControlSlotIsRefused) {
+    using Check = NetworkService::RangeCheckFailure;
+    Node& member = MakeJoinedMember();
+    auto snapshot = member.service->CaptureResumeSnapshot();
+    ASSERT_TRUE(snapshot.has_value());
+    FillTiming(*snapshot, *member.superframe);
+
+    // The manager's index, the first index beyond the control band, a
+    // larger one, and "unassigned"
+    for (const int index : {0, int{kMaxNodes}, 254, 0xFF}) {
+        storage::ResumeSnapshot candidate = *snapshot;
+        candidate.member.control_slot_index = static_cast<uint8_t>(index);
+        Node& node = MakeNode(kMember);
+
+        EXPECT_FALSE(node.service->IsResumeSnapshotUsable(candidate))
+            << "index " << index;
+        EXPECT_FALSE(node.service->ApplyResumeSnapshot(candidate))
+            << "index " << index;
+        EXPECT_EQ(node.service->GetState(), ProtocolState::INITIALIZING);
+        EXPECT_EQ(node.service->GetMyControlSlotIndex(), 0xFF);
+        EXPECT_EQ(node.service->GetRoutingTable()->GetSize(), 0u);
+        EXPECT_EQ(node.service->GetNetworkId(), 0u);
+        EXPECT_EQ(
+            node.service->GetRangeCheckFailureCount(Check::kResumeSnapshot),
+            2u);
+    }
+
+    // The last index of the control band is one a member can hold
+    storage::ResumeSnapshot last_index = *snapshot;
+    last_index.member.control_slot_index = kMaxNodes - 1;
+    Node& node = MakeNode(kMember);
+    EXPECT_TRUE(node.service->IsResumeSnapshotUsable(last_index));
+    EXPECT_TRUE(node.service->ApplyResumeSnapshot(last_index));
+    EXPECT_EQ(node.service->GetMyControlSlotIndex(), kMaxNodes - 1);
+    EXPECT_EQ(node.service->GetRangeCheckFailureCount(Check::kResumeSnapshot),
+              0u);
+}
+
+TEST_F(NetworkServiceResumeTest,
+       SnapshotWithSlotsOutsideItsSuperframeIsRefused) {
+    Node& member = MakeJoinedMember();
+    auto snapshot = member.service->CaptureResumeSnapshot();
+    ASSERT_TRUE(snapshot.has_value());
+    FillTiming(*snapshot, *member.superframe);
+    ASSERT_EQ(snapshot->schedule.slots.size(), snapshot->timing.total_slots);
+
+    // One slot more than the superframe the schedule was saved with
+    storage::ResumeSnapshot candidate = *snapshot;
+    candidate.schedule.slots.emplace_back(
+        static_cast<uint16_t>(candidate.schedule.slots.size()),
+        SlotAllocation::SlotType::SLEEP, 0);
+    Node& node = MakeNode(kMember);
+
+    EXPECT_FALSE(node.service->ApplyResumeSnapshot(candidate));
+    EXPECT_EQ(node.service->GetState(), ProtocolState::INITIALIZING);
+    EXPECT_TRUE(node.service->GetSlotTable().empty());
+}
+
 TEST_F(NetworkServiceResumeTest, DeepSleepNeedsASettledMember) {
     Node& fresh = MakeNode(0x2007);
     EXPECT_STREQ(fresh.service->GetDeepSleepBlocker(),

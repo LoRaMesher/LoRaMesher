@@ -300,7 +300,9 @@ extern "C" int LLVMFuzzerTestOneInput(const uint8_t* data, size_t size) {
                 static const uint32_t kSlept[] = {0, 1000, 600000, 0xFFFFFF00u};
                 GetRTOS().ContinueTickCountFrom(resume->timing.tick_at_save_ms +
                                                 kSlept[(data[0] >> 2) & 3]);
-                if (v.svc->ApplyResumeSnapshot(*resume)) {
+                if (!v.svc->IsResumeSnapshotUsable(*resume)) {
+                    // Refused as a whole: cold start
+                } else if (v.svc->ApplyResumeSnapshot(*resume)) {
                     (void)v.sf->ResumeAt(resume->timing.superframe_start_ms,
                                          resume->timing.total_slots,
                                          resume->timing.slot_duration_ms,
