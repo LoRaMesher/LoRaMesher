@@ -22,6 +22,7 @@
 #else
 #define __lsan_ignore_object(p) ((void)(p))
 #endif
+#include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <condition_variable>
@@ -37,6 +38,7 @@
 #include <optional>
 #include <queue>
 #include <random>
+#include <set>
 #include <string>
 #include <thread>
 #include <utility>
@@ -279,6 +281,7 @@ class RTOSMock : public RTOS {
             }
 
             waitForTasksToReblock(kReblockTimeoutMs);
+            CheckWatchdog();
 
             if (event_time != instant) {
                 instant = event_time;
@@ -300,6 +303,7 @@ class RTOSMock : public RTOS {
                 SetVirtualTimeLocked(target);
             }
         }
+        CheckWatchdog();
         return target;
     }
 
@@ -375,6 +379,7 @@ class RTOSMock : public RTOS {
                 LOG_ERROR("Unknown exception in task '%s'", task_name.c_str());
             }
             if (TaskInfo* my_info = GetThreadLocalTaskInfo()) {
+                ForgetWatchdogTask(my_info);
                 my_info->exited.store(true, std::memory_order_release);
             }
             NotifyReblockWaiter();
@@ -509,6 +514,7 @@ class RTOSMock : public RTOS {
         }
 
         // Clean up resources
+        ForgetWatchdogTask(task_info);
         {
             std::lock_guard<std::timed_mutex> lock(tasksMutex_);
             auto node = tasks_.extract(thread);
@@ -546,6 +552,13 @@ class RTOSMock : public RTOS {
                     targets.push_back(&task_info);
                 }
             }
+        }
+        for (TaskInfo* task_info : targets) {
+            ForgetWatchdogTask(task_info);
+        }
+        {
+            std::lock_guard<std::mutex> lock(watchdog_mutex_);
+            watchdog_paused_nodes_.erase(node_address);
         }
         for (TaskInfo* task_info : targets) {
             WakeTaskToStop(*task_info);
@@ -2692,6 +2705,194 @@ class RTOSMock : public RTOS {
         return false;
     }
 
+    // Task watchdog
+
+    /**
+     * @brief A task that stayed subscribed for longer than the watchdog
+     * timeout without feeding
+     */
+    struct WatchdogTrip {
+        std::string task_name;     ///< Name given at CreateTask()
+        std::string node_address;  ///< Node the task belongs to
+        uint64_t time_ms;          ///< Time at which the trip was seen
+        uint64_t last_feed_ms;     ///< Time of the task's last feed
+    };
+
+    /**
+     * @brief Calls made on the task watchdog since ResetWatchdog()
+     */
+    struct WatchdogStats {
+        uint32_t subscribes = 0;    ///< Tasks put under the watchdog
+        uint32_t unsubscribes = 0;  ///< Tasks taken out of the watchdog
+        uint32_t feeds = 0;         ///< Feeds of subscribed tasks
+        uint32_t pauses = 0;        ///< WatchdogPauseAll() calls
+        uint32_t resumes = 0;       ///< WatchdogResumeAll() calls
+    };
+
+    bool WatchdogSubscribe(TaskHandle_t task = nullptr) override {
+        TaskInfo* info = WatchdogTaskInfo(task);
+        if (!info) {
+            return false;
+        }
+        const bool self = info == GetThreadLocalTaskInfo();
+        const uint64_t now = WatchdogNowMs();
+        std::lock_guard<std::mutex> lock(watchdog_mutex_);
+        auto [it, inserted] = watchdog_tasks_.try_emplace(info);
+        if (inserted) {
+            it->second.name = info->name;
+            it->second.last_feed_ms = now;
+            ++watchdog_stats_.subscribes;
+            watchdog_task_count_.fetch_add(1, std::memory_order_relaxed);
+        }
+        if (self && it->second.node_address.empty()) {
+            it->second.node_address = GetCurrentTaskNodeAddress();
+        }
+        return true;
+    }
+
+    void WatchdogUnsubscribe(TaskHandle_t task = nullptr) override {
+        if (TaskInfo* info = WatchdogTaskInfo(task)) {
+            ForgetWatchdogTask(info, /*count=*/true);
+        }
+    }
+
+    /**
+     * @brief Restart the timeout of the calling task
+     *
+     * A feed that comes later than the timeout is recorded as a trip first.
+     */
+    void WatchdogFeed() override {
+        TaskInfo* info = GetThreadLocalTaskInfo();
+        if (!info) {
+            return;
+        }
+        const uint64_t now = WatchdogNowMs();
+        std::lock_guard<std::mutex> lock(watchdog_mutex_);
+        auto it = watchdog_tasks_.find(info);
+        if (it == watchdog_tasks_.end()) {
+            return;
+        }
+        if (it->second.node_address.empty()) {
+            it->second.node_address = GetCurrentTaskNodeAddress();
+        }
+        RecordWatchdogTripLocked(it->second, now);
+        it->second.last_feed_ms = now;
+        it->second.tripped = false;
+        ++watchdog_stats_.feeds;
+    }
+
+    /**
+     * @brief Stop watching the tasks of the calling task's node
+     */
+    void WatchdogPauseAll() override {
+        std::lock_guard<std::mutex> lock(watchdog_mutex_);
+        watchdog_paused_nodes_.insert(GetCurrentTaskNodeAddress());
+        ++watchdog_stats_.pauses;
+    }
+
+    /**
+     * @brief Watch the tasks of the calling task's node again
+     */
+    void WatchdogResumeAll() override {
+        const std::string node = GetCurrentTaskNodeAddress();
+        const uint64_t now = WatchdogNowMs();
+        std::lock_guard<std::mutex> lock(watchdog_mutex_);
+        watchdog_paused_nodes_.erase(node);
+        for (auto& [info, entry] : watchdog_tasks_) {
+            if (entry.node_address == node) {
+                entry.last_feed_ms = now;
+            }
+        }
+        ++watchdog_stats_.resumes;
+    }
+
+    uint32_t GetWatchdogTimeoutMs() override {
+        std::lock_guard<std::mutex> lock(watchdog_mutex_);
+        return watchdog_timeout_ms_;
+    }
+
+    /**
+     * @brief Set the timeout of the simulated task watchdog
+     *
+     * @param timeout_ms Timeout in milliseconds, 0 for a platform without a
+     *        task watchdog
+     */
+    void SetWatchdogTimeoutMs(uint32_t timeout_ms) {
+        std::lock_guard<std::mutex> lock(watchdog_mutex_);
+        watchdog_timeout_ms_ = timeout_ms;
+    }
+
+    /**
+     * @brief Record a trip for every subscribed task whose last feed is
+     * older than the timeout
+     *
+     * advanceTime() calls it after every event, so a starved task is seen at
+     * the first event after its deadline. A task is reported once until it
+     * feeds again.
+     */
+    void CheckWatchdog() {
+        if (watchdog_task_count_.load(std::memory_order_relaxed) == 0) {
+            return;
+        }
+        const uint64_t now = WatchdogNowMs();
+        std::lock_guard<std::mutex> lock(watchdog_mutex_);
+        for (auto& [info, entry] : watchdog_tasks_) {
+            RecordWatchdogTripLocked(entry, now);
+        }
+    }
+
+    /**
+     * @brief Trips recorded since ResetWatchdog()
+     */
+    std::vector<WatchdogTrip> GetWatchdogTrips() {
+        CheckWatchdog();
+        std::lock_guard<std::mutex> lock(watchdog_mutex_);
+        return watchdog_trips_;
+    }
+
+    /**
+     * @brief Names of the tasks of a node that are subscribed now
+     *
+     * @param node_address Node address, empty for every node
+     */
+    std::vector<std::string> GetWatchedTaskNames(
+        const std::string& node_address = "") {
+        std::lock_guard<std::mutex> lock(watchdog_mutex_);
+        std::vector<std::string> names;
+        for (const auto& [info, entry] : watchdog_tasks_) {
+            if (node_address.empty() || entry.node_address == node_address) {
+                names.push_back(entry.name);
+            }
+        }
+        std::sort(names.begin(), names.end());
+        return names;
+    }
+
+    /**
+     * @brief Whether WatchdogPauseAll() is in effect for a node
+     */
+    bool IsWatchdogPaused(const std::string& node_address) {
+        std::lock_guard<std::mutex> lock(watchdog_mutex_);
+        return watchdog_paused_nodes_.count(node_address) != 0;
+    }
+
+    WatchdogStats GetWatchdogStats() {
+        std::lock_guard<std::mutex> lock(watchdog_mutex_);
+        return watchdog_stats_;
+    }
+
+    /**
+     * @brief Forget trips, counters and pauses, and restore the default
+     * timeout; subscriptions of running tasks stay
+     */
+    void ResetWatchdog() {
+        std::lock_guard<std::mutex> lock(watchdog_mutex_);
+        watchdog_trips_.clear();
+        watchdog_stats_ = {};
+        watchdog_paused_nodes_.clear();
+        watchdog_timeout_ms_ = kDefaultWatchdogTimeoutMs;
+    }
+
    private:
     struct TaskInfo {
         std::string name;
@@ -2797,6 +2998,74 @@ class RTOSMock : public RTOS {
     /// thread exits. Guarded by tasksMutex_.
     std::list<std::map<std::thread*, TaskInfo>::node_type> detached_tasks_;
     mutable std::timed_mutex tasksMutex_;
+
+    // Task watchdog (guarded by watchdog_mutex_)
+    struct WatchdogEntry {
+        std::string name;
+        std::string node_address;
+        uint64_t last_feed_ms = 0;
+        bool tripped = false;  ///< Reported and not fed since
+    };
+
+    /// Timeout of the ESP-IDF task watchdog as the Arduino core builds it
+    static constexpr uint32_t kDefaultWatchdogTimeoutMs = 5000;
+    std::mutex watchdog_mutex_;
+    std::map<const TaskInfo*, WatchdogEntry> watchdog_tasks_;
+    std::set<std::string> watchdog_paused_nodes_;
+    std::vector<WatchdogTrip> watchdog_trips_;
+    WatchdogStats watchdog_stats_;
+    uint32_t watchdog_timeout_ms_ = kDefaultWatchdogTimeoutMs;
+    /// Mirrors watchdog_tasks_.size() for the fast path of CheckWatchdog()
+    std::atomic<uint32_t> watchdog_task_count_{0};
+
+    /// Time the watchdog measures with: virtual or real milliseconds
+    uint64_t WatchdogNowMs() {
+        if (timeMode_ == TimeMode::kRealTime) {
+            return static_cast<uint64_t>(
+                std::chrono::duration_cast<std::chrono::milliseconds>(
+                    std::chrono::steady_clock::now().time_since_epoch())
+                    .count());
+        }
+        return virtualTimeMsAtomic_.load(std::memory_order_acquire);
+    }
+
+    /// Task entry for a handle, or for the calling task when it is nullptr
+    TaskInfo* WatchdogTaskInfo(TaskHandle_t task) {
+        if (!task) {
+            return GetThreadLocalTaskInfo();
+        }
+        std::lock_guard<std::timed_mutex> lock(tasksMutex_);
+        auto it = tasks_.find(static_cast<std::thread*>(task));
+        return it == tasks_.end() ? nullptr : &it->second;
+    }
+
+    /// Take a task out of the watchdog
+    void ForgetWatchdogTask(const TaskInfo* info, bool count = false) {
+        if (!info) {
+            return;
+        }
+        std::lock_guard<std::mutex> lock(watchdog_mutex_);
+        if (watchdog_tasks_.erase(info) != 0) {
+            watchdog_task_count_.fetch_sub(1, std::memory_order_relaxed);
+            if (count) {
+                ++watchdog_stats_.unsubscribes;
+            }
+        }
+    }
+
+    /// Record a trip when the entry is watched and its last feed is older
+    /// than the timeout
+    void RecordWatchdogTripLocked(WatchdogEntry& entry, uint64_t now) {
+        if (entry.tripped || watchdog_timeout_ms_ == 0 ||
+            watchdog_paused_nodes_.count(entry.node_address) != 0 ||
+            now - entry.last_feed_ms <= watchdog_timeout_ms_) {
+            return;
+        }
+        entry.tripped = true;
+        watchdog_trips_.push_back(
+            {entry.name, entry.node_address, now, entry.last_feed_ms});
+    }
+
     /// Tasks created per (creator node address, task name); keys of tasks
     /// with the same name order by creation. Guarded by tasksMutex_
     std::map<std::string, uint32_t> task_name_counts_;

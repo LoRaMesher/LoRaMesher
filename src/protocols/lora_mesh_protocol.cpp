@@ -353,6 +353,12 @@ Result LoRaMeshProtocol::Configure(const LoRaMeshProtocolConfig& config) {
             config.getNodeCapabilities());
     }
 
+    // The radio event task waits with a timeout from here on, so that it
+    // can feed the watchdog once Start() has checked the timeout
+    if (config.getTaskWatchdog().enabled && hardware_) {
+        hardware_->PrepareTaskWatchdog();
+    }
+
     return Result::Success();
 }
 
@@ -438,6 +444,15 @@ Result LoRaMeshProtocol::Start() {
             "split the mesh into networks that never merge (cross-network "
             "merge is not implemented). Set NETWORK_MANAGER on one node and "
             "NODE_ONLY on the others.");
+    }
+
+    if (config_.getTaskWatchdog().enabled) {
+        result = StartTaskWatchdog();
+        if (!result) {
+            LOG_ERROR("%s", result.GetErrorMessage().c_str());
+            RollbackStart();
+            return result;
+        }
     }
 
     task_gate_.RequestRun();
@@ -956,6 +971,124 @@ uint32_t LoRaMeshProtocol::GetSlotDuration() const {
     return superframe_service_->GetSlotDuration();
 }
 
+uint32_t LoRaMeshProtocol::GetRequiredWatchdogTimeoutMs() const {
+    if (!superframe_service_ || !hardware_) {
+        return 0;
+    }
+    const auto max_frame_size =
+        static_cast<uint8_t>(service_config_.network_config.max_packet_size);
+    return TaskWatchdogConfig::RequiredTimeoutMs(
+        superframe_service_->GetSlotDuration(),
+        hardware_->getTimeOnAir(max_frame_size));
+}
+
+void LoRaMeshProtocol::SetTaskWatchdogActive(bool active) {
+    watchdog_active_.store(active);
+    task_progress_.SetWatchdogEnabled(active);
+    superframe_service_->GetTaskProgress().SetWatchdogEnabled(active);
+    // The update task may wait a whole slot: it subscribes or unsubscribes
+    // at its next loop pass, so make that pass happen now
+    superframe_service_->WakeUpdateTask();
+    hardware_->SetTaskWatchdogEnabled(active);
+}
+
+Result LoRaMeshProtocol::StartTaskWatchdog() {
+    uint32_t platform_ms = config_.getTaskWatchdog().platform_timeout_ms;
+    if (platform_ms == 0) {
+        platform_ms = GetRTOS().GetWatchdogTimeoutMs();
+    }
+    watchdog_platform_timeout_ms_.store(platform_ms);
+    const uint32_t slot_ms = superframe_service_->GetSlotDuration();
+    const uint32_t required_ms = GetRequiredWatchdogTimeoutMs();
+    watchdog_planned_slot_ms_.store(slot_ms);
+
+    if (platform_ms == 0) {
+        SetTaskWatchdogActive(false);
+        return Result(
+            LoraMesherErrorCode::kInvalidParameter,
+            "Task watchdog: the timeout of the platform's watchdog is not "
+            "known. Pass it to withTaskWatchdog(). This configuration needs "
+            "at least " +
+                std::to_string(required_ms) + " ms");
+    }
+    if (required_ms > platform_ms) {
+        SetTaskWatchdogActive(false);
+        return Result(
+            LoraMesherErrorCode::kInvalidParameter,
+            "Task watchdog: a timeout of " + std::to_string(platform_ms) +
+                " ms is too short, this configuration needs at least " +
+                std::to_string(required_ms) + " ms (slot of " +
+                std::to_string(slot_ms) +
+                " ms). Give the platform's task watchdog that timeout "
+                "(esp_task_wdt_reconfigure() with timeout_ms = " +
+                std::to_string(required_ms) +
+                ", or esp_task_wdt_init() before ESP-IDF 5) and then call "
+                "withTaskWatchdog(" +
+                std::to_string(required_ms) + ")");
+    }
+    SetTaskWatchdogActive(true);
+    LOG_INFO("Task watchdog: tasks subscribe, timeout %" PRIu32
+             " ms, needed %" PRIu32 " ms",
+             platform_ms, required_ms);
+    return Result::Success();
+}
+
+void LoRaMeshProtocol::RefreshTaskWatchdog() {
+    const uint32_t slot_ms = superframe_service_->GetSlotDuration();
+    if (slot_ms == watchdog_planned_slot_ms_.load()) {
+        return;
+    }
+    watchdog_planned_slot_ms_.store(slot_ms);
+    const uint32_t platform_ms = watchdog_platform_timeout_ms_.load();
+    const uint32_t required_ms = GetRequiredWatchdogTimeoutMs();
+    const bool active = platform_ms != 0 && required_ms <= platform_ms;
+    if (active == watchdog_active_.load()) {
+        return;
+    }
+    SetTaskWatchdogActive(active);
+    if (active) {
+        LOG_INFO("Task watchdog: tasks subscribe again, needed %" PRIu32 " ms",
+                 required_ms);
+    } else {
+        LOG_WARNING("Task watchdog: tasks unsubscribe, the slot of %" PRIu32
+                    " ms needs a timeout of %" PRIu32 " ms and it is %" PRIu32
+                    " ms",
+                    slot_ms, required_ms, platform_ms);
+    }
+}
+
+TaskHealth LoRaMeshProtocol::GetTaskHealth() const {
+    TaskHealth health;
+    health.protocol_task_loops = task_progress_.GetLoopCount();
+    health.protocol_task_watched = task_progress_.IsWatched();
+    if (superframe_service_) {
+        const os::TaskProgress& progress =
+            superframe_service_->GetTaskProgress();
+        health.superframe_task_loops = progress.GetLoopCount();
+        health.superframe_task_watched = progress.IsWatched();
+        health.time_since_last_slot_ms =
+            superframe_service_->GetTimeSinceLastSlotMs();
+        const uint32_t superframe_ms =
+            superframe_service_->GetSuperframeDuration();
+        if (superframe_ms != 0) {
+            health.superframes_since_last_slot =
+                health.time_since_last_slot_ms / superframe_ms;
+        }
+    }
+    if (hardware_) {
+        health.radio_task_loops = hardware_->GetRadioTaskLoopCount();
+        health.radio_task_watched = hardware_->IsRadioTaskWatched();
+    }
+    health.watchdog_enabled = config_.getTaskWatchdog().enabled;
+    health.watchdog_active = watchdog_active_.load();
+    health.watchdog_required_timeout_ms =
+        started_.load() ? GetRequiredWatchdogTimeoutMs() : 0;
+    health.watchdog_platform_timeout_ms =
+        health.watchdog_enabled ? watchdog_platform_timeout_ms_.load()
+                                : GetRTOS().GetWatchdogTimeoutMs();
+    return health;
+}
+
 void LoRaMeshProtocol::SetRouteUpdateCallback(
     lora_mesh::INetworkService::RouteUpdateCallback callback) {
     if (network_service_) {
@@ -1043,11 +1176,19 @@ void LoRaMeshProtocol::ProtocolTaskFunction(void* parameters) {
 
     Result result = Result::Success();
 
+    os::TaskProgress& progress = protocol->task_progress_;
+
     while (!gate.ShouldExit()) {
         if (!gate.IsRunRequested()) {
+            progress.Leave();
             gate.Park();
             continue;
         }
+        // The configuration is set while this task is parked
+        if (protocol->config_.getTaskWatchdog().enabled) {
+            protocol->RefreshTaskWatchdog();
+        }
+        progress.LoopPass();
 
         const uint32_t now_ms = rtos.getTickCount();
         if (now_ms - last_stack_log_ms >= kStackLogIntervalMs) {
@@ -1196,6 +1337,8 @@ void LoRaMeshProtocol::ProtocolTaskFunction(void* parameters) {
                             data.arrival_time_ms;
                         protocol->OnSlotTransition(data.slot,
                                                    data.new_superframe);
+                        // One more slot handled by this loop
+                        progress.LoopPass();
                     }
                     break;
                 }
@@ -1285,6 +1428,7 @@ void LoRaMeshProtocol::ProtocolTaskFunction(void* parameters) {
         rtos.YieldTask();
     }
 
+    progress.Leave();
     utils::TaskMonitor::UnregisterCurrentTask();
     LOG_INFO("Protocol task ending");
     gate.SignalExited();
@@ -1868,7 +2012,15 @@ void LoRaMeshProtocol::SleepThroughSleepRun() {
     // the timer, so the time the sleep clock counted is what the RTOS reports
     const auto requested_ms =
         static_cast<uint32_t>(sleep_clock.ToClockMs(ctx.sleep_duration_ms));
+    // No task runs while the MCU sleeps, so none can feed the watchdog
+    const bool watchdog_configured = config_.getTaskWatchdog().enabled;
+    if (watchdog_configured) {
+        GetRTOS().WatchdogPauseAll();
+    }
     const uint32_t counted_ms = GetRTOS().LightSleep(requested_ms);
+    if (watchdog_configured) {
+        GetRTOS().WatchdogResumeAll();
+    }
     const auto real_ms =
         static_cast<uint32_t>(sleep_clock.ToRealMs(counted_ms));
     if (counted_ms != real_ms) {
@@ -1998,6 +2150,10 @@ bool LoRaMeshProtocol::TryDeepSleep(uint32_t until_active_ms,
              " ms early)",
              sleep_ms, blob->size(), margin);
     current_power_state_ = power::PowerState::DEEP_SLEEP;
+    // The node restarts when it wakes; nothing feeds on the way down
+    if (config_.getTaskWatchdog().enabled) {
+        GetRTOS().WatchdogPauseAll();
+    }
     GetRTOS().DeepSleep(static_cast<uint32_t>(sleep_clock.ToClockMs(sleep_ms)));
     return true;
 }

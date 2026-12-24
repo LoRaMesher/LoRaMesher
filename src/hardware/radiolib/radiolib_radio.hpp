@@ -1,6 +1,7 @@
 #pragma once
 
 #include <array>
+#include <atomic>
 #include <memory>
 #include <mutex>
 #include <queue>
@@ -9,7 +10,9 @@
 
 #include "hardware/SPIMock.hpp"
 #include "os/rtos.hpp"
+#include "os/task_progress.hpp"
 #include "types/configurations/radio_configuration.hpp"
+#include "types/configurations/task_watchdog_config.hpp"
 #include "types/messages/base_message.hpp"
 #include "types/radio/radio.hpp"
 
@@ -236,6 +239,34 @@ class RadioLibRadio : public IRadio {
     Result setCurrentLimit(float current_limit_ma) override;
 
     /**
+     * @brief Make the event task wait for an interrupt with a timeout
+     *
+     * From this call on the event task wakes at least every
+     * TaskWatchdogConfig::kRadioEventWaitMs, also when no interrupt arrives,
+     * so that it can feed the watchdog.
+     */
+    void PrepareTaskWatchdog() override;
+
+    /**
+     * @brief Put the event task under the task watchdog, or take it out
+     *
+     * The task is out of the watchdog while it is suspended, which it is
+     * whenever the radio sleeps.
+     */
+    void SetTaskWatchdogEnabled(bool enabled) override {
+        event_task_progress_.SetWatchdogEnabled(enabled &&
+                                                bounded_event_wait_.load());
+    }
+
+    uint32_t GetEventTaskLoopCount() const override {
+        return event_task_progress_.GetLoopCount();
+    }
+
+    bool IsEventTaskWatched() const override {
+        return event_task_progress_.IsWatched();
+    }
+
+    /**
      * @brief Set callback for received messages
      * 
      * The callback will be invoked for each received message. Messages are
@@ -379,6 +410,25 @@ class RadioLibRadio : public IRadio {
     /// Reusable receive buffer — eliminates per-packet heap allocation
     static constexpr size_t kRxBufferSize = 256;
     uint8_t rx_buffer_[kRxBufferSize]{};
+
+    /// Loop counter and watchdog subscription of the event task
+    os::TaskProgress event_task_progress_;
+    /// Whether the event task waits for an interrupt with a timeout
+    std::atomic<bool> bounded_event_wait_{false};
+    /// Set with the notification that only makes the event task read
+    /// bounded_event_wait_ again
+    std::atomic<bool> event_wait_changed_{false};
+
+    /**
+     * @brief Suspend the event task and take it out of the task watchdog
+     */
+    void SuspendEventTask();
+
+    /**
+     * @brief Resume the event task; it subscribes again at its next loop
+     * pass
+     */
+    void ResumeEventTask();
 
     // Mutex for thread safety
     std::mutex radio_mutex_;

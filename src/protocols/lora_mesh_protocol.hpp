@@ -19,6 +19,7 @@
 #include "lora_mesh/services/subslot_scheduler.hpp"
 #include "lora_mesh/services/superframe_service.hpp"
 #include "os/rtos.hpp"
+#include "os/task_progress.hpp"
 #include "os/task_run_gate.hpp"
 #include "types/application/application_types.hpp"
 #include "types/configurations/protocol_configuration.hpp"
@@ -341,6 +342,12 @@ class LoRaMeshProtocol : public Protocol {
      * @return uint32_t Slot duration in milliseconds
      */
     uint32_t GetSlotDuration() const;
+
+    /**
+     * @brief Read the progress counters of the library's tasks and the
+     * state of their task watchdog subscription
+     */
+    TaskHealth GetTaskHealth() const;
 
     /**
      * @brief Set route update callback
@@ -925,6 +932,44 @@ class LoRaMeshProtocol : public Protocol {
                 ///< radio stays in RX for the whole slot to catch every sender
     uint32_t current_slot_arrival_time_ms_ =
         0;  ///< GetTimeInSlot() at slot boundary (from SlotTransitionData)
+
+    // Task watchdog
+    os::TaskProgress task_progress_;  ///< Loop counter of the protocol task
+    /// Whether the three tasks are asked to subscribe
+    std::atomic<bool> watchdog_active_{false};
+    /// Timeout the platform's task watchdog runs with, 0 when not known
+    std::atomic<uint32_t> watchdog_platform_timeout_ms_{0};
+    /// Slot duration the subscription was last decided for
+    std::atomic<uint32_t> watchdog_planned_slot_ms_{0};
+
+    /**
+     * @brief Shortest watchdog timeout the live superframe and the radio
+     * settings need
+     */
+    uint32_t GetRequiredWatchdogTimeoutMs() const;
+
+    /**
+     * @brief Ask the three library tasks to subscribe, or to unsubscribe
+     */
+    void SetTaskWatchdogActive(bool active);
+
+    /**
+     * @brief Check the platform's timeout against the configuration and
+     * put the tasks under the watchdog
+     *
+     * @return Result An error that names the timeout to set when the
+     *         platform's timeout is too short or not known
+     */
+    Result StartTaskWatchdog();
+
+    /**
+     * @brief Decide the subscription again when the slot duration changed
+     *
+     * Runs on the protocol task. A node that adopts a superframe with
+     * longer slots than its watchdog timeout covers takes its tasks out of
+     * the watchdog and logs a warning.
+     */
+    void RefreshTaskWatchdog();
 
     // Runtime role change — written by application threads, read on the
     // protocol task when draining ROLE_CHANGE_REQUEST notifications.

@@ -472,6 +472,18 @@ class LoraMesher {
     DutyCycleStatus GetDutyCycleStatus() const;
 
     /**
+     * @brief Read the progress counters of the library's tasks
+     *
+     * Works with the task watchdog switch on or off. An application that
+     * runs its own supervisor reads the counters periodically and acts when
+     * one stands still, see TaskHealth.
+     *
+     * @return TaskHealth Loop counters, watchdog state and the watchdog
+     *         timeout the live configuration needs
+     */
+    TaskHealth GetTaskHealth() const;
+
+    /**
      * @brief Time on air this node used inside the duty cycle window
      *
      * @return uint32_t Airtime in milliseconds, rounded up
@@ -840,6 +852,45 @@ class LoraMesher::Builder {
             auto lora_config = protocol_config.getLoRaMeshConfig();
             policy.enabled = true;
             lora_config.setDeepSleepPolicy(policy);
+            protocol_config.setLoRaMeshConfig(lora_config);
+            config_.setProtocolConfig(protocol_config);
+        }
+        return *this;
+    }
+
+    /**
+     * @brief Put the library's tasks under the platform's task watchdog
+     *
+     * Off unless this is called. The protocol task, the superframe task and
+     * the radio event task then subscribe to the task watchdog (ESP-IDF:
+     * esp_task_wdt) and feed it once per pass of their own loop. They
+     * unsubscribe while the protocol is paused or stopped, while the radio
+     * event task is suspended and while the MCU sleeps. A task that stops
+     * looping is reported by the platform, which by default panics and
+     * restarts the node.
+     *
+     * The library does not change the watchdog's timeout. Start() fails
+     * when @p platform_timeout_ms is shorter than the configuration needs,
+     * and its message names the value to set. GetTaskHealth() reports that
+     * value too. Must follow withLoRaMeshProtocol().
+     *
+     * @param platform_timeout_ms Timeout the application gave the task
+     *        watchdog, in milliseconds. 0, the default, takes the value the
+     *        SDK was built with (CONFIG_ESP_TASK_WDT_TIMEOUT_S, 5 s in the
+     *        Arduino core). That is a compile-time value: pass the real one
+     *        when the application changed the timeout at run time with
+     *        esp_task_wdt_reconfigure() or esp_task_wdt_init()
+     * @return Builder& Reference to this builder for method chaining
+     */
+    Builder& withTaskWatchdog(uint32_t platform_timeout_ms = 0) {
+        auto protocol_config = config_.getProtocolConfig();
+        if (protocol_config.getProtocolType() ==
+            protocols::ProtocolType::kLoraMesh) {
+            auto lora_config = protocol_config.getLoRaMeshConfig();
+            TaskWatchdogConfig task_watchdog;
+            task_watchdog.enabled = true;
+            task_watchdog.platform_timeout_ms = platform_timeout_ms;
+            lora_config.setTaskWatchdog(task_watchdog);
             protocol_config.setLoRaMeshConfig(lora_config);
             config_.setProtocolConfig(protocol_config);
         }

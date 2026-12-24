@@ -85,6 +85,7 @@ Result SuperframeService::StartSuperframe() {
 
     service_start_time_ = current_time;
     last_sync_time_ = current_time;
+    last_slot_handled_ms_ = current_time;
 
     is_running_ = true;
 
@@ -690,6 +691,7 @@ Result SuperframeService::UpdateSuperframeState() {
         }
 
         last_slot_ = current_slot;
+        last_slot_handled_ms_ = GetRTOS().getTickCount();
     }
 
     // Update synchronization status
@@ -783,11 +785,14 @@ void SuperframeService::UpdateTaskFunction(void* param) {
 
     // Task loop with queue-based efficient waiting
     SuperframeNotificationType notification;
+    os::TaskProgress& progress = service->update_progress_;
     while (!gate.ShouldExit()) {
         if (!gate.IsRunRequested()) {
+            progress.Leave();
             gate.Park();
             continue;
         }
+        progress.LoopPass();
 
         // Double-check that the notification queue is still valid
         if (!service->notification_queue_) {
@@ -845,6 +850,7 @@ void SuperframeService::UpdateTaskFunction(void* param) {
         rtos.YieldTask();
     }
 
+    progress.Leave();
     utils::TaskMonitor::UnregisterCurrentTask();
     LOG_DEBUG("SuperframeService UpdateTaskFunction exiting");
     gate.SignalExited();
@@ -947,6 +953,23 @@ uint32_t SuperframeService::CalculateNextEventTimeout() const {
     const uint32_t MAX_TIMEOUT_MS = 5000;  // 5 seconds maximum sleep
     const uint32_t MIN_TIMEOUT_MS = 1;
     return std::max(std::min(timeout, MAX_TIMEOUT_MS), MIN_TIMEOUT_MS);
+}
+
+uint32_t SuperframeService::GetTimeSinceLastSlotMs() const {
+    if (!is_running_) {
+        return 0;
+    }
+    return GetRTOS().getTickCount() - last_slot_handled_ms_.load();
+}
+
+void SuperframeService::WakeUpdateTask() {
+    if (!notification_queue_) {
+        return;
+    }
+    // Sent straight to the queue: the task only has to come round its loop
+    SuperframeNotificationType notification =
+        SuperframeNotificationType::CONFIG_CHANGED;
+    GetRTOS().SendToQueue(notification_queue_, &notification, 0);
 }
 
 void SuperframeService::NotifyWokeUp() {

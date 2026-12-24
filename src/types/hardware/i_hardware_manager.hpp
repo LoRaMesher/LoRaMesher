@@ -298,6 +298,39 @@ class IHardwareManager {
     virtual DutyCycleStatus GetDutyCycleStatus() { return {}; }
 
     /**
+     * @brief Make the radio's event task able to feed the task watchdog
+     *
+     * From this call on the event task wakes at regular intervals, also
+     * when no interrupt arrives. Called before Start(). Non-pure to keep
+     * test mocks minimal: a hardware manager without a radio event task
+     * ignores the call.
+     */
+    virtual void PrepareTaskWatchdog() {}
+
+    /**
+     * @brief Put the radio's event task under the task watchdog, or take it
+     * out
+     *
+     * Takes effect at the event task's next loop pass.
+     *
+     * @param enabled Whether the event task is to be watched
+     */
+    virtual void SetTaskWatchdogEnabled(bool enabled) { (void)enabled; }
+
+    /**
+     * @brief Loop passes of the radio's event task so far
+     *
+     * @return uint32_t Count that wraps at 2^32, 0 without an event task
+     */
+    virtual uint32_t GetRadioTaskLoopCount() const { return 0; }
+
+    /**
+     * @brief Whether the radio's event task was under the task watchdog at
+     * its last loop pass
+     */
+    virtual bool IsRadioTaskWatched() const { return false; }
+
+    /**
      * @brief Time until a frame of @p length bytes fits the duty cycle limit
      *
      * Informative only: SendMessage() never waits for it.

@@ -178,6 +178,32 @@ class HardwareManager : public IHardwareManager {
     float getBandwidth() const override { return radio_config_.getBandwidth(); }
 
     /**
+     * @brief Make the radio's event task able to feed the task watchdog
+     *
+     * Called before Initialize(), the radio is told when it is created.
+     */
+    void PrepareTaskWatchdog() override {
+        task_watchdog_prepared_ = true;
+        if (radio_) {
+            radio_->PrepareTaskWatchdog();
+        }
+    }
+
+    void SetTaskWatchdogEnabled(bool enabled) override {
+        if (radio_) {
+            radio_->SetTaskWatchdogEnabled(enabled);
+        }
+    }
+
+    uint32_t GetRadioTaskLoopCount() const override {
+        return radio_ ? radio_->GetEventTaskLoopCount() : 0;
+    }
+
+    bool IsRadioTaskWatched() const override {
+        return radio_ && radio_->IsEventTaskWatched();
+    }
+
+    /**
      * @brief Update the pin configuration
      * 
      * @param pin_config New pin configuration
@@ -248,6 +274,8 @@ class HardwareManager : public IHardwareManager {
     // State
     bool is_initialized_ = false;  ///< Whether hardware is initialized
     bool is_running_ = false;      ///< Whether hardware is running
+    /// Whether the radio's event task has to be able to feed the watchdog
+    bool task_watchdog_prepared_ = false;
     AddressType local_address_{
         0};  ///< Pending address for radio initialization
 

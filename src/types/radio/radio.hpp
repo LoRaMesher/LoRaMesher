@@ -156,6 +156,40 @@ class IRadio {
     virtual void SetLocalAddress(AddressType address) { (void)address; }
 
     /**
+     * @brief Make the radio's event task able to feed the task watchdog
+     *
+     * From this call on the event task wakes at regular intervals, also
+     * when no interrupt arrives. Called before the radio starts to receive.
+     * A radio without an event task ignores the call.
+     */
+    virtual void PrepareTaskWatchdog() {}
+
+    /**
+     * @brief Put the radio's event task under the task watchdog, or take it
+     * out
+     *
+     * Takes effect at the event task's next loop pass. A radio without an
+     * event task ignores the call.
+     *
+     * @param enabled Whether the event task is to be watched
+     */
+    virtual void SetTaskWatchdogEnabled(bool enabled) { (void)enabled; }
+
+    /**
+     * @brief Loop passes of the radio's event task so far
+     *
+     * @return uint32_t Count that wraps at 2^32, 0 for a radio without an
+     *         event task
+     */
+    virtual uint32_t GetEventTaskLoopCount() const { return 0; }
+
+    /**
+     * @brief Whether the event task was under the task watchdog at its last
+     * loop pass
+     */
+    virtual bool IsEventTaskWatched() const { return false; }
+
+    /**
    * @brief Sets the callback function for packet reception
    * 
    * @param callback Function pointer to the callback that will be executed when a packet is received.
