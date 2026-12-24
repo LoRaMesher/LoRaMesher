@@ -112,6 +112,12 @@ class NMSuccessionTest : public ::testing::Test {
         return routing->ToBaseMessage();
     }
 
+    /// A first routing table message, with no term, makes @p neighbour
+    /// known to this node
+    void MeetNeighbour(AddressType neighbour, uint8_t index) {
+        Receive(RoutingFrame(neighbour, kManager, std::nullopt, index));
+    }
+
     void Receive(const BaseMessage& frame) {
         Result r =
             service_->ProcessReceivedMessage(frame, GetRTOS().getTickCount());
@@ -336,6 +342,7 @@ TEST_F(NMSuccessionTest, TermWrapsFrom255To0) {
 TEST_F(NMSuccessionTest, MemberAdoptsBetterViewFromRoutingFrame) {
     MakeNode(true);
     BecomeMember(2, 5);
+    MeetNeighbour(kOtherManager, 1);
 
     Receive(RoutingFrame(kOtherManager, kOtherManager, 6, 1));
 
@@ -344,9 +351,32 @@ TEST_F(NMSuccessionTest, MemberAdoptsBetterViewFromRoutingFrame) {
     EXPECT_EQ(service_->GetNmTerm(), 6);
 }
 
+TEST_F(NMSuccessionTest, MemberIgnoresViewOfUnknownSender) {
+    MakeNode(true);
+    BecomeMember(2, 5);
+
+    Receive(RoutingFrame(kOtherManager, kOtherManager, 6, 1));
+
+    EXPECT_EQ(service_->GetNetworkManagerAddress(), kManager);
+    EXPECT_EQ(service_->GetNmTerm(), 5);
+}
+
+TEST_F(NMSuccessionTest, MemberAdoptsViewRelayedByKnownNeighbour) {
+    MakeNode(true);
+    BecomeMember(2, 5);
+    MeetNeighbour(0x1009, 4);
+
+    // The neighbour follows a manager this node has no route to
+    Receive(RoutingFrame(0x1009, kOtherManager, 6, 4));
+
+    EXPECT_EQ(service_->GetNetworkManagerAddress(), kOtherManager);
+    EXPECT_EQ(service_->GetNmTerm(), 6);
+}
+
 TEST_F(NMSuccessionTest, MemberKeepsViewAgainstWorseRoutingFrame) {
     MakeNode(true);
     BecomeMember(2, 5);
+    MeetNeighbour(kOtherManager, 1);
 
     Receive(RoutingFrame(kOtherManager, kOtherManager, 4, 1));
     Receive(RoutingFrame(kOtherManager, kOtherManager, 5, 1));
@@ -373,6 +403,7 @@ TEST_F(NMSuccessionTest, ManagerYieldsToNewerTermInRoutingFrame) {
     }
     ASSERT_EQ(service_->GetState(), State::NETWORK_MANAGER);
     ASSERT_EQ(service_->GetNmTerm(), 1);
+    MeetNeighbour(kOtherManager, 1);
 
     Receive(RoutingFrame(kOtherManager, kOtherManager, 2, 1));
 
@@ -393,6 +424,9 @@ TEST_F(NMSuccessionTest, ManagerYieldsToLowerAddressOfTheSameTerm) {
     }
     ASSERT_EQ(service_->GetState(), State::NETWORK_MANAGER);
 
+    MeetNeighbour(0x1009, 4);
+    MeetNeighbour(kOtherManager, 1);
+
     // Another successor of term 1 with a higher address: this node stays
     Receive(RoutingFrame(0x1009, 0x1009, 1, 4));
     EXPECT_EQ(service_->GetState(), State::NETWORK_MANAGER);
@@ -412,6 +446,7 @@ TEST_F(NMSuccessionTest, ManagerKeepsNetworkAgainstOlderTerm) {
     ASSERT_EQ(service_->GetState(), State::NETWORK_MANAGER);
 
     // The old manager is back with the term it had
+    MeetNeighbour(kManager, 0);
     Receive(RoutingFrame(kManager, kManager, 0, 0));
     Receive(Beacon(kManager, 0));
 

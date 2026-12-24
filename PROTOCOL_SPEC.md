@@ -2286,8 +2286,8 @@ sections above.
    their owners are heard.
 3. *Follow.* A member follows a beacon of its network whose view equals its own or is better and
    ignores a beacon with a worse view (the ignored beacon does not count as heard).
-4. *Merge.* A node that reads a strictly better view in a SYNC_BEACON or in a ROUTE_TABLE whose
-   named manager it has in its routing table adopts that view. A manager that adopts a view
+4. *Merge.* A node that reads a strictly better view in a SYNC_BEACON, or in a ROUTE_TABLE from a
+   sender it already had in its routing table, adopts that view. A manager that adopts a view
    becomes a member again and keeps its control slot index.
 
 A manager with the switch on listens in the sync slots after slot 0, where forwarded beacons of a
@@ -2301,8 +2301,7 @@ A node promoted to `NETWORK_MANAGER` role at run time while it is a member takes
 
 **Limits.** `nm_term` is not stored in the deep-sleep or warm-restart snapshots. Two parts of a
 network that drift to different superframe phases are not merged by these rules. A ROUTE_TABLE
-frame carries no network id, so rule 4 trusts the routing table for the membership of the named
-manager.
+frame carries no network id, so rule 4 trusts the routing table for the membership of the sender.
 
 ### 5.10 Application Data Slot Timing API
 

@@ -409,6 +409,10 @@ Result NetworkService::ProcessRoutingTableMessage(const BaseMessage& message,
     const uint8_t remote_absent_threshold = static_cast<uint8_t>(
         rotation_steps <= 1 ? 1u : std::min<size_t>(255u, 2u * rotation_steps));
 
+    // A routing table message carries no network id: the view it names is
+    // taken only from a sender this node already had in its routing table
+    const bool sender_known = routing_table_->IsNodePresent(source);
+
     // Delegate routing table processing to the routing table implementation
     bool routes_updated = routing_table_->ProcessRoutingTableMessage(
         source, entries, reception_timestamp, local_link_quality,
@@ -460,10 +464,8 @@ Result NetworkService::ProcessRoutingTableMessage(const BaseMessage& message,
         UpdateNetworkTopology();
     }
 
-    // The routes of this message are known by now, so the manager a view
-    // names can be checked against them
     if (const auto term = routing_msg.GetNmTerm()) {
-        ApplyRoutingFrameView(*term, network_manager);
+        ApplyRoutingFrameView(*term, network_manager, sender_known);
     }
 
     return Result::Success();
@@ -4482,8 +4484,9 @@ void NetworkService::YieldToView(uint8_t term, AddressType manager) {
     }
 }
 
-void NetworkService::ApplyRoutingFrameView(uint8_t term, AddressType manager) {
-    if (!UsesSuccession() || manager == 0) {
+void NetworkService::ApplyRoutingFrameView(uint8_t term, AddressType manager,
+                                           bool sender_known) {
+    if (!UsesSuccession() || manager == 0 || !sender_known) {
         return;
     }
     const bool is_manager = state_ == ProtocolState::NETWORK_MANAGER;
@@ -4500,10 +4503,6 @@ void NetworkService::ApplyRoutingFrameView(uint8_t term, AddressType manager) {
         return;
     }
 
-    // The manager of a view of this network is one of its members
-    if (!routing_table_->IsNodePresent(manager)) {
-        return;
-    }
     if (nm_term_known_ && !IsBetterView(term, manager)) {
         return;
     }

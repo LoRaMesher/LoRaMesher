@@ -1327,8 +1327,14 @@ class NetworkService : public INetworkService {
      *
      * A strictly better view is adopted by a member, and makes a manager
      * yield.
+     *
+     * @param term Term the sender follows
+     * @param manager Manager the sender follows
+     * @param sender_known True when the sender was in the routing table
+     *        before this message. The view of an unknown sender is ignored.
      */
-    void ApplyRoutingFrameView(uint8_t term, AddressType manager);
+    void ApplyRoutingFrameView(uint8_t term, AddressType manager,
+                               bool sender_known);
 
     /// Superframe start of a member without a sync beacon: take over at the
     /// node's threshold, give the network up past the last possible rank
