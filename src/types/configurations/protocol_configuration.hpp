@@ -893,16 +893,34 @@ class ProtocolConfig {
     }
 
     /**
+     * @brief Get the active protocol configuration as LoRaMesh config, when
+     *        it is one
+     *
+     * @return const LoRaMeshProtocolConfig* The LoRaMesh config, or nullptr
+     *         when the active configuration is of another protocol
+     */
+    const LoRaMeshProtocolConfig* tryGetLoRaMeshConfig() const {
+        if (protocol_type_ != protocols::ProtocolType::kLoraMesh) {
+            return nullptr;
+        }
+        return static_cast<const LoRaMeshProtocolConfig*>(config_.get());
+    }
+
+    /**
      * @brief Get the active protocol configuration as LoRaMesh config
-     * 
+     *
+     * When the active configuration is of another protocol the reference is
+     * to a default LoRaMesh configuration. tryGetLoRaMeshConfig() tells the
+     * two cases apart.
+     *
      * @return const LoRaMeshProtocolConfig& Reference to the LoRaMesh config
-     * @throws std::bad_cast if current config is not LoRaMesh
      */
     const LoRaMeshProtocolConfig& getLoRaMeshConfig() const {
-        if (protocol_type_ != protocols::ProtocolType::kLoraMesh) {
-            throw std::bad_cast();
+        if (const LoRaMeshProtocolConfig* config = tryGetLoRaMeshConfig()) {
+            return *config;
         }
-        return static_cast<const LoRaMeshProtocolConfig&>(*config_);
+        static const LoRaMeshProtocolConfig kDefaultConfig;
+        return kDefaultConfig;
     }
 
     /**

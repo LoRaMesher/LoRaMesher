@@ -174,7 +174,8 @@ class CustomProtocolConfig : public BaseProtocolConfig {
 TEST_F(ProtocolConfigWrapperTest, DefaultIsLoRaMesh) {
     ProtocolConfig cfg;
     EXPECT_EQ(cfg.getProtocolType(), protocols::ProtocolType::kLoraMesh);
-    EXPECT_NO_THROW(cfg.getLoRaMeshConfig());
+    EXPECT_NE(cfg.tryGetLoRaMeshConfig(), nullptr);
+    EXPECT_EQ(&cfg.getLoRaMeshConfig(), cfg.tryGetLoRaMeshConfig());
 }
 
 TEST_F(ProtocolConfigWrapperTest, CreateDefaultIsValid) {
@@ -552,7 +553,7 @@ TEST_F(ProtocolConfigWrapperTest, CopyConstructorOtherTypeKeepsTheType) {
 
     ProtocolConfig copy(original);
     EXPECT_EQ(copy.getProtocolType(), protocols::ProtocolType::kCustomProtocol);
-    EXPECT_THROW(copy.getLoRaMeshConfig(), std::bad_cast);
+    EXPECT_EQ(copy.tryGetLoRaMeshConfig(), nullptr);
 }
 
 TEST_F(ProtocolConfigWrapperTest, CopyAssignmentOtherTypeKeepsTheType) {
@@ -562,7 +563,7 @@ TEST_F(ProtocolConfigWrapperTest, CopyAssignmentOtherTypeKeepsTheType) {
     assigned = original;
     EXPECT_EQ(assigned.getProtocolType(),
               protocols::ProtocolType::kCustomProtocol);
-    EXPECT_THROW(assigned.getLoRaMeshConfig(), std::bad_cast);
+    EXPECT_EQ(assigned.tryGetLoRaMeshConfig(), nullptr);
 }
 
 TEST_F(ProtocolConfigWrapperTest, CopyConstructorLoRaMesh) {
@@ -636,9 +637,15 @@ TEST_F(ProtocolConfigWrapperTest, ConstructFromUniquePtrLoRaMesh) {
     EXPECT_EQ(cfg.getLoRaMeshConfig().getMaxHops(), 11u);
 }
 
-TEST_F(ProtocolConfigWrapperTest, GetLoRaMeshConfigThrowsForAnotherType) {
+TEST_F(ProtocolConfigWrapperTest, GetLoRaMeshConfigForAnotherType) {
     ProtocolConfig cfg(std::make_unique<CustomProtocolConfig>());
-    EXPECT_THROW(cfg.getLoRaMeshConfig(), std::bad_cast);
+    EXPECT_EQ(cfg.tryGetLoRaMeshConfig(), nullptr);
+
+    // The reference form gives a default LoRaMesh configuration
+    const LoRaMeshProtocolConfig defaults;
+    const LoRaMeshProtocolConfig& fallback = cfg.getLoRaMeshConfig();
+    EXPECT_EQ(fallback.getMaxHops(), defaults.getMaxHops());
+    EXPECT_EQ(fallback.getNodeAddress(), defaults.getNodeAddress());
 }
 
 TEST_F(ProtocolConfigWrapperTest, ValidateReturnsEmptyForDefault) {
