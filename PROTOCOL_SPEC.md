@@ -20,6 +20,7 @@ This document provides the complete technical specification for the LoRaMesher p
    - 3.1 [Message Type Organization](#31-message-type-organization)
    - 3.2 [Core Message Types](#32-core-message-types)
    - 3.3 [Message Serialization](#33-message-serialization)
+   - 3.4 [Authenticated Mode](#34-authenticated-mode)
 4. [Routing Algorithm](#4-routing-algorithm)
    - 4.1 [Distance-Vector Algorithm](#41-distance-vector-algorithm)
    - 4.2 [Loop Prevention](#42-loop-prevention)
@@ -608,7 +609,7 @@ The superframe duration is not transmitted: it is `total_slots * slot_duration_m
 
 **`wire_version`**: 0 is never sent. 1 is this format. 7 is reserved.
 
-**`layout_flags`**: bit 0 is `DATA_BAND_ORDER`, bits 1 to 4 are reserved. A node refuses a network that sets a bit it does not implement.
+**`layout_flags`**: bit 0 is `DATA_BAND_ORDER`, bit 1 is `PROTECTED` (Section 3.4.3), bit 2 is reserved for a beacon with a longer tag, bits 3 and 4 are reserved. A node refuses a network that sets a bit it does not implement. A node in authenticated mode refuses a beacon without `PROTECTED`, and a node with the mode off refuses a beacon with it.
 
 `DATA_BAND_ORDER` carries a setting of the manager: it is set when the manager lays its data band out in the `INTERLEAVED` order (Section 5.1). A member lays its data band out in the announced order, whatever its own `data_band_order` says, in the same way as it takes `total_slots` from the beacon. A different order is therefore no reason to refuse a network, and the order is no part of `config_hash`.
 
@@ -817,6 +818,123 @@ All messages use little-endian byte order and are serialized using the following
 2. **Payload Serialization**: The message-specific fields followed by the application data. The `payload_size` byte of the BaseHeader is the only length field and counts both
 3. **Integrity**: The frame carries no checksum of its own. It relies on the CRC of the LoRa physical layer (enabled by default in `RadioConfig`)
 4. **Size Validation**: Ensure total size ≤ 255 bytes (LoRa constraint)
+
+### 3.4 Authenticated Mode
+
+Authenticated mode adds a 4-byte authentication tag to every frame. The tag is made with a 16-byte network key that is installed on every node. The mode is off by default. With the mode off, the frames are the frames of the sections above, byte for byte, and no code of this section runs.
+
+The mode authenticates frames. It does not hide them: every header and every payload stays readable by anyone with a LoRa receiver. Section 3.4.9 lists what the mode does not do.
+
+#### 3.4.1 Key and tag
+
+| Item | Value |
+|------|-------|
+| Network key `K_net` | 16 bytes, the same on every node of a network |
+| Tag key | `K_tag = AES-CMAC(K_net, "LMT1" ‖ 0x00)` |
+| Tag | The first 4 bytes of `AES-CMAC(K_tag, context ‖ frame ‖ extra)` |
+| `frame` | The whole frame as sent, without the tag: the 6-byte header with the protected type and the final `payload_size`, then the payload |
+| `extra` | Empty, except for the final JOIN_RESPONSE (Section 3.4.6) |
+
+The 13-byte `context` is never sent. Sender and receiver each build it from their own state:
+
+| Offset | Size | Field | Notes |
+|--------|------|-------|-------|
+| 0 | 1 | domain | 0x01 ordinary frame, 0x02 sync beacon, 0x03 final JOIN_RESPONSE |
+| 1 | 2 | network_id | Little-endian, as all fields |
+| 3 | 2 | owner | Address of the network manager |
+| 5 | 4 | net_time | Network time of the superframe (Section 3.4.3) |
+| 9 | 2 | slot | Slot of the superframe in which the frame is sent. 0 for a beacon. |
+| 11 | 2 | tx | 0 |
+
+A frame is therefore valid in one slot of one superframe of one network. The same bytes heard in another slot or another superframe fail the check.
+
+#### 3.4.2 Frame format
+
+| Offset | Size | Field | Notes |
+|--------|------|-------|-------|
+| 0 | 2 | destination | |
+| 2 | 2 | source | |
+| 4 | 1 | type | The plain type with bit 7 set: `DATA` 0x11 is sent as 0x91, `SYNC_BEACON_VERSIONED` 0x41 as 0xC1. Bit 3 is reserved and sent as 0. |
+| 5 | 1 | payload_size | Counts the plain payload and the 4 bytes of the tag |
+| 6 | n | payload | Unchanged |
+| 6 + n | 4 | tag | |
+
+The largest frame on the air stays `max_packet_size`, so slot durations do not change. The largest application payload is 4 bytes smaller. `GetMaxDataPayloadSize()` reports it.
+
+A node with the mode off refuses every frame whose type has bit 7 set, before any other parsing. A node with the mode on refuses every frame without bit 7, and every protected frame with bit 3 set, an unknown type or a length that does not match `payload_size`.
+
+#### 3.4.3 Network time and the sync beacon
+
+The network time is one 32-bit number: a 20-bit term in the upper bits and a 12-bit superframe counter in the lower bits. Only the network manager advances it, by one per superframe. A manager that starts (first start, restart, won election) takes a term above every term it has stored or followed, and writes it to flash before it sends anything. When the superframe counter reaches 4095 the manager moves to the next term. A node that would pass the last term (1,048,575) refuses the manager role and raises `kTermSpaceExhausted`.
+
+A node in authenticated mode sends the versioned sync beacon (Section 3.2.4.1) with layout flag `PROTECTED` (bit 1, value 0x02) and 4 more bytes:
+
+| Offset | Size | Field | Notes |
+|--------|------|-------|-------|
+| 0 | 21 | versioned beacon | Type 0xC1, `payload_size` 23, `layout_flags` 0x02 |
+| 21 | 4 | net_time | Network time of the superframe that this beacon opens |
+| 25 | 4 | tag | Context domain 0x02, slot 0 |
+
+The beacon is 29 bytes on the air. The tag covers the `hop_count` and the `propagation_delay_ms` that the transmitter wrote, so each forwarding node makes a new tag. A relay copies `net_time` unchanged and forwards one beacon per network time.
+
+Layout flag bit 2 (0x04) is reserved for a later beacon with a longer tag. This firmware refuses a beacon that sets it.
+
+A receiver handles a beacon that verified as follows:
+
+| Beacon | Result |
+|--------|--------|
+| Same manager, `net_time` at or above the node's time, less than 65,536 ahead | Followed: the node sets its time and its timing to it |
+| Same manager, `net_time` below the node's time | Refused |
+| Same manager, 65,536 or more ahead | The node raises `kTimeJumpNeedsRejoin`, leaves and joins again |
+| Another manager or another term of the same network, first beacon | Held: nothing changes, the node waits |
+| The same candidate again with a higher `net_time` | Followed |
+| Another `network_id` | Ignored |
+| Heard by a node that is in no network | Followed as a candidate. The node sends only its JOIN_REQUEST until the join answer verifies. |
+
+A change of manager therefore takes two beacons per hop.
+
+#### 3.4.4 What a node sends and accepts
+
+- A node sends one frame per slot. The frame must start and end inside the slot of its stamp. A frame that cannot be sent now stays in the queue.
+- A member sends and accepts ordinary frames only while its time is at most 1 superframe past the last beacon it followed. After two missed beacons it is silent until it hears a beacon again. Election frames (`NM_CLAIM`) use a window of 16 superframes.
+- A node accepts a frame only if the frame's slot is not below the last slot it accepted in. A frame that it already accepted in the current slot is recognised by its tag and dropped. Relayed copies of a group message in the same slot are still accepted.
+- A node that joined accepts and sends ordinary frames from the second superframe after its join, and election frames from the 17th.
+- A node checks at most a fixed number of tags per slot: the number of subslots of the slot plus one in a sync or discovery slot, 2 in any other slot. Further frames are dropped without an AES operation and counted.
+
+#### 3.4.5 Deep sleep
+
+The state of the mode (31 bytes) is part of the resume snapshot. A resume snapshot with it uses format version 6. A snapshot of a node with the mode off is unchanged (version 5).
+
+A node seals nothing between the capture of its resume snapshot and the first beacon it follows after the resume. Until then it accepts only beacons. After that it accepts only frames above the stamps it stored. The discovery slots at the end of a superframe lie between the resume and the beacon, so a member that deep-sleeps every superframe does not hear a JOIN_REQUEST and does not sponsor a join. A snapshot that belongs to the other mode is discarded with `kSnapshotSecurityMismatch` and the node joins again.
+
+#### 3.4.6 Joining
+
+The `JOIN_REQUEST` of a node in authenticated mode carries a 4-byte challenge as additional information, so it is 20 bytes on the air. The challenge is a counter: 3 bytes of a boot number that is written to flash before the first join after each boot or resume, and 1 byte that counts requests. It never repeats under one key.
+
+The tag of the final `JOIN_RESPONSE` (the one addressed to the joining node) uses context domain 0x03 and the challenge as `extra`. The joining node accepts the answer only with its own pending challenge. A recorded answer to an earlier request fails the check.
+
+A sponsor remembers the challenges of the 3 most recent requests it heard directly. It sends a final answer only for a challenge it holds.
+
+#### 3.4.7 Mixed networks
+
+A node in authenticated mode and a node with the mode off ignore each other. Neither joins the other's network. A node in authenticated mode that hears only a plain network creates its own network next to it after the discovery timeout.
+
+Each side reports the other once: `kPlainNetworkOnChannel` after plain frames in 3 superframes in a row, `kProtectedNetworkOnChannel` on a node with the mode off (only if a callback is set). Two networks with different keys count each other's frames as failed checks.
+
+#### 3.4.8 Counters and events
+
+`GetSecurityStats()` returns counters of sealed, accepted, failed, refused and dropped frames. Failed tag checks are also counted in flash per key. The node raises `kAuthFailuresNotice` at 1,024, `kAuthFailuresWarning` at 65,536 and `kKeyChangeRecommended` at 1,048,576. No count makes the node stop accepting frames. `kTermsConsumedFast` is raised when 16 or more terms are used within 24 hours.
+
+#### 3.4.9 Limits
+
+- The mode does not encrypt. Anyone with a LoRa receiver can read every payload and every header.
+- Every node that holds the key can forge any frame of any other node, including beacons and election claims. One key protects the whole network. Whoever extracts it from one device has it for all.
+- One device cannot be removed. To exclude a device, a new key must be installed on all the others. There is no key change over the air.
+- The tag has 4 bytes. One forged frame is accepted with a chance of 1 in 4 billion per attempt. A node only counts the failed checks that it hears itself.
+- Jamming, traffic analysis (who sends, when, how much) and a relay that repeats a frame inside its own slot are outside the protection.
+- A node that powers up waits two superframes after joining before it exchanges data.
+- The key lives in the flash of the device. Protecting the flash is the job of the platform.
+- A beacon that is repeated inside its own sync slot can shift a node's timing by less than the sync band.
 
 ---
 

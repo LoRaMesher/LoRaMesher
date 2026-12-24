@@ -5,6 +5,23 @@ All notable changes to this project are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Added
+- Authenticated mode, off by default (`Builder::withNetworkKey()` or
+  `LoRaMeshProtocolConfig::setSecurityMode()` with `setNetworkKey()`): every
+  frame carries a 4-byte AES-CMAC tag made with a 16-byte network key and
+  bound to the network, the manager, the superframe and the slot. The sync
+  beacon grows to 29 bytes and carries a network time. The largest payload
+  is 4 bytes smaller (`GetMaxDataPayloadSize()`). New:
+  `SetSecurityEventCallback()`, `GetSecurityStats()`, `GetSecurityMode()`,
+  `withSecurityStore()`. The mode authenticates frames and does not encrypt
+  them. Its limits are listed in the README. With the mode off the frames
+  and the behaviour are unchanged.
+- Resume snapshots of a node in authenticated mode use format version 6
+  and are 31 bytes longer. Snapshots of a node with the mode off stay at
+  version 5.
+
 ## [3.0.0] - 2026-12-24
 
 ### BREAKING

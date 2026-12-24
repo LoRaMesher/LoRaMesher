@@ -70,6 +70,7 @@ You can join LoRaMesher's and LoRaChat's developers and users on **[Discord](htt
 - **Multi-module support** — SX1262, SX1268, SX1276, SX1278, SX1280 via RadioLib
 - **Desktop simulation** — full native test environment with hardware mocks, no hardware required
 - **Broadcast messaging** — TTL-based flooding with per-node de-duplication
+- **Authenticated mode** (off by default) — a 4-byte authentication tag on every frame, made with a network key. It does not encrypt: see [its limits](#authenticated-mode)
 - **Memory-safe** — tested under ASAN, UBSAN, and TSAN; no heap allocations per packet on ESP32
 - **LLVM coverage** — instrumented test environment with `llvm-cov` HTML/text reports
 
@@ -691,6 +692,54 @@ mesher->SetIncompatibleNetworkCallback(
 - The hash catches configuration mistakes. It is not a protection against a sender that wants to deceive.
 
 The layout is in [PROTOCOL_SPEC.md](PROTOCOL_SPEC.md), Section 3.2.4.
+
+### Authenticated mode
+
+**Authenticated mode.** LoRaMesher can add a 4-byte authentication tag to every frame, made with a 16-byte network key that you install on every node. Nodes without the key cannot join, cannot inject frames that are accepted, and cannot replay recorded frames in a later slot.
+
+```cpp
+const security::Key128 network_key = {/* 16 bytes, the same on every node */};
+
+auto mesher = LoraMesher::Builder()
+                  .withRadioConfig(radio_config)
+                  .withLoRaMeshProtocol(mesh_config)
+                  .withNetworkKey(network_key)   // turns the mode on
+                  .Build();
+
+mesher->SetSecurityEventCallback(
+    [](security::SecurityEvent event, uint32_t value) {
+        // kAuthFailuresNotice, kAuthFailuresWarning, kKeyChangeRecommended,
+        // kTermSpaceExhausted, kTermsConsumedFast, kPlainNetworkOnChannel,
+        // kProtectedNetworkOnChannel, kTimeJumpNeedsRejoin,
+        // kSnapshotSecurityMismatch
+    });
+
+security::SecurityStats stats = mesher->GetSecurityStats();
+size_t max_payload = mesher->GetMaxDataPayloadSize();   // 4 bytes less than with the mode off
+```
+
+**What this mode does not do.**
+
+- It does not encrypt. Anyone with a LoRa receiver can read every payload and every header. Encrypt in your application if the content is private.
+- Every node that holds the key can forge any frame of any other node, including beacons and election claims. One key protects the whole network. Whoever extracts it from one device has it for all.
+- One device cannot be removed. To exclude a device, install a new key on all the others. There is no key change over the air.
+- The tag has 4 bytes. One forged frame is accepted with a chance of 1 in 4 billion per attempt. Each node counts failed checks and reports at 1,024, at 65,536 and at 1,048,576. At the last report you should change the key. A node only counts what it hears itself.
+- Jamming, traffic analysis (who sends, when, how much) and a relay that repeats a frame inside its own slot are outside the protection.
+- A node that powers up waits two superframes after joining before it exchanges data.
+- The key lives in the flash of the device. Protecting the flash is the job of the platform (flash encryption, secure boot).
+
+The mode is off by default. A protected node and an unprotected node ignore each other.
+
+Things to know before you turn it on:
+
+- Install the same key on every node of a network. Without a key the node does not start (`kSecurityNotConfigured`). It never falls back to the mode without tags.
+- The mode uses the versioned sync beacon (see above) with 4 more bytes of network time, 29 bytes on the air. At SF9 and 125 kHz the sync slot keeps 2 of 5 subslots where the plain beacon keeps 3.
+- The mode keeps a 20-byte record in flash: on ESP32 in NVS, namespace `loramesher`, key `sec_record`. A manager writes it when it starts a network and once per 4,096 superframes. A member writes it before its first join after a boot or a resume. Every node writes it once per 1,024 failed checks. On other platforms pass your own store with `withSecurityStore()`.
+- After two missed beacons a member is silent until it hears a beacon again. A change of network manager takes one superframe more per hop than with the mode off.
+- Deep sleep without rejoining keeps working. A snapshot saved with the mode off is not resumed with the mode on, and the other way round: the node joins again.
+- A member that deep-sleeps does not sponsor new nodes. Between a resume and the next beacon it accepts only beacons, and the discovery slots lie in that gap. A new node joins through the manager or through a member that stays awake.
+
+The frame format and the rules are in [PROTOCOL_SPEC.md](PROTOCOL_SPEC.md), Section 3.4.
 
 ### Spreading factor and `max_packet_size`
 
