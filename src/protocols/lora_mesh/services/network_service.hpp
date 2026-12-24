@@ -492,6 +492,28 @@ class NetworkService : public INetworkService {
     void RecordSleepForCalibration(power::SleepKind kind, uint32_t slept_ms);
 
     /**
+     * @brief Books the clock error since the last followed beacon in the
+     * timing budget of the authenticated mode, before a deep sleep
+     */
+    void BookTimingDriftBeforeSleep();
+
+    /**
+     * @brief Asks for a renewal of the timing budget when it is due
+     *
+     * The node stays in normal operation. It sends a join request under a
+     * new challenge towards the manager, and the final answer under that
+     * challenge starts the budget again. The request is sent again every
+     * few superframes until it is answered.
+     */
+    void RenewTimingBudgetIfDue();
+
+    /**
+     * @brief Sets the rate at which two awake clocks are taken to drift
+     * apart. For tests that need a short timing budget.
+     */
+    void SetAwakeClockTolerancePpm(uint32_t ppm) { awake_clock_ppm_ = ppm; }
+
+    /**
      * @brief Identifier of the network this node belongs to (0 = none)
      */
     uint16_t GetNetworkId() const { return network_id_.load(); }
@@ -903,13 +925,30 @@ class NetworkService : public INetworkService {
     void HoldSyncBeacon(const SyncBeaconMessage& sync_beacon,
                         uint32_t current_time);
 
+    /// Error bound of the sleep clock of one kind, parts per million
+    uint32_t SleepClockPpm(power::SleepKind kind) const;
+
+    /// Where a beacon puts its superframe and the honest clock error since
+    /// the last beacon the node followed
+    security::BeaconTiming MakeBeaconTiming(
+        const SyncBeaconMessage& sync_beacon,
+        uint32_t reception_timestamp) const;
+
+    /// A beacon was followed, or a join was answered: the clock error is
+    /// counted from now
+    void RestartTimingStep();
+
+    /// The node may take the manager role: outside authenticated mode
+    /// always, in it while a term is left. Reports the missing term once.
+    bool CanBecomeManager();
+
     /**
      * @brief Whether a member that is in step leaves a beacon unhandled
      *
      * Authenticated mode. A member that heard the beacon of the current
      * superframe handles no beacon outside the sync slots of its own
      * schedule. A beacon of the network time it already follows changes
-     * nothing unless it travelled fewer hops than the one it used.
+     * nothing.
      *
      * @param sync_beacon Beacon that verified
      * @param reception_timestamp Tick at which its reception ended
@@ -1959,6 +1998,21 @@ class NetworkService : public INetworkService {
     };
 
     SleepTally sleep_tally_;
+
+    // Honest clock error since the last beacon the node followed
+    // (authenticated mode)
+    uint32_t timing_mark_ms_ = 0;         ///< Tick of that beacon
+    uint32_t timing_light_slept_ms_ = 0;  ///< Light sleep since then
+    uint32_t timing_deep_drift_ms_ = 0;   ///< Error of deep sleeps since then
+    /// Rate at which two awake clocks drift apart, parts per million
+    uint32_t awake_clock_ppm_ = security::kAwakeClockTolerancePpm;
+    /// The last timing synchronization moved the schedule
+    bool schedule_moved_by_beacon_ = false;
+    /// A join request that renews the timing budget is waiting for its
+    /// answer
+    bool timing_renewal_pending_ = false;
+    /// Superframes until the request is sent again
+    uint8_t timing_renewal_wait_ = 0;
     /// How far ahead of the network the schedule was left at the last beacon
     /// (drifts below the resync threshold are not corrected)
     int32_t schedule_offset_ms_ = 0;

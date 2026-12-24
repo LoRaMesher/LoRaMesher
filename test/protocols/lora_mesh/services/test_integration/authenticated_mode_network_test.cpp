@@ -7,16 +7,20 @@
 #include <gtest/gtest.h>
 
 #include <algorithm>
+#include <iostream>
 #include <map>
 #include <memory>
 #include <utility>
 #include <vector>
 
 #include "lora_mesh_test_fixture.hpp"
+#include "security/build_options.hpp"
 #include "security/frame_tag.hpp"
 #include "security/memory_security_store.hpp"
 #include "security/security_events.hpp"
 #include "types/messages/loramesher/data_header.hpp"
+
+#if LORAMESHER_ENABLE_AUTHENTICATED_MODE
 
 namespace loramesher {
 namespace test {
@@ -44,13 +48,12 @@ class AuthenticatedModeNetworkTests : public LoRaMeshTestFixture {
         const security::Key128& key = kNetworkKey) {
         auto store = std::make_shared<security::MemorySecurityStore>();
         stores_[address] = store;
-        TestNode& node = CreateNode(
-            name, address, role, PinConfig(), RadioConfig(),
-            [key, store](LoRaMeshProtocolConfig& config) {
-                config.setSecurityMode(security::SecurityMode::kAuthenticated);
-                config.setNetworkKey(key);
-                config.setSecurityStore(store);
-            });
+        TestNode& node =
+            CreateNode(name, address, role, PinConfig(), RadioConfig(),
+                       [key, store](LoRaMeshProtocolConfig& config) {
+                           config.setNetworkKey(key);
+                           config.setSecurityStore(store);
+                       });
         WatchEvents(node);
         return node;
     }
@@ -665,6 +668,56 @@ TEST_F(AuthenticatedModeNetworkTests, ElectionGivesANewManagerAndANewTerm) {
 }
 
 /**
+ * @brief Rule T4 at the level of the protocol. A node that has no term left
+ * under its key takes no part in an election: it sends no NM_CLAIM, so it
+ * silences no node that could become the manager, and it joins the network
+ * of the node that wins. It reports the missing term once.
+ * Lean: safe_exhausted_node_refuses_role.
+ */
+TEST_F(AuthenticatedModeNetworkTests, NodeWithoutATermClaimsNothing) {
+    auto& first = CreateAuthenticatedNode("First", 0x1001, NodeRole::AUTO);
+    // The lower address gives the shorter election backoff: with a term
+    // this node would claim first
+    auto& spent = CreateAuthenticatedNode("Spent", 0x1002, NodeRole::AUTO);
+    auto& third = CreateAuthenticatedNode("Third", 0x10F0, NodeRole::AUTO);
+    SetLinkStatus(first, spent, true);
+    SetLinkStatus(first, third, true);
+    SetLinkStatus(spent, third, true);
+
+    StartUntilManager(first);
+    ASSERT_TRUE(StartNode(spent));
+    ASSERT_TRUE(WaitUntilJoined(spent, first));
+    ASSERT_TRUE(StartNode(third));
+    ASSERT_TRUE(WaitUntilJoined(third, first));
+
+    // The node restarts with a record that holds no further term
+    ShutdownNode(spent);
+    security::SecurityRecord record;
+    ASSERT_TRUE(stores_[spent.address]->Load(record));
+    record.reserved_term = security::kTermMax;
+    ASSERT_TRUE(stores_[spent.address]->Store(record));
+    ASSERT_TRUE(BootNode(spent));
+    WatchEvents(spent);
+    ASSERT_TRUE(WaitUntilJoined(spent, first, 20));
+
+    const uint32_t age = GetSuperframeDuration(first) * 20;
+    AdvanceTime(age, age, 15, 0, []() { return false; });
+    const size_t claims_before = CountSentOfType(spent, 0xC7);
+
+    ShutdownNode(first);
+    const uint32_t timeout = GetSuperframeDuration(third) * 80;
+    ASSERT_TRUE(AdvanceTime(timeout, timeout, 15, 0, [&]() {
+        return third.protocol->GetState() == ProtocolState::NETWORK_MANAGER &&
+               spent.protocol->GetState() == ProtocolState::NORMAL_OPERATION &&
+               spent.protocol->GetNetworkManager() == third.address;
+    })) << "the node with a term did not become the manager of both";
+
+    EXPECT_EQ(CountSentOfType(spent, 0xC7), claims_before);
+    EXPECT_EQ(CountEvents(spent, SecurityEvent::kTermSpaceExhausted), 1u);
+    ExpectDelivery(spent, third);
+}
+
+/**
  * @brief Rules R2.3 and F5 at the level of the protocol. In a slot that
  * allows two tag checks a member checks two forged frames and drops the
  * third without a tag check. The count starts again with the next slot.
@@ -799,5 +852,131 @@ TEST_F(AuthenticatedModeNetworkTests, MemberRestartJoinsAgain) {
     ExpectDelivery(node, manager);
 }
 
+/**
+ * @brief Rule B7, the renewal of the timing budget. A relay between the
+ * manager and a leaf renews its budget several times while one message a
+ * superframe crosses it in each direction. The relay never leaves normal
+ * operation, keeps its control slot and its data slots, the leaf behind it
+ * stays in the network, and every message arrives: a renewal costs one
+ * join request and one answer on the air and nothing else.
+ */
+TEST_F(AuthenticatedModeNetworkTests, BudgetRenewalKeepsSlotsAndRoutes) {
+    auto& manager =
+        CreateAuthenticatedNode("Manager", 0x1001, NodeRole::NETWORK_MANAGER);
+    auto& relay = CreateAuthenticatedNode("Relay", 0x1002, NodeRole::NODE_ONLY);
+    auto& leaf = CreateAuthenticatedNode("Leaf", 0x1003, NodeRole::NODE_ONLY);
+    SetLinkStatus(manager, relay, true);
+    SetLinkStatus(relay, leaf, true);
+    SetLinkStatus(manager, leaf, false);
+
+    StartUntilManager(manager);
+    ASSERT_TRUE(StartNode(relay));
+    ASSERT_TRUE(WaitUntilJoined(relay, manager)) << "relay did not join";
+    ASSERT_TRUE(StartNode(leaf));
+    ASSERT_TRUE(WaitUntilJoined(leaf, manager, 6)) << "leaf did not join";
+    ExpectDelivery(leaf, manager);
+    ExpectDelivery(manager, leaf);
+
+    const uint32_t superframe_ms = GetSuperframeDuration(manager);
+    const auto control_slot_of = [&](AddressType address) {
+        uint8_t index = 0xFF;
+        for (const auto& node : manager.protocol->GetNetworkNodes()) {
+            if (node.GetAddress() == address) {
+                index = node.control_slot_index;
+            }
+        }
+        return index;
+    };
+    const auto tx_slots_of = [](TestNode& node) {
+        std::vector<uint16_t> slots;
+        for (const auto& slot : node.protocol->GetSlotTable()) {
+            if (slot.type ==
+                types::protocols::lora_mesh::SlotAllocation::SlotType::TX) {
+                slots.push_back(slot.slot_number);
+            }
+        }
+        return slots;
+    };
+    const uint8_t relay_control_slot = control_slot_of(relay.address);
+    ASSERT_NE(relay_control_slot, 0xFF);
+    const std::vector<uint16_t> relay_tx_slots = tx_slots_of(relay);
+    const std::vector<uint16_t> leaf_tx_slots = tx_slots_of(leaf);
+    ASSERT_FALSE(relay_tx_slots.empty());
+    const size_t nodes_before = manager.protocol->GetNetworkNodes().size();
+
+    // The relay's budget lasts about 8 superframes from now on
+    auto* superframe = relay.protocol->GetSuperframeServiceForTest();
+    ASSERT_NE(superframe, nullptr);
+    const uint32_t total_slots = superframe->GetTotalSlots();
+    relay.protocol->GetNetworkServiceForTest()->SetAwakeClockTolerancePpm(
+        500000u / (8 * total_slots));
+    const size_t requests_before = CountSentOfType(relay, 0xC2);
+
+    // One message a superframe in each direction across the relay
+    constexpr uint32_t kRounds = 30;
+    manager.received_messages.clear();
+    leaf.received_messages.clear();
+    uint32_t sent_up = 0;
+    uint32_t sent_down = 0;
+    uint32_t relay_left_normal = 0;
+    uint32_t leaf_left_normal = 0;
+    for (uint32_t round = 0; round < kRounds; ++round) {
+        if (SendMessage(leaf, manager, {0xA0, static_cast<uint8_t>(round)})) {
+            ++sent_up;
+        }
+        if (SendMessage(manager, leaf, {0xB0, static_cast<uint8_t>(round)})) {
+            ++sent_down;
+        }
+        AdvanceTime(superframe_ms, superframe_ms, 15, 0, [&]() {
+            if (relay.protocol->GetState() != ProtocolState::NORMAL_OPERATION) {
+                ++relay_left_normal;
+            }
+            if (leaf.protocol->GetState() != ProtocolState::NORMAL_OPERATION) {
+                ++leaf_left_normal;
+            }
+            return false;
+        });
+    }
+    const uint32_t settle = superframe_ms * 4;
+    AdvanceTime(settle, settle, 15, 0, []() { return false; });
+
+    const security::SecurityStats stats = relay.protocol->GetSecurityStats();
+    const size_t requests = CountSentOfType(relay, 0xC2) - requests_before;
+    const size_t up = manager.received_messages.size();
+    const size_t down = leaf.received_messages.size();
+    std::cout << "[ RENEWAL  ] superframe " << superframe_ms << " ms of "
+              << total_slots << " slots, renewals " << stats.timing_renewals
+              << ", rejoins " << stats.timing_rejoins << ", join requests "
+              << requests << ", late beacons " << stats.beacon_late << ", up "
+              << up << "/" << sent_up << ", down " << down << "/" << sent_down
+              << std::endl;
+
+    // Three or more renewals in 34 superframes, each with one request
+    EXPECT_GE(stats.timing_renewals, 3u);
+    EXPECT_EQ(requests, stats.timing_renewals);
+    EXPECT_EQ(stats.timing_rejoins, 0u);
+    EXPECT_EQ(CountEvents(relay, SecurityEvent::kTimingBudgetRenewal), 0u);
+    EXPECT_EQ(stats.beacon_late, 0u);
+    // The relay and the leaf behind it never left the network
+    EXPECT_EQ(relay_left_normal, 0u);
+    EXPECT_EQ(leaf_left_normal, 0u);
+    // With the slots they had
+    EXPECT_EQ(control_slot_of(relay.address), relay_control_slot);
+    EXPECT_EQ(tx_slots_of(relay), relay_tx_slots);
+    EXPECT_EQ(tx_slots_of(leaf), leaf_tx_slots);
+    EXPECT_EQ(manager.protocol->GetNetworkNodes().size(), nodes_before);
+    // And no message was lost
+    EXPECT_EQ(sent_up, kRounds);
+    EXPECT_EQ(sent_down, kRounds);
+    EXPECT_EQ(up, sent_up);
+    EXPECT_EQ(down, sent_down);
+    for (const TestNode* node : {&manager, &relay, &leaf}) {
+        EXPECT_EQ(node->protocol->GetSecurityStats().rx_auth_failed, 0u)
+            << node->name;
+    }
+}
+
 }  // namespace test
 }  // namespace loramesher
+
+#endif  // LORAMESHER_ENABLE_AUTHENTICATED_MODE

@@ -15,6 +15,7 @@
 #include <algorithm>
 
 #include "node_reboot_fixture.hpp"
+#include "security/build_options.hpp"
 
 namespace loramesher {
 namespace test {
@@ -71,6 +72,13 @@ class DeepSleepTest : public NodeRebootFixture,
         spec.target_duty_cycle = scenario.target_duty_cycle;
         spec.authenticated = scenario.authenticated;
         spec.member_deep_sleep = TestDeepSleepPolicy();
+        if (scenario.authenticated) {
+            // The mode takes a sleeping node only with a sleep clock that
+            // keeps its timing budget for many superframes: a 32 kHz
+            // crystal
+            spec.member_deep_sleep->clock_drift_ppm = 20;
+            spec.member_deep_sleep->calibrated_drift_ppm = 20;
+        }
         spec.member_light_sleep = light_sleep_clock_ppm != 0;
         spec.member_light_sleep_clock_ppm = light_sleep_clock_ppm;
         auto nodes = BuildNetwork(spec);
@@ -237,6 +245,12 @@ TEST_P(DeepSleepTest, SleepClockErrorIsAbsorbed) {
 }
 
 TEST_P(DeepSleepTest, LargeSleepClockErrorIsCaughtByTheBeacon) {
+    if (GetParam().authenticated) {
+        GTEST_SKIP() << "In authenticated mode a sleep clock that is off by "
+                        "more than its declared figure puts the true beacon "
+                        "outside the timing budget, where it is refused "
+                        "like a recorded one";
+    }
     auto nodes = FormNetwork(GetParam());
     ASSERT_FALSE(HasFatalFailure());
     TestNode& manager = *nodes.front();
@@ -349,8 +363,10 @@ TEST_P(DeepSleepTest, ResumeAfterTheBeaconWaitsForTheNextBeacon) {
     ASSERT_TRUE(WaitForResumes(nodes, 1)) << DescribeNetwork(nodes);
 
     // The clock gains on every sleep, and one wake-up comes after the beacon
-    // slot of its superframe: the node must hear a beacon before sleeping
-    sleep_clock_error_ms_ = 200;
+    // slot of its superframe: the node must hear a beacon before sleeping.
+    // In authenticated mode the clock keeps its declared figure, because a
+    // larger error is refused there as a late beacon.
+    sleep_clock_error_ms_ = GetParam().authenticated ? 0 : 200;
     next_wake_delay_ms_ = superframe_ms_ / 3;
     ASSERT_TRUE(WaitForResumes(nodes, 4)) << DescribeNetwork(nodes);
     ASSERT_FALSE(next_wake_delay_ms_.has_value());
@@ -493,6 +509,7 @@ TEST_P(DeepSleepTest, NewNodeJoinsThroughADeepSleepingSponsor) {
     EXPECT_EQ(ExpectDataFlows(newcomer, manager, 2), 2u);
 }
 
+#if LORAMESHER_ENABLE_AUTHENTICATED_MODE
 // A resume snapshot saved with authenticated mode on is not resumed with the
 // mode off, and the other way round: the node boots as after a power cut.
 TEST_P(DeepSleepTest, SnapshotOfTheOtherModeIsNotResumed) {
@@ -509,6 +526,9 @@ TEST_P(DeepSleepTest, SnapshotOfTheOtherModeIsNotResumed) {
     } else {
         security_stores_[address] =
             std::make_shared<security::MemorySecurityStore>();
+        // The mode takes a sleeping node only with a crystal sleep clock
+        spec_.member_deep_sleep->clock_drift_ppm = 20;
+        spec_.member_deep_sleep->calibrated_drift_ppm = 20;
     }
     ASSERT_TRUE(AdvanceTime(
         superframe_ms_ * 4, superframe_ms_ * 4, kStepMs, 0,
@@ -520,6 +540,7 @@ TEST_P(DeepSleepTest, SnapshotOfTheOtherModeIsNotResumed) {
                   ? security::SecurityMode::kDisabled
                   : security::SecurityMode::kAuthenticated);
 }
+#endif  // LORAMESHER_ENABLE_AUTHENTICATED_MODE
 
 // Rule S7. A save that reports an error may have written part of the state.
 // In authenticated mode the member goes on sealing only once the store is
@@ -601,6 +622,7 @@ INSTANTIATE_TEST_SUITE_P(
         return std::string(info.param.label);
     });
 
+#if LORAMESHER_ENABLE_AUTHENTICATED_MODE
 // A star with every node in authenticated mode: a member seals nothing
 // between the capture of its state and the beacon after its resume, and data
 // still reaches it exactly once. Section 13 tests 7, 8 and 9 of the
@@ -615,6 +637,7 @@ INSTANTIATE_TEST_SUITE_P(
     [](const ::testing::TestParamInfo<DeepSleepScenario>& info) {
         return std::string(info.param.label);
     });
+#endif  // LORAMESHER_ENABLE_AUTHENTICATED_MODE
 
 }  // namespace
 }  // namespace test

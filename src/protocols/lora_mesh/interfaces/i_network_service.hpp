@@ -88,6 +88,12 @@ class INetworkService {
         /// Bytes the authenticated mode adds to every frame on air: 0 with
         /// the mode off, 4 with it on. max_packet_size counts them.
         uint8_t frame_overhead = 0;
+
+        /// Error bound of the sleep clock before and after its calibration,
+        /// parts per million. The authenticated mode counts it as honest
+        /// drift of a node that sleeps.
+        uint32_t sleep_clock_ppm = 10000;
+        uint32_t sleep_clock_calibrated_ppm = 3000;
     };
 
     // Node management methods

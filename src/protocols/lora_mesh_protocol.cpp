@@ -13,6 +13,7 @@
 
 #include "os/os_port.hpp"
 #include "protocols/lora_mesh/routing/distance_vector_routing_table.hpp"
+#include "protocols/lora_mesh/services/slot_plan.hpp"
 #include "protocols/lora_mesh/services/slot_tx_budget.hpp"
 #include "security/join_challenge.hpp"
 #include "security/nvs_security_store.hpp"
@@ -294,6 +295,7 @@ Result LoRaMeshProtocol::Configure(const LoRaMeshProtocolConfig& config) {
     config_ = config;
     pending_role_.store(config.getNodeRole(), std::memory_order_release);
 
+    // A network key turns the authenticated mode on
     const bool authenticated =
         config.getSecurityMode() == security::SecurityMode::kAuthenticated;
     if (authenticated) {
@@ -302,7 +304,6 @@ Result LoRaMeshProtocol::Configure(const LoRaMeshProtocolConfig& config) {
             return security_result;
         }
     } else {
-        config_.clearNetworkKey();
         security_engine_.reset();
     }
 
@@ -322,6 +323,23 @@ Result LoRaMeshProtocol::Configure(const LoRaMeshProtocolConfig& config) {
                 static_cast<unsigned>(requested), static_cast<unsigned>(sf),
                 static_cast<double>(bw_khz), static_cast<unsigned>(sf_safe),
                 static_cast<unsigned>(sf_safe));
+        }
+        if (authenticated) {
+            // The slot follows from the largest packet and must hold the
+            // frames of the mode
+            const uint8_t configured = config_.getMaxPacketSize();
+            const uint8_t needed = lora_mesh::AuthenticatedMaxPacketSize(
+                configured, sf_safe, config_.getGuardTime(),
+                [this](uint8_t size) { return hardware_->getTimeOnAir(size); });
+            if (needed != configured) {
+                config_.max_packet_size_ = needed;
+                LOG_WARNING(
+                    "Authenticated mode: max_packet_size raised from %u to "
+                    "%u so that a slot holds a routing table frame with its "
+                    "tag",
+                    static_cast<unsigned>(configured),
+                    static_cast<unsigned>(needed));
+            }
         }
     }
 
@@ -344,6 +362,9 @@ Result LoRaMeshProtocol::Configure(const LoRaMeshProtocolConfig& config) {
         config.getMinConsecutiveForReactivation();
     net_config.frame_overhead =
         authenticated ? static_cast<uint8_t>(security::kTagSize) : 0;
+    net_config.sleep_clock_ppm = config.getDeepSleepPolicy().clock_drift_ppm;
+    net_config.sleep_clock_calibrated_ppm =
+        config.getDeepSleepPolicy().calibrated_drift_ppm;
 
     Result result = network_service_->Configure(net_config);
     if (!result) {
@@ -389,7 +410,7 @@ Result LoRaMeshProtocol::Configure(const LoRaMeshProtocolConfig& config) {
 Result LoRaMeshProtocol::ConfigureSecurity() {
 #if !LORAMESHER_ENABLE_AUTHENTICATED_MODE
     // The node does not start without the protection it was asked for
-    config_.clearNetworkKey();
+    config_.network_key_.Clear();
     return Result(LoraMesherErrorCode::kSecurityNotBuilt,
                   "This build has no authenticated mode: compile with "
                   "LORAMESHER_ENABLE_AUTHENTICATED_MODE=1");
@@ -418,7 +439,10 @@ Result LoRaMeshProtocol::ConfigureSecurity() {
     } else {
         auto engine =
             std::make_shared<security::SecurityEngine>(node_address_, store);
-        result = engine->Init(key, config_.getSecurityRecordRecovery());
+        // A record that is replaced starts from a random boot number
+        const bool recovery = config_.getSecurityRecordRecovery();
+        result =
+            engine->Init(key, recovery, recovery ? GetRTOS().GetRandom() : 0);
         if (result) {
             security_record_replaced_ = engine->RecordWasReplaced();
             engine->SetEventCallback(
@@ -1124,10 +1148,16 @@ LoRaMeshProtocol::StartMode LoRaMeshProtocol::RestoreState() {
     }
     auto blob = store->Load();
     // The stored blob is for this start only: it is erased also when the
-    // store withholds it, so that no later start applies it
-    store->Clear();
+    // store withholds it, so that no later start applies it. In
+    // authenticated mode the erase is read back.
+    const bool erased = DiscardStoredState(*store);
     if (!blob) {
         LOG_INFO("No saved state: cold start");
+        return StartMode::kCold;
+    }
+    if (!erased) {
+        // A snapshot that is still stored could be applied a second time
+        LOG_ERROR("Saved state not erased: cold start");
         return StartMode::kCold;
     }
 
@@ -2320,6 +2350,7 @@ bool LoRaMeshProtocol::TryDeepSleep(uint32_t until_active_ms,
     if (security_engine_) {
         // From here to the resume the node seals and accepts nothing. Each
         // way out of this function that does not sleep lifts the lock.
+        network_service_->BookTimingDriftBeforeSleep();
         const auto security_state = security_engine_->Capture();
         snapshot->security.assign(security_state.begin(), security_state.end());
     }

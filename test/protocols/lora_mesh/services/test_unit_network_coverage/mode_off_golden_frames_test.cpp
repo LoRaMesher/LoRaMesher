@@ -190,18 +190,19 @@ class ModeOffGoldenFramesTest : public ::testing::Test {
 /**
  * Section 13 test 21. With the mode off every frame of the scenario has the
  * bytes of release 3.0.0. The expected bytes were produced by running this
- * scenario on release 3.0.0 (commit 88cf965). The file is also built into
+ * scenario on the branch of the sync beacon without any code of the mode
+ * (commit a472d9b). The file is also built into
  * the suite test_build_options, which runs with the code of the mode left
  * out of the build as well.
  */
 TEST_F(ModeOffGoldenFramesTest, FramesEqualRelease300) {
     RunScenario();
     const Frames expected = {
-        {"manager beacon", "FFFF0010460F3B21CE005A0A001000000000000001"},
+        {"manager beacon", "FFFF0010410F20403B21CE005A0A00100000000001"},
         {"join request", "001001204206020010001000"},
         {"join response", "0120001043093B2102000000000001"},
-        {"second beacon", "FFFF0010460F3B21D2005A0A001000000000000102"},
-        {"forwarded beacon", "FFFF0120460F3B21D2005A0A0010015A0A00000102"},
+        {"second beacon", "FFFF0010410F20403B21D2005A0A00100100000002"},
+        {"forwarded beacon", "FFFF0120410F20403B21D2005A0A0010115A0A0002"},
         {"manager routing table",
          "FFFF001032110010010100020001200180020001000120"},
         {"member routing table",

@@ -7,11 +7,14 @@
 #include <gtest/gtest.h>
 
 #include <memory>
+#include <utility>
+#include <vector>
 
 #include "os/os_port.hpp"
 #include "protocols/lora_mesh/services/message_queue_service.hpp"
 #include "protocols/lora_mesh/services/network_service.hpp"
 #include "protocols/lora_mesh/services/superframe_service.hpp"
+#include "security/build_options.hpp"
 #include "security/memory_security_store.hpp"
 #include "security/security_engine.hpp"
 #include "types/messages/loramesher/join_response_message.hpp"
@@ -27,6 +30,8 @@ TEST(AuthenticatedBeaconServiceTest, SkipOnArduino) {
 #else
 
 #include "os/rtos_mock.hpp"
+
+#if LORAMESHER_ENABLE_AUTHENTICATED_MODE
 
 namespace loramesher {
 namespace protocols {
@@ -81,7 +86,6 @@ class AuthenticatedBeaconServiceTest : public ::testing::Test {
         config_.max_packet_size = 255;
         config_.slots.default_data_slots = 2;
         config_.slots.max_network_nodes = 20;
-        config_.versioned_beacon = true;
         config_.frame_overhead = security::kTagSize;
         ASSERT_TRUE(service_->Configure(config_));
 
@@ -102,7 +106,7 @@ class AuthenticatedBeaconServiceTest : public ::testing::Test {
 
     /// A beacon as the protocol hands it to the service
     BaseMessage Beacon(uint32_t net_time, AddressType manager = kManager,
-                       uint8_t hop_count = 0) {
+                       uint8_t hop_count = 0, uint8_t layout_flags = 0) {
         auto beacon = hop_count == 0
                           ? SyncBeaconMessage::CreateOriginal(
                                 0xFFFF, manager, kNetworkId, kTotalSlots,
@@ -111,10 +115,25 @@ class AuthenticatedBeaconServiceTest : public ::testing::Test {
                                 0xFFFF, kRelay, kNetworkId, kTotalSlots,
                                 kSlotMs, manager, hop_count, 0, 0, 4);
         EXPECT_TRUE(beacon.has_value());
-        beacon->SetVersioned(wire::MakeVerFlags(wire::kWireVersion, 0),
-                             config_.slots.Sanitized().ConfigHash());
+        beacon->SetVersioned(
+            wire::MakeVerFlags(wire::kWireVersion, layout_flags),
+            config_.slots.Sanitized().ConfigHash());
         beacon->SetNetTime(net_time);
         return beacon->ToBaseMessage();
+    }
+
+    /// Timing error a join leaves with the fixture's slot and guard time
+    uint32_t JoinError() const {
+        return security::JoinTimingErrorMs(kSlotMs, config_.guard_time_ms);
+    }
+
+    /// Moves to @p offset_ms after the start of the next superframe of the
+    /// node's schedule, or before it when negative, and handles no
+    /// superframe start
+    void MoveToNextSuperframe(int32_t offset_ms) {
+        const uint32_t target = SuperframeStart() + kSuperframeMs +
+                                static_cast<uint32_t>(offset_ms);
+        mock_->advanceTime(target - mock_->getTickCount());
     }
 
     bool Receive(const BaseMessage& message) {
@@ -196,14 +215,211 @@ TEST_F(AuthenticatedBeaconServiceTest,
     EXPECT_EQ(engine_->SeenNetTime(), TimeNow());
     EXPECT_EQ(SuperframeStart(), start);
 
-    // The next superframe brings no beacon in the sync slots. The beacon
-    // that comes later in it is followed.
+    // The next superframe brings no beacon in the sync slots, so the
+    // member listens everywhere. A beacon with the timing of the network
+    // that comes later in it is followed: here one that a relay sends in
+    // its own sync slot, with the delay it took written in it.
     NextSuperframe();
-    mock_->advanceTime(kOutOfBandMs);
+    mock_->advanceTime(kInBandMs + kSlotMs);
     EXPECT_FALSE(service_->HeardSyncBeaconThisSuperframe());
-    ASSERT_TRUE(Receive(Beacon(TimeNow())));
+    auto relayed = SyncBeaconMessage::CreateForwarded(
+        0xFFFF, kRelay, kNetworkId, kTotalSlots, kSlotMs, kManager, 1, kSlotMs,
+        0, 4);
+    ASSERT_TRUE(relayed.has_value());
+    relayed->SetVersioned(wire::MakeVerFlags(wire::kWireVersion, 0),
+                          config_.slots.Sanitized().ConfigHash());
+    relayed->SetNetTime(TimeNow());
+    ASSERT_TRUE(Receive(relayed->ToBaseMessage()));
     EXPECT_TRUE(service_->ReceivedSyncBeaconWithin(0));
     EXPECT_EQ(engine_->SeenNetTime(), TimeNow());
+}
+
+/**
+ * Rule B7, the trace "one lost beacon, then a late copy". The true beacon
+ * of a superframe is lost and its recorded copy comes 12 s later, with a
+ * valid tag and a network time the member has not seen. The copy would put
+ * the superframe 12 s late: it is refused, the schedule stays, and the true
+ * beacon of the next superframe is followed.
+ * Lean: defect_a2_one_lost_beacon_holds_member_late (the trace),
+ * safe_budget_lag_bounded (the rule).
+ */
+TEST_F(AuthenticatedBeaconServiceTest, LostBeaconThenLateCopyIsRefused) {
+    NextSuperframeWithBeacon();
+    const uint32_t late = engine_->GetStats().beacon_late;
+
+    NextSuperframe();
+    const uint32_t start = SuperframeStart();
+    const uint32_t seen = engine_->SeenNetTime();
+    mock_->advanceTime(kOutOfBandMs);
+    ASSERT_FALSE(service_->HeardSyncBeaconThisSuperframe());
+    ASSERT_TRUE(Receive(Beacon(TimeNow())));
+    EXPECT_EQ(engine_->GetStats().beacon_late, late + 1);
+    EXPECT_EQ(engine_->SeenNetTime(), seen);
+    EXPECT_EQ(SuperframeStart(), start);
+    EXPECT_FALSE(service_->ReceivedSyncBeaconWithin(0));
+    EXPECT_EQ(service_->GetState(), ProtocolState::NORMAL_OPERATION);
+
+    // The network goes on and the member is still in step with it
+    NextSuperframeWithBeacon();
+    EXPECT_EQ(SuperframeStart(), start + kSuperframeMs);
+    EXPECT_EQ(engine_->GetStats().beacon_late, late + 1);
+}
+
+/**
+ * Rule B7, the trace "beacons lost in a row, each copy a little later".
+ * Every true beacon is lost and its copy comes 400 ms after the place the
+ * member expects it. Each copy alone is a small step. The sum of the steps
+ * is what the member limits: it stops at the timing error of its join, and
+ * the next copy is refused.
+ * Lean: risk_bound_above_tolerance_accumulates and
+ * risk_symmetric_bound_refuses_the_truth (the traces),
+ * safe_budget_lag_bounded (the rule).
+ */
+TEST_F(AuthenticatedBeaconServiceTest, CopiesEachALittleLaterStopAtTheBudget) {
+    constexpr uint32_t kStepMs = 400;
+    NextSuperframeWithBeacon();
+    const uint32_t true_start = SuperframeStart();
+    const uint32_t late = engine_->GetStats().beacon_late;
+
+    uint32_t followed = 0;
+    for (uint32_t round = 1; round <= 6; ++round) {
+        SCOPED_TRACE(round);
+        NextSuperframe();
+        mock_->advanceTime(kInBandMs + kStepMs);
+        ASSERT_TRUE(Receive(Beacon(TimeNow())));
+        if (engine_->SeenNetTime() == TimeNow()) {
+            ++followed;
+        }
+        // The schedule against the network never passes the bound
+        const uint32_t lag =
+            SuperframeStart() - (true_start + round * kSuperframeMs);
+        EXPECT_LE(lag, JoinError() + 2 * engine_->timing().drift_ms);
+        EXPECT_LE(
+            engine_->timing().shift_ms,
+            static_cast<int64_t>(JoinError() + engine_->timing().drift_ms));
+    }
+    // 950 ms of join error hold two steps of about 400 ms
+    EXPECT_EQ(followed, JoinError() / (kStepMs + 10));
+    EXPECT_EQ(engine_->GetStats().beacon_late, late + 6 - followed);
+    EXPECT_EQ(service_->GetState(), ProtocolState::NORMAL_OPERATION);
+}
+
+/**
+ * Rule B7, "earlier is truer". A member that copies made late hears the
+ * true beacon before its own superframe starts. The beacon puts the
+ * superframe earlier than the member's clock, which no recorded copy can
+ * do, so it is followed at once, also by a member that heard a beacon in
+ * the superframe before, and the lateness is gone.
+ * Lean: fixed_earlier_beacon_resets, fixed_earlier_beacon_ends_the_creep,
+ * safe_budget_true_beacon_followed.
+ */
+TEST_F(AuthenticatedBeaconServiceTest, EarlierTrueBeaconPutsTheMemberRight) {
+    constexpr uint32_t kStepMs = 400;
+    NextSuperframeWithBeacon();
+    const uint32_t true_start = SuperframeStart();
+    for (uint32_t round = 1; round <= 2; ++round) {
+        NextSuperframe();
+        mock_->advanceTime(kInBandMs + kStepMs);
+        ASSERT_TRUE(Receive(Beacon(TimeNow())));
+        ASSERT_EQ(engine_->SeenNetTime(), TimeNow());
+    }
+    const int64_t shift = engine_->timing().shift_ms;
+    ASSERT_GE(shift, 2 * static_cast<int64_t>(kStepMs));
+    ASSERT_TRUE(service_->HeardSyncBeaconThisSuperframe());
+
+    // The true beacon of superframe 3 arrives before the member's own
+    // superframe 3 starts
+    MoveToNextSuperframe(static_cast<int32_t>(kInBandMs) -
+                         static_cast<int32_t>(shift));
+    ASSERT_LT(mock_->getTickCount(), SuperframeStart() + kSuperframeMs);
+    ASSERT_TRUE(Receive(Beacon(TimeNow() + 1)));
+    ++index_;
+    EXPECT_EQ(engine_->SeenNetTime(), TimeNow());
+    EXPECT_LE(engine_->timing().shift_ms, 20);
+    EXPECT_LE(SuperframeStart() - (true_start + 3 * kSuperframeMs), 20u);
+    EXPECT_EQ(engine_->GetStats().beacon_late, 0u);
+}
+
+/**
+ * Rule B7. The network time decides whether a beacon is new, not its
+ * place. A member that missed beacons is fed the beacon it followed last,
+ * 12 s into a later superframe: it gives no timing however many beacons
+ * the member missed, so a node cannot be held at one time and made later
+ * with every wake.
+ * Lean: defect_a2_deep_sleeper_frozen (the trace).
+ */
+TEST_F(AuthenticatedBeaconServiceTest,
+       BeaconOfTheTimeAlreadyFollowedGivesNoTimingAfterMissedBeacons) {
+    NextSuperframeWithBeacon();
+    const uint32_t followed = TimeNow();
+    const uint32_t true_start = SuperframeStart();
+    for (uint32_t round = 1; round <= 3; ++round) {
+        SCOPED_TRACE(round);
+        NextSuperframe();
+        mock_->advanceTime(kOutOfBandMs);
+        ASSERT_FALSE(service_->HeardSyncBeaconThisSuperframe());
+        ASSERT_TRUE(Receive(Beacon(followed)));
+        ASSERT_TRUE(Receive(Beacon(followed, kManager, 1)));
+        EXPECT_EQ(engine_->SeenNetTime(), followed);
+        EXPECT_EQ(SuperframeStart(), true_start + round * kSuperframeMs);
+        EXPECT_FALSE(service_->ReceivedSyncBeaconWithin(0));
+    }
+}
+
+/**
+ * Rule B7. The budget grows only with the error an honest clock can have.
+ * When twice that error passes one slot the member no longer follows: it
+ * joins again under a new challenge, which is the only thing that renews
+ * the budget, and reports it.
+ */
+TEST_F(AuthenticatedBeaconServiceTest, UsedUpBudgetLeadsToAJoinAndAnEvent) {
+    // 1000 ppm of 20 s is 20 ms a superframe: the budget of a 1 s slot
+    // lasts 25 superframes
+    service_->SetAwakeClockTolerancePpm(1000);
+    std::vector<std::pair<security::SecurityEvent, uint32_t>> events;
+    engine_->SetEventCallback(
+        [&events](security::SecurityEvent event, uint32_t value) {
+            events.emplace_back(event, value);
+        });
+
+    // The node's clock runs at the edge of the tolerance: every beacon
+    // comes 20 ms later than the node expects it, and none is refused.
+    // From three quarters of the budget on the node asks for a renewal
+    // with a join request and stays in normal operation. Nobody answers
+    // here.
+    uint32_t superframes = 0;
+    uint32_t first_request = 0;
+    while (service_->GetState() == ProtocolState::NORMAL_OPERATION &&
+           superframes < 100) {
+        NextSuperframe();
+        mock_->advanceTime(kInBandMs + 10);
+        ASSERT_TRUE(Receive(Beacon(TimeNow())));
+        ++superframes;
+        if (first_request == 0 &&
+            message_queue_->HasMessage(MessageType::JOIN_REQUEST)) {
+            first_request = superframes;
+        }
+        if (service_->GetState() == ProtocolState::NORMAL_OPERATION) {
+            EXPECT_EQ(engine_->SeenNetTime(), TimeNow());
+            EXPECT_LE(
+                security::LatenessBoundMs(engine_->timing(), kSlotMs,
+                                          config_.guard_time_ms),
+                security::TimingBudgetMaxMs(kSlotMs, config_.guard_time_ms));
+        }
+    }
+    EXPECT_EQ(superframes, security::SuperframesPerRenewal(1000, kTotalSlots));
+    EXPECT_EQ(first_request,
+              3 * security::SuperframesPerRenewal(1000, kTotalSlots) / 4 + 1);
+    EXPECT_EQ(service_->GetState(), ProtocolState::JOINING);
+    EXPECT_FALSE(engine_->gate().joined());
+    EXPECT_TRUE(engine_->gate().tentative());
+    EXPECT_EQ(engine_->GetStats().beacon_late, 0u);
+    EXPECT_EQ(engine_->GetStats().timing_rejoins, 1u);
+    EXPECT_EQ(engine_->GetStats().timing_renewals, 0u);
+    ASSERT_EQ(events.size(), 1u);
+    EXPECT_EQ(events[0].first, security::SecurityEvent::kTimingBudgetRenewal);
+    EXPECT_LE(events[0].second,
+              security::TimingBudgetMaxMs(kSlotMs, config_.guard_time_ms));
 }
 
 /**
@@ -359,16 +575,17 @@ TEST_F(AuthenticatedBeaconServiceTest,
 
 /**
  * The data band order with the protected beacon. The beacon carries both
- * layout flags, and a member refuses a network whose data band is laid out
- * in another way than its own, after the tag check.
+ * layout flags, and a member follows the order its network announces, as
+ * with the mode off.
  */
-TEST_F(AuthenticatedBeaconServiceTest, DataBandOrderMustMatchInTheMode) {
+TEST_F(AuthenticatedBeaconServiceTest,
+       MemberFollowsTheAnnouncedOrderInTheMode) {
     NextSuperframeWithBeacon();
-    NextSuperframe();
-    mock_->advanceTime(kInBandMs);
-    const uint32_t seen = engine_->SeenNetTime();
+    ASSERT_EQ(service_->GetDataBandOrderInUse(), DataBandOrder::ASCENDING);
     const uint32_t refused_before = service_->GetIncompatibleBeaconCount();
 
+    NextSuperframe();
+    mock_->advanceTime(kInBandMs);
     auto interleaved = SyncBeaconMessage::CreateOriginal(
         0xFFFF, kManager, kNetworkId, kTotalSlots, kSlotMs, kManager, 0, 4, 3);
     ASSERT_TRUE(interleaved.has_value());
@@ -380,19 +597,20 @@ TEST_F(AuthenticatedBeaconServiceTest, DataBandOrderMustMatchInTheMode) {
               wire::kLayoutFlagDataBandOrder | wire::kLayoutFlagProtected);
 
     ASSERT_TRUE(Receive(interleaved->ToBaseMessage()));
-    EXPECT_EQ(service_->GetIncompatibleBeaconCount(), refused_before + 1);
-    EXPECT_EQ(engine_->SeenNetTime(), seen);
-    EXPECT_FALSE(service_->ReceivedSyncBeaconWithin(0));
-
-    // The same beacon with the node's own order is followed
-    ASSERT_TRUE(Receive(Beacon(TimeNow())));
-    EXPECT_EQ(service_->GetIncompatibleBeaconCount(), refused_before + 1);
+    EXPECT_EQ(service_->GetIncompatibleBeaconCount(), refused_before);
     EXPECT_EQ(engine_->SeenNetTime(), TimeNow());
+    EXPECT_EQ(service_->GetDataBandOrderInUse(), DataBandOrder::INTERLEAVED);
+
+    // And back, when the manager announces the other order
+    NextSuperframeWithBeacon();
+    EXPECT_EQ(service_->GetDataBandOrderInUse(), DataBandOrder::ASCENDING);
 }
 
 }  // namespace test
 }  // namespace lora_mesh
 }  // namespace protocols
 }  // namespace loramesher
+
+#endif  // LORAMESHER_ENABLE_AUTHENTICATED_MODE
 
 #endif  // ARDUINO
