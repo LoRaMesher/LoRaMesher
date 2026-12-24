@@ -525,6 +525,8 @@ auto mesher = LoraMesher::Builder()
 
 If you don't call `setMaxPacketSize()`, the SF-derived default is applied at protocol configuration time.
 
+`max_packet_size` counts the whole frame. `Send` and `SendBroadcast` carry at most `max_packet_size - 10` bytes of payload (232 at SF7/BW125, 41 at SF10 to SF12/BW125) and return `kInvalidParameter` for a larger one.
+
 ---
 
 ## Testing & Analysis

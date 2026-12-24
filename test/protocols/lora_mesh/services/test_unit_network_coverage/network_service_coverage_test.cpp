@@ -16,6 +16,7 @@
 #include "protocols/lora_mesh/services/network_service.hpp"
 #include "protocols/lora_mesh/services/superframe_service.hpp"
 #include "types/configurations/protocol_configuration.hpp"
+#include "types/messages/loramesher/broadcast_message.hpp"
 #include "types/messages/loramesher/data_message.hpp"
 #include "types/messages/loramesher/group_message.hpp"
 #include "types/messages/loramesher/join_request_message.hpp"
@@ -1690,6 +1691,84 @@ TEST_F(NetworkServiceCoverageTest, SendDataRejectsPayloadAboveMtu) {
     // Exactly at the MTU is accepted and queued.
     std::vector<uint8_t> at_mtu(mtu, 0xCD);
     Result ok = svc->SendData(kOtherNode, at_mtu);
+    EXPECT_TRUE(ok.IsSuccess()) << ok.GetErrorMessage();
+    EXPECT_EQ(message_queue_->GetQueueSize(SlotType::TX), 1u);
+}
+
+// ============================================================================
+// SendBroadcast applies the same max_packet_size limit as SendData: a payload
+// whose packet exceeds it is rejected and nothing is queued, a payload exactly
+// at the limit is accepted.
+// ============================================================================
+
+TEST_F(NetworkServiceCoverageTest, SendBroadcastRejectsPayloadAboveMtu) {
+    using SlotType = types::protocols::lora_mesh::SlotAllocation::SlotType;
+
+    // Configure a small MTU like SF12 (max_packet_size = 51).
+    auto svc = std::make_unique<NetworkService>(kNodeAddress, message_queue_,
+                                                superframe_, nullptr);
+    INetworkService::NetworkConfig cfg;
+    cfg.node_address = kNodeAddress;
+    cfg.max_hops = 5;
+    cfg.max_packet_size = 51;
+    cfg.default_data_slots = 2;
+    cfg.max_network_nodes = 20;
+    ASSERT_TRUE(svc->Configure(cfg));
+    svc->SetState(INetworkService::ProtocolState::NORMAL_OPERATION);
+
+    const size_t header =
+        BaseHeader::Size() + BroadcastMessage::kBroadcastFieldsSize;
+    const size_t mtu = 51u - header;
+
+    std::vector<uint8_t> too_big(mtu + 1, 0xAB);
+    Result rejected = svc->SendBroadcast(too_big);
+    EXPECT_FALSE(rejected.IsSuccess());
+    EXPECT_EQ(rejected.getErrorCode(), LoraMesherErrorCode::kInvalidParameter);
+    EXPECT_EQ(message_queue_->GetQueueSize(SlotType::TX), 0u);
+    while (message_queue_->ExtractMessageOfType(SlotType::TX)) {}
+
+    std::vector<uint8_t> at_mtu(mtu, 0xCD);
+    Result ok = svc->SendBroadcast(at_mtu);
+    EXPECT_TRUE(ok.IsSuccess()) << ok.GetErrorMessage();
+    EXPECT_EQ(message_queue_->GetQueueSize(SlotType::TX), 1u);
+}
+
+// ============================================================================
+// With the default 255-byte max_packet_size, SendBroadcast rejects every
+// payload whose serialized frame would be longer than 255 bytes.
+// ============================================================================
+
+TEST_F(NetworkServiceCoverageTest, SendBroadcastRejectsFrameAbove255Bytes) {
+    using SlotType = types::protocols::lora_mesh::SlotAllocation::SlotType;
+
+    auto svc = std::make_unique<NetworkService>(kNodeAddress, message_queue_,
+                                                superframe_, nullptr);
+    INetworkService::NetworkConfig cfg;
+    cfg.node_address = kNodeAddress;
+    cfg.max_hops = 5;
+    cfg.max_packet_size = 255;
+    cfg.default_data_slots = 2;
+    cfg.max_network_nodes = 20;
+    ASSERT_TRUE(svc->Configure(cfg));
+    svc->SetState(INetworkService::ProtocolState::NORMAL_OPERATION);
+
+    const size_t header =
+        BaseHeader::Size() + BroadcastMessage::kBroadcastFieldsSize;
+    const size_t largest_payload = 255u - header;
+
+    // Frames of 256 to 261 bytes
+    for (size_t size = largest_payload + 1; size <= largest_payload + 6;
+         ++size) {
+        std::vector<uint8_t> too_big(size, 0xAB);
+        Result rejected = svc->SendBroadcast(too_big);
+        EXPECT_FALSE(rejected.IsSuccess()) << "payload of " << size << " B";
+        EXPECT_EQ(message_queue_->GetQueueSize(SlotType::TX), 0u)
+            << "payload of " << size << " B";
+        while (message_queue_->ExtractMessageOfType(SlotType::TX)) {}
+    }
+
+    std::vector<uint8_t> largest(largest_payload, 0xCD);
+    Result ok = svc->SendBroadcast(largest);
     EXPECT_TRUE(ok.IsSuccess()) << ok.GetErrorMessage();
     EXPECT_EQ(message_queue_->GetQueueSize(SlotType::TX), 1u);
 }

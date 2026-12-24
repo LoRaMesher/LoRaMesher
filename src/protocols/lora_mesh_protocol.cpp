@@ -5,6 +5,9 @@
 
 #include "protocols/lora_mesh_protocol.hpp"
 #include "lora_mesh_protocol.hpp"
+
+#include <limits>
+
 #include "os/os_port.hpp"
 #include "protocols/lora_mesh/routing/distance_vector_routing_table.hpp"
 #include "protocols/lora_mesh/services/slot_tx_budget.hpp"
@@ -1430,6 +1433,24 @@ bool LoRaMeshProtocol::CanFitInSlot(uint8_t message_size,
     return true;
 }
 
+bool LoRaMeshProtocol::CanEverFitInSlot(size_t message_size,
+                                        uint32_t min_delay_ms) const {
+    if (message_size > std::numeric_limits<uint8_t>::max()) {
+        return false;
+    }
+    if (!hardware_ || !superframe_service_) {
+        return true;
+    }
+
+    uint32_t slot_duration = superframe_service_->GetSlotDuration();
+    if (slot_duration == 0) {
+        return true;
+    }
+    uint32_t toa_ms =
+        hardware_->getTimeOnAir(static_cast<uint8_t>(message_size));
+    return lora_mesh::FitsInSlot(0, min_delay_ms, toa_ms, slot_duration);
+}
+
 Result LoRaMeshProtocol::TrySendGuardedMessage(
     SlotAllocation::SlotType slot_type) {
     uint32_t guard_time_ms = config_.getGuardTime();
@@ -1437,6 +1458,17 @@ Result LoRaMeshProtocol::TrySendGuardedMessage(
     auto message = message_queue_service_->ExtractMessageOfType(slot_type);
     if (!message)
         return Result::Success();
+
+    // Re-queuing a message that fits no slot would keep it queued forever.
+    if (!CanEverFitInSlot(message->GetTotalSize(), guard_time_ms)) {
+        LOG_WARNING(
+            "Dropping %s message of %zu B from 0x%04X: it cannot fit a %u ms "
+            "slot",
+            slot_utils::SlotTypeToString(slot_type).c_str(),
+            message->GetTotalSize(), message->GetSource(),
+            superframe_service_ ? superframe_service_->GetSlotDuration() : 0u);
+        return Result::Success();
+    }
 
     if (!CanFitInSlot(static_cast<uint8_t>(message->GetTotalSize()),
                       guard_time_ms)) {

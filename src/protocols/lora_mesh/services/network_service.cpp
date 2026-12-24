@@ -2674,6 +2674,20 @@ Result NetworkService::SendBroadcast(std::span<const uint8_t> data) {
                       "Cannot broadcast outside normal operation");
     }
 
+    // Enforce the per-packet MTU for the active radio settings, as SendData
+    // does: the slot is sized to ToA(max_packet_size).
+    constexpr size_t kBroadcastHeaderSize =
+        BaseHeader::Size() + BroadcastMessage::kBroadcastFieldsSize;
+    if (data.size() + kBroadcastHeaderSize > config_.max_packet_size) {
+        LOG_WARNING(
+            "BROADCAST payload %zu B + %zu B header exceeds max_packet_size "
+            "%u; rejected",
+            data.size(), kBroadcastHeaderSize,
+            static_cast<unsigned>(config_.max_packet_size));
+        return Result(LoraMesherErrorCode::kInvalidParameter,
+                      "Payload exceeds max packet size for current SF");
+    }
+
     const uint8_t seq = message_cache_.NextSeq();
 
     uint8_t ttl =

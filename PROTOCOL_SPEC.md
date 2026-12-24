@@ -606,7 +606,8 @@ DataHeader Extension (4 bytes):
   ttl             (1 byte)  - Time-to-live (decremented at each hop, default = 2 × max_hops)
   seq_num         (1 byte)  - Per-source sequence number for de-duplication
 
-User payload: up to 251 bytes (255 max payload - 4 extension bytes)
+User payload: up to 245 bytes (255-byte frame - 6 BaseHeader - 4 extension),
+less when `max_packet_size` is lower (Section 7.4)
 ```
 
 **DATA_BROADCAST Message Wire Format** (same structure as DATA):
@@ -622,7 +623,7 @@ Extension (4 bytes):
   ttl             (1 byte)  - Time-to-live (default 10)
   seq_num         (1 byte)  - Per-source sequence number for de-duplication
 
-User payload: up to 251 bytes
+User payload: up to 245 bytes, less when `max_packet_size` is lower
 ```
 
 **Broadcast Behavior**:
@@ -653,7 +654,8 @@ Reliable framing prefix (5 bytes):
                               destination, identical in every attempt
   send_timestamp  (4 bytes) - Send time of this attempt, echoed in the ACK for RTT
 
-User payload: up to 246 bytes (255 - 4 extension - 5 prefix)
+User payload: up to 240 bytes (255-byte frame - 6 BaseHeader - 4 extension -
+5 prefix), less when `max_packet_size` is lower
 ```
 
 **DATA_GROUP Message Wire Format** (flood with group destination):
@@ -670,7 +672,8 @@ Extension (5 bytes):
   flags           (1 byte)  - bit0 = request_acks
   seq_num         (1 byte)  - Per-source sequence number for de-duplication
 
-User payload: up to 250 bytes (255 - 5 extension); when request_acks is set,
+User payload: up to 244 bytes (255-byte frame - 6 BaseHeader - 5 extension),
+less when `max_packet_size` is lower; when request_acks is set,
 the payload begins with the same 5-byte reliable prefix as DATA_RELIABLE
 (`msg_seq` from the sender's group stream; `seq_num` is new in every attempt).
 ```
@@ -1950,9 +1953,11 @@ Where:
 - `ToA(message_size)`: hardware-computed time-on-air for the actual message
 - `kRxProcessingMarginMs` (20 ms): margin for the receiver to finish processing before the slot ends
 
-**Non-subslotted TX** (CONTROL_TX, TX, SYNC_BEACON_TX for NM): the guard time is passed as `pre_tx_delay`. If the check fails, the message is not transmitted.
+**Non-subslotted TX** (CONTROL_TX, TX, SYNC_BEACON_TX for NM): the guard time is passed as `pre_tx_delay`. If the check fails, the message is not transmitted and is re-queued for the next slot attempt.
 
 **Subslotted TX** (DISCOVERY_TX, SYNC_BEACON_TX for non-NM): if the check fails with the subslot offset, the node retries with `pre_tx_delay = 0` (immediate TX, bypassing the subslot). If it still does not fit, the message is re-queued for the next slot attempt.
+
+**Messages that fit no slot:** in non-subslotted TX, a queued message longer than 255 bytes, or one for which the check fails even with `time_in_slot = 0`, is discarded with a warning instead of being re-queued. This covers a received frame that has to be forwarded and is too long for the slot of this network.
 
 ### 5.8 Power-Aware Slot Allocation
 
@@ -2157,7 +2162,7 @@ queued and waits to be repeated, bit 2 that this attempt is a retransmission.
 
 A member with a few neighbours saves about 300 bytes; 50 direct neighbours with their statistics
 fit in the 4 KB `RtcStateStore`. An open reliable message with a 20-byte payload adds 49 bytes.
-Eight unicast messages of 246 bytes, the most a node can have open, add 2 200 bytes. A group
+Eight unicast messages of 240 bytes, the most a node can have open, add 2 152 bytes. A group
 window with all 254 responders adds up to 788 bytes. When the store refuses a snapshot because it
 is too large, the node does not deep-sleep in that SLEEP run and keeps its state. A snapshot that
 is truncated, fails the CRC, has another magic or version, or is inconsistent is rejected and the
@@ -2924,6 +2929,8 @@ The LoRa PHY ceiling is 255 bytes. LoRaMesher additionally selects an **SF-deriv
 
 **Frame overheads (unchanged):** BaseHeader is 6 bytes. Sync beacons are 20 bytes total (6 base + 14 sync-specific) and always fit regardless of SF. DATA/DATA_BROADCAST messages carry an additional 4-byte DataHeader, so the maximum data payload for a given SF is `max_packet_size - 6 (BaseHeader) - 4 (DataHeader)`. Example: at SF10/BW125 the data payload is capped at 41 bytes. DATA_RELIABLE and acknowledged DATA_GROUP carry an extra 5-byte reliable prefix (reducing the payload cap by 5); DATA_GROUP uses a 5-byte extension (one extra flags byte versus broadcast).
 
+**Enforcement:** the send calls for DATA, DATA_BROADCAST, DATA_RELIABLE and DATA_GROUP reject a payload whose frame would exceed `max_packet_size` (`kInvalidParameter`, or an invalid message id for the reliable calls) and queue nothing. With the largest `max_packet_size` of 255 the user payload is at most 245 bytes for DATA and DATA_BROADCAST, 244 for DATA_GROUP, 240 for DATA_RELIABLE and 239 for acknowledged DATA_GROUP.
+
 **Routing fragmentation at high SF:** at SF10–SF12 the per-frame entry budget is smaller than `kMaxRoutingEntries = 24` (≈ 3 entries at SF12/BW125), so the routing layer fragments the table across superframes — see §4.6.
 
 ---
@@ -3464,7 +3471,7 @@ The LoRaMesher protocol provides a robust, scalable solution for LoRa mesh netwo
 ### Technical Specifications
 - **BaseHeader Size**: 6 bytes (destination, source, type, payload_size)
 - **Sync Beacon Size**: 20 bytes total (6 base + 14 sync-specific)
-- **Maximum Data Payload**: 251 bytes (255 max payload - 4 data header extension)
+- **Maximum Data Payload**: 245 bytes (255-byte frame - 6 BaseHeader - 4 data header extension)
 - **Route Timeout**: Default 180,000 ms (3 minutes)
 - **Memory Footprint**: Designed for resource-constrained MCUs; fits within ESP32's available SRAM
 

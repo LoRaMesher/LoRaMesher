@@ -751,7 +751,14 @@ class LoRaMeshProtocol : public Protocol {
     bool CanFitInSlot(uint8_t message_size,
                       uint32_t additional_delay_ms = 0) const;
 
+    /// Returns true if a message of this size can be transmitted in a slot of
+    /// the current duration when its transmission starts as early as possible.
+    /// @param message_size  Serialized size in bytes
+    /// @param min_delay_ms  Delay always waited before transmitting (guard time)
+    bool CanEverFitInSlot(size_t message_size, uint32_t min_delay_ms) const;
+
     /// Extracts a queued message and sends it with guard-time + ToA check.
+    /// A message that fits no slot is discarded.
     Result TrySendGuardedMessage(
         types::protocols::lora_mesh::SlotAllocation::SlotType slot_type);
 
