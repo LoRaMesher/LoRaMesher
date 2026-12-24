@@ -12,7 +12,8 @@ namespace protocols {
 namespace reliability {
 
 bool DeliveryWindows::Accept(AddressType source, StreamKind kind, uint8_t seq,
-                             uint32_t send_ts, uint32_t restart_regression_ms) {
+                             uint32_t send_ts, uint32_t restart_regression_ms,
+                             uint32_t idle_restart_ms) {
     Stream* stream = Find(source, kind);
     if (stream == nullptr) {
         stream = &Allocate();
@@ -25,6 +26,11 @@ bool DeliveryWindows::Accept(AddressType source, StreamKind kind, uint8_t seq,
 
     const int32_t ts_delta = static_cast<int32_t>(send_ts - stream->last_ts);
     if (ts_delta < -static_cast<int32_t>(restart_regression_ms)) {
+        Start(*stream, seq, send_ts);
+        return true;
+    }
+    if (idle_restart_ms <= static_cast<uint32_t>(INT32_MAX) &&
+        ts_delta > static_cast<int32_t>(idle_restart_ms)) {
         Start(*stream, seq, send_ts);
         return true;
     }

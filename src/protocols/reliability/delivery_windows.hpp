@@ -35,7 +35,12 @@ enum class StreamKind : uint8_t {
  *  - a sequence inside the window is new unless its bit is set;
  *  - a sequence a full window or more behind cannot be a retransmission and
  *    starts the stream afresh, as does a send timestamp that went back by more
- *    than the restart threshold (the sender rebooted).
+ *    than the restart threshold (the sender rebooted);
+ *  - a send timestamp more than the idle threshold ahead of the newest one
+ *    seen also starts the stream afresh: every attempt of the messages the
+ *    window remembers was sent before, so the frame is a new message even if
+ *    its sequence is remembered. This covers a sender whose 8-bit sequence
+ *    came round while this node heard none of the messages in between.
  *
  * Fixed capacity; when full, the least recently used stream is replaced.
  */
@@ -53,10 +58,14 @@ class DeliveryWindows {
      * @param send_ts Sender's timestamp of this transmission (ms)
      * @param restart_regression_ms Backward jump of @p send_ts that marks a
      *        sender restart
+     * @param idle_restart_ms Forward jump of @p send_ts beyond which no
+     *        remembered message can still be retransmitted (at most
+     *        INT32_MAX; larger values never restart the stream)
      * @return true if the message has not been delivered before
      */
     bool Accept(AddressType source, StreamKind kind, uint8_t seq,
-                uint32_t send_ts, uint32_t restart_regression_ms);
+                uint32_t send_ts, uint32_t restart_regression_ms,
+                uint32_t idle_restart_ms = UINT32_MAX);
 
     /**
      * @brief Get every stream, least recently used first

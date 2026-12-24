@@ -163,6 +163,17 @@ Behaviour changes a user can notice:
   `std::nullopt` for extra info above 249 and 246 bytes (#245).
 
 ### Fixed
+- A reliable message whose 8-bit sequence came round is no longer
+  acknowledged and then dropped as a duplicate. This happened to a group
+  member after the sender had sent 225 to 256 acknowledged messages to other
+  groups, and to any destination that missed that many reliable messages of
+  one sender. The sender was told `Delivered` and the application got
+  nothing. A receiver now starts a sender's stream afresh when the frame was
+  sent more than twice the largest retransmission timeout after the newest
+  frame it knows, and a node that has joined a group follows the sequences
+  of every acknowledged group message it hears from that sender. No frame
+  changes. With a timeout override or group window that spaces attempts
+  further apart than that, a late attempt can be delivered twice (#186).
 - A sync beacon announcing a slot duration of 0 ms is discarded. It used to
   stop the node with a division by zero (#162).
 - A node no longer advertises the reception quality measured by a neighbour,

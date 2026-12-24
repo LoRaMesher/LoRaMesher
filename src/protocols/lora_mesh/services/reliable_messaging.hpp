@@ -112,6 +112,9 @@ class ReliableMessaging {
     Result JoinGroup(AddressType group);
     Result LeaveGroup(AddressType group);
     bool IsMemberOfGroup(AddressType group) const;
+
+    /** @brief Whether this node is a member of at least one group */
+    bool HasJoinedAGroup() const;
     std::vector<AddressType> GetGroups() const;
 
     // --- Group send / receive ---

@@ -16,6 +16,7 @@ namespace {
 
 constexpr AddressType kSource = 0x0010;
 constexpr uint32_t kRegressionMs = 10000;
+constexpr uint32_t kIdleMs = 20000;
 
 }  // namespace
 
@@ -25,6 +26,12 @@ class DeliveryWindowsTest : public ::testing::Test {
                 StreamKind kind = StreamKind::kUnicast,
                 AddressType source = kSource) {
         return windows_.Accept(source, kind, seq, ts, kRegressionMs);
+    }
+
+    /// Accept with the idle threshold in use
+    bool AcceptAged(uint8_t seq, uint32_t ts) {
+        return windows_.Accept(kSource, StreamKind::kUnicast, seq, ts,
+                               kRegressionMs, kIdleMs);
     }
 
     DeliveryWindows windows_;
@@ -90,6 +97,45 @@ TEST_F(DeliveryWindowsTest, SmallClockRegressionKeepsTheWindow) {
     // A retransmission stamped earlier than a later message still dedups.
     EXPECT_TRUE(Accept(6, /*ts=*/52000));
     EXPECT_FALSE(Accept(5, /*ts=*/51000));
+}
+
+TEST_F(DeliveryWindowsTest, SequenceReturningAfterAnIdleSenderClockIsNew) {
+    EXPECT_TRUE(AcceptAged(5, /*ts=*/50000));
+    EXPECT_FALSE(AcceptAged(5, /*ts=*/50000 + kIdleMs));
+    // The same sequence, stamped later than any attempt of the first one
+    EXPECT_TRUE(AcceptAged(5, /*ts=*/50000 + 2 * kIdleMs + 1));
+}
+
+TEST_F(DeliveryWindowsTest, IdleRestartForgetsTheRememberedSequences) {
+    EXPECT_TRUE(AcceptAged(5, /*ts=*/50000));
+    EXPECT_TRUE(AcceptAged(6, /*ts=*/50100));
+    EXPECT_TRUE(AcceptAged(7, /*ts=*/50200));
+
+    EXPECT_TRUE(AcceptAged(6, /*ts=*/50200 + kIdleMs + 1));
+    EXPECT_TRUE(AcceptAged(5, /*ts=*/50200 + kIdleMs + 2));
+    EXPECT_FALSE(AcceptAged(6, /*ts=*/50200 + kIdleMs + 3));
+}
+
+TEST_F(DeliveryWindowsTest,
+       RetransmissionsInsideTheIdleThresholdStayDuplicates) {
+    EXPECT_TRUE(AcceptAged(5, /*ts=*/50000));
+    // Each attempt moves the newest timestamp, so a message retried for
+    // longer than the threshold is still one message
+    for (uint32_t attempt = 1; attempt <= 10; ++attempt) {
+        EXPECT_FALSE(AcceptAged(5, 50000 + attempt * (kIdleMs - 1)))
+            << "attempt " << attempt;
+    }
+}
+
+TEST_F(DeliveryWindowsTest, IdleThresholdHoldsAcrossClockWrap) {
+    EXPECT_TRUE(AcceptAged(5, /*ts=*/0xFFFFFF00u));
+    EXPECT_FALSE(AcceptAged(5, /*ts=*/0x00000100u));
+    EXPECT_TRUE(AcceptAged(5, /*ts=*/0x00000100u + kIdleMs + 1));
+}
+
+TEST_F(DeliveryWindowsTest, NoIdleThresholdKeepsEverySequenceRemembered) {
+    EXPECT_TRUE(Accept(5, /*ts=*/50000));
+    EXPECT_FALSE(Accept(5, /*ts=*/50000 + 100 * kIdleMs));
 }
 
 TEST_F(DeliveryWindowsTest, UnicastAndGroupStreamsAreIndependent) {
