@@ -4306,8 +4306,10 @@ Result NetworkService::ForwardJoinRequest(
         join_request
             .GetSource(),  // Preserve original source for end-to-end tracking
         join_request.GetRequestedSlots(),
-        join_request.GetAdditionalInfo(),  // The challenge, when present
-        next_hop,                          // Set next hop for routing
+        // In authenticated mode the challenge travels with the request
+        security_engine_ ? join_request.GetAdditionalInfo()
+                         : std::vector<uint8_t>{},
+        next_hop,  // Set next hop for routing
         join_request.GetHeader()
             .GetSponsorAddress(),       // Preserve sponsor address
         join_request.GetHopCount() + 1  // Increment hop count for forwarding
