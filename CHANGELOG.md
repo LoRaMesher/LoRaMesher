@@ -241,6 +241,18 @@ Other changes:
   `Estimate()` gives the superframe, delay, capacity and radio time for a
   network size. See `README.md` "Network presets" and
   `examples/preset_example`.
+- Experimental, off by default: an interleaved order of the data band.
+  `SlotConfig::data_band_order = DataBandOrder::INTERLEAVED` (or
+  `setDataBandOrder()`) gives the data slots in the order `0 3 1 2 2 1 3 0`
+  where the default gives `0 0 1 1 2 2 3 3` (4 nodes, 2 slots each), so a
+  packet towards the manager crosses several hops in one superframe. In the
+  simulator the uplink over 4 hops takes 27.7 slots on average (was 143.7)
+  and the downlink 1 slot more. The order is not announced on the air: every
+  node of a network must use the same one. See `PROTOCOL_SPEC.md` §5.1.
+- Experimental, off by default: `setDataTxRequiresSyncBeacon(true)` makes a
+  member skip its data TX slots in a superframe whose sync beacon it did not
+  receive. `LoRaMeshProtocol::GetDataSlotsGivenUp()` counts them. Under frame
+  loss this lowers delivery, which is why it stays off.
 
 ### Fixed
 - A reliable message whose 8-bit sequence came round is no longer
