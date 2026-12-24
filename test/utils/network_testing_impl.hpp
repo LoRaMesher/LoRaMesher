@@ -394,7 +394,12 @@ class VirtualNetwork {
             msg.snr = snr;
             arrivals.push_back(std::move(msg));
         }
+        TransmitObserver observer = transmit_observer_;
         nodes_lock.unlock();
+
+        if (observer) {
+            observer(source, now, toa, data);
+        }
 
         LOG_DEBUG("Time-on-Air for message: %u ms", toa);
         QueueTransmission(source, now, toa, std::move(arrivals));
@@ -613,6 +618,22 @@ class VirtualNetwork {
     void SetDropFilter(DropFilter filter) {
         std::lock_guard<std::mutex> lock(nodes_mutex_);
         drop_filter_ = std::move(filter);
+    }
+
+    /// Told about every transmission: source, start time, time on air, frame
+    using TransmitObserver =
+        std::function<void(uint32_t source, uint32_t start_ms, uint32_t toa_ms,
+                           const std::vector<uint8_t>& data)>;
+
+    /**
+     * @brief Report every transmission to @p observer (empty: none)
+     *
+     * The observer runs on the transmitting thread with the network
+     * unlocked, before the receivers are served.
+     */
+    void SetTransmitObserver(TransmitObserver observer) {
+        std::lock_guard<std::mutex> lock(nodes_mutex_);
+        transmit_observer_ = std::move(observer);
     }
 
     /**
@@ -872,6 +893,7 @@ class VirtualNetwork {
     std::function<uint32_t()> time_source_;
     float packet_loss_rate_;
     DropFilter drop_filter_;
+    TransmitObserver transmit_observer_;
     uint32_t seed_ = kDefaultSeed;
     std::atomic<uint32_t> dropped_message_count_{0};
     std::map<uint32_t, uint32_t>
