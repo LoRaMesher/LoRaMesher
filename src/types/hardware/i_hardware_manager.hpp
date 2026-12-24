@@ -278,8 +278,9 @@ class IHardwareManager {
     /**
      * @brief Choose how SendMessage() transmits
      *
-     * Off, the default: SendMessage() returns when the frame has left the
-     * radio and has delivered the kTransmitted event. On: SendMessage()
+     * Off, the state of new hardware: SendMessage() returns when the frame
+     * has left the radio and has delivered the kTransmitted event. On, set
+     * by the protocol when the radio can do it: SendMessage()
      * returns when the transmission has started, and the radio delivers
      * kTransmitted, or kTransmittedTimeout, when it has ended.
      *

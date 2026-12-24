@@ -494,7 +494,8 @@ class LoRaMeshProtocolConfig : public BaseProtocolConfig {
     /**
      * @brief How the protocol task transmits
      *
-     * @return TransmitMode kBlocking, kInterruptDriven or kAuto
+     * @return TransmitMode kAuto by default, kBlocking or kInterruptDriven
+     *         when forced
      */
     TransmitMode getTransmitMode() const { return transmit_mode_; }
 
@@ -524,7 +525,7 @@ class LoRaMeshProtocolConfig : public BaseProtocolConfig {
     /**
      * @brief Let the radio decide how the protocol task transmits
      *
-     * Interrupt driven when the radio reports that it can end a
+     * The default. Interrupt driven when the radio reports that it can end a
      * transmission by interrupt (a radio module with its interrupt line
      * connected), blocking when it cannot. The choice is made when the
      * protocol starts, see LoRaMeshProtocol::IsTransmitInterruptDriven().
@@ -846,7 +847,7 @@ class LoRaMeshProtocolConfig : public BaseProtocolConfig {
     /// Message blocks of the pool, 0 to derive the number
     uint16_t message_pool_blocks_ = 0;
     /// How the protocol task transmits
-    TransmitMode transmit_mode_ = TransmitMode::kBlocking;
+    TransmitMode transmit_mode_ = TransmitMode::kAuto;
     float link_quality_ewma_alpha_ =
         0.30f;  ///< EWMA smoothing factor for link quality
     uint8_t consecutive_missed_for_inactivation_ =

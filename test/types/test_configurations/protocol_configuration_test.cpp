@@ -713,7 +713,8 @@ TEST_F(LoRaMeshConfigTest, MessagePoolIsOnUnlessTurnedOff) {
 
 TEST_F(LoRaMeshConfigTest, TransmitModeSetters) {
     LoRaMeshProtocolConfig config;
-    EXPECT_EQ(config.getTransmitMode(), TransmitMode::kBlocking);
+    // The radio decides unless a mode is forced
+    EXPECT_EQ(config.getTransmitMode(), TransmitMode::kAuto);
 
     config.setInterruptDrivenTransmit(true);
     EXPECT_EQ(config.getTransmitMode(), TransmitMode::kInterruptDriven);
