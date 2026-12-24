@@ -219,6 +219,13 @@ class LoRaMeshProtocol : public Protocol {
     void SetDataReceivedExCallback(
         lora_mesh::NetworkService::DataReceivedExCallback callback);
 
+    /** @brief Register the callback for networks this node cannot join */
+    void SetIncompatibleNetworkCallback(
+        lora_mesh::NetworkService::IncompatibleNetworkCallback callback);
+
+    /** @brief Number of sync beacons refused as incompatible */
+    uint32_t GetIncompatibleBeaconCount() const;
+
     /**
      * @brief Pause all protocol services
      *
@@ -455,6 +462,17 @@ class LoRaMeshProtocol : public Protocol {
      * @return uint32_t Slot duration in milliseconds
      */
     uint32_t GetSlotDuration();
+
+    /**
+     * @brief Order of the data band the slot table is laid out in
+     *
+     * A manager uses its configured order. A member uses the order its
+     * manager announces in the sync beacon, whatever its own configuration
+     * says.
+     */
+    DataBandOrder GetDataBandOrderInUse() const {
+        return network_service_->GetDataBandOrderInUse();
+    }
 
     /**
      * @brief Get current slot table

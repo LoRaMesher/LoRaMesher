@@ -272,9 +272,9 @@ TEST_F(LoRaMeshConfigTest, ValidateMaxHopsZero) {
 }
 
 TEST_F(LoRaMeshConfigTest, ValidateMaxHopsTooLarge) {
-    config_.setMaxHops(17);
+    config_.setMaxHops(16);
     EXPECT_FALSE(config_.IsValid());
-    EXPECT_EQ(config_.Validate(), "Max hops too large (maximum 16)");
+    EXPECT_EQ(config_.Validate(), "Max hops too large (maximum 15)");
 }
 
 TEST_F(LoRaMeshConfigTest, ValidateGuardTimeTooShort) {
@@ -310,7 +310,7 @@ TEST_F(LoRaMeshConfigTest, ValidateBoundaryMaxHopsMin) {
 }
 
 TEST_F(LoRaMeshConfigTest, ValidateBoundaryMaxHopsMax) {
-    config_.setMaxHops(16);
+    config_.setMaxHops(15);
     EXPECT_TRUE(config_.IsValid());
     EXPECT_EQ(config_.Validate(), "");
 }
@@ -402,42 +402,42 @@ TEST_F(LoRaMeshConfigTest, ValidateSlotBandsLargerThanDefaultSuperframe) {
 }
 
 TEST_F(LoRaMeshConfigTest, ValidateBoundarySlotBandsFillSuperframe) {
-    // 3 * (16 + 1) sync and discovery slots, 68 control and 136 data slots
+    // 3 * (15 + 1) sync and discovery slots, 69 control and 138 data slots
     // fill a superframe of 255 slots
     SlotConfig slots = config_.getSlotConfig();
     slots.max_superframe_slots = 255;
     config_.setSlotConfig(slots);
-    config_.setMaxHops(16);
-    config_.setMaxNetworkNodes(68);
+    config_.setMaxHops(15);
+    config_.setMaxNetworkNodes(69);
     config_.setDefaultDataSlots(2);
-    config_.setMaxDataSlots(136);
+    config_.setMaxDataSlots(138);
     EXPECT_EQ(config_.Validate(), "");
 
-    config_.setMaxDataSlots(137);
-    config_.setMaxNetworkNodes(69);
+    config_.setMaxDataSlots(139);
+    config_.setMaxNetworkNodes(70);
     EXPECT_EQ(config_.Validate(),
               "Slot parameters need more slots than the largest superframe");
 }
 
 TEST_F(LoRaMeshConfigTest, ValidateBoundarySlotBandsFillDefaultSuperframe) {
-    // 3 * (16 + 1) sync and discovery slots, 206 control and 255 data slots
+    // 3 * (15 + 1) sync and discovery slots, 209 control and 255 data slots
     // fill the default superframe limit of 512 slots
-    config_.setMaxHops(16);
-    config_.setMaxNetworkNodes(206);
+    config_.setMaxHops(15);
+    config_.setMaxNetworkNodes(209);
     config_.setDefaultDataSlots(2);
     config_.setMaxDataSlots(255);
     EXPECT_EQ(config_.Validate(), "");
 
-    config_.setMaxNetworkNodes(207);
+    config_.setMaxNetworkNodes(210);
     EXPECT_EQ(config_.Validate(),
               "Slot parameters need more slots than the largest superframe");
 }
 
 TEST_F(LoRaMeshConfigTest, ValidateSlotBandsCountDiscoverySlotsPerHop) {
-    // 16 hops, 206 control and 255 data slots fill 512 slots with two
+    // 15 hops, 209 control and 255 data slots fill 512 slots with two
     // discovery slots per hop layer; a third one per layer does not fit
-    config_.setMaxHops(16);
-    config_.setMaxNetworkNodes(206);
+    config_.setMaxHops(15);
+    config_.setMaxNetworkNodes(209);
     config_.setDefaultDataSlots(2);
     config_.setMaxDataSlots(255);
     SlotConfig slots = config_.getSlotConfig();

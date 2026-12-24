@@ -573,7 +573,7 @@ Avoid configuring two NMs in the same area — their networks stay separate for 
 
 #### Network depth
 
-A network is at most `max_hops` hops deep, 5 by default and 16 at most. The Network Manager refuses the join of a node that is further away, so that node does not become a member. For a deeper network call `protocol.setMaxHops(n)` with the same value on every node. Each extra hop adds slots to every superframe and lengthens the timeouts that scale with the depth.
+A network is at most `max_hops` hops deep, 5 by default and 15 at most. The Network Manager refuses the join of a node that is further away, so that node does not become a member. For a deeper network call `protocol.setMaxHops(n)` with the same value on every node. Each extra hop adds slots to every superframe and lengthens the timeouts that scale with the depth.
 
 **Approximate time from boot to a fully joined node** (at SF7 / BW 125 kHz with the default 10-slot, 10 s discovery-phase superframes):
 
@@ -669,6 +669,28 @@ The figures are for 10 nodes, 3 hops deep, coding rate 4/5, and come from the co
 | Faster `LOW_LATENCY` in the 10 % sub-band | `radio.setFrequency(869.525)`, `protocol.setTargetDutyCycle(0.1)`, `min_sleep_fraction = 0` | Superframe 5.25 s (21 slots of 250 ms), payload 44 bytes, radio on 81 % |
 
 See `examples/preset_example`.
+
+### Networks a node does not join
+
+The sync beacon carries a wire version, layout flags and a hash of the slot configuration that all nodes must share. A node checks them before it transmits anything, and reports a network it does not join:
+
+```cpp
+mesher->SetIncompatibleNetworkCallback(
+    [](const wire::IncompatibleNetwork& network) {
+        // network.reason: kLegacyFormat, kSize, kWireVersion,
+        //                 kLayoutFlags or kConfigHash
+        // network.network_id, network.network_manager, network.seen, network.expected
+    });
+```
+
+- A node whose `default_data_slots`, `max_data_slots`, `max_network_nodes`, `discovery_slots_per_hop` or `min_superframe_slots` differ from the manager's refuses the network with reason `kConfigHash`.
+- A network of release 2.0.0 is reported with reason `kLegacyFormat`. Nodes of 2.0.0 and 3.0.0 do not join each other.
+- Each network is reported once. Every refused beacon is counted (`GetIncompatibleBeaconCount()`).
+- The data band order is no reason to refuse: the manager announces its `data_band_order` and every member uses the announced order, whatever it is configured with (`GetDataBandOrderInUse()`).
+- `max_hops` is limited to 15.
+- The hash catches configuration mistakes. It is not a protection against a sender that wants to deceive.
+
+The layout is in [PROTOCOL_SPEC.md](PROTOCOL_SPEC.md), Section 3.2.4.
 
 ### Spreading factor and `max_packet_size`
 
@@ -948,7 +970,7 @@ One optional behaviour is off by default and can be measured with `test/protocol
 
 | Switch | Setter on `LoRaMeshProtocolConfig` | Scope |
 |--------|------------------------------------|-------|
-| Interleaved order of the data band | `setDataBandOrder(DataBandOrder::INTERLEAVED)` | Network-wide: every node must use the same order |
+| Interleaved order of the data band | `setDataBandOrder(DataBandOrder::INTERLEAVED)` | Network-wide: set it on the manager, the members follow the order its beacon announces |
 
 See `PROTOCOL_SPEC.md` §5.1 for what it does. The suite runs every scenario (lines of 3 to 8 nodes, a tree, two rings, every start slot of the superframe, control indices out of hop order, a join under traffic, missed beacons, an incomplete routing table, a route change, 10 % and 30 % frame loss) once per order and per seed, and asserts correctness only.
 
