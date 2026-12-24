@@ -47,8 +47,29 @@ class LimitedStateStore : public storage::MemoryStateStore {
                           "State does not fit in the store");
         }
         last_saved_size_ = data.size();
-        return MemoryStateStore::Save(data);
+        Result saved = MemoryStateStore::Save(data);
+        if (saved && saves_fail_after_writing_) {
+            ++failed_saves_;
+            return Result(LoraMesherErrorCode::kHardwareError,
+                          "State write reported an error");
+        }
+        return saved;
     }
+
+    void Clear() override {
+        if (!clears_refused_) {
+            MemoryStateStore::Clear();
+        }
+    }
+
+    /// Make Save() write the blob and then report an error
+    void FailSavesAfterWriting(bool fail) { saves_fail_after_writing_ = fail; }
+
+    /// Make Clear() leave the blob in the store
+    void RefuseClears(bool refuse) { clears_refused_ = refuse; }
+
+    /// Number of Save() calls that wrote the blob and reported an error
+    size_t GetFailedSaves() const { return failed_saves_; }
 
     std::optional<std::vector<uint8_t>> Load() override {
         if (loads_refused_) {
@@ -82,6 +103,9 @@ class LimitedStateStore : public storage::MemoryStateStore {
     std::atomic<size_t> last_rejected_size_{0};
     std::atomic<size_t> rejected_saves_{0};
     std::atomic<bool> loads_refused_{false};
+    std::atomic<bool> saves_fail_after_writing_{false};
+    std::atomic<bool> clears_refused_{false};
+    std::atomic<size_t> failed_saves_{0};
 };
 
 class NodeRebootFixture : public RoutingTestFixture {

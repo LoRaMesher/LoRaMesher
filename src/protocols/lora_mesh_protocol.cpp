@@ -1681,6 +1681,12 @@ void LoRaMeshProtocol::OnSlotTransition(uint16_t current_slot,
     if (security_engine_) {
         security_engine_->StartSlot();
         tag_check_cap_ = TagCheckCap(SlotAllocation::SlotType::RX);
+        if (new_superframe && state_erase_pending_) {
+            // Once per superframe, in every state of the node
+            if (auto store = config_.getStateStore()) {
+                DiscardStoredState(*store);
+            }
+        }
     }
 
     // Handle new superframe
@@ -2232,11 +2238,31 @@ Result LoRaMeshProtocol::CheckResumeStateCapacity(
             "store");
 }
 
+bool LoRaMeshProtocol::DiscardStoredState(storage::IStateStore& store) {
+    store.Clear();
+    if (!security_engine_) {
+        return true;
+    }
+    if (store.Load().has_value()) {
+        if (!state_erase_pending_) {
+            LOG_ERROR("Resume snapshot not erased: the node stays silent");
+        }
+        state_erase_pending_ = true;
+        return false;
+    }
+    state_erase_pending_ = false;
+    security_engine_->Unlock();
+    return true;
+}
+
 bool LoRaMeshProtocol::TryDeepSleep(uint32_t until_active_ms,
                                     uint16_t next_active_slot) {
     const power::DeepSleepPolicy& policy = config_.getDeepSleepPolicy();
     auto store = config_.getStateStore();
     if (!policy.enabled || !store || !store->AllowsFrequentWrites()) {
+        return false;
+    }
+    if (state_erase_pending_ && !DiscardStoredState(*store)) {
         return false;
     }
     const power::SleepClockCalibration sleep_clock =
@@ -2311,17 +2337,18 @@ bool LoRaMeshProtocol::TryDeepSleep(uint32_t until_active_ms,
     if (!result) {
         LOG_WARNING("No deep sleep: %s", result.GetErrorMessage().c_str());
         if (security_engine_) {
-            // The node goes on sealing: whatever part of the state was
-            // written must never be resumed
-            store->Clear();
+            // The node goes on sealing only once whatever part of the state
+            // was written is erased, so that it is never resumed
+            DiscardStoredState(*store);
+            return false;
         }
         return keep_awake();
     }
     // The application may have queued a message meanwhile; it would be lost
     if (message_queue_service_->HasAnyMessages()) {
-        store->Clear();
+        DiscardStoredState(*store);
         LOG_DEBUG("No deep sleep: messages queued");
-        return keep_awake();
+        return false;
     }
     LOG_INFO("Deep sleep for %" PRIu32 " ms (state %zu bytes, waking %" PRIu32
              " ms early)",

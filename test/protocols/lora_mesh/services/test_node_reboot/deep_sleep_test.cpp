@@ -521,6 +521,50 @@ TEST_P(DeepSleepTest, SnapshotOfTheOtherModeIsNotResumed) {
                   : security::SecurityMode::kAuthenticated);
 }
 
+// Rule S7. A save that reports an error may have written part of the state.
+// In authenticated mode the member goes on sealing only once the store is
+// empty again: while the erase fails it stays silent, and it sends again
+// when the erase works. With the mode off the member goes on as before.
+TEST_P(DeepSleepTest, SnapshotThatCannotBeErasedKeepsTheNodeSilent) {
+    auto nodes = FormNetwork(GetParam());
+    ASSERT_FALSE(HasFatalFailure());
+    ASSERT_TRUE(WaitForResumes(nodes, 1)) << DescribeNetwork(nodes);
+    TestNode& member = *nodes.back();
+    LimitedStateStore& store = *stores_.at(member.address);
+    const auto sent = [&]() {
+        return virtual_network_.GetSentMessages(member.address).size();
+    };
+
+    store.FailSavesAfterWriting(true);
+    store.RefuseClears(true);
+    const size_t failed = store.GetFailedSaves();
+    ASSERT_TRUE(AdvanceTime(superframe_ms_ * 4, superframe_ms_ * 4, kStepMs, 0,
+                            [&]() { return store.GetFailedSaves() > failed; }))
+        << DescribeNetwork(nodes);
+    ASSERT_TRUE(store.Load().has_value());
+
+    // Three superframes with the snapshot still in the store
+    const size_t sent_before = sent();
+    AdvanceTime(superframe_ms_ * 3, superframe_ms_ * 3, kStepMs, 0,
+                []() { return false; });
+    ASSERT_NE(member.protocol, nullptr);
+    EXPECT_FALSE(IsSleeping(member));
+    if (GetParam().authenticated) {
+        EXPECT_EQ(sent(), sent_before)
+            << "the member sent frames while its snapshot was stored";
+    } else {
+        EXPECT_GT(sent(), sent_before);
+    }
+
+    // The store works again: the member erases the snapshot and sends
+    store.FailSavesAfterWriting(false);
+    store.RefuseClears(false);
+    const size_t sent_locked = sent();
+    ASSERT_TRUE(AdvanceTime(superframe_ms_ * 8, superframe_ms_ * 8, kStepMs, 0,
+                            [&]() { return sent() > sent_locked; }))
+        << DescribeNetwork(nodes);
+}
+
 TEST_P(DeepSleepTest, LateWakeFallsBackToRejoining) {
     auto nodes = FormNetwork(GetParam());
     ASSERT_FALSE(HasFatalFailure());

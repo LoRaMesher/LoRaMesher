@@ -741,6 +741,17 @@ class LoRaMeshProtocol : public Protocol {
     bool TryDeepSleep(uint32_t until_active_ms, uint16_t next_active_slot);
 
     /**
+     * @brief Erases a resume snapshot the node does not sleep with
+     *
+     * In authenticated mode the store is read back. While it still holds a
+     * snapshot the node stays locked, and the erase is tried again at the
+     * start of every superframe.
+     *
+     * @return true when the node may go on (the lock is lifted)
+     */
+    bool DiscardStoredState(storage::IStateStore& store);
+
+    /**
      * @brief Process messages for current slot type
      * 
      * @param slot_type Type of current slot
@@ -1004,6 +1015,8 @@ class LoRaMeshProtocol : public Protocol {
     uint8_t tag_check_cap_ = 2;
     /// Frames of the other kind dropped until the last superframe start
     uint32_t other_kind_drops_seen_ = 0;
+    /// A discarded resume snapshot is still in the store
+    bool state_erase_pending_ = false;
     /// Superframes in a row that brought frames of the other kind
     uint8_t other_kind_superframes_ = 0;
     bool other_kind_event_raised_ = false;
