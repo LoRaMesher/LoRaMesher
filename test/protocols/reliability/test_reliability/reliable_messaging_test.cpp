@@ -407,6 +407,30 @@ TEST_F(ReliableMessagingTest, OpenMessageThatCannotBeTrackedIsReported) {
     EXPECT_EQ(messaging_->GetReliablePendingCount(), 1u);
 }
 
+/**
+ * @brief A node that has finished a reliable message to each of 254 peers
+ *        can still send a reliable message to one more peer.
+ */
+TEST_F(ReliableMessagingTest, SendsReliablyToMorePeersThanSequenceStreams) {
+    constexpr AddressType kFirstPeer = 0x0100;
+    constexpr size_t kPeers = 254;
+
+    for (size_t i = 0; i < kPeers; ++i) {
+        const auto destination = static_cast<AddressType>(kFirstPeer + i);
+        ASSERT_NE(
+            messaging_->SendReliable(destination, payload_, 0, 100).source, 0u)
+            << "peer " << i;
+        RunFor(2 * kSuperframeMs);
+        ASSERT_EQ(messaging_->GetReliablePendingCount(), 0u) << "peer " << i;
+    }
+    ASSERT_EQ(outcomes_.size(), kPeers);
+
+    const auto next_peer = static_cast<AddressType>(kFirstPeer + kPeers);
+    EXPECT_NE(messaging_->SendReliable(next_peer, payload_, 0, 100).source, 0u)
+        << "No message is pending, yet peer number " << kPeers + 1
+        << " is refused";
+}
+
 }  // namespace test
 }  // namespace lora_mesh
 }  // namespace protocols
