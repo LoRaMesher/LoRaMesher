@@ -432,6 +432,21 @@ class NetworkService : public INetworkService {
     }
 
     /**
+     * @brief True from a join until the nodes around the new member listen
+     *        to its data slots
+     *
+     * A new member announces its control slot in its first routing table
+     * message, and the nodes that hear it add its data slots to their
+     * schedule at their next sync beacon. Until the second sync beacon after
+     * the join, a frame the member sends in its data slots is heard by
+     * nobody but its sponsor.
+     */
+    bool IsAnnouncingJoin() const {
+        return state_ == ProtocolState::NORMAL_OPERATION &&
+               beacons_since_join_ < kJoinAnnounceBeacons;
+    }
+
+    /**
      * @brief Learned error of the sleep clock in @p kind sleep
      */
     power::SleepClockCalibration GetSleepClockCalibration(
@@ -1701,6 +1716,13 @@ class NetworkService : public INetworkService {
     static constexpr uint8_t kSettleSuperframes = 3;
     /// Consecutive superframes with a sync beacon since joining (saturating)
     uint8_t settled_superframes_ = 0;
+    /// Sync beacons after a join before the nodes around a new member have
+    /// its data slots in their schedule: the first carries its routing table
+    /// message, the second is where they rebuild
+    static constexpr uint8_t kJoinAnnounceBeacons = 2;
+    /// Sync beacons received as a member since joining (saturating at
+    /// kJoinAnnounceBeacons)
+    std::atomic<uint8_t> beacons_since_join_{kJoinAnnounceBeacons};
     /// Joiner whose join this node relays (0 = none)
     AddressType relayed_joiner_ = 0;
     /// Tick count when the hold for a relayed join ends

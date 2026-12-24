@@ -916,6 +916,7 @@ Result NetworkService::ApplyResumeSnapshot(
     awaiting_resync_ = true;
     // Only a settled member deep-sleeps
     settled_superframes_ = kSettleSuperframes;
+    beacons_since_join_ = kJoinAnnounceBeacons;
     SetState(ProtocolState::NORMAL_OPERATION);
     LOG_INFO(
         "Resumed membership of network 0x%04X: manager 0x%04X, control slot "
@@ -2202,6 +2203,7 @@ Result NetworkService::ProcessJoinResponse(const BaseMessage& message,
         // Store the assigned control slot index
         my_control_slot_index_ = join_response_opt->GetControlSlotIndex();
         settled_superframes_ = 0;
+        beacons_since_join_ = 0;
         MarkSlotTableDirty();
         LOG_INFO("Received control slot index %d from NM",
                  my_control_slot_index_);
@@ -3515,6 +3517,9 @@ Result NetworkService::ProcessSyncBeacon(const BaseMessage& message,
     sync_beacon_outstanding_ = false;
     if (settled_superframes_ < UINT8_MAX) {
         ++settled_superframes_;
+    }
+    if (beacons_since_join_ < kJoinAnnounceBeacons) {
+        ++beacons_since_join_;
     }
     if (awaiting_resync_.exchange(false)) {
         LOG_INFO("Schedule confirmed by a sync beacon after the resume");
