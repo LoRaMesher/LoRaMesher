@@ -8,9 +8,11 @@
 #include <cstdint>
 #include <memory>
 #include <string>
+#include "security/build_options.hpp"
 #include "security/network_key.hpp"
 #include "security/security_events.hpp"
 #include "security/security_store.hpp"
+#include "security/timing_bound.hpp"
 #include "types/configurations/radio_configuration.hpp"
 #include "types/configurations/slot_config.hpp"
 #include "types/messages/base_message.hpp"
@@ -81,24 +83,8 @@ class BaseProtocolConfig {
      */
     virtual std::string Validate() const { return ""; }
 
-    /**
-     * @brief Selects the frame protection of the node
-     *
-     * kDisabled by default. With kAuthenticated every frame carries a
-     * 4-byte tag made with the network key. Payloads stay readable. Every
-     * node of a network uses the same mode.
-     */
-    void setSecurityMode(security::SecurityMode mode) { security_mode_ = mode; }
-
-    /**
-     * @brief Frame protection of the node
-     */
-    security::SecurityMode getSecurityMode() const { return security_mode_; }
-
    protected:
     AddressType node_address_;  ///< The node's address in the network
-    security::SecurityMode security_mode_ =
-        security::SecurityMode::kDisabled;  ///< Frame protection
 };
 
 /**
@@ -619,13 +605,30 @@ class LoRaMeshProtocolConfig : public BaseProtocolConfig {
         return deep_sleep_policy_;
     }
 
+#if LORAMESHER_ENABLE_AUTHENTICATED_MODE
     /**
-     * @brief Installs the 16-byte network key of the authenticated mode
+     * @brief Installs the 16-byte network key and turns the authenticated
+     * mode on
      *
-     * The same key goes on every node of the network, out of band. There
-     * is no default key. The mode is selected with setSecurityMode().
+     * A node with a key runs in authenticated mode: every frame carries a
+     * 4-byte tag made with the key, and payloads stay readable. The same
+     * key goes on every node of the network, out of band. There is no
+     * default key. The function exists only in a build with
+     * LORAMESHER_ENABLE_AUTHENTICATED_MODE=1.
      */
-    void setNetworkKey(const security::Key128& key) { network_key_.Set(key); }
+    void setNetworkKey(const security::Key128& key) {
+        network_key_.Set(key);
+        authenticated_ = true;
+    }
+#else
+    /// A build without the authenticated mode takes no network key
+    template <typename Key = security::Key128>
+    void setNetworkKey(const Key& /*key*/) {
+        static_assert(sizeof(Key) == 0,
+                      "setNetworkKey() needs a build with "
+                      "-DLORAMESHER_ENABLE_AUTHENTICATED_MODE=1");
+    }
+#endif
 
     /**
      * @brief Whether a network key was installed and not yet consumed
@@ -633,9 +636,22 @@ class LoRaMeshProtocolConfig : public BaseProtocolConfig {
     bool hasNetworkKey() const { return network_key_.Has(); }
 
     /**
-     * @brief Erases the network key from this configuration object
+     * @brief Erases the network key from this configuration object and
+     * turns the authenticated mode off
      */
-    void clearNetworkKey() { network_key_.Clear(); }
+    void clearNetworkKey() {
+        network_key_.Clear();
+        authenticated_ = false;
+    }
+
+    /**
+     * @brief Frame protection of the node: kAuthenticated once a network
+     * key was installed, kDisabled otherwise
+     */
+    security::SecurityMode getSecurityMode() const {
+        return authenticated_ ? security::SecurityMode::kAuthenticated
+                              : security::SecurityMode::kDisabled;
+    }
 
     /**
      * @brief Sets where the authenticated mode keeps its record across
@@ -758,6 +774,7 @@ class LoRaMeshProtocolConfig : public BaseProtocolConfig {
         if (max_packet_size_ < kMinPacketSize) {
             return "Max packet size too small (minimum 23 bytes)";
         }
+        const bool authenticated = authenticated_;
         if (authenticated && max_packet_size_ < kMinAuthenticatedPacketSize) {
             return "Max packet size too small for the authenticated mode "
                    "(minimum 29 bytes)";
@@ -766,10 +783,61 @@ class LoRaMeshProtocolConfig : public BaseProtocolConfig {
         if (!slot_error.empty()) {
             return slot_error;
         }
-        return ValidateDeepSleepPolicy();
+        const std::string sleep_error = ValidateDeepSleepPolicy();
+        if (!sleep_error.empty()) {
+            return sleep_error;
+        }
+        return authenticated ? ValidateSleepClockForAuthenticatedMode() : "";
+    }
+
+    /**
+     * @brief Largest sleep clock error the authenticated mode accepts for a
+     * node that sleeps, parts per million
+     *
+     * The timing budget of the mode lasts 500,000 / ppm slot times, with
+     * the error counted against the manager's crystal (20 ppm more than
+     * the sleep clock). A clock that uses it up in fewer than 16 of the
+     * largest superframes would make the node join again all the time.
+     */
+    uint32_t MaxSleepClockPpmForAuthenticatedMode() const {
+        const uint32_t superframe_limit = std::min<uint32_t>(
+            slot_config_.max_superframe_slots, kMaxSuperframeSlots);
+        const uint32_t against_manager =
+            500000u / (security::kMinSuperframesPerRenewal *
+                       std::max<uint32_t>(superframe_limit, 1));
+        // The manager's crystal takes its share
+        const uint32_t manager_share = security::kAwakeClockTolerancePpm / 2;
+        return against_manager > manager_share ? against_manager - manager_share
+                                               : 0;
     }
 
    private:
+    std::string ValidateSleepClockForAuthenticatedMode() const {
+        // A node sleeps when it deep-sleeps by policy or when the
+        // application lets it light-sleep
+        if (!deep_sleep_policy_.enabled && !prepare_sleep_callback_) {
+            return "";
+        }
+        const uint32_t superframe_limit = std::min<uint32_t>(
+            slot_config_.max_superframe_slots, kMaxSuperframeSlots);
+        // The accounting uses the calibrated figure once the clock is
+        // calibrated and the other one before
+        const uint32_t sleep_ppm =
+            std::max(deep_sleep_policy_.clock_drift_ppm,
+                     deep_sleep_policy_.calibrated_drift_ppm);
+        if (security::SuperframesPerRenewal(
+                security::SleepClockErrorPpm(sleep_ppm), superframe_limit) >=
+            security::kMinSuperframesPerRenewal) {
+            return "";
+        }
+        return "Authenticated mode and sleep need a sleep clock of at most " +
+               std::to_string(MaxSleepClockPpmForAuthenticatedMode()) +
+               " ppm (clock_drift_ppm and calibrated_drift_ppm of the deep "
+               "sleep policy): with a larger error the node would "
+               "join again every few superframes to prove its timing. A "
+               "renewal inside the control slot, without a join, is planned";
+    }
+
     std::string ValidateSlotParameters() const {
         const uint32_t nodes = getMaxNetworkNodes();
         const uint32_t node_data_slots = getDefaultDataSlots();
@@ -852,6 +920,8 @@ class LoRaMeshProtocolConfig : public BaseProtocolConfig {
     power::DeepSleepPolicy deep_sleep_policy_;
     /// Network key until the protocol consumes it
     security::NetworkKeySlot network_key_;
+    /// A network key was installed: the node runs in authenticated mode
+    bool authenticated_ = false;
     /// Non-volatile record of the authenticated mode
     std::shared_ptr<security::ISecurityStore> security_store_;
     /// Replace a security record that cannot be decoded

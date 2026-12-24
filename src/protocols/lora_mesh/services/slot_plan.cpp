@@ -4,6 +4,7 @@
  */
 
 #include "slot_plan.hpp"
+#include "protocols/lora_mesh/services/slot_tx_budget.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -130,6 +131,25 @@ uint32_t ComputeSlotDurationMs(uint32_t max_packet_toa_ms,
     const uint32_t raw =
         max_packet_toa_ms + guard_time_ms + kProcessingMarginMs;
     return ((raw + kRoundMs - 1) / kRoundMs) * kRoundMs;
+}
+
+uint8_t AuthenticatedMaxPacketSize(
+    uint8_t configured_size, uint8_t size_cap, uint32_t guard_time_ms,
+    const std::function<uint32_t(uint8_t)>& time_on_air_ms) {
+    // Sync beacon with its network time and tag, and a routing table frame
+    // with one entry and its tag
+    static constexpr uint8_t kBeaconSize = 29;
+    static constexpr uint8_t kRoutingFrameSize = 27;
+    uint8_t size = configured_size;
+    while (size < size_cap &&
+           (size < kBeaconSize ||
+            !FitsInSlot(
+                kTxStartLatencyBudgetMs, guard_time_ms,
+                time_on_air_ms(kRoutingFrameSize),
+                ComputeSlotDurationMs(time_on_air_ms(size), guard_time_ms)))) {
+        ++size;
+    }
+    return size;
 }
 
 uint32_t ComputeManagerTxTimeMs(

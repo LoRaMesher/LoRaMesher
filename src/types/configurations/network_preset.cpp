@@ -169,19 +169,27 @@ uint32_t TimeOnAirMs(const RadioConfig& radio, uint8_t size) {
                                   radio.getBandwidth()));
 }
 
-/// Largest packet the protocol uses with the given radio settings
-uint8_t EffectiveMaxPacketSize(const RadioConfig& radio,
-                               const LoRaMeshProtocolConfig& protocol) {
-    return std::min(protocol.getMaxPacketSize(),
-                    RadioConfig::GetMaxPacketSizeForSf(
-                        radio.getSpreadingFactor(), radio.getBandwidth()));
-}
-
 /// Bytes the authenticated mode adds to every frame of the given protocol
 size_t FrameOverhead(const LoRaMeshProtocolConfig& protocol) {
     return protocol.getSecurityMode() == security::SecurityMode::kAuthenticated
                ? LoRaMeshProtocolConfig::kAuthenticationTagSize
                : 0;
+}
+
+/// Largest packet the protocol uses with the given radio settings. In
+/// authenticated mode the protocol raises a size whose slot is too short
+/// for the frames of the mode.
+uint8_t EffectiveMaxPacketSize(const RadioConfig& radio,
+                               const LoRaMeshProtocolConfig& protocol) {
+    const uint8_t cap = RadioConfig::GetMaxPacketSizeForSf(
+        radio.getSpreadingFactor(), radio.getBandwidth());
+    const uint8_t size = std::min(protocol.getMaxPacketSize(), cap);
+    if (FrameOverhead(protocol) == 0) {
+        return size;
+    }
+    return protocols::lora_mesh::AuthenticatedMaxPacketSize(
+        size, cap, protocol.getGuardTime(),
+        [&radio](uint8_t frame) { return TimeOnAirMs(radio, frame); });
 }
 
 /// Superframe the Network Manager announces for a network of the given size

@@ -873,18 +873,27 @@ class LoraMesher::Builder {
      * @param key Network key
      * @return Builder& Reference to this builder for method chaining
      */
+#if LORAMESHER_ENABLE_AUTHENTICATED_MODE
     Builder& withNetworkKey(const security::Key128& key) {
         auto protocol_config = config_.getProtocolConfig();
         if (protocol_config.getProtocolType() ==
             protocols::ProtocolType::kLoraMesh) {
             auto lora_config = protocol_config.getLoRaMeshConfig();
-            lora_config.setSecurityMode(security::SecurityMode::kAuthenticated);
             lora_config.setNetworkKey(key);
             protocol_config.setLoRaMeshConfig(lora_config);
             config_.setProtocolConfig(protocol_config);
         }
         return *this;
     }
+#else
+    template <typename Key = security::Key128>
+    Builder& withNetworkKey(const Key& /*key*/) {
+        static_assert(sizeof(Key) == 0,
+                      "withNetworkKey() needs a build with "
+                      "-DLORAMESHER_ENABLE_AUTHENTICATED_MODE=1");
+        return *this;
+    }
+#endif
 
     /**
      * @brief Set where the authenticated mode keeps its record across

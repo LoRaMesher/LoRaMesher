@@ -11,6 +11,7 @@
 #include "os/os_port.hpp"
 #include "protocols/lora_mesh_protocol.hpp"
 #include "protocols/protocol_manager.hpp"
+#include "security/build_options.hpp"
 #include "security/security_events.hpp"
 #include "types/configurations/protocol_configuration.hpp"
 
@@ -154,13 +155,14 @@ TEST_F(ProtocolManagerTest, InitAllProtocolsEmpty) {
     EXPECT_TRUE(result);
 }
 
+#if LORAMESHER_ENABLE_AUTHENTICATED_MODE
 /**
- * A LoRaMesh protocol asked for authenticated mode without a key is not
- * created, and the reason is kept.
+ * A LoRaMesh protocol with a network key and no store for the record of
+ * the mode is not created, and the reason is kept.
  */
-TEST_F(ProtocolManagerTest, LoraMeshInAuthenticatedModeNeedsAKey) {
+TEST_F(ProtocolManagerTest, LoraMeshInAuthenticatedModeNeedsAStore) {
     LoRaMeshProtocolConfig lm_cfg(kNodeAddress);
-    lm_cfg.setSecurityMode(security::SecurityMode::kAuthenticated);
+    lm_cfg.setNetworkKey(security::Key128{0x01, 0x02, 0x03, 0x04});
     ProtocolConfig cfg;
     cfg.setLoRaMeshConfig(lm_cfg);
 
@@ -170,6 +172,7 @@ TEST_F(ProtocolManagerTest, LoraMeshInAuthenticatedModeNeedsAKey) {
     EXPECT_EQ(manager_->GetLastError().getErrorCode(),
               LoraMesherErrorCode::kSecurityNotConfigured);
 }
+#endif  // LORAMESHER_ENABLE_AUTHENTICATED_MODE
 
 // ---- CreateProtocol kLoraMesh ----
 

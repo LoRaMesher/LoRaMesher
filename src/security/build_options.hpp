@@ -8,9 +8,9 @@
 /**
  * @brief Whether the authenticated mode is part of the build
  *
- * 0 (default): the sources of the mode compile to nothing. A node that is
- * configured for the mode refuses to start with kSecurityNotBuilt.
- * 1: the mode is built and is selected at run time with a network key.
+ * 0 (default): the sources of the mode compile to nothing, and the functions
+ * that take a network key do not compile.
+ * 1: the mode is built. A node with a network key runs in it.
  *
  * Set it for the whole build, for example with
  * -DLORAMESHER_ENABLE_AUTHENTICATED_MODE=1 in the compiler flags.

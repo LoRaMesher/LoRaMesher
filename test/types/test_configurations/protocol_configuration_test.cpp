@@ -695,6 +695,84 @@ TEST_F(LoRaMeshConfigTest, NetworkManagerNeverDeepSleeps) {
     EXPECT_NE(config.Validate(), "");
 }
 
+#if LORAMESHER_ENABLE_AUTHENTICATED_MODE
+/**
+ * @brief Rule B7 at the configuration. The timing budget of the
+ * authenticated mode lasts 500,000 / ppm slot times. A node that sleeps on a
+ * clock that uses the budget up in fewer than 16 of the largest superframes
+ * is refused, with the reason and the largest error that is accepted. The
+ * condition comes from the numbers: deep sleep, light sleep and a node that
+ * never sleeps follow the same rule.
+ */
+TEST_F(LoRaMeshConfigTest,
+       AuthenticatedModeNeedsASleepClockThatKeepsTheBudget) {
+    const security::Key128 key = {0x01, 0x02, 0x03, 0x04};
+    LoRaMeshProtocolConfig config;
+    config.setNetworkKey(key);
+    // 512 slots: 500,000 / (16 * 512) = 61 ppm against the manager, whose
+    // crystal takes 20 of them
+    ASSERT_EQ(config.getSlotConfig().max_superframe_slots, 512);
+    EXPECT_EQ(config.MaxSleepClockPpmForAuthenticatedMode(), 41u);
+    // A node that never sleeps runs on its crystal
+    EXPECT_EQ(config.Validate(), "");
+
+    // Deep sleep on the default sleep clock of 10,000 ppm
+    power::DeepSleepPolicy policy;
+    policy.enabled = true;
+    config.setDeepSleepPolicy(policy);
+    const std::string refused = config.Validate();
+    EXPECT_NE(refused.find("at most 41 ppm"), std::string::npos) << refused;
+    EXPECT_NE(refused.find("join again every few superframes"),
+              std::string::npos)
+        << refused;
+    EXPECT_NE(refused.find("is planned"), std::string::npos) << refused;
+
+    // Both figures of the policy count: the calibrated one is used once
+    // the clock is calibrated
+    policy.clock_drift_ppm = 41;
+    config.setDeepSleepPolicy(policy);
+    EXPECT_NE(config.Validate(), "");
+    policy.calibrated_drift_ppm = 41;
+    config.setDeepSleepPolicy(policy);
+    EXPECT_EQ(config.Validate(), "");
+    policy.clock_drift_ppm = 42;
+    config.setDeepSleepPolicy(policy);
+    EXPECT_NE(config.Validate(), "");
+
+    // A smaller largest superframe leaves room for a worse clock
+    SlotConfig slots = config.getSlotConfig();
+    slots.max_superframe_slots = 64;
+    config.setSlotConfig(slots);
+    config.setMaxNetworkNodes(8);
+    config.setMaxHops(3);
+    EXPECT_EQ(config.MaxSleepClockPpmForAuthenticatedMode(), 468u);
+    policy.clock_drift_ppm = 468;
+    policy.calibrated_drift_ppm = 468;
+    config.setDeepSleepPolicy(policy);
+    EXPECT_EQ(config.Validate(), "");
+
+    // Light sleep is timed by the same clock
+    LoRaMeshProtocolConfig light;
+    light.setNetworkKey(key);
+    light.setPrepareSleepCallback(
+        [](const power::SleepContext&) { return power::SleepResult{true}; });
+    EXPECT_NE(light.Validate().find("at most 41 ppm"), std::string::npos)
+        << light.Validate();
+    power::DeepSleepPolicy crystal;
+    crystal.clock_drift_ppm = 20;
+    crystal.calibrated_drift_ppm = 20;
+    light.setDeepSleepPolicy(crystal);
+    EXPECT_EQ(light.Validate(), "");
+
+    // With the mode off the same policies are valid
+    LoRaMeshProtocolConfig plain;
+    power::DeepSleepPolicy plain_policy;
+    plain_policy.enabled = true;
+    plain.setDeepSleepPolicy(plain_policy);
+    EXPECT_EQ(plain.Validate(), "");
+}
+#endif  // LORAMESHER_ENABLE_AUTHENTICATED_MODE
+
 /**
  * @brief Two slot configurations that differ in any one member are not equal.
  *

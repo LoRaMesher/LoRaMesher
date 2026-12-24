@@ -37,7 +37,7 @@ enum class LoraMesherErrorCode {
     kSerializationError,     ///< Failed message serialization
     kNoRoute,                ///< No route to destination
     kQueueFull,              ///< Message queue at capacity
-    kSecurityNotConfigured,  ///< Authenticated mode without a key or a store
+    kSecurityNotConfigured,  ///< Authenticated mode without a store
     kSecurityNotBuilt,       ///< Build without the authenticated mode
     kSecurityRecordCorrupt,  ///< Stored security record not decodable
 };
