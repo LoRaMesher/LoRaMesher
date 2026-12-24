@@ -60,7 +60,7 @@ struct ResumeTiming {
  */
 struct MemberState {
     AddressType network_manager = 0;     ///< Network manager of the network
-    uint8_t slots_per_superframe = 0;    ///< Slot count from the sync beacon
+    uint16_t slots_per_superframe = 0;   ///< Slot count from the sync beacon
     uint8_t beacon_node_count = 1;       ///< Node count from the sync beacon
     uint8_t control_slot_index = 0xFF;   ///< Control slot of the node
     uint8_t allocated_data_slots = 0;    ///< Data slots of the node

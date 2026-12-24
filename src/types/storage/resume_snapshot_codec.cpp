@@ -32,7 +32,7 @@ constexpr uint8_t kKnownRouteFlags =
 /// Magic, version and embedded snapshot length
 constexpr size_t kPrefixSize = 6;
 /// Timing, member state, group stream, slot count and slot band sizes
-constexpr size_t kStateSize = 30 + 31 + 2 + 2 + 4;
+constexpr size_t kStateSize = 30 + 32 + 2 + 2 + 4;
 constexpr uint8_t kFlagRebuildPending = 0x01;
 
 constexpr uint8_t kFlagBackoff = 0x01;
@@ -403,12 +403,18 @@ bool ResumeSnapshotCodec::IsValid(const ResumeSnapshot& snapshot) {
             network.superframe_duration_ms) {
         return false;
     }
+    if (timing.total_slots > kMaxSlots ||
+        snapshot.member.slots_per_superframe > kMaxSlots) {
+        return false;
+    }
 
     if (snapshot.schedule.slots.size() > kMaxSlots) {
         return false;
     }
-    for (const auto& slot : snapshot.schedule.slots) {
-        if (!IsKnownSlotType(slot.type)) {
+    // The slot table is saved in slot order
+    for (size_t i = 0; i < snapshot.schedule.slots.size(); ++i) {
+        const auto& slot = snapshot.schedule.slots[i];
+        if (slot.slot_number != i || !IsKnownSlotType(slot.type)) {
             return false;
         }
     }
@@ -501,7 +507,7 @@ std::optional<std::vector<uint8_t>> ResumeSnapshotCodec::Encode(
 
     const MemberState& member = snapshot.member;
     out.WriteUint16(member.network_manager);
-    out.WriteUint8(member.slots_per_superframe);
+    out.WriteUint16(member.slots_per_superframe);
     out.WriteUint8(member.beacon_node_count);
     out.WriteUint8(member.control_slot_index);
     out.WriteUint8(member.allocated_data_slots);
@@ -598,7 +604,7 @@ std::optional<ResumeSnapshot> ResumeSnapshotCodec::Decode(
 
     MemberState& member = snapshot.member;
     member.network_manager = in.U16();
-    member.slots_per_superframe = in.U8();
+    member.slots_per_superframe = in.U16();
     member.beacon_node_count = in.U8();
     member.control_slot_index = in.U8();
     member.allocated_data_slots = in.U8();

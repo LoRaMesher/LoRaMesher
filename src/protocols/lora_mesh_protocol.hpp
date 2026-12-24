@@ -488,6 +488,18 @@ class LoRaMeshProtocol : public Protocol {
     uint8_t GetDataSlotsPerSuperframe() const;
 
     /**
+     * @brief Data slots given up for lack of this superframe's sync beacon
+     *
+     * Counts the TX data slots skipped since start because
+     * setDataTxRequiresSyncBeacon() is on and the beacon was not received.
+     *
+     * @return uint32_t Number of data slots given up
+     */
+    uint32_t GetDataSlotsGivenUp() const {
+        return data_slots_given_up_.load(std::memory_order_relaxed);
+    }
+
+    /**
      * @brief Get the duration of the current superframe
      *
      * @return uint32_t Superframe duration in milliseconds, or 0 if the
@@ -523,6 +535,9 @@ class LoRaMeshProtocol : public Protocol {
      * Polls for radio events and forwards to network service
      */
     void ProcessRadioEvents();
+
+    /// Process every radio event that is queued right now.
+    void DrainRadioEvents();
 
     /**
      * @brief Handle slot transition callback from superframe service
@@ -807,6 +822,8 @@ class LoRaMeshProtocol : public Protocol {
                 ///< radio stays in RX for the whole slot to catch every sender
     uint32_t current_slot_arrival_time_ms_ =
         0;  ///< GetTimeInSlot() at slot boundary (from SlotTransitionData)
+    /// Data slots skipped because the superframe's sync beacon was missing
+    std::atomic<uint32_t> data_slots_given_up_{0};
 
     // Runtime role change — written by application threads, read on the
     // protocol task when draining ROLE_CHANGE_REQUEST notifications.

@@ -474,6 +474,19 @@ class NetworkService : public INetworkService {
     }
 
     /**
+     * @brief Whether the slot table follows the beacon of this superframe
+     *
+     * True for the Network Manager, which announces the values itself, and
+     * for a member in NORMAL_OPERATION that received the sync beacon of the
+     * current superframe.
+     */
+    bool HasSyncBeaconForSuperframe() const {
+        return state_ == ProtocolState::NETWORK_MANAGER ||
+               (state_ == ProtocolState::NORMAL_OPERATION &&
+                no_received_sync_beacon_count_ == 0);
+    }
+
+    /**
      * @brief Number of control slots allocated in the slot table.
      */
     uint8_t GetAllocatedControlSlots() const {
@@ -1129,6 +1142,16 @@ class NetworkService : public INetworkService {
         slot_scheduler_->ForEachSlot(visitor);
     }
 
+    /**
+     * @brief Type of @p slot and its position among the discovery slots
+     *
+     * @param slot Slot number in the superframe
+     * @return SLEEP for a slot past the end of the slot table
+     */
+    SlotScheduler::SlotLookup LookUpSlot(uint16_t slot) const {
+        return slot_scheduler_->LookUpSlot(slot);
+    }
+
     // Discovery methods
 
     /**
@@ -1168,7 +1191,7 @@ class NetworkService : public INetworkService {
     /**
      * @brief Set the number of slots per superframe
      */
-    void SetNumberOfSlotsPerSuperframe(uint8_t slots) override;
+    void SetNumberOfSlotsPerSuperframe(SlotCount slots) override;
 
     /**
      * @brief Set the max number of hops of the actual network
@@ -1575,7 +1598,7 @@ class NetworkService : public INetworkService {
     // Superframe parameters
     uint8_t current_network_depth_ =
         0;  ///< Current network depth from sync beacons/routing table
-    uint8_t number_of_slots_per_superframe_ =
+    SlotCount number_of_slots_per_superframe_ =
         0;  ///< Number of allocated slots x superframe, received from sync beacon
     uint8_t no_received_sync_beacon_count_ =
         0;  ///< Count of nº superframes without receiving sync beacons
@@ -1606,12 +1629,6 @@ class NetworkService : public INetworkService {
     /// by application threads through GetNodeRole()
     std::atomic<NodeRole> node_role_{NodeRole::AUTO};
 
-    // Duty cycle regulation
-    float target_duty_cycle_ = 0.01f;  ///< Target TX duty cycle
-    float min_sleep_fraction_ =
-        0.30f;  ///< Minimum fraction of superframe as sleep
-    uint8_t churn_margin_slots_ =
-        2;  ///< Absolute extra slots reserved by NM to absorb routing churn
     uint8_t ewma_alpha_fixed_ = 77;  ///< EWMA alpha in fixed-point (0.30 * 256)
     uint8_t consecutive_missed_for_inactivation_ =
         10;  ///< Consecutive misses before hard inactivation

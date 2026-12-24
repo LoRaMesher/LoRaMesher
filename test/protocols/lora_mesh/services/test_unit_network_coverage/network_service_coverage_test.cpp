@@ -65,8 +65,8 @@ class NetworkServiceCoverageTest : public ::testing::Test {
         cfg.node_timeout_ms = 10000;
         cfg.max_hops = 5;
         cfg.max_packet_size = 255;
-        cfg.default_data_slots = 2;
-        cfg.max_network_nodes = 20;
+        cfg.slots.default_data_slots = 2;
+        cfg.slots.max_network_nodes = 20;
         ASSERT_TRUE(service_->Configure(cfg));
     }
 
@@ -86,7 +86,8 @@ class NetworkServiceCoverageTest : public ::testing::Test {
 
     // Helper to build a sync beacon base message
     BaseMessage MakeSyncBeacon(AddressType src, uint16_t network_id = 0xABCD,
-                               uint8_t max_hops = 3, uint8_t total_slots = 20) {
+                               uint8_t max_hops = 3,
+                               uint16_t total_slots = 20) {
         auto beacon = SyncBeaconMessage::CreateOriginal(
             0xFFFF, src, network_id, total_slots,
             /*slot_duration=*/1000,
@@ -130,8 +131,8 @@ TEST_F(NetworkServiceCoverageTest, SlotTableToSuperframeReturnsNotImplemented) {
     cfg.node_address = 0x5001;
     cfg.max_hops = 5;
     cfg.max_packet_size = 255;
-    cfg.default_data_slots = 2;
-    cfg.max_network_nodes = 20;
+    cfg.slots.default_data_slots = 2;
+    cfg.slots.max_network_nodes = 20;
     ASSERT_TRUE(svc_no_sf->Configure(cfg));
 
     // With superframe_service_ available, UpdateSlotTable calls SlotTableToSuperframe.
@@ -147,8 +148,8 @@ TEST_F(NetworkServiceCoverageTest, SlotTableToSuperframeReturnsNotImplemented) {
     nm_cfg.node_address = 0x9001;
     nm_cfg.max_hops = 3;
     nm_cfg.max_packet_size = 255;
-    nm_cfg.default_data_slots = 2;
-    nm_cfg.max_network_nodes = 20;
+    nm_cfg.slots.default_data_slots = 2;
+    nm_cfg.slots.max_network_nodes = 20;
     nm_cfg.node_role = NodeRole::NETWORK_MANAGER;
 
     auto sf2 = std::make_shared<SuperframeService>();
@@ -178,8 +179,8 @@ TEST_F(NetworkServiceCoverageTest, CreateNetworkWithoutSuperframeReturnsError) {
     cfg.node_address = 0x4001;
     cfg.max_hops = 5;
     cfg.max_packet_size = 255;
-    cfg.default_data_slots = 2;
-    cfg.max_network_nodes = 20;
+    cfg.slots.default_data_slots = 2;
+    cfg.slots.max_network_nodes = 20;
     ASSERT_TRUE(svc->Configure(cfg));
 
     Result r = svc->CreateNetwork();
@@ -211,8 +212,8 @@ TEST_F(NetworkServiceCoverageTest,
     cfg.node_address = kNMAddress;
     cfg.max_hops = 5;
     cfg.max_packet_size = 255;
-    cfg.default_data_slots = 2;
-    cfg.max_network_nodes = 20;
+    cfg.slots.default_data_slots = 2;
+    cfg.slots.max_network_nodes = 20;
     ASSERT_TRUE(svc->Configure(cfg));
 
     // Force into NM state and set ourselves as NM
@@ -735,8 +736,8 @@ TEST_F(NetworkServiceCoverageTest, StartElectionBackoffForNodeOnlyRole) {
     cfg.node_address = 0x7001;
     cfg.max_hops = 5;
     cfg.max_packet_size = 255;
-    cfg.default_data_slots = 2;
-    cfg.max_network_nodes = 20;
+    cfg.slots.default_data_slots = 2;
+    cfg.slots.max_network_nodes = 20;
     cfg.node_role = NodeRole::NODE_ONLY;
 
     auto svc = std::make_unique<NetworkService>(0x7001, message_queue_,
@@ -1270,8 +1271,8 @@ TEST_F(NetworkServiceCoverageTest, GetMaxHopsWithStaleEntriesSkipsInactive) {
     cfg.node_timeout_ms = 1;   // 1 ms → already expired
     cfg.max_hops = 5;
     cfg.max_packet_size = 255;
-    cfg.default_data_slots = 2;
-    cfg.max_network_nodes = 20;
+    cfg.slots.default_data_slots = 2;
+    cfg.slots.max_network_nodes = 20;
     ASSERT_TRUE(service_->Configure(cfg));
 
     // Mark the route inactive (is_active = false).
@@ -1672,8 +1673,8 @@ TEST_F(NetworkServiceCoverageTest, SendDataRejectsPayloadAboveMtu) {
     cfg.node_address = kNodeAddress;
     cfg.max_hops = 5;
     cfg.max_packet_size = 51;
-    cfg.default_data_slots = 2;
-    cfg.max_network_nodes = 20;
+    cfg.slots.default_data_slots = 2;
+    cfg.slots.max_network_nodes = 20;
     ASSERT_TRUE(svc->Configure(cfg));
     svc->SetState(INetworkService::ProtocolState::NORMAL_OPERATION);
 
@@ -2147,15 +2148,36 @@ TEST_F(NetworkServiceCoverageTest, ImplausibleSyncBeaconIsIgnoredWhole) {
         100);
     EXPECT_NE(service_->GetNetworkManagerAddress(), kNMAddress);
 
+    // Superframe larger than this node can schedule.
+    service_->ProcessReceivedMessage(
+        MakeSyncBeacon(kNMAddress, 0xABCD, /*max_hops=*/3,
+                       /*total_slots=*/kMaxSuperframeSlots + 1),
+        100);
+    EXPECT_NE(service_->GetNetworkManagerAddress(), kNMAddress);
+
     service_->ProcessReceivedMessage(MakeSyncBeacon(kNMAddress), 100);
     EXPECT_EQ(service_->GetNetworkManagerAddress(), kNMAddress);
+}
+
+TEST_F(NetworkServiceCoverageTest, SyncBeaconAnnouncesMoreThan255Slots) {
+    service_->SetState(INetworkService::ProtocolState::NORMAL_OPERATION);
+    service_->SetNetworkManager(kNMAddress);
+    service_->UpdateRouteEntry(kNMAddress, kNMAddress, 1, 200, 2, 0);
+
+    service_->ProcessReceivedMessage(
+        MakeSyncBeacon(kNMAddress, 0xABCD, /*max_hops=*/3,
+                       /*total_slots=*/300),
+        100);
+
+    EXPECT_EQ(superframe_->GetTotalSlots(), 300u);
+    EXPECT_EQ(service_->GetSlotTable().size(), 300u);
 }
 
 TEST_F(NetworkServiceCoverageTest, RoutingTableUsesConfiguredNodeLimit) {
     INetworkService::NetworkConfig cfg;
     cfg.node_address = kNodeAddress;
     cfg.max_hops = 5;
-    cfg.max_network_nodes = 100;
+    cfg.slots.max_network_nodes = 100;
     ASSERT_TRUE(service_->Configure(cfg));
     ASSERT_TRUE(service_->UpdateNetworkNode(kOtherNode, false, 1));
 

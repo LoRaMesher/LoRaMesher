@@ -115,8 +115,8 @@ Result LoRaMeshProtocol::Init(
     // the configured node limit.
     auto routing_table =
         std::make_unique<lora_mesh::DistanceVectorRoutingTable>(
-            node_address,
-            lora_mesh::INetworkService::NetworkConfig{}.max_network_nodes);
+            node_address, lora_mesh::INetworkService::NetworkConfig{}
+                              .slots.max_network_nodes);
 
     // Create network service
     network_service_ = std::make_shared<lora_mesh::NetworkService>(
@@ -296,9 +296,6 @@ Result LoRaMeshProtocol::Configure(const LoRaMeshProtocolConfig& config) {
         service_config_.network_config;
     net_config.node_address = config.getNodeAddress();
     net_config.node_role = config.getNodeRole();
-    net_config.target_duty_cycle = config.getTargetDutyCycle();
-    net_config.min_sleep_fraction = config.getMinSleepFraction();
-    net_config.churn_margin_slots = config.getChurnMarginSlots();
     net_config.log_routing_capabilities = config.getLogRoutingCapabilities();
     net_config.link_quality_ewma_alpha = config.getLinkQualityEwmaAlpha();
     net_config.consecutive_missed_for_inactivation =
@@ -1256,6 +1253,14 @@ void LoRaMeshProtocol::ProtocolTaskFunction(void* parameters) {
     gate.WaitForDeletion();
 }
 
+void LoRaMeshProtocol::DrainRadioEvents() {
+    const size_t pending =
+        GetRTOS().getQueueMessagesWaiting(radio_event_queue_);
+    for (size_t i = 0; i < pending; ++i) {
+        ProcessRadioEvents();
+    }
+}
+
 void LoRaMeshProtocol::ProcessRadioEvents() {
     radio::RadioEvent* raw_event_ptr = nullptr;
 
@@ -1354,17 +1359,8 @@ void LoRaMeshProtocol::OnSlotTransition(uint16_t current_slot,
     }
 
     // Get current slot type and its position within the discovery band
-    SlotAllocation::SlotType slot_type = SlotAllocation::SlotType::SLEEP;
-    uint8_t discovery_index = 0;
-
-    network_service_->ForEachSlot([&](const SlotAllocation& allocation) {
-        if (allocation.slot_number == current_slot) {
-            slot_type = allocation.type;
-        } else if (allocation.slot_number < current_slot &&
-                   allocation.IsDiscoverySlot()) {
-            discovery_index++;
-        }
-    });
+    const auto slot_lookup = network_service_->LookUpSlot(current_slot);
+    const SlotAllocation::SlotType slot_type = slot_lookup.type;
 
     LOG_INFO("Slot %d transition: type=%s start=%u%s", current_slot,
              slot_utils::SlotTypeToString(slot_type).c_str(),
@@ -1373,7 +1369,7 @@ void LoRaMeshProtocol::OnSlotTransition(uint16_t current_slot,
 
     if (slot_type == SlotAllocation::SlotType::DISCOVERY_RX ||
         slot_type == SlotAllocation::SlotType::DISCOVERY_TX) {
-        network_service_->HandleDiscoverySlotStart(discovery_index);
+        network_service_->HandleDiscoverySlotStart(slot_lookup.discovery_index);
     }
 
     // Process messages based on slot type
@@ -1424,6 +1420,16 @@ bool LoRaMeshProtocol::CanFitInSlot(uint8_t message_size,
 Result LoRaMeshProtocol::TrySendGuardedMessage(
     SlotAllocation::SlotType slot_type) {
     uint32_t guard_time_ms = config_.getGuardTime();
+
+    if (config_.getLateTxDequeue()) {
+        if (guard_time_ms > 0) {
+            GetRTOS().delay(guard_time_ms);
+        }
+        // Frames whose reception ended during the wait reach the TX queue
+        // before the message of this slot is chosen
+        DrainRadioEvents();
+        guard_time_ms = 0;
+    }
 
     auto message = message_queue_service_->ExtractMessageOfType(slot_type);
     if (!message)
@@ -1569,6 +1575,13 @@ void LoRaMeshProtocol::ProcessSlotMessages(SlotAllocation::SlotType slot_type) {
             [[fallthrough]];
         }
         case SlotAllocation::SlotType::TX: {
+            if (slot_type == SlotAllocation::SlotType::TX &&
+                config_.getDataTxRequiresSyncBeacon() &&
+                !network_service_->HasSyncBeaconForSuperframe()) {
+                data_slots_given_up_.fetch_add(1, std::memory_order_relaxed);
+                LOG_DEBUG("Data slot given up: no sync beacon this superframe");
+                break;
+            }
             result = TrySendGuardedMessage(slot_type);
             if (!result) {
                 LOG_ERROR("Failed to send message: %s",
@@ -1899,11 +1912,7 @@ LoRaMeshProtocol::ServiceConfiguration LoRaMeshProtocol::CreateServiceConfig(
     service_config.network_config.node_timeout_ms = 300000;
     service_config.network_config.max_hops = config.getMaxHops();
     service_config.network_config.max_packet_size = config.getMaxPacketSize();
-    service_config.network_config.default_data_slots =
-        config.getDefaultDataSlots();
-    service_config.network_config.max_network_nodes =
-        config.getMaxNetworkNodes();
-    service_config.network_config.max_data_slots = config.getMaxDataSlots();
+    service_config.network_config.slots = config.getSlotConfig();
     service_config.network_config.guard_time_ms = config.getGuardTime();
     service_config.network_config.log_routing_capabilities =
         config.getLogRoutingCapabilities();
@@ -1934,11 +1943,7 @@ LoRaMeshProtocol::CreateServiceConfigForTest(
     service_config.network_config.guard_time_ms = config.getGuardTime();
     service_config.network_config.max_hops = config.getMaxHops();
     service_config.network_config.max_packet_size = config.getMaxPacketSize();
-    service_config.network_config.default_data_slots =
-        config.getDefaultDataSlots();
-    service_config.network_config.max_network_nodes =
-        config.getMaxNetworkNodes();
-    service_config.network_config.max_data_slots = config.getMaxDataSlots();
+    service_config.network_config.slots = config.getSlotConfig();
 
     // Message queue configuration
     service_config.message_queue_size = 10;

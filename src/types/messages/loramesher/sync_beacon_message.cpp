@@ -15,9 +15,10 @@ SyncBeaconMessage::SyncBeaconMessage(const SyncBeaconHeader& header)
     : header_(header) {}
 
 std::optional<SyncBeaconMessage> SyncBeaconMessage::CreateOriginal(
-    AddressType dest, AddressType src, uint16_t network_id, uint8_t total_slots,
-    uint16_t slot_duration_ms, AddressType network_manager,
-    uint32_t guard_time_ms, uint8_t max_hops, uint8_t node_count) {
+    AddressType dest, AddressType src, uint16_t network_id,
+    uint16_t total_slots, uint16_t slot_duration_ms,
+    AddressType network_manager, uint32_t guard_time_ms, uint8_t max_hops,
+    uint8_t node_count) {
 
     // Validate parameters
     if (total_slots == 0) {
@@ -40,8 +41,9 @@ std::optional<SyncBeaconMessage> SyncBeaconMessage::CreateOriginal(
 }
 
 std::optional<SyncBeaconMessage> SyncBeaconMessage::CreateForwarded(
-    AddressType dest, AddressType src, uint16_t network_id, uint8_t total_slots,
-    uint16_t slot_duration_ms, AddressType network_manager, uint8_t hop_count,
+    AddressType dest, AddressType src, uint16_t network_id,
+    uint16_t total_slots, uint16_t slot_duration_ms,
+    AddressType network_manager, uint8_t hop_count,
     uint32_t propagation_delay_ms, uint32_t guard_time_ms, uint8_t max_hops) {
 
     // Validate parameters
@@ -97,7 +99,7 @@ std::optional<SyncBeaconMessage> SyncBeaconMessage::CreateFromBaseMessage(
     utils::ByteDeserializer deserializer(payload);
 
     auto network_id = deserializer.ReadUint16();
-    auto total_slots = deserializer.ReadUint8();
+    auto total_slots = deserializer.ReadUint16();
     auto slot_duration_ms = deserializer.ReadUint16();
     auto network_manager = deserializer.ReadUint16();
     auto hop_count = deserializer.ReadUint8();
@@ -124,7 +126,7 @@ uint16_t SyncBeaconMessage::GetNetworkId() const {
     return header_.GetNetworkId();
 }
 
-uint8_t SyncBeaconMessage::GetTotalSlots() const {
+uint16_t SyncBeaconMessage::GetTotalSlots() const {
     return header_.GetTotalSlots();
 }
 
@@ -137,7 +139,7 @@ AddressType SyncBeaconMessage::GetNetworkManager() const {
 }
 
 // Calculated/derived field getters
-uint16_t SyncBeaconMessage::GetSuperframeDuration() const {
+uint32_t SyncBeaconMessage::GetSuperframeDuration() const {
     return header_.GetSuperframeDuration();
 }
 
