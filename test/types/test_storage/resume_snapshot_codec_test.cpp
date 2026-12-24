@@ -5,6 +5,8 @@
 
 #include <gtest/gtest.h>
 
+#include <utility>
+
 #include "types/storage/resume_snapshot_codec.hpp"
 #include "types/storage/snapshot_codec.hpp"
 
@@ -709,6 +711,88 @@ TEST(SlidingWindowPdrStateTest, StateRoundTripsAndInvalidStateIsRefused) {
 
     SlidingWindowPDR<32> wide;
     EXPECT_TRUE(wide.SetState({0xFFFFFFFFu, 31, 32}));
+}
+
+/// A member that knows @p nodes neighbours with statistics, follows a
+/// superframe of @p slots slots and has every cache full
+ResumeSnapshot MakeFullSnapshot(uint16_t nodes, uint16_t slots) {
+    ResumeSnapshot snapshot = MakeSnapshot();
+    snapshot.routes.clear();
+    snapshot.sequence_streams.clear();
+    for (AddressType i = 0; i < nodes; ++i) {
+        NetworkNodeRoute route = MakeDirectNeighbour();
+        route.routing_entry.destination = static_cast<AddressType>(0x4000 + i);
+        route.next_hop = route.routing_entry.destination;
+        snapshot.routes.push_back(route);
+        snapshot.sequence_streams.push_back({route.GetAddress(), 1});
+    }
+    snapshot.delivery_streams.clear();
+    for (AddressType i = 0; i < ResumeSnapshotCodec::kMaxDeliveryStreams; ++i) {
+        snapshot.delivery_streams.push_back(
+            {static_cast<AddressType>(0x4000 + i), false, 1, 1, 1});
+    }
+    snapshot.seen_messages.assign(ResumeSnapshotCodec::kMaxSeenMessages,
+                                  {0x4000, 1});
+    snapshot.pending_reliable.clear();
+
+    using SlotType = types::protocols::lora_mesh::SlotAllocation::SlotType;
+    snapshot.schedule.slots.clear();
+    for (uint16_t i = 0; i < slots; ++i) {
+        snapshot.schedule.slots.push_back({i, SlotType::SLEEP, 0});
+    }
+    snapshot.schedule.control_slots = static_cast<uint8_t>(nodes);
+    snapshot.schedule.discovery_slots = 4;
+    snapshot.timing.total_slots = slots;
+    snapshot.member.slots_per_superframe = slots;
+    snapshot.member.beacon_node_count = static_cast<uint8_t>(nodes);
+    snapshot.network.superframe_duration_ms =
+        slots * snapshot.timing.slot_duration_ms;
+    return snapshot;
+}
+
+/**
+ * The worst case is the size of a member's snapshot with a neighbour entry
+ * with statistics for every node, a slot for every superframe slot and full
+ * caches.
+ */
+TEST(ResumeSnapshotCodecTest, WorstCaseSizeIsTheSizeOfAFullSnapshot) {
+    for (const auto& [nodes, slots] : {std::pair<uint16_t, uint16_t>{1, 20},
+                                       {10, 60},
+                                       {50, 156},
+                                       {50, 223},
+                                       {100, 512}}) {
+        SCOPED_TRACE(testing::Message()
+                     << nodes << " nodes, " << slots << " slots");
+        const auto blob = EncodeOrFail(MakeFullSnapshot(nodes, slots));
+        ASSERT_FALSE(blob.empty());
+        EXPECT_EQ(ResumeSnapshotCodec::WorstCaseSize(nodes, slots),
+                  blob.size());
+    }
+}
+
+/**
+ * 50 neighbours with the active bands of their one-hop network (2 sync, 50
+ * control, 100 data and 4 discovery slots) take more than the 4096 bytes of
+ * an RTC store, and the worst case says so before any snapshot is taken.
+ */
+TEST(ResumeSnapshotCodecTest, WorstCaseSizeTellsThatFiftyNeighboursDoNotFit) {
+    constexpr size_t kRtcCapacity = 4096;
+    const auto blob = EncodeOrFail(MakeFullSnapshot(50, 156));
+    EXPECT_GT(blob.size(), kRtcCapacity);
+    EXPECT_GT(ResumeSnapshotCodec::WorstCaseSize(50, 156), kRtcCapacity);
+    EXPECT_LE(ResumeSnapshotCodec::WorstCaseSize(20, 156), kRtcCapacity);
+}
+
+TEST(ResumeSnapshotCodecTest, WorstCaseSizeStopsAtTheCodecLimits) {
+    EXPECT_EQ(
+        ResumeSnapshotCodec::WorstCaseSize(1000, 100000),
+        ResumeSnapshotCodec::WorstCaseSize(ResumeSnapshotCodec::kMaxRoutes,
+                                           ResumeSnapshotCodec::kMaxSlots));
+    EXPECT_GT(
+        ResumeSnapshotCodec::WorstCaseSize(ResumeSnapshotCodec::kMaxRoutes,
+                                           ResumeSnapshotCodec::kMaxSlots),
+        ResumeSnapshotCodec::WorstCaseSize(ResumeSnapshotCodec::kMaxRoutes - 1,
+                                           ResumeSnapshotCodec::kMaxSlots - 1));
 }
 
 }  // namespace

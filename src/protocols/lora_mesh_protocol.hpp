@@ -98,6 +98,22 @@ class LoRaMeshProtocol : public Protocol {
     Result Configure(const LoRaMeshProtocolConfig& config);
 
     /**
+     * @brief Check that the state a deep-sleeping member saves fits the
+     *        configured state store
+     *
+     * Compares the largest resume state of a member of a full network
+     * (max_network_nodes nodes, a superframe of max_superframe_slots slots)
+     * with the capacity of the store. A node whose state does not fit when
+     * it is about to sleep stays awake for that sleep period.
+     *
+     * @param config Configuration to check
+     * @return Success when deep sleep is off, no store is set or the state
+     *         always fits. kBufferOverflow with the sizes otherwise.
+     */
+    static Result CheckResumeStateCapacity(
+        const LoRaMeshProtocolConfig& config);
+
+    /**
      * @brief Start protocol operation
      *
      * Starts the radio, the superframe and network discovery, then lets the

@@ -2262,8 +2262,18 @@ embedding the warm-restart snapshot (Section 6.5.1):
 Flag bit 0 of an open reliable message is exponential backoff, bit 1 an attempt that could not be
 queued and waits to be repeated, bit 2 that this attempt is a retransmission.
 
-A member with a few neighbours saves about 300 bytes; 50 direct neighbours with their statistics
-fit in the 4 KB `RtcStateStore`. An open reliable message with a 20-byte payload adds 49 bytes.
+A member with a few neighbours saves about 300 bytes. With no reliable message open, the largest
+snapshot of a member is `586 + 5 × S + 66 × N` bytes (`ResumeSnapshotCodec::WorstCaseSize`), for a
+superframe of `S` slots and `N` nodes that each have a route with link statistics and round-trip
+time and a sequence stream, with the delivery-stream and duplicate caches full. The slot table is
+saved whole, SLEEP slots included. In the 4 096 bytes of an `RtcStateStore` that is 45 nodes at 100
+slots, 36 at 223 slots and 14 at 512 slots. 50 nodes with the 156 active slots of their one-hop
+network already take 4 666 bytes. `Configure` computes the size for `max_network_nodes` and
+`max_superframe_slots` when deep sleep is enabled, compares it with `IStateStore::Capacity()` and
+logs a warning with both sizes and the number of nodes that always fits
+(`LoRaMeshProtocol::CheckResumeStateCapacity`). The check does not refuse the configuration: a
+smaller network than the configured limit still fits and deep-sleeps.
+An open reliable message with a 20-byte payload adds 49 bytes.
 Eight unicast messages of 240 bytes, the most a node can have open, add 2 152 bytes. A group
 window with all 254 responders adds up to 788 bytes. When the store refuses a snapshot because it
 is too large, the node does not deep-sleep in that SLEEP run and keeps its state. A snapshot that

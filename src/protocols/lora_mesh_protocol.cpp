@@ -7,6 +7,7 @@
 #include "lora_mesh_protocol.hpp"
 
 #include <limits>
+#include <string>
 
 #include "os/os_port.hpp"
 #include "protocols/lora_mesh/routing/distance_vector_routing_table.hpp"
@@ -340,6 +341,8 @@ Result LoRaMeshProtocol::Configure(const LoRaMeshProtocolConfig& config) {
         LOG_WARNING(
             "Deep sleep disabled: it needs a state store that allows a write "
             "before every sleep (RtcStateStore)");
+    } else if (Result fits = CheckResumeStateCapacity(config); !fits) {
+        LOG_WARNING("%s", fits.GetErrorMessage().c_str());
     }
 
     // Set node capabilities from config
@@ -1866,6 +1869,41 @@ void LoRaMeshProtocol::SleepThroughSleepRun() {
 
     // The wake callback fires at the next active slot
     current_power_state_ = power::PowerState::LIGHT_SLEEP;
+}
+
+Result LoRaMeshProtocol::CheckResumeStateCapacity(
+    const LoRaMeshProtocolConfig& config) {
+    const auto store = config.getStateStore();
+    if (!config.getDeepSleepPolicy().enabled || !store) {
+        return Result::Success();
+    }
+    const SlotConfig& slots = config.getSlotConfig();
+    const size_t superframe_slots =
+        std::min<size_t>(slots.max_superframe_slots, kMaxSuperframeSlots);
+    const size_t nodes = config.getMaxNetworkNodes();
+    const size_t worst_case =
+        storage::ResumeSnapshotCodec::WorstCaseSize(nodes, superframe_slots);
+    const size_t capacity = store->Capacity();
+    if (worst_case <= capacity) {
+        return Result::Success();
+    }
+    // Largest network of the same superframe whose state always fits
+    size_t fitting_nodes = 0;
+    while (fitting_nodes < nodes &&
+           storage::ResumeSnapshotCodec::WorstCaseSize(
+               fitting_nodes + 1, superframe_slots) <= capacity) {
+        ++fitting_nodes;
+    }
+    return Result(
+        LoraMesherErrorCode::kBufferOverflow,
+        "Deep sleep is not guaranteed: the saved state of a member can reach " +
+            std::to_string(worst_case) + " bytes (" + std::to_string(nodes) +
+            " nodes, superframe of " + std::to_string(superframe_slots) +
+            " slots) and the state store holds " + std::to_string(capacity) +
+            ". It always fits up to " + std::to_string(fitting_nodes) +
+            " nodes. A node whose state does not fit stays awake. Lower "
+            "max_network_nodes or max_superframe_slots, or use a larger "
+            "store");
 }
 
 bool LoRaMeshProtocol::TryDeepSleep(uint32_t until_active_ms,
