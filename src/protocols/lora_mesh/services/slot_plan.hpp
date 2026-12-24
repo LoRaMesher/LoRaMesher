@@ -5,6 +5,7 @@
 #pragma once
 
 #include <cstdint>
+#include <functional>
 
 #include "types/configurations/slot_config.hpp"
 
@@ -64,6 +65,35 @@ struct SlotPlan {
  * @return SlotPlan Band sizes and superframe length
  */
 SlotPlan ComputeSlotPlan(const SlotPlanInput& input);
+
+/**
+ * @brief Slot duration that holds the largest packet
+ *
+ * Time on air of the largest packet plus the guard time and a processing
+ * margin, rounded up to a multiple of 50 ms.
+ *
+ * @param max_packet_toa_ms Time on air of a packet of max_packet_size (ms)
+ * @param guard_time_ms Guard time waited before every transmission (ms)
+ * @return uint32_t Slot duration (ms)
+ */
+uint32_t ComputeSlotDurationMs(uint32_t max_packet_toa_ms,
+                               uint32_t guard_time_ms);
+
+/**
+ * @brief Time on air the Network Manager plans for itself per superframe
+ *
+ * One sync beacon, one routing table frame with an entry for every other
+ * node (limited to 255 bytes) and one largest packet per data slot it owns.
+ *
+ * @param node_count Nodes of the network, the manager included
+ * @param data_slots Data slots the manager owns
+ * @param max_packet_size Largest packet (bytes)
+ * @param time_on_air Time on air (ms) of a packet of the given size
+ * @return uint32_t Planned time on air (ms)
+ */
+uint32_t ComputeManagerTxTimeMs(
+    uint8_t node_count, uint8_t data_slots, uint8_t max_packet_size,
+    const std::function<uint32_t(uint8_t)>& time_on_air);
 
 }  // namespace lora_mesh
 }  // namespace protocols
