@@ -499,7 +499,7 @@ TEST(ResumeSnapshotCodecTest, UnknownDeliveryStreamKindIsRejected) {
 }
 
 TEST(ResumeSnapshotCodecTest, OtherFormatVersionIsRejected) {
-    for (const uint8_t version : {1, 2, 3, 4}) {
+    for (const uint8_t version : {1, 2, 3, 4, 5}) {
         auto blob = EncodeOrFail(MakeSnapshot());
         blob[4] = version;
         FixCrc(blob);
