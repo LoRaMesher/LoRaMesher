@@ -7,10 +7,6 @@
 #
 # Format: <harness>/<file>  # what the harness reports
 #
-# Stack buffer overflow in ToBaseMessage(): a frame parsed from a byte vector
-# with more payload than a BaseMessage holds is serialised again.
-fuzz_codec_join_response/crash-5a4487c74a87b97d5da356826700202770d46ab1      # AddressSanitizer: stack-buffer-overflow, JoinResponseMessage::ToBaseMessage
-#
 # A sync beacon announces fewer slots than the layout the node computes from
 # the same beacon: the slot table holds slots outside the superframe.
 fuzz_rx_single/crash-9311c8ca732752d9bb0bb2786c3d133b631c49c1                # I2 slot number outside the superframe, after a frame

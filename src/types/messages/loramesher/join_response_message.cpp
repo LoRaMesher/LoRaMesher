@@ -54,6 +54,16 @@ std::optional<JoinResponseMessage> JoinResponseMessage::CreateFromSerialized(
         return std::nullopt;
     }
 
+    // The frame holds the payload its base header announces, no more than a
+    // BaseMessage carries
+    auto announced = BaseMessage::AnnouncedPayloadSize(
+        data, JoinResponseHeader::JoinResponseFieldsSize());
+    if (!announced) {
+        LOG_ERROR("Invalid length for join response message: %zu bytes",
+                  data.size());
+        return std::nullopt;
+    }
+
     utils::ByteDeserializer deserializer(data);
 
     // Deserialize the header
@@ -63,18 +73,19 @@ std::optional<JoinResponseMessage> JoinResponseMessage::CreateFromSerialized(
         return std::nullopt;
     }
 
-    // Read any superframe information that might be present
-    std::vector<uint8_t> superframe_info;
-    if (data.size() > kMinHeaderSize) {
-        size_t info_size = data.size() - kMinHeaderSize;
-        superframe_info.resize(info_size);
+    // The superframe information follows the join response fields, up to
+    // the announced length
+    std::vector<uint8_t> superframe_info(
+        data.begin() + kMinHeaderSize,
+        data.begin() + BaseHeader::Size() + *announced);
 
-        // Copy the remaining data as superframe information
-        std::copy(data.begin() + kMinHeaderSize, data.end(),
-                  superframe_info.begin());
-    }
+    JoinResponseHeader sized_header(
+        header->GetDestination(), header->GetSource(), header->GetNetworkId(),
+        header->GetAllocatedSlots(), header->GetStatus(), header->GetNextHop(),
+        superframe_info.size(), header->GetTargetAddress(),
+        header->GetControlSlotIndex());
 
-    return JoinResponseMessage(*header, superframe_info);
+    return JoinResponseMessage(sized_header, superframe_info);
 }
 
 std::optional<JoinResponseMessage> JoinResponseMessage::CreateFromBaseMessage(
@@ -162,8 +173,14 @@ BaseMessage JoinResponseMessage::ToBaseMessage() const {
     // Calculate total size (header + superframe_info = full serialized form)
     size_t total_size = GetTotalSize();
 
-    std::array<uint8_t, BaseMessage::kMaxPayloadSize + 16> payload_buf{};
-    utils::ByteSerializer serializer(payload_buf.data(), total_size);
+    std::array<uint8_t, BaseMessage::kMaxSerializedSize> payload_buf{};
+    if (total_size > payload_buf.size()) {
+        LOG_ERROR("Join response message too large: %zu > %zu", total_size,
+                  payload_buf.size());
+        return BaseMessage(header_.GetDestination(), header_.GetSource(),
+                           MessageType::JOIN_RESPONSE, {});
+    }
+    utils::ByteSerializer serializer(payload_buf.data(), payload_buf.size());
 
     Result result = header_.Serialize(serializer);
     if (!result.IsSuccess()) {
@@ -190,6 +207,12 @@ BaseMessage JoinResponseMessage::ToBaseMessage() const {
 }
 
 std::optional<std::vector<uint8_t>> JoinResponseMessage::Serialize() const {
+    if (GetTotalSize() > BaseMessage::kMaxSerializedSize) {
+        LOG_ERROR("Join response message too large: %zu > %zu", GetTotalSize(),
+                  BaseMessage::kMaxSerializedSize);
+        return std::nullopt;
+    }
+
     BaseMessage base_message = ToBaseMessage();
     auto serialized = base_message.Serialize();
     if (!serialized) {
