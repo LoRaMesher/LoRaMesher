@@ -346,5 +346,27 @@ TEST_F(JoinResponseMessageTest, CreateFromBaseMessageWrongTypeReturnsNullopt) {
     EXPECT_FALSE(result.has_value());
 }
 
+TEST_F(JoinResponseMessageTest, CreateRejectsSuperframeInfoAbovePayloadLimit) {
+    const size_t max_info = BaseMessage::kMaxPayloadSize -
+                            JoinResponseHeader::JoinResponseFieldsSize();
+
+    // The largest superframe info still fills the payload exactly
+    const std::vector<uint8_t> largest(max_info, 0x5A);
+    auto fits = JoinResponseMessage::Create(dest, src, network_id,
+                                            allocated_slots, status, largest);
+    ASSERT_TRUE(fits.has_value());
+    BaseMessage base = fits->ToBaseMessage();
+    EXPECT_EQ(base.GetPayload().size(), BaseMessage::kMaxPayloadSize);
+    auto parsed = JoinResponseMessage::CreateFromBaseMessage(base);
+    ASSERT_TRUE(parsed.has_value());
+    EXPECT_EQ(parsed->GetSuperframeInfo(), largest);
+
+    // One byte more no longer fits the one-byte payload size
+    const std::vector<uint8_t> too_large(max_info + 1, 0x5A);
+    EXPECT_FALSE(JoinResponseMessage::Create(dest, src, network_id,
+                                             allocated_slots, status, too_large)
+                     .has_value());
+}
+
 }  // namespace test
 }  // namespace loramesher
