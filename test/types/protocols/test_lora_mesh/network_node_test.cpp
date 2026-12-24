@@ -933,6 +933,27 @@ TEST_F(NetworkNodeRouteTest, GetCapabilities) {
     EXPECT_EQ(node_.GetCapabilities(), 0x00);
 }
 
+// ---- Object layout ----
+
+/**
+ * @brief The members are ordered so that the object has no padding between
+ * them: its size is the sum of the member sizes, rounded up to its alignment.
+ * A new member has to be added to the sum below.
+ */
+TEST_F(NetworkNodeRouteTest, HasNoPaddingBetweenMembers) {
+    const size_t members =
+        sizeof(node_.last_seen) + sizeof(node_.last_updated) +
+        sizeof(node_.link_stats) + sizeof(node_.path_rtt) +
+        sizeof(node_.routing_entry) + sizeof(node_.next_hop) +
+        sizeof(node_.is_network_manager) + sizeof(node_.is_active) +
+        sizeof(node_.control_slot_index);
+    const size_t alignment = alignof(NetworkNodeRoute);
+    const size_t without_padding =
+        (members + alignment - 1) / alignment * alignment;
+
+    EXPECT_EQ(sizeof(NetworkNodeRoute), without_padding);
+}
+
 }  // namespace test
 }  // namespace lora_mesh
 }  // namespace protocols

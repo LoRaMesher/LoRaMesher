@@ -153,15 +153,15 @@ void NetworkNodeRoute::LinkQualityStats::UpdateRemoteQuality(
 
 // NetworkNodeRoute implementation
 NetworkNodeRoute::NetworkNodeRoute(AddressType addr, uint32_t time)
-    : routing_entry(addr, 0, 0, 0, 0), last_seen(time), last_updated(time) {}
+    : last_seen(time), last_updated(time), routing_entry(addr, 0, 0, 0, 0) {}
 
 NetworkNodeRoute::NetworkNodeRoute(AddressType addr, uint32_t time,
                                    bool is_manager, uint8_t caps, uint8_t slots)
-    : routing_entry(addr, 0, 0, slots, caps),
-      last_seen(time),
-      is_network_manager(is_manager),
-      next_hop(0),
+    : last_seen(time),
       last_updated(time),
+      routing_entry(addr, 0, 0, slots, caps),
+      next_hop(0),
+      is_network_manager(is_manager),
       is_active(true) {
     // LOG_DEBUG(
     //     "New routing entry created with address 0x%04X, "
@@ -172,12 +172,12 @@ NetworkNodeRoute::NetworkNodeRoute(AddressType addr, uint32_t time,
 NetworkNodeRoute::NetworkNodeRoute(AddressType addr, uint32_t time,
                                    bool is_manager, uint8_t caps, uint8_t slots,
                                    uint8_t hops)
-    : routing_entry(addr, hops, LinkQualityStats::kProvisionalQuality, slots,
-                    caps),
-      last_seen(time),
-      is_network_manager(is_manager),
-      next_hop(addr),  // Simple default: next hop is the node itself
+    : last_seen(time),
       last_updated(time),
+      routing_entry(addr, hops, LinkQualityStats::kProvisionalQuality, slots,
+                    caps),
+      next_hop(addr),  // Simple default: next hop is the node itself
+      is_network_manager(is_manager),
       is_active(true) {
     // LOG_DEBUG(
     //     "New routing entry created with address 0x%04X, "
@@ -187,10 +187,10 @@ NetworkNodeRoute::NetworkNodeRoute(AddressType addr, uint32_t time,
 
 NetworkNodeRoute::NetworkNodeRoute(AddressType dest, AddressType next,
                                    uint8_t hops, uint8_t quality, uint32_t time)
-    : routing_entry(dest, hops, quality, 0, 0),
-      last_seen(time),
-      next_hop(next),
+    : last_seen(time),
       last_updated(time),
+      routing_entry(dest, hops, quality, 0, 0),
+      next_hop(next),
       is_active(true) {}
 
 bool NetworkNodeRoute::IsExpired(uint32_t current_time,

@@ -14,7 +14,8 @@
  * Uses os::RTOS::instance() for cross-platform compatibility.
  */
 
-#include <iostream>
+#include <Arduino.h>
+
 #include <vector>
 
 #include "loramesher.hpp"
@@ -90,8 +91,8 @@ void ReceiveTask(void* /*pvParameters*/) {
                                                             MAX_DELAY);
 
         if (result == os::QueueResult::kOk && msg != nullptr) {
-            std::cout << "App received " << msg->data.size() << " bytes from 0x"
-                      << std::hex << msg->source << std::dec << std::endl;
+            Serial.printf("App received %u bytes from 0x%x\n",
+                          static_cast<unsigned>(msg->data.size()), msg->source);
 
             // --- Your application logic here ---
             // e.g. parse message, update state, trigger display refresh
@@ -155,20 +156,20 @@ void ConfigureAndStart() {
             if (result != os::QueueResult::kOk) {
                 // Queue full — drop and free rather than block the mesher task
                 delete msg;
-                std::cerr << "Receive queue full, dropping packet" << std::endl;
+                Serial.printf("Receive queue full, dropping packet\n");
             }
         });
 
     // Step 5: Start LoRaMesher — creates its own background tasks internally
     Result init_result = mesher->Start();
     if (!init_result) {
-        std::cerr << "Failed to start LoraMesher: "
-                  << init_result.GetErrorMessage() << std::endl;
+        Serial.printf("Failed to start LoraMesher: %s\n",
+                      init_result.GetErrorMessage().c_str());
         return;
     }
 
-    std::cout << "LoRaMesher started. Node address: 0x" << std::hex
-              << mesher->GetNodeAddress() << std::dec << std::endl;
+    Serial.printf("LoRaMesher started. Node address: 0x%x\n",
+                  mesher->GetNodeAddress());
 }
 
 // =============================================================================
