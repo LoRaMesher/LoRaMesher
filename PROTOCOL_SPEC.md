@@ -561,7 +561,7 @@ struct SyncBeaconHeader {
 
 **Node Count**: The `node_count` field carries the Network Manager's authoritative count of control slots needed. All nodes use this value to determine `allocated_control_slots` in their slot frame, replacing the previous independent computation `max(routing_table.size(), my_control_slot_index + 1)`. This ensures all nodes agree on the slot frame structure regardless of their routing table view. The NM computes this as `max_assigned_control_slot_index + 1`.
 
-**Receiver validation**: A node discards a received beacon as a whole, adopting none of its fields, when `slot_duration_ms` is 0, when `max_hops` exceeds the protocol hop limit (16), or when `total_slots` is non-zero and smaller than `max_hops + 1`.
+**Receiver validation**: A node discards a received beacon as a whole, adopting none of its fields, when `slot_duration_ms` is 0, when `max_hops` exceeds the protocol hop limit (16), when `total_slots` exceeds the largest superframe the node can schedule (Section 5.1), or when `total_slots` is non-zero and smaller than `max_hops + 1`.
 
 #### 3.2.5 NM Election Messages
 ```cpp
@@ -1446,7 +1446,7 @@ a network must be configured with the same `SlotConfig`.
 |-----------|---------|---------|
 | `default_data_slots` | 2 | Data slots owned by each node |
 | `max_data_slots` | 100 | Ceiling on the data band |
-| `max_network_nodes` | 50 | Ceiling on the control band (one slot per node) |
+| `max_network_nodes` | 50 | Ceiling on the control band (one slot per node, the manager included) |
 | `discovery_slots_per_hop` | 2 | Discovery slots per hop layer |
 | `churn_margin_slots` | 2 | Extra slots the manager adds (0–32) |
 | `target_duty_cycle` | 0.01 | TX duty cycle the manager sizes the superframe for (0.001–1.0) |
