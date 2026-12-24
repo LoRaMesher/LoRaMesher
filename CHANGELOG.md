@@ -112,6 +112,11 @@ Behaviour changes a user can notice:
   slot after it ended (after `Pause()` and `Resume()`, or after a callback
   that ran past a slot boundary), the node no longer transmits in the slot
   that is current by then. Its frames wait for its next slot (#211).
+- **A member leaves after five missed beacons.** A member enters
+  `FAULT_RECOVERY` when five superframes in a row have ended without a sync
+  beacon, as documented. It used to count the superframe that had just
+  started, so it left after four, one superframe early. The wider beacon
+  listening starts after two missed beacons and no longer after one (#231).
 - **Frames with an invalid address are dropped.** A received frame whose
   source is not a unicast address (`0x0001`–`0x7FFF`) is discarded before any
   handler runs (#194), and a DATA_GROUP frame whose destination is not a
@@ -222,7 +227,7 @@ Behaviour changes a user can notice:
   from `airtime::CalculateTimeOnAirMs` and pinned by a test (the old values
   were about half the real ones), the frame has no checksum and no length
   prefix of its own, the sync beacon `payload_size` is the size of its
-  fields, and the missed-beacon counter reads 5 after four missed beacons.
+  fields.
 - `MessageQueueService::RequeueMessage()` puts a message taken with
   `ExtractMessageOfType()` back whatever the queue size.
 

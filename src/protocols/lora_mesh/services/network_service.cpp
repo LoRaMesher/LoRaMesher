@@ -895,6 +895,7 @@ Result NetworkService::ApplyResumeSnapshot(
         deep_sleep_clock_ = member.deep_sleep_clock;
         schedule_offset_ms_ = member.schedule_offset_ms;
         no_received_sync_beacon_count_ = 0;
+        sync_beacon_outstanding_ = false;
         pending_slot_table_rebuild_ = false;
 
         routing_table_->Clear();
@@ -972,7 +973,7 @@ void NetworkService::RecordSleepClockDrift(int32_t drift_ms) {
     }
     // A missed beacon, or a long time awake, puts the network's own drift
     // into what the schedule moved
-    if (no_received_sync_beacon_count_ > 1) {
+    if (no_received_sync_beacon_count_ > 0) {
         LOG_DEBUG(
             "Sleep clock: no sample, a beacon was missed since the sleep");
         return;
@@ -3470,6 +3471,7 @@ Result NetworkService::ProcessSyncBeacon(const BaseMessage& message,
         }
 
         no_received_sync_beacon_count_ = 0;  // Reset missed beacon counter
+        sync_beacon_outstanding_ = false;
 
         return join_result;
     }
@@ -3511,6 +3513,7 @@ Result NetworkService::ProcessSyncBeacon(const BaseMessage& message,
     }
 
     no_received_sync_beacon_count_ = 0;  // Reset missed beacon counter
+    sync_beacon_outstanding_ = false;
     if (settled_superframes_ < UINT8_MAX) {
         ++settled_superframes_;
     }
@@ -3639,17 +3642,19 @@ Result NetworkService::HandleSuperframeStart() {
             superframe_service_ &&
             ReceivedSyncBeaconWithin(
                 superframe_service_->GetSuperframeDuration() / 2);
-        if (!beacon_arrived_early) {
-            no_received_sync_beacon_count_++;
-        }
-        // The previous superframe brought no beacon
-        if (no_received_sync_beacon_count_ > 1) {
+        // A beacon is counted as missed once its superframe has ended, so
+        // the beacon of the superframe starting now is not counted yet
+        if (sync_beacon_outstanding_) {
+            if (no_received_sync_beacon_count_ < UINT8_MAX) {
+                no_received_sync_beacon_count_++;
+            }
             settled_superframes_ = 0;
         }
-        // If no received sync beacon for x times set to FaultRecovery
+        sync_beacon_outstanding_ = !beacon_arrived_early;
         if (no_received_sync_beacon_count_ >= kMaxNoReceivedSyncBeacons) {
             LOG_WARNING(
-                "No received sync beacon for %d times, entering FaultRecovery",
+                "No sync beacon in %d consecutive superframes, entering "
+                "FaultRecovery",
                 kMaxNoReceivedSyncBeacons);
             SetState(ProtocolState::FAULT_RECOVERY);
             StartElectionBackoff();
@@ -4024,6 +4029,7 @@ void NetworkService::ResetNetworkState() {
     number_of_slots_per_superframe_ = 0;
     beacon_node_count_ = 1;
     no_received_sync_beacon_count_ = 0;
+    sync_beacon_outstanding_ = false;
     last_sync_beacon_received_ = 0;
 
     // Timers

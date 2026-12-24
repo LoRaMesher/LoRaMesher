@@ -1481,10 +1481,24 @@ TEST_F(NetworkServiceCoverageTest, ExpandSyncListeningAfterMissedBeacons) {
     EXPECT_TRUE(has_sleep_sync_slot)
         << "Expected at least one SLEEP slot in sync beacon phase";
 
-    // Simulate 2 missed beacons by calling HandleSuperframeStart twice
-    // (in NORMAL_OPERATION without receiving any beacon)
+    // One superframe that ended without a beacon does not expand yet
     service_->HandleSuperframeStart();
     service_->HandleSuperframeStart();
+    EXPECT_EQ(service_->GetMissedSyncBeaconCount(), 1u);
+    bool still_has_sleep_sync_slot = false;
+    for (const auto& slot : service_->GetSlotTable()) {
+        if (slot.slot_number < 6 &&
+            slot.type ==
+                types::protocols::lora_mesh::SlotAllocation::SlotType::SLEEP) {
+            still_has_sleep_sync_slot = true;
+        }
+    }
+    EXPECT_TRUE(still_has_sleep_sync_slot)
+        << "listening expanded after one missed beacon";
+
+    // The second superframe that ends without a beacon expands the listening
+    service_->HandleSuperframeStart();
+    EXPECT_EQ(service_->GetMissedSyncBeaconCount(), kExpandListeningThreshold);
 
     // After 2 missed beacons, ALL sync beacon slots should be RX
     slot_table = service_->GetSlotTable();
@@ -1522,7 +1536,8 @@ TEST_F(NetworkServiceCoverageTest,
 
     using SlotType = types::protocols::lora_mesh::SlotAllocation::SlotType;
 
-    // Trigger expansion: two HandleSuperframeStart calls with no receive.
+    // Trigger expansion: two superframes end with no receive.
+    service_->HandleSuperframeStart();
     service_->HandleSuperframeStart();
     service_->HandleSuperframeStart();
 
