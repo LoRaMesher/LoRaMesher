@@ -479,8 +479,9 @@ reliability::MessageId ReliableMessaging::SendReliable(
     policy.collect_multiple = false;
     policy.requeue_delay_ms = SuperframeOrDefault();
     if (timeout_override_ms != 0) {
-        // An explicit timeout is used as-is for every attempt.
-        policy.timeout_ms = timeout_override_ms;
+        // An explicit timeout is used for every attempt, within the range
+        // a deadline can be told apart from a time already passed.
+        policy.timeout_ms = std::min(timeout_override_ms, kMaxDelayMs);
     } else {
         policy.timeout_ms = ComputeAdaptiveTimeout(destination);
         policy.exponential_backoff = true;
@@ -543,6 +544,7 @@ reliability::MessageId ReliableMessaging::SendGroupReliable(
     } else {
         // Attempts are spread evenly over the window, at most one per
         // superframe.
+        window_ms = std::min(window_ms, kMaxDelayMs);
         policy.timeout_ms =
             std::max(window_ms / (static_cast<uint32_t>(max_retries) + 1),
                      SuperframeOrDefault());

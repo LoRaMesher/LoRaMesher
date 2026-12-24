@@ -407,6 +407,32 @@ TEST_F(ReliableMessagingTest, OpenMessageThatCannotBeTrackedIsReported) {
     EXPECT_EQ(messaging_->GetReliablePendingCount(), 1u);
 }
 
+/**
+ * @brief An explicit timeout above half the tick range is still a timeout:
+ *        the message is neither retransmitted nor failed right away.
+ */
+TEST_F(ReliableMessagingTest, HugeExplicitTimeoutDoesNotExpireAtOnce) {
+    ASSERT_NE(messaging_->SendReliable(kPeer, payload_, 3, UINT32_MAX).source,
+              0u);
+
+    RunFor(10 * kSuperframeMs);
+
+    EXPECT_EQ(enqueued_, 1);
+    EXPECT_TRUE(outcomes_.empty());
+    EXPECT_EQ(messaging_->GetReliablePendingCount(), 1u);
+}
+
+TEST_F(ReliableMessagingTest, HugeExplicitGroupWindowDoesNotCloseAtOnce) {
+    ASSERT_NE(
+        messaging_->SendGroupReliable(kGroup, payload_, 0, UINT32_MAX).source,
+        0u);
+
+    RunFor(10 * kSuperframeMs);
+
+    EXPECT_EQ(ClosedWindows(), 0u);
+    EXPECT_EQ(messaging_->GetReliablePendingCount(), 1u);
+}
+
 }  // namespace test
 }  // namespace lora_mesh
 }  // namespace protocols
