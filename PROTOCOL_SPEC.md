@@ -1017,8 +1017,8 @@ size_t RemoveInactiveNodes(uint32_t current_time,
 ```
 
 **Configuration Parameters**:
-- `route_timeout_ms`: Default 60,000 ms (1 minute) — marks routes inactive
-- `node_timeout_ms`: Configurable — removes nodes entirely after extended inactivity
+- `route_timeout_ms`: `LoRaMeshProtocolConfig::setRouteTimeout()`, default 180,000 ms (3 minutes) — marks routes inactive
+- `node_timeout_ms`: `route_timeout_ms` + 120,000 ms — removes nodes entirely after extended inactivity
 
 **Rotation-Aware Timeout Scaling**: `NetworkService` scales the timeouts passed to `RemoveInactiveNodes()` so the aging window spans at least three full rotations (one superframe each without broadcast slicing, see §4.6): a node that misses one routing broadcast, such as a member that resumed from deep sleep after its beacon, keeps its route. The configured value is the floor.
 
