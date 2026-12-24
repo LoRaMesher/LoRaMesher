@@ -1,0 +1,292 @@
+/**
+ * @file security_engine.hpp
+ * @brief Authenticated mode of one node: seals the frames it sends and opens
+ * the frames it receives
+ */
+
+#pragma once
+
+#include <array>
+#include <cstdint>
+#include <memory>
+#include <mutex>
+#include <optional>
+#include <vector>
+
+#include "security/fail_counter.hpp"
+#include "security/frame_tag.hpp"
+#include "security/join_challenge.hpp"
+#include "security/net_time.hpp"
+#include "security/security_events.hpp"
+#include "security/security_store.hpp"
+#include "security/tag_context.hpp"
+#include "security/time_gate.hpp"
+#include "types/error_codes/result.hpp"
+#include "types/messages/base_header.hpp"
+#include "utils/compat/span.hpp"
+
+namespace loramesher {
+namespace security {
+
+/// Offsets inside a sync beacon of the protected layout, tag excluded
+constexpr size_t kBeaconVerFlagsOffset = 6;
+constexpr size_t kBeaconConfigHashOffset = 7;
+constexpr size_t kBeaconNetworkIdOffset = 8;
+constexpr size_t kBeaconManagerOffset = 14;
+constexpr size_t kBeaconNetTimeOffset = 21;
+/// Size of a sync beacon of the protected layout before the tag is added
+constexpr size_t kBeaconPlainSize = 25;
+
+/// Result of an attempt to seal a frame
+enum class SealStatus : uint8_t {
+    kSealed = 0,  ///< The buffer holds the protected frame
+    kRefused,     ///< Not now: the frame stays queued for a later slot
+    kDropped,     ///< Never: the frame cannot be sent in this mode
+};
+
+/// Result of opening a received frame
+enum class OpenStatus : uint8_t {
+    kAccepted = 0,  ///< The buffer holds the plain frame
+    kPlain,         ///< Frame without the protected bit
+    kMalformed,     ///< Wrong length, reserved bit or unknown type
+    kIgnored,       ///< Join answer for another node, no tag check
+    kCheckCap,      ///< The slot has used its tag checks
+    kGateRefused,   ///< Refused by time, floor, lock or mark, no tag check
+    kAuthFailed,    ///< The tag did not verify
+};
+
+/**
+ * @brief Everything the authenticated mode keeps for one node
+ *
+ * All calls come from the protocol task, except GetStats(), which any task
+ * may call.
+ *
+ * The engine keeps its own view of the superframe timing, the anchor: a
+ * network time and the tick at which that superframe started. The stamp of
+ * a frame is computed from a tick and the anchor, the same way for a frame
+ * that is sealed and a frame that is opened.
+ */
+class SecurityEngine {
+   public:
+    /// Size of the engine's part of a resume snapshot, in bytes
+    static constexpr size_t kSnapshotSize = 31;
+
+    /// Superframe timing of the node
+    struct Schedule {
+        uint32_t superframe_start_ms = 0;  ///< Tick at which a superframe began
+        uint32_t slot_duration_ms = 0;
+        uint16_t total_slots = 0;
+
+        uint32_t Duration() const { return slot_duration_ms * total_slots; }
+
+        bool IsValid() const {
+            return slot_duration_ms != 0 && total_slots != 0;
+        }
+    };
+
+    /**
+     * @param node_address Address of this node
+     * @param store Non-volatile home of the security record
+     * @param backend AES backend, the platform default when null
+     */
+    SecurityEngine(AddressType node_address,
+                   std::shared_ptr<ISecurityStore> store,
+                   std::shared_ptr<const ICryptoBackend> backend = {});
+
+    /**
+     * @brief Derives the tag key and loads the security record
+     *
+     * A record that belongs to another key is replaced by a fresh one that
+     * keeps only the boot number.
+     */
+    Result Init(const Key128& network_key);
+
+    void SetEventCallback(SecurityEventCallback callback);
+
+    /// Hash of the slot configuration a beacon must carry, 0 for any
+    void SetConfigHash(uint8_t config_hash) { config_hash_ = config_hash; }
+
+    /// Superframes a remembered join challenge stays valid
+    void SetJoinTimeoutSuperframes(uint32_t superframes) {
+        join_timeout_superframes_ = superframes;
+    }
+
+    SecurityStats GetStats() const;
+
+    // --- Manager ---------------------------------------------------------
+
+    /**
+     * @brief Starts a new term with this node as its owner
+     *
+     * The term is written to the store before it is used. Fails, changing
+     * nothing, when the write fails or no term is left.
+     */
+    Result StartTerm(uint16_t network_id, const Schedule& schedule,
+                     uint32_t now_ms);
+
+    /**
+     * @brief Advances the network time of a manager at a superframe start
+     *
+     * Reserves the next term when the superframe number wraps. On failure
+     * the node stops sealing.
+     */
+    Result ManagerSuperframeStart(const Schedule& schedule, uint32_t now_ms);
+
+    bool IsManager() const { return is_manager_; }
+
+    // --- Members ---------------------------------------------------------
+
+    /**
+     * @brief Applies a beacon that verified
+     *
+     * A node that is not joined takes the beacon as its tentative context.
+     * A joined node follows, confirms, holds or refuses it.
+     *
+     * @return kFollow or kConfirm when the caller takes the beacon's timing
+     * and then calls AnchorToBeacon()
+     */
+    BeaconVerdict OnBeacon(uint16_t network_id, uint16_t owner,
+                           uint32_t net_time, uint32_t now_ms);
+
+    /**
+     * @brief Ties the network time of a followed beacon to the schedule
+     *
+     * @param net_time Time carried by the beacon
+     * @param rx_ms Tick inside the beacon's reception
+     * @param schedule The node's schedule after it took the beacon's timing
+     */
+    void AnchorToBeacon(uint32_t net_time, uint32_t rx_ms,
+                        const Schedule& schedule);
+
+    /// Makes a beacon the tentative context of a node that starts a join
+    void AdoptTentative(uint16_t network_id, uint16_t owner, uint32_t net_time);
+
+    /// The node left its network and listens again. Marks are kept.
+    void LeaveNetwork();
+
+    // --- Frames ----------------------------------------------------------
+
+    /**
+     * @brief Seals a plain frame for transmission
+     *
+     * @param frame Plain frame in, protected frame out when sealed
+     * @param tx_start_ms Tick at which the transmission starts
+     * @param airtime_ms Time on air of the protected frame
+     */
+    SealStatus Seal(std::vector<uint8_t>& frame, uint32_t tx_start_ms,
+                    uint32_t airtime_ms);
+
+    /**
+     * @brief Opens a received frame
+     *
+     * @param frame Frame as received in, plain frame out when accepted
+     * @param rx_end_ms Tick at which the reception ended
+     * @param airtime_ms Time on air of the received length
+     * @param check_cap Tag checks allowed in the current slot
+     */
+    OpenStatus Open(std::vector<uint8_t>& frame, uint32_t rx_end_ms,
+                    uint32_t airtime_ms, uint8_t check_cap);
+
+    /// A new slot began: the per-slot count of tag checks starts again
+    void StartSlot() { gate_.StartSlot(); }
+
+    /**
+     * @brief Challenge for the next join request of this node
+     * @return Nothing when the boot number could not be written
+     */
+    std::optional<uint32_t> NewJoinChallenge();
+
+    /// Stamp of a frame that starts at a tick, nothing without a usable time
+    std::optional<Stamp> StampAt(uint32_t time_ms) const;
+
+    /// The node's own network time at a tick
+    uint32_t ClockAt(uint32_t time_ms) const;
+
+    // --- Deep sleep ------------------------------------------------------
+
+    /// Captures the snapshot and locks the node: it seals nothing afterwards
+    std::array<uint8_t, kSnapshotSize> Capture();
+
+    /// A captured snapshot was discarded: the node seals again
+    void Unlock() { gate_.set_locked(false); }
+
+    /**
+     * @brief Restores a node from a snapshot
+     *
+     * The node is not synchronised until it follows or confirms a beacon.
+     *
+     * @param network_id Network the node was in
+     * @param elapsed_superframes Superframes since the capture, 0 if unknown
+     * @param schedule The resumed schedule
+     * @return false, with an event, when the key changed since the capture
+     */
+    bool Restore(std::span<const uint8_t> snapshot, uint16_t network_id,
+                 uint32_t elapsed_superframes, const Schedule& schedule);
+
+    // --- State -----------------------------------------------------------
+
+    const TimeGate& gate() const { return gate_; }
+
+    const MemberTime& member() const { return member_; }
+
+    uint32_t beacon_fwd_high() const { return beacon_fwd_high_; }
+
+    uint32_t fail_count() const { return fail_counter_.count(); }
+
+    bool HasPendingChallenge() const { return pending_challenge_.has_value(); }
+
+    const FrameTagger& tagger() const { return tagger_; }
+
+    /// Counts a frame the radio dropped before it reached the engine
+    void CountMalformed(uint32_t frames);
+
+   private:
+    struct Anchor {
+        bool valid = false;
+        uint32_t net_time = 0;
+        Schedule schedule;
+    };
+
+    void SetAnchor(uint32_t net_time, const Schedule& schedule);
+    /// Network time at a tick without the end-of-term stop, nothing if unknown
+    std::optional<int64_t> RawTimeAt(uint32_t time_ms, uint16_t* slot) const;
+    void CountFailure();
+    void Raise(SecurityEvent event, uint32_t value);
+    void NoteTerm(uint32_t term, uint32_t now_ms);
+    void Count(uint32_t SecurityStats::* counter);
+
+    SealStatus SealBeacon(std::vector<uint8_t>& frame, uint32_t tx_start_ms);
+    OpenStatus OpenBeacon(std::vector<uint8_t>& frame, uint8_t check_cap);
+    OpenStatus OpenFinalJoinResponse(std::vector<uint8_t>& frame,
+                                     uint32_t rx_start_ms, uint8_t check_cap);
+
+    AddressType node_address_;
+    std::shared_ptr<ISecurityStore> store_;
+    FrameTagger tagger_;
+    TimeGate gate_;
+    MemberTime member_;
+    FailCounter fail_counter_;
+    JoinChallenge join_challenge_;
+    SponsorTable sponsors_;
+    SecurityRecord record_;
+    Anchor anchor_;
+    SecurityEventCallback event_callback_;
+
+    std::optional<uint32_t> pending_challenge_;
+    uint32_t beacon_fwd_high_ = 0;
+    /// Highest network time the node followed as a joined member
+    uint32_t followed_high_ = 0;
+    uint32_t join_timeout_superframes_ = 13;
+    uint32_t term_window_start_ms_ = 0;
+    uint32_t term_window_first_term_ = 0;
+    bool term_window_open_ = false;
+    uint8_t config_hash_ = 0;
+    bool is_manager_ = false;
+    bool key_changed_ = false;
+
+    mutable std::mutex stats_mutex_;
+    SecurityStats stats_;
+};
+
+}  // namespace security
+}  // namespace loramesher
