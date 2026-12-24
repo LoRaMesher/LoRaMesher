@@ -40,9 +40,12 @@ constexpr uint16_t kNodeA = 0x0A02;
 constexpr uint16_t kNodeB = 0x0A03;
 constexpr uint16_t kNodeC = 0x0A05;
 
+/// Start tick of superframe 0. A test may move it, the tick counter wraps.
+uint32_t g_base_ms = kBaseMs;
+
 /// Start tick of superframe @p index
 uint32_t SuperframeStart(uint32_t index) {
-    return kBaseMs + index * kSuperframeMs;
+    return g_base_ms + index * kSuperframeMs;
 }
 
 /// Tick at which a frame starts in slot @p slot of superframe @p index
@@ -1484,6 +1487,61 @@ TEST_F(SecurityEngineTest, SnapshotOfAnotherKeyIsRefused) {
         node_a_.engine->Restore(short_snapshot, kNetworkId, 0, Sched(2)));
     EXPECT_EQ(node_a_.CountEvents(SecurityEvent::kSnapshotSecurityMismatch),
               2u);
+}
+
+// --- Tick counter -----------------------------------------------------------
+
+/// A network whose millisecond tick counter wraps to 0 in the middle of
+/// superframe 3
+class SecurityEngineTickWrapTest : public SecurityEngineTest {
+   protected:
+    void SetUp() override {
+        g_base_ms = 0u - (3 * kSuperframeMs + kSuperframeMs / 2);
+        SecurityEngineTest::SetUp();
+    }
+
+    void TearDown() override { g_base_ms = kBaseMs; }
+};
+
+// Rules S2 and R1 across the wrap of the 32-bit tick counter: manager and
+// members compute the same network time and slot before and after it.
+TEST_F(SecurityEngineTickWrapTest, NetworkRunsAcrossTheWrapOfTheTickCounter) {
+    FormNetwork();
+    ASSERT_LT(SuperframeStart(4), SuperframeStart(3)) << "no wrap";
+    ASSERT_GT(At(3, 8), At(3, 12)) << "the wrap is not inside superframe 3";
+
+    // Superframe 3: slot 8 lies before the wrap, slot 12 after it
+    const std::vector<uint8_t> beacon = NextSuperframe(3);
+    ASSERT_EQ(HearBeacon(node_a_, beacon, 3).verdict, BeaconVerdict::kFollow);
+    Sent early = Send(node_a_, PlainData(kManager, kNodeA, 1), 3, 8);
+    ASSERT_EQ(early.status, SealStatus::kSealed);
+    EXPECT_EQ(Receive(manager_, early.frame, 3, 8), OpenStatus::kAccepted);
+    Sent late = Send(manager_, PlainData(kNodeA, kManager, 2), 3, 12);
+    ASSERT_EQ(late.status, SealStatus::kSealed);
+    EXPECT_EQ(Receive(node_a_, late.frame, 3, 12), OpenStatus::kAccepted);
+    Sent after = Send(node_a_, PlainData(kManager, kNodeA, 3), 3, 13);
+    ASSERT_EQ(after.status, SealStatus::kSealed);
+    EXPECT_EQ(Receive(manager_, after.frame, 3, 13), OpenStatus::kAccepted);
+
+    // The superframes after the wrap go on counting
+    Run(4, 6, {&node_a_});
+    EXPECT_EQ(BeaconNetTime(last_beacon_), MakeNetTime(1, 6));
+    Sent data = Send(node_a_, PlainData(kManager, kNodeA, 4), 6, 7);
+    ASSERT_EQ(data.status, SealStatus::kSealed);
+    EXPECT_EQ(Receive(manager_, data.frame, 6, 7), OpenStatus::kAccepted);
+    // A frame of before the wrap is as old as any other
+    EXPECT_NE(Receive(manager_, early.frame, 6, 8), OpenStatus::kAccepted);
+
+    // A member whose last beacon came before the wrap runs its clock over
+    // it: it refuses a recorded beacon and follows the true one
+    EXPECT_EQ(HearBeacon(node_b_, beacon, 6).verdict, BeaconVerdict::kRefuse);
+    EXPECT_EQ(Send(node_b_, PlainData(kManager, kNodeB), 6, 9).status,
+              SealStatus::kRefused);
+    ASSERT_EQ(HearBeacon(node_b_, last_beacon_, 6).verdict,
+              BeaconVerdict::kFollow);
+    Sent back = Send(node_b_, PlainData(kManager, kNodeB, 5), 6, 10);
+    ASSERT_EQ(back.status, SealStatus::kSealed);
+    EXPECT_EQ(Receive(manager_, back.frame, 6, 10), OpenStatus::kAccepted);
 }
 
 // --- Cold boot --------------------------------------------------------------
