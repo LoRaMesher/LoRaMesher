@@ -645,7 +645,7 @@ The versioned beacon has the size of the unversioned one, 21 bytes. Two new byte
 
 **`wire_version`**: 0 is never sent. 1 is this format. 7 is reserved.
 
-**`layout_flags`**: bit 0 is `DATA_BAND_ORDER`, bits 1 to 4 are reserved. All five bits are critical, because each of them changes the slot table or the frame format: a node refuses a network that sets a bit it does not implement. This firmware implements none of them and sends 0.
+**`layout_flags`**: bit 0 is `DATA_BAND_ORDER`, bits 1 to 4 are reserved. All five bits are critical, because each of them changes the slot table or the frame format: a node refuses a network that sets a bit it does not implement. `DATA_BAND_ORDER` is set when the manager's `data_band_order` is `INTERLEAVED`, and a node refuses a network whose bit differs from its own `data_band_order`.
 
 **`config_hash`**: CRC-8 (polynomial 0x07, initial value 0) over `default_data_slots`, `max_data_slots`, `max_network_nodes`, `discovery_slots_per_hop` and `min_superframe_slots` (2 bytes, little-endian), in that order. A result of 0 is sent as 0xFF. The hash detects a configuration mistake. It gives no protection against a sender that wants to deceive: two different configurations have the same hash with a chance of about 1 in 255.
 

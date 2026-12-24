@@ -235,7 +235,7 @@ SyncBeaconService::Context NetworkService::MakeSyncContext() const {
     ctx.slot_count = GetSlotCount();
     ctx.allocated_control_slots = GetAllocatedControlSlots();
     ctx.versioned_beacon = config_.versioned_beacon;
-    ctx.layout_flags = wire::kSupportedLayoutFlags;
+    ctx.layout_flags = OwnLayoutFlags();
     ctx.config_hash = config_.slots.ConfigHash();
     return ctx;
 }
@@ -3361,10 +3361,12 @@ wire::IncompatibleNetwork NetworkService::CheckBeaconCompatibility(
         info.reason = wire::BeaconRefusal::kWireVersion;
         info.seen = header.GetWireVersion();
         info.expected = wire::kWireVersion;
-    } else if ((header.GetLayoutFlags() & ~wire::kSupportedLayoutFlags) != 0) {
+    } else if (header.GetLayoutFlags() != OwnLayoutFlags()) {
+        // A flag this firmware does not implement, or a slot table that is
+        // laid out in another way than this node's
         info.reason = wire::BeaconRefusal::kLayoutFlags;
         info.seen = header.GetLayoutFlags();
-        info.expected = wire::kSupportedLayoutFlags;
+        info.expected = OwnLayoutFlags();
     } else if (header.GetConfigHash() != wire::kConfigHashUnchecked &&
                header.GetConfigHash() != config_.slots.ConfigHash()) {
         info.reason = wire::BeaconRefusal::kConfigHash;
@@ -3372,6 +3374,12 @@ wire::IncompatibleNetwork NetworkService::CheckBeaconCompatibility(
         info.expected = config_.slots.ConfigHash();
     }
     return info;
+}
+
+uint8_t NetworkService::OwnLayoutFlags() const {
+    return config_.slots.data_band_order == DataBandOrder::INTERLEAVED
+               ? wire::kLayoutFlagDataBandOrder
+               : uint8_t{0};
 }
 
 void NetworkService::ReportIncompatibleNetwork(

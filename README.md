@@ -688,6 +688,7 @@ mesher->SetIncompatibleNetworkCallback(
 
 - Set it on every node of a network. A node with the versioned beacon and a node without it do not join each other. Each one reports the other's network once through the callback and counts its beacons (`GetIncompatibleBeaconCount()`).
 - A node whose `default_data_slots`, `max_data_slots`, `max_network_nodes`, `discovery_slots_per_hop` or `min_superframe_slots` differ from the manager's refuses the network with reason `kConfigHash`, before it transmits anything.
+- A node whose `data_band_order` differs from the manager's refuses the network with reason `kLayoutFlags`.
 - `max_hops` is limited to 15.
 - The hash catches configuration mistakes. It is not a protection against a sender that wants to deceive.
 

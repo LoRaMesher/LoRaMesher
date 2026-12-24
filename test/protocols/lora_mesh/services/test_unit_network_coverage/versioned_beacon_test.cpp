@@ -45,7 +45,8 @@ class VersionedBeaconTest : public ::testing::Test {
         message_queue_.reset();
     }
 
-    void BuildService(bool versioned) {
+    void BuildService(bool versioned,
+                      DataBandOrder order = DataBandOrder::ASCENDING) {
         service_.reset();
         message_queue_ = std::make_shared<MessageQueueService>(10);
         superframe_ = std::make_shared<SuperframeService>();
@@ -58,6 +59,7 @@ class VersionedBeaconTest : public ::testing::Test {
         config_.max_packet_size = 255;
         config_.slots.max_network_nodes = 20;
         config_.versioned_beacon = versioned;
+        config_.slots.data_band_order = order;
         ASSERT_TRUE(service_->Configure(config_));
 
         reports_.clear();
@@ -162,6 +164,34 @@ TEST_F(VersionedBeaconTest, EveryLayoutFlagIsCritical) {
     }
 }
 
+// The DATA_BAND_ORDER flag follows SlotConfig::data_band_order: a node
+// joins only a network whose data band is laid out as its own.
+TEST_F(VersionedBeaconTest, DataBandOrderMustMatchTheNodesOwn) {
+    const uint8_t interleaved =
+        wire::MakeVerFlags(wire::kWireVersion, wire::kLayoutFlagDataBandOrder);
+
+    // An ASCENDING node refuses an INTERLEAVED network
+    ExpectRefused(MakeBeacon(true, interleaved, OwnHash()).ToBaseMessage(),
+                  wire::BeaconRefusal::kLayoutFlags);
+    EXPECT_EQ(reports_.back().seen, wire::kLayoutFlagDataBandOrder);
+    EXPECT_EQ(reports_.back().expected, 0);
+
+    // An INTERLEAVED node refuses an ASCENDING network and joins an
+    // INTERLEAVED one
+    BuildService(true, DataBandOrder::INTERLEAVED);
+    ExpectRefused(MakeBeacon(true, GoodVerFlags(), OwnHash()).ToBaseMessage(),
+                  wire::BeaconRefusal::kLayoutFlags);
+    EXPECT_EQ(reports_.back().seen, 0);
+    EXPECT_EQ(reports_.back().expected, wire::kLayoutFlagDataBandOrder);
+
+    BuildService(true, DataBandOrder::INTERLEAVED);
+    service_->SetState(ProtocolState::DISCOVERY);
+    service_->ProcessReceivedMessage(
+        MakeBeacon(true, interleaved, OwnHash()).ToBaseMessage(), 1000);
+    EXPECT_EQ(service_->GetState(), ProtocolState::JOINING);
+    EXPECT_TRUE(reports_.empty());
+}
+
 TEST_F(VersionedBeaconTest, OtherConfigHashIsRefused) {
     const uint8_t other = static_cast<uint8_t>(OwnHash() ^ 0x55);
     ExpectRefused(MakeBeacon(true, GoodVerFlags(), other).ToBaseMessage(),
@@ -227,6 +257,21 @@ TEST_F(VersionedBeaconTest, ManagerSendsTheVersionedLayout) {
     EXPECT_EQ(beacon->GetHeader().GetLayoutFlags(), 0);
     EXPECT_EQ(beacon->GetHeader().GetConfigHash(), OwnHash());
     EXPECT_EQ(beacon->GetNetworkManager(), kNodeAddress);
+}
+
+TEST_F(VersionedBeaconTest, ManagerAnnouncesAnInterleavedDataBand) {
+    BuildService(true, DataBandOrder::INTERLEAVED);
+    ASSERT_TRUE(superframe_->StartSuperframe());
+    ASSERT_TRUE(service_->CreateNetwork());
+    ASSERT_TRUE(service_->SendSyncBeacon());
+
+    auto queued =
+        message_queue_->ExtractMessageOfType(SlotType::SYNC_BEACON_TX);
+    ASSERT_NE(queued, nullptr);
+    auto beacon = SyncBeaconMessage::CreateFromBaseMessage(*queued);
+    ASSERT_TRUE(beacon.has_value());
+    EXPECT_EQ(beacon->GetHeader().GetLayoutFlags(),
+              wire::kLayoutFlagDataBandOrder);
 }
 
 TEST_F(VersionedBeaconTest, DelayPatchWritesThreeBytesAtOffsetEleven) {

@@ -1950,6 +1950,14 @@ class NetworkService : public INetworkService {
      */
     void ReportIncompatibleNetwork(const wire::IncompatibleNetwork& info);
 
+    /**
+     * @brief Layout flags of this node's own configuration
+     *
+     * A manager announces them in the versioned beacon, and a node refuses
+     * a beacon that carries other ones.
+     */
+    uint8_t OwnLayoutFlags() const;
+
     IncompatibleNetworkCallback incompatible_network_callback_;
     /// Sync beacons refused as incompatible
     uint32_t incompatible_beacon_count_ = 0;

@@ -23,13 +23,15 @@ inline constexpr uint8_t kLayoutFlagBits = 5;
 /// Mask of `layout_flags` in the `ver_flags` byte
 inline constexpr uint8_t kLayoutFlagsMask = 0x1F;
 
-/// Layout flag: the data band uses the alternative order
+/// Layout flag: the data band uses the interleaved order
+/// (SlotConfig::data_band_order)
 inline constexpr uint8_t kLayoutFlagDataBandOrder = 0x01;
 
-/// Layout flags a beacon may carry in this firmware. Every layout flag
-/// changes the slot table or the frame format, so a beacon with any other
-/// bit set is refused.
-inline constexpr uint8_t kSupportedLayoutFlags = 0x00;
+/// Layout flags this firmware implements. Every layout flag changes the
+/// slot table or the frame format, so a beacon with any other bit set is
+/// refused, and so is a beacon whose implemented flags differ from the
+/// node's own configuration.
+inline constexpr uint8_t kSupportedLayoutFlags = kLayoutFlagDataBandOrder;
 
 /// Value of `config_hash` that a receiver does not check
 inline constexpr uint8_t kConfigHashUnchecked = 0x00;
