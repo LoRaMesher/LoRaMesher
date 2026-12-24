@@ -204,6 +204,29 @@ Other changes:
   message type. Bytes after the announced payload are ignored, as
   `BaseMessage::CreateFromSerialized` already did. These vectors used to be
   accepted, with every trailing byte taken as payload.
+- **A node follows a superframe smaller than its own minimum.** A node that
+  hears a sync beacon with fewer `total_slots` than its own
+  `min_superframe_slots` lays out exactly the announced number of slots. Its
+  slot table used to keep its own minimum and held slots outside the
+  superframe.
+- **More sync beacons are discarded.** A beacon whose `hop_count` exceeds its
+  `max_hops`, or whose `total_slots` cannot hold the sync band and the
+  control band it announces (`max_hops + 1 + node_count`), is discarded as a
+  whole. `ProcessReceivedMessage` returns `kInvalidParameter` for a discarded
+  beacon (it returned success) and no warning is logged.
+- **An `ACCEPTED` join response needs a usable control slot index.** A
+  joining node drops a response whose index is 0, `0xFF`, at or above
+  `max_network_nodes`, or outside the slot table, and keeps trying to join.
+  Such a response used to make it a member that never transmits. Tests that
+  feed a hand-built `ACCEPTED` response must give it an index from 1 to
+  `max_network_nodes - 1`.
+- **A resume snapshot that does not fit the node gives a cold start.** A
+  snapshot with a control slot index of 0, `0xFF` or at or above
+  `max_network_nodes`, with more routes than `max_network_nodes`, or with
+  more slots than its superframe is rejected as a whole. The control slot and
+  slot table cases used to be applied, the route case gave a warm restart.
+- `NetworkService::GetRangeCheckFailureCount()` counts the sync beacons, join
+  responses and resume snapshots refused by these checks.
 - `utils::ByteSerializer` no longer throws when a write does not fit. It
   writes nothing, refuses every later write, and `HasOverflowed()` returns
   true.

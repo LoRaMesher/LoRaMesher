@@ -432,6 +432,8 @@ The Network Manager assigns each joining node a unique `control_slot_index` trac
 - Valid indices are `0 .. max_network_nodes - 1`, so a network holds at most `max_network_nodes` nodes, the NM included. When no index is free the NM answers `REJECTED`
 - Value `0xFF` indicates unassigned (used for non-ACCEPTED responses)
 
+**Receiver validation**: A joining node acts on an `ACCEPTED` response only when `control_slot_index` is one a member can hold: not 0 (the NM's index), not `0xFF`, below `max_network_nodes`, and inside the slot table after the sync band. Any other `ACCEPTED` response is dropped as a whole and counted. The node stays in JOINING and retries as if no response had arrived.
+
 This ensures collision-free CONTROL slot allocation, prevents index inflation on re-join, and recycles indices from departed nodes. Each node's CONTROL_TX slot position is: `sync_beacon_slots + control_slot_index`.
 
 **JOIN_RESPONSE Status Codes**:
@@ -619,7 +621,7 @@ struct SyncBeaconHeader {
 
 **Node Count**: The `node_count` field carries the Network Manager's authoritative count of control slots needed. All nodes use this value to determine `allocated_control_slots` in their slot frame, replacing the previous independent computation `max(routing_table.size(), my_control_slot_index + 1)`. This ensures all nodes agree on the slot frame structure regardless of their routing table view. The NM computes this as `max_assigned_control_slot_index + 1`.
 
-**Receiver validation**: A node discards a received beacon as a whole, adopting none of its fields, when `slot_duration_ms` is 0, when `max_hops` exceeds the protocol hop limit (16), when `total_slots` exceeds the largest superframe the node can schedule (Section 5.1), or when `total_slots` is non-zero and smaller than `max_hops + 1`.
+**Receiver validation**: A node discards a received beacon as a whole, adopting none of its fields, when `slot_duration_ms` is 0, when `max_hops` exceeds the protocol hop limit (16), when `hop_count` exceeds `max_hops`, when `total_slots` exceeds the largest superframe the node can schedule (Section 5.1), or when `total_slots` is non-zero and smaller than `max_hops + 1 + node_count`, the sync band and the control band the beacon itself announces. Every bound comes from the beacon or from a fixed size, none from the `SlotConfig` of the receiver. A discarded beacon is counted.
 
 #### 3.2.5 NM Election Messages
 ```cpp
@@ -1647,7 +1649,10 @@ slot table (6 bytes per slot) and its saved schedule (5 bytes per slot). A
 node discards a sync beacon that announces more slots than it can schedule,
 so a network with a larger superframe needs every node built with a limit
 that holds it. When the active bands alone exceed the superframe, the tail of
-the layout is cut off and a warning is logged.
+the layout is cut off and a warning is logged. A node that follows a manager
+takes `total_slots` as announced, also when it is below its own
+`min_superframe_slots`: its slot table never holds more slots than the
+superframe.
 
 `LoRaMeshProtocolConfig::Validate()` rejects slot parameters no network can
 use: `default_data_slots = 0`, `max_network_nodes < 2`,
@@ -2414,7 +2419,10 @@ Eight unicast messages of 239 bytes, the most a node can have open, add 2 144 by
 window with all 254 responders adds up to 788 bytes. When the store refuses a snapshot because it
 is too large, the node does not deep-sleep in that SLEEP run and keeps its state. A snapshot that
 is truncated, fails the CRC, has another magic or version, or is inconsistent is rejected and the
-node starts cold.
+node starts cold. Inconsistent includes a control slot index of 0 or `0xFF` and a slot table with
+more slots than the saved superframe. A snapshot with a control slot index at or above
+`max_network_nodes`, or with more routes than `max_network_nodes`, does not fit the node that
+reads it: it is rejected as a whole and the node starts cold.
 
 **Waking.** `Start()` reads the store once. From the persistent clock (`esp_rtc_get_time_us()` on
 ESP32) it takes the time slept, corrected by the learned clock error. If the node wakes at most
@@ -3371,6 +3379,20 @@ The LoRa PHY ceiling is 255 bytes. LoRaMesher additionally selects an **SF-deriv
 - **Transmission Failure**: Message send failed
 - **Reception Corruption**: Received message corrupted
 - **Resource Exhaustion**: Memory or buffer overflow
+
+#### 8.1.4 Range Checks of Received Values
+
+A handler checks every index and count of a frame against what the frame itself announces,
+against fixed table sizes and against the slot table, before it changes any state. A frame that
+fails is dropped as a whole, the handler returns an error, and a counter is incremented. No log
+line is written above debug level. The same checks apply to a saved resume snapshot.
+`NetworkService::GetRangeCheckFailureCount()` returns the count per check:
+
+| Counter | Refused |
+|---------|---------|
+| `kSyncBeacon` | Sync beacon that fails the receiver validation of Section 3.2.4 |
+| `kJoinResponse` | `ACCEPTED` join response without a control slot index a member can hold |
+| `kResumeSnapshot` | Resume snapshot with a value outside what the node can hold |
 
 ### 8.2 Error Recovery Mechanisms
 

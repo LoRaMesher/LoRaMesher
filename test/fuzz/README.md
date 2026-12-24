@@ -75,8 +75,9 @@ To run one input by hand: `/tmp/lm-fuzz/bin/<harness> <file>`.
 ## Known-failing inputs
 
 `known-failing.txt` lists the saved inputs that the library does not handle
-yet, one per line with the reason. The replay runs them and reports each as
-"still fails" or "NOW PASSES". They never change the result of the job.
+yet, one per line with the reason. It lists none when every saved input
+passes. The replay runs them and reports each as "still fails" or
+"NOW PASSES". They never change the result of the job.
 
 When a change makes one of them pass:
 
