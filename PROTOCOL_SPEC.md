@@ -2001,6 +2001,10 @@ Where:
 
 **Messages that fit no slot:** in non-subslotted TX, a queued message longer than 255 bytes, or one for which the check fails even with `time_in_slot = 0`, is discarded with a warning instead of being re-queued. This covers a received frame that has to be forwarded and is too long for the slot of this network.
 
+#### 5.7.8 Late Slot Handling
+
+A node acts on a slot only while that slot is the current one. When the protocol task reaches a slot transition after the slot has ended (after `Pause()` and `Resume()`, or after an application callback that ran past a slot boundary), it performs the superframe-start bookkeeping carried by that transition and skips the slot's radio action. Frames queued for the skipped slot stay queued for the node's next slot of that type.
+
 ### 5.8 Power-Aware Slot Allocation
 
 #### 5.8.1 Slot Types and Power States

@@ -526,8 +526,12 @@ class LoRaMeshProtocol : public Protocol {
 
     /**
      * @brief Handle slot transition callback from superframe service
-     * 
-     * @param current_slot Current slot number
+     *
+     * Runs the slot's radio action only while that slot is still the current
+     * one. A transition served after its slot ended keeps the superframe
+     * bookkeeping and skips the slot.
+     *
+     * @param current_slot Slot number the transition was posted for
      * @param new_superframe Whether this is a new superframe
      */
     void OnSlotTransition(uint16_t current_slot, bool new_superframe);

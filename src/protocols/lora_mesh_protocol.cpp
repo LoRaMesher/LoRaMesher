@@ -1368,6 +1368,16 @@ void LoRaMeshProtocol::OnSlotTransition(uint16_t current_slot,
         network_service_->HandleSuperframeStart();
     }
 
+    // A transition served after its slot ended keeps only the bookkeeping
+    // above. The slot that is current now belongs to its own transition, so
+    // the radio is left alone and queued frames wait for the node's next slot.
+    const uint16_t slot_now = superframe_service_->GetCurrentSlot();
+    if (slot_now != current_slot) {
+        LOG_WARNING("Slot %u transition served in slot %u, slot skipped",
+                    current_slot, slot_now);
+        return;
+    }
+
     // Get current slot type and its position within the discovery band
     const auto slot_lookup = network_service_->LookUpSlot(current_slot);
     const SlotAllocation::SlotType slot_type = slot_lookup.type;
