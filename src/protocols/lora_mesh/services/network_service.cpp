@@ -3334,11 +3334,16 @@ namespace {
  * as a whole when it announces a depth beyond the protocol limit, a hop count
  * above its own depth, a superframe larger than this node can schedule, a
  * superframe that cannot hold the sync band and the control band the beacon
- * announces, or slots of no duration. Every bound comes from the beacon or
- * from a fixed size, none from the slot configuration of this node.
+ * announces, slots of no duration, or a manager that is no node (address 0
+ * or the broadcast address). Every bound comes from the beacon or from a
+ * fixed size, none from the slot configuration of this node.
  */
 bool IsPlausibleSyncBeacon(const SyncBeaconMessage& beacon) {
     if (beacon.GetSlotDuration() == 0) {
+        return false;
+    }
+    const AddressType manager = beacon.GetNetworkManager();
+    if (manager == 0 || manager == kBroadcastAddress) {
         return false;
     }
     const uint8_t depth = beacon.GetMaxHops();
@@ -3418,11 +3423,12 @@ Result NetworkService::ProcessSyncBeacon(const BaseMessage& message,
     if (!IsPlausibleSyncBeacon(sync_beacon)) {
         CountRangeCheckFailure(RangeCheckFailure::kSyncBeacon);
         LOG_DEBUG(
-            "Discarding sync beacon from 0x%04X: hop %u of depth %u, %u "
-            "nodes, %u total slots, slot duration %u ms",
-            sync_beacon.GetSource(), sync_beacon.GetHopCount(),
-            sync_beacon.GetMaxHops(), sync_beacon.GetNodeCount(),
-            sync_beacon.GetTotalSlots(), sync_beacon.GetSlotDuration());
+            "Discarding sync beacon from 0x%04X: manager 0x%04X, hop %u of "
+            "depth %u, %u nodes, %u total slots, slot duration %u ms",
+            sync_beacon.GetSource(), sync_beacon.GetNetworkManager(),
+            sync_beacon.GetHopCount(), sync_beacon.GetMaxHops(),
+            sync_beacon.GetNodeCount(), sync_beacon.GetTotalSlots(),
+            sync_beacon.GetSlotDuration());
         return Result::Error(LoraMesherErrorCode::kInvalidParameter);
     }
 

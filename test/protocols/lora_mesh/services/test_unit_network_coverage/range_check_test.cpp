@@ -76,9 +76,10 @@ class RangeCheckTest : public ::testing::Test {
 
     /// A sync beacon of kManager with every schedule field given
     static BaseMessage Beacon(uint16_t total_slots, uint8_t hop_count,
-                              uint8_t max_hops, uint8_t node_count) {
+                              uint8_t max_hops, uint8_t node_count,
+                              AddressType manager = kManager) {
         SyncBeaconHeader header(0xFFFF, kManager, kNetworkId, total_slots,
-                                kSlotDurationMs, kManager, hop_count, 0,
+                                kSlotDurationMs, manager, hop_count, 0,
                                 max_hops, node_count);
         std::vector<uint8_t> frame(header.GetSize());
         utils::ByteSerializer serializer(frame);
@@ -213,6 +214,27 @@ TEST_F(RangeCheckTest, BeaconThatJustHoldsItsOwnBandsIsAccepted) {
     EXPECT_EQ(superframe_->GetTotalSlots(), 7u);
     ExpectSlotTableInsideSuperframe();
     EXPECT_EQ(service_->GetRangeCheckFailureCount(Check::kSyncBeacon), 0u);
+}
+
+TEST_F(RangeCheckTest, BeaconWhoseManagerIsNoNodeIsRefused) {
+    ASSERT_TRUE(service_->StartDiscovery(5000));
+
+    uint32_t refused = 0;
+    for (const AddressType manager : {AddressType{0}, kBroadcastAddress}) {
+        const Result result = Receive(Beacon(20, 0, 3, 2, manager));
+
+        EXPECT_FALSE(result) << "manager " << manager;
+        EXPECT_EQ(service_->GetState(), State::DISCOVERY);
+        EXPECT_EQ(service_->GetNetworkId(), 0u);
+        EXPECT_EQ(service_->GetNetworkManagerAddress(), 0u);
+        EXPECT_EQ(service_->GetRangeCheckFailureCount(Check::kSyncBeacon),
+                  ++refused);
+    }
+
+    // The same beacon naming a node as manager is followed
+    EXPECT_TRUE(Receive(Beacon(20, 0, 3, 2)));
+    EXPECT_EQ(service_->GetState(), State::JOINING);
+    EXPECT_EQ(service_->GetNetworkManagerAddress(), kManager);
 }
 
 TEST_F(RangeCheckTest, RefusedBeaconLeavesAMemberUntouched) {

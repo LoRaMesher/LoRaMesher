@@ -210,9 +210,9 @@ Other changes:
   slot table used to keep its own minimum and held slots outside the
   superframe.
 - **More sync beacons are discarded.** A beacon whose `hop_count` exceeds its
-  `max_hops`, or whose `total_slots` cannot hold the sync band and the
-  control band it announces (`max_hops + 1 + node_count`), is discarded as a
-  whole. `ProcessReceivedMessage` returns `kInvalidParameter` for a discarded
+  `max_hops`, whose `total_slots` cannot hold the sync band and the
+  control band it announces (`max_hops + 1 + node_count`), or whose manager
+  address is 0 or the broadcast address, is discarded as a whole. `ProcessReceivedMessage` returns `kInvalidParameter` for a discarded
   beacon (it returned success) and no warning is logged.
 - **An `ACCEPTED` join response needs a usable control slot index.** A
   joining node drops a response whose index is 0, `0xFF`, at or above
