@@ -105,6 +105,12 @@ struct Metrics {
     AddressType final_manager = 0;
     /// Control slot index of the node that manages at the end (0xFF: none)
     int final_manager_index = 0xFF;
+    /// Slots of a receiver in which control or data frames of two or more
+    /// transmitters in its range started
+    int two_tx_slots = 0;
+    /// Control or data frames that reached a receiver in a slot its own
+    /// table gives to another node, or to the receiver itself
+    int wrong_owner_frames = 0;
 };
 
 class SuccessionBenchFixture : public RoutingTestFixture {
@@ -227,7 +233,7 @@ class SuccessionBenchFixture : public RoutingTestFixture {
         char line[512];
         snprintf(line, sizeof(line),
                  "BENCH,%s,%s,%u,%d,%u,%d,%.2f,%.2f,%.2f,%.2f,%d,%d,%d,%d,%llu,"
-                 "%llu,%.3f,%.2f,%d,%d,%d,%d,%d,%d,0x%04X,%d",
+                 "%llu,%.3f,%.2f,%d,%d,%d,%d,%d,%d,0x%04X,%d,%d,%d",
                  sc.name.c_str(), succession ? "on" : "off", seed,
                  m.formed ? 1 : 0, m.superframe_ms, m.alive, m.first_manager_sf,
                  m.settle_sf, m.settle_after_event_sf, m.data_restored_sf,
@@ -237,7 +243,7 @@ class SuccessionBenchFixture : public RoutingTestFixture {
                  m.max_node_duty_pct, m.dual_manager_sf, m.dual_beacon_events,
                  m.collisions, m.nodes_left_schedule, m.control_index_changed,
                  m.final_managers, m.final_settled ? 1 : 0, m.final_manager,
-                 m.final_manager_index);
+                 m.final_manager_index, m.two_tx_slots, m.wrong_owner_frames);
         return line;
     }
 
@@ -248,7 +254,8 @@ class SuccessionBenchFixture : public RoutingTestFixture {
                "control_frames,bytes,airtime_ms,max_node_duty_pct,"
                "dual_manager_sf,dual_beacon_events,collisions,"
                "nodes_left_schedule,control_index_changed,final_managers,"
-               "final_settled,final_manager,final_manager_index";
+               "final_settled,final_manager,final_manager_index,"
+               "two_tx_slots,wrong_owner_frames";
     }
 
     // --- Building blocks, also used by the tests ----------------------------
@@ -424,6 +431,21 @@ class SuccessionBenchFixture : public RoutingTestFixture {
         std::vector<uint8_t> frame;
     };
 
+    /// One copy of a control or data frame on its way to one receiver
+    struct FrameSeen {
+        uint32_t at;
+        uint32_t transmitter;
+        uint32_t receiver;
+    };
+
+    /// One slot of a node's own schedule, as the node ran it
+    struct SlotSeen {
+        uint32_t start = 0;
+        uint16_t slot = 0;
+        /// Node the table of this node gives the slot to (0: nobody known)
+        AddressType owner = 0;
+    };
+
     uint32_t Now() const { return GetRTOS().getTickCount(); }
 
     uint32_t Elapsed() const { return Now() - t0_; }
@@ -540,14 +562,21 @@ class SuccessionBenchFixture : public RoutingTestFixture {
         {
             std::lock_guard<std::mutex> lock(beacons_mutex_);
             beacons_.clear();
+            frames_.clear();
         }
+        slots_.assign(node_.size(), {});
         virtual_network_.SetDropFilter(
-            [this](uint32_t /* from */, uint32_t to,
+            [this](uint32_t from, uint32_t to,
                    const std::vector<uint8_t>& data) {
-                if (data.size() > 4 &&
-                    data[4] == static_cast<uint8_t>(MessageType::SYNC_BEACON)) {
-                    std::lock_guard<std::mutex> lock(beacons_mutex_);
+                if (data.size() <= 4) {
+                    return false;
+                }
+                const auto type = static_cast<MessageType>(data[4]);
+                std::lock_guard<std::mutex> lock(beacons_mutex_);
+                if (type == MessageType::SYNC_BEACON) {
                     beacons_.push_back({GetRTOS().getTickCount(), to, data});
+                } else if (IsScheduledFrame(type)) {
+                    frames_.push_back({GetRTOS().getTickCount(), from, to});
                 }
                 return false;
             });
@@ -640,6 +669,7 @@ class SuccessionBenchFixture : public RoutingTestFixture {
             }
         }
 
+        RecordSlots();
         CollectDeliveries(now);
         if (now >= next_probe_at_) {
             next_probe_at_ += sf_;
@@ -647,6 +677,105 @@ class SuccessionBenchFixture : public RoutingTestFixture {
                 PrintTrace(now);
             }
             SendProbes(now);
+        }
+    }
+
+    /// Frames that a node sends in a control or data slot of its schedule
+    static bool IsScheduledFrame(MessageType type) {
+        return type != MessageType::SYNC_BEACON &&
+               type != MessageType::JOIN_REQUEST &&
+               type != MessageType::JOIN_RESPONSE &&
+               type != MessageType::NM_CLAIM;
+    }
+
+    /// Node of the same group that holds control slot @p index (0: none)
+    AddressType OwnerOfControlIndex(int group, uint8_t index) const {
+        for (size_t i = 0; i < node_.size(); i++) {
+            if (alive_[i] && group_[i] == group &&
+                ControlIndex(static_cast<int>(i)) == index) {
+                return node_[i]->address;
+            }
+        }
+        return 0;
+    }
+
+    /// Note the slot every node is in, with the owner its table gives it
+    void RecordSlots() {
+        using SlotType = types::protocols::lora_mesh::SlotAllocation::SlotType;
+        const uint32_t now = Now();
+        for (size_t i = 0; i < node_.size(); i++) {
+            if (!alive_[i]) {
+                continue;
+            }
+            auto* superframe = node_[i]->protocol->GetSuperframeServiceForTest();
+            const uint32_t slot_ms = superframe->GetSlotDuration();
+            if (slot_ms == 0) {
+                continue;
+            }
+            const uint32_t start =
+                now - superframe->GetTimeSinceSuperframeStart() % slot_ms;
+            auto& seen = slots_[i];
+            if (!seen.empty() && seen.back().start == start) {
+                continue;
+            }
+            SlotSeen slot;
+            slot.start = start;
+            slot.slot = node_[i]->protocol->GetCurrentSlot();
+            const auto table = node_[i]->protocol->GetSlotTable();
+            if (slot.slot < table.size()) {
+                const auto& entry = table[slot.slot];
+                if (entry.type == SlotType::TX ||
+                    entry.type == SlotType::CONTROL_TX) {
+                    slot.owner = node_[i]->address;
+                } else if (entry.type == SlotType::RX) {
+                    slot.owner = entry.target_address;
+                } else if (entry.type == SlotType::CONTROL_RX) {
+                    size_t first_control = 0;
+                    while (first_control < table.size() &&
+                           table[first_control].type != SlotType::CONTROL_RX &&
+                           table[first_control].type != SlotType::CONTROL_TX) {
+                        first_control++;
+                    }
+                    slot.owner = OwnerOfControlIndex(
+                        group_[i],
+                        static_cast<uint8_t>(slot.slot - first_control));
+                }
+            }
+            seen.push_back(slot);
+        }
+    }
+
+    /// Count the slots with two transmitters and the frames in a slot of
+    /// another owner
+    void CountSlotConflicts(Metrics& m) {
+        std::map<std::pair<uint32_t, size_t>, std::set<uint32_t>> transmitters;
+        std::lock_guard<std::mutex> lock(beacons_mutex_);
+        for (const auto& frame : frames_) {
+            const size_t receiver = frame.receiver - node_[0]->address;
+            if (receiver >= slots_.size()) {
+                continue;
+            }
+            const auto& seen = slots_[receiver];
+            auto after = std::upper_bound(
+                seen.begin(), seen.end(), frame.at,
+                [](uint32_t at, const SlotSeen& slot) {
+                    return at < slot.start;
+                });
+            if (after == seen.begin()) {
+                continue;
+            }
+            const auto slot = after - 1;
+            transmitters[{frame.receiver,
+                          static_cast<size_t>(slot - seen.begin())}]
+                .insert(frame.transmitter);
+            if (slot->owner != 0 && slot->owner != frame.transmitter) {
+                m.wrong_owner_frames++;
+            }
+        }
+        for (const auto& [key, who] : transmitters) {
+            if (who.size() > 1) {
+                m.two_tx_slots++;
+            }
         }
     }
 
@@ -812,6 +941,7 @@ class SuccessionBenchFixture : public RoutingTestFixture {
         }
         bool dual = false;
         m.final_settled = AllSettled(&dual);
+        CountSlotConflicts(m);
 
         // Sync beacons of two managers reaching one node in one superframe
         std::map<std::pair<uint32_t, uint32_t>, std::set<AddressType>> named;
@@ -853,8 +983,12 @@ class SuccessionBenchFixture : public RoutingTestFixture {
     std::vector<size_t> seen_received_;
     std::vector<bool> left_schedule_;
     std::vector<uint8_t> index_before_;
+    /// Guards beacons_ and frames_
     std::mutex beacons_mutex_;
     std::vector<BeaconSeen> beacons_;
+    std::vector<FrameSeen> frames_;
+    /// Slots each node went through, in time order
+    std::vector<std::vector<SlotSeen>> slots_;
 };
 
 }  // namespace test
