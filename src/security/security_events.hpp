@@ -1,0 +1,59 @@
+/**
+ * @file security_events.hpp
+ * @brief Mode, events and counters of the authenticated mode
+ */
+
+#pragma once
+
+#include <array>
+#include <cstdint>
+#include <functional>
+
+namespace loramesher {
+namespace security {
+
+/// Frame protection of a node. Every node of a network uses the same mode.
+enum class SecurityMode : uint8_t {
+    kDisabled = 0,       ///< Plain frames, no tag
+    kAuthenticated = 1,  ///< A 4-byte tag on every frame, payloads readable
+};
+
+/// A 16-byte network key
+using Key128 = std::array<uint8_t, 16>;
+
+/// Conditions the application is told about
+enum class SecurityEvent : uint8_t {
+    kAuthFailuresNotice = 0,  ///< 1,024 failed tag checks under this key
+    kAuthFailuresWarning,     ///< 65,536 failed tag checks under this key
+    kKeyChangeRecommended,    ///< 1,048,576 failed tag checks under this key
+    kTermSpaceExhausted,      ///< No term is left, the node cannot be manager
+    kTermsConsumedFast,       ///< 16 or more terms were used within 24 hours
+    kPlainNetworkOnChannel,   ///< Plain frames heard in 3 superframes in a row
+    kProtectedNetworkOnChannel,  ///< Tagged frames heard by a plain node
+    kTimeJumpNeedsRejoin,  ///< A beacon far ahead of the node's time, it rejoins
+    kSnapshotSecurityMismatch,  ///< Resume snapshot of another key or mode
+};
+
+/// Counters of the authenticated mode, all since the node was configured
+struct SecurityStats {
+    uint32_t tx_sealed = 0;         ///< Frames sent with a tag
+    uint32_t tx_seal_refused = 0;   ///< Frames kept back and queued again
+    uint32_t rx_accepted = 0;       ///< Frames whose tag verified
+    uint32_t rx_auth_failed = 0;    ///< Frames whose tag did not verify
+    uint32_t rx_gate_refused = 0;   ///< Frames refused before the tag check
+    uint32_t rx_check_cap = 0;      ///< Frames over the per-slot check limit
+    uint32_t rx_malformed = 0;      ///< Tagged frames of a wrong length or type
+    uint32_t rx_plain_dropped = 0;  ///< Plain frames dropped by a tagged node
+    uint32_t rx_protected_dropped = 0;  ///< Tagged frames dropped, mode off
+    uint32_t beacon_held = 0;     ///< Beacons kept as candidate, not followed
+    uint32_t beacon_refused = 0;  ///< Beacons that verified and were refused
+    uint32_t join_no_challenge = 0;  ///< Join answers dropped, no challenge
+    uint32_t fail_count = 0;  ///< Failed tag checks under this key, persistent
+    uint32_t terms_used = 0;  ///< Term of the node's network time
+};
+
+/// Receives an event and one value that belongs to it (a count or a term)
+using SecurityEventCallback = std::function<void(SecurityEvent, uint32_t)>;
+
+}  // namespace security
+}  // namespace loramesher
