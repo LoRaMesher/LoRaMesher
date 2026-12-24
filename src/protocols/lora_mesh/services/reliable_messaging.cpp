@@ -48,9 +48,13 @@ reliability::Host ReliableMessaging::BuildReliableHost() {
         return SendReliableAttempt(request);
     };
     host.now_ms = [this]() {
-        return host_.now_ms ? host_.now_ms() : 0u;
+        return NowMs();
     };
     return host;
+}
+
+uint32_t ReliableMessaging::NowMs() const {
+    return host_.now_ms ? host_.now_ms() : 0u;
 }
 
 template <typename Fn>
@@ -186,7 +190,7 @@ Result ReliableMessaging::SendGroup(AddressType group,
             ? static_cast<uint8_t>(std::min(2u * host_.max_hops(), 255u))
             : kDefaultTTL;
 
-    message_cache_.Record(host_.node_address, seq);
+    message_cache_.Record(host_.node_address, seq, NowMs());
 
     auto group_msg = GroupMessage::Create(group, host_.node_address, ttl,
                                           /*flags=*/0, seq, data);
@@ -248,7 +252,7 @@ Result ReliableMessaging::ProcessGroupMessage(
     }
 
     // De-duplication prevents flood loops and duplicate delivery
-    if (!message_cache_.RecordIfNew(source, seq_num)) {
+    if (!message_cache_.RecordIfNew(source, seq_num, NowMs())) {
         LOG_DEBUG("Dropping duplicate GROUP from 0x%04X seq=%u", source,
                   seq_num);
         return Result::Success();
@@ -408,7 +412,7 @@ Result ReliableMessaging::SendReliableAttempt(
     // Every attempt is a new link-layer packet with its own sequence, so
     // relays that forwarded an earlier attempt forward this one too.
     const uint8_t link_seq = message_cache_.NextSeq();
-    message_cache_.Record(host_.node_address, link_seq);
+    message_cache_.Record(host_.node_address, link_seq, NowMs());
 
     std::unique_ptr<BaseMessage> base_msg;
     if (IsGroupAddress(dest)) {

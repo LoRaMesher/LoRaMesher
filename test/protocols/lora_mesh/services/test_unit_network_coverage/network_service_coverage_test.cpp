@@ -2420,6 +2420,236 @@ TEST_F(NetworkServiceCoverageTest, RoutingTableUsesConfiguredNodeLimit) {
         service_->GetRoutingTable()->SetControlSlotIndex(kOtherNode, 100));
 }
 
+/**
+ * @brief A broadcast is new when its sender has used every sequence number
+ *        since the cached broadcast with the same number.
+ */
+TEST_F(NetworkServiceCoverageTest, BroadcastAfterSequenceWrapIsDelivered) {
+    VirtualClock clock;
+    service_->SetState(INetworkService::ProtocolState::NORMAL_OPERATION);
+    int deliveries = 0;
+    service_->SetDataReceivedCallback(
+        [&deliveries](AddressType, const std::vector<uint8_t>&) {
+            deliveries++;
+        });
+
+    const std::vector<uint8_t> first = {0x01};
+    auto broadcast = BroadcastMessage::Create(kOtherNode, /*ttl=*/1, 5, first);
+    ASSERT_TRUE(broadcast.has_value());
+    ASSERT_TRUE(
+        service_->ProcessReceivedMessage(broadcast->ToBaseMessage(), 0));
+    ASSERT_EQ(deliveries, 1);
+
+    // The sender numbers 255 packets this node is not a next hop of, so they
+    // never reach its duplicate cache, and its counter is back at 5. It
+    // sends them in its two data slots per superframe.
+    const uint32_t superframe_ms = superframe_->GetSuperframeDuration();
+    ASSERT_GT(superframe_ms, 0u);
+    for (int i = 1; i <= 255; ++i) {
+        const std::vector<uint8_t> other = {0xEE};
+        auto data = DataMessage::Create(
+            /*dest=*/0x4004, kOtherNode, /*next_hop=*/0x4004, other,
+            /*ttl=*/3, static_cast<uint8_t>(5 + i), MessageType::DATA);
+        ASSERT_TRUE(data.has_value());
+        ASSERT_TRUE(service_->ProcessReceivedMessage(data->ToBaseMessage(), 0));
+        if (i % 2 == 0) {
+            clock.Advance(superframe_ms);
+        }
+    }
+
+    const std::vector<uint8_t> second = {0x02};
+    broadcast = BroadcastMessage::Create(kOtherNode, /*ttl=*/1, 5, second);
+    ASSERT_TRUE(broadcast.has_value());
+    ASSERT_TRUE(
+        service_->ProcessReceivedMessage(broadcast->ToBaseMessage(), 0));
+    EXPECT_EQ(deliveries, 2);
+}
+
+/// Fixture for the lifetime of duplicate cache entries: initial TTL 10
+/// (max_hops 5) and a queue depth of 10 give 100 superframes.
+class DuplicateLifetimeTest : public NetworkServiceCoverageTest {
+   protected:
+    void SetUp() override {
+        NetworkServiceCoverageTest::SetUp();
+        service_->SetState(INetworkService::ProtocolState::NORMAL_OPERATION);
+        service_->SetDataReceivedCallback(
+            [this](AddressType, const std::vector<uint8_t>&) {
+                deliveries_++;
+            });
+        superframe_ms_ = superframe_->GetSuperframeDuration();
+        ASSERT_GT(superframe_ms_, 0u);
+    }
+
+    void ReceiveBroadcast(uint8_t seq) {
+        const std::vector<uint8_t> payload = {0x01};
+        auto broadcast =
+            BroadcastMessage::Create(kOtherNode, /*ttl=*/1, seq, payload);
+        ASSERT_TRUE(broadcast.has_value());
+        ASSERT_TRUE(
+            service_->ProcessReceivedMessage(broadcast->ToBaseMessage(), 0));
+    }
+
+    VirtualClock clock_;
+    int deliveries_ = 0;
+    uint32_t superframe_ms_ = 0;
+};
+
+TEST_F(DuplicateLifetimeTest, CopyAtTheLifetimeIsADuplicateOneMsLaterIsNew) {
+    ReceiveBroadcast(5);
+    ASSERT_EQ(deliveries_, 1);
+
+    clock_.Advance(100 * superframe_ms_ - 1);
+    ReceiveBroadcast(5);
+    EXPECT_EQ(deliveries_, 1);
+
+    // Exactly at the lifetime a copy can still be in flight
+    clock_.Advance(1);
+    ReceiveBroadcast(5);
+    EXPECT_EQ(deliveries_, 1);
+
+    clock_.Advance(1);
+    ReceiveBroadcast(5);
+    EXPECT_EQ(deliveries_, 2);
+
+    // The new packet is a duplicate for its own lifetime
+    clock_.Advance(100 * superframe_ms_);
+    ReceiveBroadcast(5);
+    EXPECT_EQ(deliveries_, 2);
+}
+
+TEST_F(DuplicateLifetimeTest, LifetimeFollowsTtlQueueDepthAndSuperframe) {
+    INetworkService::NetworkConfig cfg = service_->GetConfig();
+    cfg.max_hops = 3;  // Initial TTL 6
+    ASSERT_TRUE(service_->Configure(cfg));
+    message_queue_->SetMaxQueueSize(4);
+    service_->SetState(INetworkService::ProtocolState::NORMAL_OPERATION);
+
+    ReceiveBroadcast(5);
+    ASSERT_EQ(deliveries_, 1);
+
+    clock_.Advance(6 * 4 * superframe_ms_);
+    ReceiveBroadcast(5);
+    EXPECT_EQ(deliveries_, 1);
+
+    clock_.Advance(1);
+    ReceiveBroadcast(5);
+    EXPECT_EQ(deliveries_, 2);
+}
+
+TEST_F(DuplicateLifetimeTest, LifetimeFollowsAChangedSuperframe) {
+    ReceiveBroadcast(5);
+    ASSERT_EQ(deliveries_, 1);
+
+    // The superframe doubles: so does the time a copy can be in flight
+    ASSERT_TRUE(superframe_->UpdateSuperframeConfig(
+        2 * superframe_->GetTotalSlots(), superframe_->GetSlotDuration(),
+        false));
+    ASSERT_EQ(superframe_->GetSuperframeDuration(), 2 * superframe_ms_);
+
+    clock_.Advance(200 * superframe_ms_);
+    ReceiveBroadcast(5);
+    EXPECT_EQ(deliveries_, 1);
+
+    clock_.Advance(1);
+    ReceiveBroadcast(5);
+    EXPECT_EQ(deliveries_, 2);
+}
+
+TEST_F(DuplicateLifetimeTest, QueueWithoutLimitKeepsEntriesUntilEvicted) {
+    message_queue_->SetMaxQueueSize(0);
+
+    ReceiveBroadcast(5);
+    ASSERT_EQ(deliveries_, 1);
+
+    clock_.Advance(100000 * superframe_ms_);
+    ReceiveBroadcast(5);
+    EXPECT_EQ(deliveries_, 1);
+}
+
+TEST_F(DuplicateLifetimeTest, BestEffortDataAndGroupMessagesAgeTheSameWay) {
+    constexpr AddressType kGroup = 0x8001;
+    ASSERT_TRUE(service_->JoinGroup(kGroup));
+    const auto receive_data = [this]() {
+        auto data =
+            DataMessage::Create(kNodeAddress, kOtherNode, kNodeAddress, {0x01},
+                                /*ttl=*/3, /*seq=*/9, MessageType::DATA);
+        ASSERT_TRUE(data.has_value());
+        ASSERT_TRUE(service_->ProcessReceivedMessage(data->ToBaseMessage(), 0));
+    };
+    const auto receive_group = [this]() {
+        const std::vector<uint8_t> payload = {0x01};
+        auto group = GroupMessage::Create(kGroup, kOtherNode, /*ttl=*/1,
+                                          /*flags=*/0, /*seq=*/11, payload);
+        ASSERT_TRUE(group.has_value());
+        ASSERT_TRUE(
+            service_->ProcessReceivedMessage(group->ToBaseMessage(), 0));
+    };
+
+    receive_data();
+    receive_group();
+    ASSERT_EQ(deliveries_, 2);
+
+    clock_.Advance(100 * superframe_ms_);
+    receive_data();
+    receive_group();
+    EXPECT_EQ(deliveries_, 2);
+
+    clock_.Advance(1);
+    receive_data();
+    receive_group();
+    EXPECT_EQ(deliveries_, 4);
+}
+
+TEST_F(DuplicateLifetimeTest, RelayForwardsASequenceAgainAfterItsLifetime) {
+    constexpr AddressType kFarNode = 0x4004;
+    const auto receive = [this]() {
+        // kFarNode is reachable through kNMAddress
+        std::vector<RoutingTableEntry> entries = {
+            RoutingTableEntry(kFarNode, 1, 200, 2)};
+        ASSERT_TRUE(service_->ProcessReceivedMessage(
+            MakeRoutingTable(kNMAddress, kNMAddress, entries, 0), 0));
+        ASSERT_EQ(service_->FindNextHop(kFarNode), kNMAddress);
+        auto data =
+            DataMessage::Create(kFarNode, kOtherNode, kNodeAddress, {0x01},
+                                /*ttl=*/5, /*seq=*/9, MessageType::DATA);
+        ASSERT_TRUE(data.has_value());
+        ASSERT_TRUE(service_->ProcessReceivedMessage(data->ToBaseMessage(), 0));
+    };
+
+    receive();
+    ASSERT_EQ(message_queue_->GetQueueSize(SlotType::TX), 1u);
+
+    clock_.Advance(100 * superframe_ms_);
+    receive();
+    EXPECT_EQ(message_queue_->GetQueueSize(SlotType::TX), 1u);
+
+    clock_.Advance(1);
+    receive();
+    EXPECT_EQ(message_queue_->GetQueueSize(SlotType::TX), 2u);
+}
+
+/**
+ * @brief The tick count wraps while an entry is in the cache: its age is
+ *        still measured from the time it was recorded.
+ */
+TEST_F(DuplicateLifetimeTest, LifetimeIsMeasuredAcrossTheTickWrap) {
+    // 2^32 - 1000 ms: the tick count wraps one second from now
+    clock_.Advance(UINT32_MAX - GetRTOS().getTickCount() - 999);
+    ASSERT_EQ(GetRTOS().getTickCount(), UINT32_MAX - 999);
+
+    ReceiveBroadcast(5);
+    ASSERT_EQ(deliveries_, 1);
+
+    clock_.Advance(100 * superframe_ms_);
+    ASSERT_LT(GetRTOS().getTickCount(), UINT32_MAX - 999);
+    ReceiveBroadcast(5);
+    EXPECT_EQ(deliveries_, 1);
+
+    clock_.Advance(1);
+    ReceiveBroadcast(5);
+    EXPECT_EQ(deliveries_, 2);
+}
+
 }  // namespace test
 }  // namespace lora_mesh
 }  // namespace protocols

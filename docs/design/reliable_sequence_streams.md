@@ -176,6 +176,19 @@ losses):
 Snapshot formats: `NetworkSnapshot` version 2 stores the sender's epoch,
 `ResumeSnapshot` version 6 stores the epoch of each delivery stream (13 bytes
 per stream).
+## Age of link-level cache entries (added in 3.0.0)
+
+The link-level `MessageCache` now ignores an entry older than
+`initial TTL x queue depth x superframe`, the longest time a copy of a packet
+can still arrive (PROTOCOL_SPEC 3.2.6, duplicate lifetime). This removes the
+drop of a best-effort packet whose sender came back to a cached number after
+256 packets the node did not record.
+
+The argument against an age bound above is about the delivery windows of
+reliable messages and still holds for them: a retransmission can be later
+than any bound that expires before the stream wraps. The windows stay
+without an age. A link-level entry only has to outlive the copies of one
+transmission, which the TTL and the queues bound, so an age works there.
 
 ## Commits
 1. `MessageId` carries the destination.

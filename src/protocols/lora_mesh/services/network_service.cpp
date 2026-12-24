@@ -867,7 +867,8 @@ std::optional<storage::ResumeSnapshot> NetworkService::CaptureResumeSnapshot()
     routing_table_->ForEachNode(
         [&](const NetworkNodeRoute& node) { snapshot.routes.push_back(node); });
     reliable_messaging_->CaptureResumeState(snapshot);
-    snapshot.seen_messages = message_cache_.GetSeenMessages();
+    snapshot.seen_messages =
+        message_cache_.GetSeenMessages(GetRTOS().getTickCount());
     return snapshot;
 }
 
@@ -1210,6 +1211,20 @@ bool NetworkService::IsNetworkCreator() const {
     return network_creator_;
 }
 
+uint32_t NetworkService::DuplicateLifetimeMs() const {
+    const uint64_t superframe_ms =
+        superframe_service_ ? superframe_service_->GetSuperframeDuration() : 0;
+    const uint64_t queue_depth =
+        message_queue_service_ ? message_queue_service_->GetMaxQueueSize() : 0;
+    const uint64_t initial_ttl = (config_.max_hops > 0)
+                                     ? std::min(2u * config_.max_hops, 255u)
+                                     : kDefaultTTL;
+    // A copy is sent at most initial_ttl times, and before each of them it
+    // waits behind at most a full queue that sends one packet per superframe
+    return static_cast<uint32_t>(std::min<uint64_t>(
+        initial_ttl * queue_depth * superframe_ms, kMaxDuplicateLifetimeMs));
+}
+
 Result NetworkService::ProcessReceivedMessage(const BaseMessage& message,
                                               uint32_t reception_timestamp,
                                               float rssi, float snr) {
@@ -1229,6 +1244,9 @@ Result NetworkService::ProcessReceivedMessage(const BaseMessage& message,
         return Result(LoraMesherErrorCode::kInvalidParameter,
                       "Frame source is not a unicast address");
     }
+
+    // The superframe may have changed since the last frame
+    message_cache_.SetMaxAgeMs(DuplicateLifetimeMs());
 
     // Route message to appropriate handler based on type
     switch (message.GetType()) {
@@ -2432,7 +2450,8 @@ Result NetworkService::ProcessDataMessage(const BaseMessage& message,
             is_new = reliable_messaging_->AcceptReliable(
                 original_src, reliability::StreamKind::kUnicast, *prefix);
         } else {
-            is_new = message_cache_.RecordIfNew(original_src, seq_num);
+            is_new = message_cache_.RecordIfNew(original_src, seq_num,
+                                                GetRTOS().getTickCount());
         }
 
         if (!is_new) {
@@ -2452,14 +2471,15 @@ Result NetworkService::ProcessDataMessage(const BaseMessage& message,
     }
 
     // Not the final destination: forward toward it.
-    if (message_cache_.Contains(original_src, seq_num)) {
+    if (message_cache_.Contains(original_src, seq_num,
+                                GetRTOS().getTickCount())) {
         LOG_DEBUG("Dropping duplicate DATA from 0x%04X seq=%u", original_src,
                   seq_num);
         return Result::Success();
     }
 
     if (ttl <= 1) {
-        message_cache_.Record(original_src, seq_num);
+        message_cache_.Record(original_src, seq_num, GetRTOS().getTickCount());
         LOG_WARNING(
             "DATA TTL expired: src=0x%04X, dest=0x%04X, seq=%u, dropping",
             original_src, final_dest, seq_num);
@@ -2471,7 +2491,7 @@ Result NetworkService::ProcessDataMessage(const BaseMessage& message,
     // Only a packet that was actually queued counts as seen, so a copy that
     // could not be forwarded does not block a later copy of the same packet.
     if (forwarded.IsSuccess()) {
-        message_cache_.Record(original_src, seq_num);
+        message_cache_.Record(original_src, seq_num, GetRTOS().getTickCount());
     }
     return forwarded;
 }
@@ -2579,7 +2599,7 @@ Result NetworkService::SendData(AddressType destination,
     }
 
     // Prevent self-receive if we hear our own message
-    message_cache_.Record(node_address_, seq);
+    message_cache_.Record(node_address_, seq, GetRTOS().getTickCount());
 
     LOG_INFO(
         "Sending DATA to 0x%04X via 0x%04X (ttl=%u, seq=%u), payload_size=%zu",
@@ -2702,7 +2722,8 @@ Result NetworkService::ProcessBroadcastMessage(
         return Result::Success();
     }
 
-    if (!message_cache_.RecordIfNew(source, seq_num)) {
+    if (!message_cache_.RecordIfNew(source, seq_num,
+                                    GetRTOS().getTickCount())) {
         LOG_DEBUG("Dropping duplicate broadcast from 0x%04X seq=%u", source,
                   seq_num);
         return Result::Success();
@@ -2761,7 +2782,7 @@ Result NetworkService::SendBroadcast(std::span<const uint8_t> data) {
     }
 
     // Prevent self-receive if we hear our own broadcast
-    message_cache_.Record(node_address_, seq);
+    message_cache_.Record(node_address_, seq, GetRTOS().getTickCount());
 
     LOG_INFO("Sending BROADCAST (ttl=%u, seq=%u), payload_size=%zu", ttl, seq,
              data.size());
