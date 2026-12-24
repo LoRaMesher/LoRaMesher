@@ -2358,17 +2358,18 @@ sequenceDiagram
 
 #### 6.1.1 Discovery Timeout Jitter
 
-When multiple nodes start simultaneously (within a few seconds), they would all enter DISCOVERY state and timeout at the same time, each creating their own network. To prevent this race condition, the discovery timeout includes **random jitter** based on the node address.
+When multiple nodes start simultaneously (within a few seconds), they would all enter DISCOVERY state and timeout at the same time, each creating their own network. To prevent this race condition, the discovery timeout includes **random jitter**.
 
 **Jitter Mechanism**:
 - Base discovery timeout: `total_slots × slot_duration_ms × 3` (typically ~30 seconds)
 - Maximum jitter: `discovery_jitter_max_ms` (default: 5000ms)
-- Jitter calculation: Seeded by node address for deterministic behavior per node
+- Jitter calculation: `RTOS::GetRandom() % (discovery_jitter_max_ms + 1)`, drawn once at every discovery start. All timeout checks of that discovery use the same value. The next discovery start draws a new one, so the timeout of a node follows the platform's random source and does not depend on its address
 
 **Effect**:
 - Different nodes timeout at different times (spread over 5 seconds)
 - First node to timeout becomes Network Manager and starts beaconing
 - Other nodes receive the beacon before their timeout and join instead of creating new networks
+- Two nodes whose timeouts end closer together than the time the first beacon needs to arrive still create one network each. The jitter makes this unlikely, and no pair of addresses is bound to repeat it
 
 **Configuration**: The jitter can be configured via `SuperframeService::SetDiscoveryJitter(uint32_t max_jitter_ms)`. Set to 0 to disable jitter (not recommended for production).
 

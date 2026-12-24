@@ -6,6 +6,7 @@
 #include <gtest/gtest.h>
 #include <chrono>
 #include <memory>
+#include <set>
 #include <thread>
 
 #include "config/task_config.hpp"
@@ -1318,6 +1319,60 @@ TEST_F(SuperframeServiceLifecycleTest,
         service_->GetTotalSlots() * service_->GetSlotDuration() * 3;
     EXPECT_GE(timeout, expected_base);
     EXPECT_LE(timeout, expected_base + 1000u);
+}
+
+/**
+ * @brief Every discovery start draws its own jitter, within the configured
+ * range, so one node does not repeat the same timeout at every start.
+ */
+TEST_F(SuperframeServiceLifecycleTest,
+       DiscoveryTimeoutChangesBetweenDiscoveryStarts) {
+    ASSERT_TRUE(service_->StartSuperframe().IsSuccess());
+    service_->SetNodeAddress(0x1234);
+
+    std::set<uint32_t> timeouts;
+    for (int start = 0; start < 8; ++start) {
+        ASSERT_TRUE(service_->StartSuperframeDiscovery().IsSuccess());
+        const uint32_t base =
+            service_->GetTotalSlots() * service_->GetSlotDuration() * 3;
+        const uint32_t timeout = service_->GetDiscoveryTimeout();
+        EXPECT_GE(timeout, base);
+        EXPECT_LE(timeout, base + service_->GetDiscoveryJitter());
+        timeouts.insert(timeout);
+    }
+    EXPECT_GT(timeouts.size(), 1u) << "all 8 discovery starts gave the timeout "
+                                   << *timeouts.begin() << " ms";
+}
+
+/**
+ * @brief The jitter does not collapse for small or neighbouring addresses.
+ */
+TEST_F(SuperframeServiceLifecycleTest,
+       DiscoveryTimeoutDiffersBetweenLowAddresses) {
+    ASSERT_TRUE(service_->StartSuperframe().IsSuccess());
+
+    std::set<uint32_t> timeouts;
+    for (uint16_t address = 1; address <= 8; ++address) {
+        service_->SetNodeAddress(address);
+        ASSERT_TRUE(service_->StartSuperframeDiscovery().IsSuccess());
+        timeouts.insert(service_->GetDiscoveryTimeout());
+    }
+    EXPECT_GT(timeouts.size(), 1u) << "addresses 1 to 8 all got the timeout "
+                                   << *timeouts.begin() << " ms";
+}
+
+/**
+ * @brief Within one discovery every call returns the same timeout.
+ */
+TEST_F(SuperframeServiceLifecycleTest,
+       DiscoveryTimeoutIsStableWithinOneDiscovery) {
+    ASSERT_TRUE(service_->StartSuperframe().IsSuccess());
+    ASSERT_TRUE(service_->StartSuperframeDiscovery().IsSuccess());
+
+    const uint32_t first = service_->GetDiscoveryTimeout();
+    for (int call = 0; call < 20; ++call) {
+        EXPECT_EQ(service_->GetDiscoveryTimeout(), first);
+    }
 }
 
 // =============================================================================

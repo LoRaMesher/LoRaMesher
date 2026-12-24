@@ -215,6 +215,10 @@ TEST_F(SyncBeaconSubslotTests, AddressHashCongruentAddressesDownstreamJoins) {
  * C and C joins normally.
  */
 TEST_F(SyncBeaconSubslotTests, AddressModuloDistinctAddressesNoCollision) {
+    // With seed 1 the join requests of A and B use different random discovery
+    // subslots. When they share one, they collide at C as well, and the
+    // collision count below also counts those frames
+    UseTestSeed(1);
     // 0x0005 % 5 == 0, 0x0006 % 5 == 1 -> A and B occupy different subslots.
     auto nodes =
         BuildDiamond(SubslotAssignment::ADDRESS_MODULO, 0x0005, 0x0006);
