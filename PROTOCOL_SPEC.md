@@ -1034,8 +1034,8 @@ size_t RemoveInactiveNodes(uint32_t current_time,
 ```
 
 **Configuration Parameters**:
-- `route_timeout_ms`: Default 60,000 ms (1 minute) — marks routes inactive
-- `node_timeout_ms`: Configurable — removes nodes entirely after extended inactivity
+- `route_timeout_ms`: `LoRaMeshProtocolConfig::setRouteTimeout()`, default 180,000 ms (3 minutes) — marks routes inactive
+- `node_timeout_ms`: `route_timeout_ms` + 120,000 ms — removes nodes entirely after extended inactivity
 
 **Route Freshness**: A route's `last_seen` is refreshed only through its own next hop: by a routing table received directly from the node for a direct neighbor, and by an advertisement of the destination from the route's next hop, with a path no longer than the stored one, for a multi-hop route (Section 4.2). A mention of the destination by any other neighbor does not refresh the route, whether it is active or inactive, since that neighbor may hold the same route through the same next hop. When a next hop stops advertising a destination, every route through it is marked inactive after `route_timeout_ms` and removed after `node_timeout_ms`.
 

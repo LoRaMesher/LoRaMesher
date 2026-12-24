@@ -833,6 +833,8 @@ class LoRaMeshProtocol : public Protocol {
     /// Shortest MCU light sleep worth entering (ms)
     static constexpr uint32_t kMinLightSleepMs = 10;
     static constexpr uint32_t DEFAULT_HELLO_INTERVAL_MS = 60000;
+    /// Time between the expiry of a route and the removal of its node (ms)
+    static constexpr uint32_t kNodeRemovalGraceMs = 120000;
     /// Bound on waiting for a newly created protocol task to park
     static constexpr uint32_t kTaskStartTimeoutMs = 2000;
     /// Lower bound of StopTimeoutMs()

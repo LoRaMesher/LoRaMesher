@@ -263,7 +263,12 @@ class LoRaMeshProtocolConfig : public BaseProtocolConfig {
 
     /**
      * @brief Get the route timeout
-     * 
+     *
+     * A route that was not refreshed for this long is marked inactive, and
+     * its node is removed two minutes later. The network service raises the
+     * value in use to three routing broadcast rotations when those last
+     * longer.
+     *
      * @return uint32_t Timeout in milliseconds
      */
     uint32_t getRouteTimeout() const { return route_timeout_; }
@@ -792,7 +797,7 @@ class LoRaMeshProtocolConfig : public BaseProtocolConfig {
     uint32_t hello_interval_ =
         60000;  ///< Interval between hello messages in ms
     uint32_t route_timeout_ =
-        60000;               ///< Time after which routes are considered stale
+        180000;              ///< Time after which routes are considered stale
     uint8_t max_hops_ = 10;  ///< Maximum number of hops for routing
     uint8_t max_packet_size_ = 255;  ///< Maximum packet size
     bool max_packet_size_user_set_ =
