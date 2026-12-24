@@ -1648,13 +1648,6 @@ void LoRaMeshProtocol::ProcessSlotMessages(SlotAllocation::SlotType slot_type) {
             [[fallthrough]];
         }
         case SlotAllocation::SlotType::TX: {
-            if (slot_type == SlotAllocation::SlotType::TX &&
-                config_.getDataTxRequiresSyncBeacon() &&
-                !network_service_->HasSyncBeaconForSuperframe()) {
-                data_slots_given_up_.fetch_add(1, std::memory_order_relaxed);
-                LOG_DEBUG("Data slot given up: no sync beacon this superframe");
-                break;
-            }
             result = TrySendGuardedMessage(slot_type);
             if (!result) {
                 LOG_ERROR("Failed to send message: %s",

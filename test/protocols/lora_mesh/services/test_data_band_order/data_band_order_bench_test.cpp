@@ -1,7 +1,6 @@
 /**
  * @file data_band_order_bench_test.cpp
- * @brief Measures the interleaved data band order and the beacon rule for
- *        data TX, each alone and together, against all off
+ * @brief Measures the interleaved data band order against the default order
  *
  * Every test runs the same scenario for each variant and seed and prints its
  * numbers. The assertions cover correctness only: one manager, every node in

@@ -249,10 +249,6 @@ Other changes:
   simulator the uplink over 4 hops takes 27.7 slots on average (was 143.7)
   and the downlink 1 slot more. The order is not announced on the air: every
   node of a network must use the same one. See `PROTOCOL_SPEC.md` §5.1.
-- Experimental, off by default: `setDataTxRequiresSyncBeacon(true)` makes a
-  member skip its data TX slots in a superframe whose sync beacon it did not
-  receive. `LoRaMeshProtocol::GetDataSlotsGivenUp()` counts them. Under frame
-  loss this lowers delivery, which is why it stays off.
 
 ### Fixed
 - A reliable message whose 8-bit sequence came round is no longer

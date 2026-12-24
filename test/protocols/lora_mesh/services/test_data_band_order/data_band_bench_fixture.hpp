@@ -1,7 +1,7 @@
 /**
  * @file data_band_bench_fixture.hpp
  * @brief Fixture that measures end-to-end delay and slot safety for the
- *        data band order and the beacon rule for data TX
+ *        data band order
  */
 #pragma once
 
@@ -24,11 +24,10 @@
 namespace loramesher {
 namespace test {
 
-/// One combination of the two switches under measurement
+/// One setting of the data band order under measurement
 struct BenchVariant {
     const char* name;
     bool interleaved;
-    bool beacon_rule;
 };
 
 struct BenchParam {
@@ -44,10 +43,8 @@ inline std::string BenchParamName(
 
 inline std::vector<BenchParam> AllBenchParams() {
     static const BenchVariant kVariants[] = {
-        {"off", false, false},
-        {"interleaved", true, false},
-        {"beaconrule", false, true},
-        {"all", true, true},
+        {"off", false},
+        {"interleaved", true},
     };
     static const uint32_t kSeeds[] = {42, 7, 2024};
     std::vector<BenchParam> params;
@@ -171,7 +168,6 @@ class DataBandBenchFixture : public RoutingTestFixture,
             config.setDataBandOrder(variant.interleaved
                                         ? DataBandOrder::INTERLEAVED
                                         : DataBandOrder::ASCENDING);
-            config.setDataTxRequiresSyncBeacon(variant.beacon_rule);
         };
         for (int i = 0; i < n; i++) {
             const AddressType address =
@@ -726,14 +722,6 @@ class DataBandBenchFixture : public RoutingTestFixture,
         return gaps;
     }
 
-    uint32_t DataSlotsGivenUp() {
-        uint32_t total = 0;
-        for (auto* node : net_) {
-            total += node->protocol->GetDataSlotsGivenUp();
-        }
-        return total;
-    }
-
     std::string ControlIndices() {
         std::string text;
         for (int i = 0; i < Size(); i++) {
@@ -770,13 +758,13 @@ class DataBandBenchFixture : public RoutingTestFixture,
             "managers=%d indices=%s slot_ms=%u sf_slots=%u samples=%d "
             "delivered=%d data_frames=%u data_overlaps=%u control_overlaps=%u "
             "table_violations_end=%d table_violations_seen=%d "
-            "listening_gaps_end=%d given_up=%u\n",
+            "listening_gaps_end=%d\n",
             scenario_.c_str(), param.variant.name, param.seed, Size(),
             MemberCount(), ManagerCount(), ControlIndices().c_str(), SlotMs(),
             SuperframeSlots(), samples_, delivered_, data_frames_.load(),
             data_overlaps_.load(), control_overlaps_.load(),
-            CountTableViolations(), table_violations_seen, CountListeningGaps(),
-            DataSlotsGivenUp());
+            CountTableViolations(), table_violations_seen,
+            CountListeningGaps());
         for (const auto& line : overlap_log_) {
             printf("[OVERLAP] scenario=%s variant=%s seed=%u %s\n",
                    scenario_.c_str(), param.variant.name, param.seed,

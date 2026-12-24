@@ -1549,15 +1549,6 @@ The order is not announced on the air. It is part of `SlotConfig`, so every
 node of a network must be configured with the same order: a node with another
 order than its network transmits in data slots of other nodes.
 
-**Data TX only after the superframe's beacon (optional, off by default).**
-With `LoRaMeshProtocolConfig::setDataTxRequiresSyncBeacon(true)` a member
-skips its data TX slots in every superframe whose sync beacon it has not
-received. Queued messages stay queued. Its slot table is rebuilt only when a
-beacon arrives, so without the beacon its data slots may be those of another
-node (the data band starts at `(max_hops + 1) + node_count`). The Network
-Manager is not affected. `LoRaMeshProtocol::GetDataSlotsGivenUp()` counts the
-skipped slots. Sync, control and discovery slots are not affected.
-
 **Layout parameters** (`SlotConfig`, `types/configurations/slot_config.hpp`).
 One structure holds every value that shapes the superframe. It is read with
 `LoRaMeshProtocolConfig::getSlotConfig()` and replaced as a whole with
