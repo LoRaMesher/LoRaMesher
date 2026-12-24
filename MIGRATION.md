@@ -1,11 +1,32 @@
 # Migration Guide
 
+- [2.0.0 → 3.0.0](#200--300)
 - [1.x → 2.0.0](#1x--200)
 - [0.0.x → 1.0.0](#00x--100)
 
 For protocol-level details (state machine, message formats, TDMA superframe,
 routing), see [PROTOCOL_SPEC.md](PROTOCOL_SPEC.md). For the full release
 summary, see [CHANGELOG.md](CHANGELOG.md).
+
+## 2.0.0 → 3.0.0
+
+> **Network upgrade is all-or-nothing.** The sync beacon grows from 20 to 21
+> bytes (`total_slots` is a 16-bit field). A 2.0.0 node does not reject the
+> new beacon, it misreads it, so 2.0.0 and 3.0.0 nodes cannot share a network.
+> Flash every node in one window.
+
+- Application code that uses `LoraMesher` and `LoRaMeshProtocolConfig` keeps
+  compiling. Code that fills `INetworkService::NetworkConfig` directly sets
+  the slot limits through its `slots` member (`cfg.slots.max_network_nodes`).
+- `max_network_nodes` counts the Network Manager, so a manager admits
+  `max_network_nodes - 1` members. Raise the value by one to keep the number
+  of members a 2.0.0 manager accepted.
+- `SendBroadcast` returns `kInvalidParameter` for a payload whose frame would
+  exceed `max_packet_size`. The largest payload is 245 bytes.
+- A resume snapshot saved by 2.0.0 is discarded, and the node rejoins after
+  the update.
+
+See [CHANGELOG.md](CHANGELOG.md) for the full list of changes.
 
 ## 1.x → 2.0.0
 

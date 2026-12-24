@@ -7,8 +7,38 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-The on-air sync beacon changes: every node of a network must run the same
-version. A node on 2.0.0 does not reject the new beacon, it misreads it.
+## [3.0.0] - 2026-12-24
+
+### BREAKING
+- **The sync beacon is 21 bytes (was 20).** `total_slots` is a 16-bit field.
+  Nodes on 2.0.0 and nodes on 3.0.0 cannot share a network: a 2.0.0 node does
+  not reject the new beacon, it misreads it. Update all nodes of a network
+  together.
+- Resume snapshots use format version 5. A snapshot saved by 2.0.0 is
+  discarded and the node rejoins.
+
+These changes keep the frame formats and still need every node of a network
+on the same version to work as described:
+- Subslot layout (#169): the number of subslots of a sync beacon or discovery
+  slot now follows the TX window, and a discovery slot is laid out for a
+  JOIN_REQUEST whatever frame a node sends in it. All senders of a slot must
+  divide it the same way. With the default radio settings a 2.0.0 node uses 5
+  subslots for sync beacons and a 3.0.0 node uses 4, so their transmissions
+  can overlap.
+- Network Manager election (#166, #167): a 2.0.0 node with the
+  `NETWORK_MANAGER` role still announces a priority of up to 127 and can lose
+  to an `AUTO` node, and on an exact priority tie a 2.0.0 node never yields.
+- Reception quality (#163): a 2.0.0 node still relays the reception quality
+  measured by a neighbour, so a 3.0.0 node next to it can still take a
+  one-way link for a two-way link.
+- Route expiry (#181, #182): a 2.0.0 node keeps advertising a route to a node
+  that left, and a 3.0.0 node whose next hop is that node keeps the route
+  too.
+
+Changes that need no matching update of the other nodes: #162, #171, #174,
+#175, #177 and #179 act on the node that runs them. For #171, a node of
+another implementation that addressed the first hop of a sponsored join
+request to the sponsor is answered only through the sponsor's forward.
 
 ### Added
 - `SlotConfig` holds every parameter that shapes the superframe in one place.
@@ -24,12 +54,71 @@ version. A node on 2.0.0 does not reject the new beacon, it misreads it.
 - The sync beacon announces the superframe size in 16 bits: the beacon grows
   from 20 to 21 bytes and a superframe can hold up to 512 slots (was 255).
   A Network Manager whose duty cycle, sleep fraction or active bands need
-  more than 255 slots now announces the longer superframe.
+  more than 255 slots now announces the longer superframe. A node discards a
+  beacon that announces more slots than it can schedule.
 - The slot table takes 3 kB of RAM (was 1.5 kB). The saved state of a member
   that deep-sleeps takes 5 bytes per slot, so a superframe near 512 slots may
   not fit an `RtcStateStore` (4096 bytes); the node then does not deep-sleep.
-- Resume snapshots use format version 5. A snapshot saved by 2.0.0 is
-  discarded and the node rejoins.
+- `INetworkService::NetworkConfig` keeps the slot limits in its `slots` member
+  (a `SlotConfig`): `default_data_slots`, `max_data_slots`,
+  `max_network_nodes`, `churn_margin_slots`, `target_duty_cycle` and
+  `min_sleep_fraction` moved there.
+- `max_network_nodes` counts the Network Manager: a manager admits
+  `max_network_nodes - 1` members (49 with the default of 50).
+- `SendBroadcast` returns `kInvalidParameter` for a payload whose frame would
+  exceed `max_packet_size`. It used to accept the payload and never send it.
+- A route is kept alive only by its own next hop. A route to a node that left
+  times out after `route_timeout_ms`, and a longer path through the same next
+  hop is taken up only after that timeout. See `PROTOCOL_SPEC.md` §4.
+
+### Fixed
+- A sync beacon announcing a slot duration of 0 ms is discarded. It used to
+  stop the node with a division by zero (#162).
+- A node no longer advertises the reception quality measured by a neighbour,
+  so the other end of a one-way link detects it (#163).
+- Routes to a node that left the network expire. Mentions by other neighbours
+  no longer keep them alive (#181), and routes to it that loop between the
+  remaining nodes die out (#182).
+- Network Manager election: two claims with the same priority are ordered by
+  address, so exactly one node yields (#166).
+- Network Manager election: a node with the `NETWORK_MANAGER` role always
+  outranks an `AUTO` node (#167).
+- A manager answers only join requests addressed to it, a node that left the
+  manager role no longer answers them, and a joiner accepts a join response
+  only from the manager it is joining (#171).
+- A manager no longer admits a node for which no control slot index is left
+  (#174).
+- A repeated join request, a re-join and a pending join are each counted once
+  against the node and slot limits, so joins near the limits are no longer
+  rejected by mistake (#175).
+- The subslot count follows the TX window, so a transmission ends before the
+  guard of the next subslot. A message longer than the window uses only the
+  subslots in which it still ends inside the slot (#169).
+- The superframe schedule, beacon synchronisation, the sync beacon rate limit
+  and the join timeout keep working when the 32-bit millisecond counter wraps
+  after 49.7 days (#177).
+- A queued frame that can never fit a slot of the network is dropped with a
+  warning. It used to be queued again at every slot (#179).
+- `pio run -e esp32` links: the environment builds the simple example with
+  the library (#173).
+
+### Performance
+- The handler of a slot transition reads the entry of the current slot from
+  its position in the slot table. It used to walk the whole table at every
+  slot.
+- Processing a routing table message looks the sender up once (was three
+  times) and writes `last_seen` once per entry.
+
+### Internal
+- `DistanceVectorRoutingTable::ProcessRoutingTableMessage` and `UpdateRoute`
+  are split into named steps that share one implementation of the route
+  update rules. A replay test pins the state and the log of the routing table
+  over three recorded streams of 6000 operations.
+- A resume snapshot whose slot table is out of order is rejected. The
+  firmware never writes one.
+- The payload limits in `PROTOCOL_SPEC.md` are corrected to 245 bytes (DATA,
+  DATA_BROADCAST), 244 (DATA_GROUP), 240 (DATA_RELIABLE) and 239
+  (acknowledged DATA_GROUP).
 
 ## [2.0.0] - 2026-12-10
 
@@ -240,7 +329,8 @@ Final release of the pre-rewrite line. Tagged as `v0.0.11-legacy` for
 reference; no further updates planned. Users on `0.0.x` should follow
 [MIGRATION.md](MIGRATION.md) to move to `1.0.0`.
 
-[Unreleased]: https://github.com/LoRaMesher/LoRaMesher/compare/v2.0.0...HEAD
+[Unreleased]: https://github.com/LoRaMesher/LoRaMesher/compare/v3.0.0...HEAD
+[3.0.0]: https://github.com/LoRaMesher/LoRaMesher/compare/v2.0.0...v3.0.0
 [2.0.0]: https://github.com/LoRaMesher/LoRaMesher/compare/v1.0.0...v2.0.0
 [1.0.0]: https://github.com/LoRaMesher/LoRaMesher/releases/tag/v1.0.0
 [0.0.11-alpha]: https://github.com/LoRaMesher/LoRaMesher/releases/tag/v0.0.11-legacy
