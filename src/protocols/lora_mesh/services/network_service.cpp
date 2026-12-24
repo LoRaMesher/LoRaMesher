@@ -948,6 +948,18 @@ Result NetworkService::ApplyResumeSnapshot(
     return Result::Success();
 }
 
+bool NetworkService::IsMemberControlSlotIndex(uint8_t index,
+                                              uint8_t network_depth) const {
+    if (index == 0 || index == 0xFF) {
+        return false;
+    }
+    if (index >= config_.slots.max_network_nodes) {
+        return false;
+    }
+    // One sync slot per hop layer precedes the control band
+    return static_cast<size_t>(network_depth) + 1 + index < kMaxSuperframeSlots;
+}
+
 const char* NetworkService::GetDeepSleepBlocker() const {
     if (state_ != ProtocolState::NORMAL_OPERATION) {
         return "not in normal operation";
@@ -2242,8 +2254,22 @@ Result NetworkService::ProcessJoinResponse(const BaseMessage& message,
     }
 
     if (status == JoinResponseStatus::ACCEPTED) {
+        // A member needs a control slot index it can hold; without one it
+        // could never transmit, so the response is dropped as a whole
+        const uint8_t control_slot_index =
+            join_response_opt->GetControlSlotIndex();
+        if (!IsMemberControlSlotIndex(control_slot_index,
+                                      current_network_depth_)) {
+            CountRangeCheckFailure(RangeCheckFailure::kJoinResponse);
+            LOG_DEBUG(
+                "Dropping join response - control slot index %u is not one "
+                "a member can hold",
+                control_slot_index);
+            return Result::Error(LoraMesherErrorCode::kInvalidParameter);
+        }
+
         // Store the assigned control slot index
-        my_control_slot_index_ = join_response_opt->GetControlSlotIndex();
+        my_control_slot_index_ = control_slot_index;
         ResetJoinRounds();
         settled_superframes_ = 0;
         beacons_since_join_ = 0;

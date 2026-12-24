@@ -119,7 +119,7 @@ struct Victim {
     static BaseMessage Accept() {
         auto r = JoinResponseMessage::Create(
             kVictim, kManager, kNetId, 2,
-            JoinResponseHeader::ResponseStatus::ACCEPTED);
+            JoinResponseHeader::ResponseStatus::ACCEPTED, {}, 0, 0, 1);
         if (!r)
             abort();
         return r->ToBaseMessage();

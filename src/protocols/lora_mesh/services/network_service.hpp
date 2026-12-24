@@ -506,6 +506,9 @@ class NetworkService : public INetworkService {
     enum class RangeCheckFailure : uint8_t {
         /// Sync beacon whose schedule parameters contradict each other
         kSyncBeacon = 0,
+        /// Accepted join response without a control slot index a member can
+        /// hold
+        kJoinResponse,
         kCount
     };
 
@@ -1721,6 +1724,15 @@ class NetworkService : public INetworkService {
 
     bool pending_slot_table_rebuild_ =
         false;  ///< Flag indicating slot table rebuild is deferred to next superframe boundary
+
+    /**
+     * @brief Whether @p index is a control slot index a member can hold
+     *
+     * Index 0 belongs to the Network Manager and 0xFF means unassigned. The
+     * control band of this node has max_network_nodes slots and follows the
+     * sync band of a network of @p network_depth hops in the slot table.
+     */
+    bool IsMemberControlSlotIndex(uint8_t index, uint8_t network_depth) const;
 
     /// Count one refusal of a range check
     void CountRangeCheckFailure(RangeCheckFailure reason) const {

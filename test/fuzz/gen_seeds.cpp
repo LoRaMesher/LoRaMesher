@@ -79,7 +79,8 @@ int main(int argc, char** argv) {
           JoinRequestMessage::Create(NM, B, 2, {}, V, V, 1));
     Frame("join_resp_accept",
           JoinResponseMessage::Create(
-              V, NM, NET, 2, JoinResponseHeader::ResponseStatus::ACCEPTED));
+              V, NM, NET, 2, JoinResponseHeader::ResponseStatus::ACCEPTED, {},
+              0, 0, 1));
     Frame("join_resp_reject",
           JoinResponseMessage::Create(
               V, NM, NET, 0, JoinResponseHeader::ResponseStatus::REJECTED));
@@ -183,7 +184,8 @@ int main(int argc, char** argv) {
                                    0, -80.f, 7.f);
         svc.ProcessReceivedMessage(
             JoinResponseMessage::Create(
-                V, NM, NET, 2, JoinResponseHeader::ResponseStatus::ACCEPTED)
+                V, NM, NET, 2, JoinResponseHeader::ResponseStatus::ACCEPTED, {},
+                0, 0, 1)
                 ->ToBaseMessage(),
             0, -80.f, 7.f);
         svc.SendReliable(NM, {1, 2, 3}, 2);

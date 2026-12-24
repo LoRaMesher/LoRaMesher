@@ -6,7 +6,3 @@
 # on the input must pass.
 #
 # Format: <harness>/<file>  # what the harness reports
-#
-# A join response assigns a control slot index at or above max_network_nodes.
-fuzz_rx_single/crash-16b7ce4630669a80531dfbcc7951d471c834dc86                # I6 own control slot index, after a frame
-fuzz_rx_seq/crash-50d78b41a3fded8248ef1e763f61254cf76046b7                   # I6 own control slot index, after a frame

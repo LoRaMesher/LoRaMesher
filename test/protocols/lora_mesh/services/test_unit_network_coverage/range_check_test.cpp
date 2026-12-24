@@ -232,6 +232,77 @@ TEST_F(RangeCheckTest, RefusedBeaconLeavesAMemberUntouched) {
     ExpectSlotTableInsideSuperframe();
 }
 
+// --- Join response: control slot index --------------------------------------
+
+TEST_F(RangeCheckTest, AcceptedJoinWithAnUnusableControlSlotIsDropped) {
+    EnterJoining();
+
+    uint32_t refused = 0;
+    // The manager's index, the first index beyond the control band, two
+    // larger ones, and "unassigned"
+    for (const int index : {0, int{kMaxNodes}, 35, 249, 0xFF}) {
+        const Result result = ReceiveAcceptedJoin(static_cast<uint8_t>(index));
+
+        EXPECT_FALSE(result) << "index " << index;
+        EXPECT_EQ(service_->GetState(), State::JOINING) << "index " << index;
+        EXPECT_EQ(service_->GetMyControlSlotIndex(), 0xFF) << "index " << index;
+        EXPECT_EQ(service_->GetRangeCheckFailureCount(Check::kJoinResponse),
+                  ++refused);
+    }
+    EXPECT_FALSE(service_->IsNodeInNetwork(kNodeAddress));
+}
+
+TEST_F(RangeCheckTest, AcceptedJoinWithTheFirstMemberIndexIsTaken) {
+    EnterJoining();
+
+    EXPECT_TRUE(ReceiveAcceptedJoin(1));
+
+    EXPECT_EQ(service_->GetState(), State::NORMAL_OPERATION);
+    EXPECT_EQ(service_->GetMyControlSlotIndex(), 1);
+    EXPECT_EQ(service_->GetRangeCheckFailureCount(Check::kJoinResponse), 0u);
+}
+
+TEST_F(RangeCheckTest, AcceptedJoinWithTheLastMemberIndexIsTaken) {
+    EnterJoining();
+
+    EXPECT_TRUE(ReceiveAcceptedJoin(kMaxNodes - 1));
+
+    EXPECT_EQ(service_->GetState(), State::NORMAL_OPERATION);
+    EXPECT_EQ(service_->GetMyControlSlotIndex(), kMaxNodes - 1);
+    ExpectSlotTableInsideSuperframe();
+}
+
+TEST_F(RangeCheckTest, SavedJoinResponseFramesAreDropped) {
+    // The join responses of the saved inputs of fuzz_rx_single and
+    // fuzz_rx_seq: control slot indices 35 and 249
+    const std::vector<std::vector<uint8_t>> frames = {
+        {0x01, 0x10, 0x00, 0x20, 0x43, 0x09, 0x33, 0x4C, 0x00, 0x00, 0x00, 0x00,
+         0x00, 0x00, 0x23},
+        {0x01, 0x10, 0x00, 0x20, 0x43, 0x09, 0xCD, 0xAB, 0x02, 0x00, 0x00, 0x00,
+         0x00, 0x00, 0xF9},
+    };
+    EnterJoining();
+
+    for (const auto& frame : frames) {
+        EXPECT_FALSE(ReceiveFrame(frame));
+        EXPECT_EQ(service_->GetState(), State::JOINING);
+        EXPECT_EQ(service_->GetMyControlSlotIndex(), 0xFF);
+    }
+    EXPECT_EQ(service_->GetRangeCheckFailureCount(Check::kJoinResponse), 2u);
+}
+
+TEST_F(RangeCheckTest, RejectedJoinNeedsNoControlSlot) {
+    EnterJoining();
+    auto response = JoinResponseMessage::Create(
+        kNodeAddress, kManager, kNetworkId, 0, Status::RETRY_LATER);
+    ASSERT_TRUE(response.has_value());
+
+    EXPECT_TRUE(Receive(response->ToBaseMessage()));
+
+    EXPECT_EQ(service_->GetState(), State::JOINING);
+    EXPECT_EQ(service_->GetRangeCheckFailureCount(Check::kJoinResponse), 0u);
+}
+
 }  // namespace test
 }  // namespace lora_mesh
 }  // namespace protocols
