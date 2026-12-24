@@ -2,21 +2,26 @@ name: Test
 
 on: [push, pull_request]
 
+# The workflow token can only read the repository. A job that needs more
+# asks for it in its own permissions block.
+permissions:
+  contents: read
+
 jobs:
   esp32-build:
     runs-on: ubuntu-24.04
     steps:
-    - uses: actions/checkout@v7
+    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
     - name: Set up Python
-      uses: actions/setup-python@v7
+      uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
       with:
         python-version: '3.x'
 
     - name: Install PlatformIO
       run: |
         python -m pip install --upgrade pip
-        pip install platformio
+        pip install platformio==6.1.19
 
     - name: Build ESP32 Examples
       run: |
@@ -32,17 +37,17 @@ jobs:
     runs-on: ubuntu-24.04
 
     steps:
-    - uses: actions/checkout@v7
+    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
     - name: Set up Python
-      uses: actions/setup-python@v7
+      uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
       with:
         python-version: '3.x'
 
     - name: Install PlatformIO
       run: |
         python -m pip install --upgrade pip
-        pip install platformio
+        pip install platformio==6.1.19
 
     - name: Install LLVM 18
       run: |
@@ -50,7 +55,7 @@ jobs:
         sudo apt-get install -y llvm-18 clang-18 ccache
 
     - name: Restore compiler cache
-      uses: actions/cache@v6
+      uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
       with:
         path: ~/.cache/ccache
         key: ccache-test-native-profile-${{ github.sha }}
@@ -184,7 +189,7 @@ jobs:
 
     - name: Upload failing test logs
       if: failure()
-      uses: actions/upload-artifact@v7
+      uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
       with:
         name: failed-test-logs
         path: failed_test_logs/
@@ -242,7 +247,7 @@ jobs:
         github.ref == 'refs/heads/main' &&
         steps.badge_secrets.outputs.available == 'true' &&
         env.COVERAGE != ''
-      uses: schneegans/dynamic-badges-action@v1.9.0
+      uses: schneegans/dynamic-badges-action@28b0fa8bdeb46170ac397105ece0c1fe58f68910 # v1.9.0
       with:
         auth: ${{ secrets.GIST_TOKEN }}
         gistID: ${{ secrets.GIST_ID }}
