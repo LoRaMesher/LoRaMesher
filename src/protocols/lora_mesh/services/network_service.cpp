@@ -3110,13 +3110,13 @@ void NetworkService::NoteJoinRoundFailed() {
         static_cast<uint32_t>(std::min<uint64_t>(pause_ms, UINT32_MAX / 4));
     if (!given_up) {
         LOG_INFO(
-            "Join round %u with network 0x%04X failed: next round in %u "
-            "superframes",
+            "Join round %u with network 0x%04X failed: next round in %" PRIu32
+            " superframes",
             rounds, join_refused_network_id_, pause_superframes);
     } else if (node_role_ == NodeRole::NODE_ONLY) {
         LOG_WARNING(
             "Join suspended: network 0x%04X did not admit this node in %u "
-            "rounds. Asking again every %u superframes",
+            "rounds. Asking again every %" PRIu32 " superframes",
             join_refused_network_id_, rounds, pause_superframes);
     } else {
         LOG_WARNING(
