@@ -97,7 +97,12 @@ class VersionedBeaconTest : public ::testing::Test {
         EXPECT_EQ(service_->GetNetworkManagerAddress(), 0);
         EXPECT_EQ(service_->GetIncompatibleBeaconCount(), count_before + 1);
         ASSERT_EQ(reports_.size(), reports_before + 1);
-        EXPECT_EQ(reports_.back().reason, reason);
+        EXPECT_EQ(LastReport().reason, reason);
+    }
+
+    /// The last report, or an empty one when no network was reported
+    wire::IncompatibleNetwork LastReport() const {
+        return reports_.empty() ? wire::IncompatibleNetwork{} : reports_.back();
     }
 
     INetworkService::NetworkConfig config_;
@@ -132,17 +137,17 @@ TEST_F(VersionedBeaconTest, UncheckedHashIsAccepted) {
 TEST_F(VersionedBeaconTest, UnversionedBeaconIsRefusedAsLegacy) {
     ExpectRefused(MakeBeacon(false, 0, 0).ToBaseMessage(),
                   wire::BeaconRefusal::kLegacyFormat);
-    EXPECT_EQ(reports_.back().network_id, kNetworkId);
-    EXPECT_EQ(reports_.back().network_manager, kManager);
-    EXPECT_EQ(reports_.back().expected, wire::kWireVersion);
+    EXPECT_EQ(LastReport().network_id, kNetworkId);
+    EXPECT_EQ(LastReport().network_manager, kManager);
+    EXPECT_EQ(LastReport().expected, wire::kWireVersion);
 }
 
 TEST_F(VersionedBeaconTest, OtherWireVersionIsRefused) {
     ExpectRefused(
         MakeBeacon(true, wire::MakeVerFlags(2, 0), OwnHash()).ToBaseMessage(),
         wire::BeaconRefusal::kWireVersion);
-    EXPECT_EQ(reports_.back().seen, 2);
-    EXPECT_EQ(reports_.back().expected, wire::kWireVersion);
+    EXPECT_EQ(LastReport().seen, 2);
+    EXPECT_EQ(LastReport().expected, wire::kWireVersion);
 }
 
 TEST_F(VersionedBeaconTest, EveryLayoutFlagIsCritical) {
@@ -155,7 +160,7 @@ TEST_F(VersionedBeaconTest, EveryLayoutFlagIsCritical) {
                        OwnHash(), network_id)
                 .ToBaseMessage(),
             wire::BeaconRefusal::kLayoutFlags);
-        EXPECT_EQ(reports_.back().seen, flags);
+        EXPECT_EQ(LastReport().seen, flags);
         // The report list holds four networks
         if (bit == 3) {
             reports_.clear();
@@ -173,16 +178,16 @@ TEST_F(VersionedBeaconTest, DataBandOrderMustMatchTheNodesOwn) {
     // An ASCENDING node refuses an INTERLEAVED network
     ExpectRefused(MakeBeacon(true, interleaved, OwnHash()).ToBaseMessage(),
                   wire::BeaconRefusal::kLayoutFlags);
-    EXPECT_EQ(reports_.back().seen, wire::kLayoutFlagDataBandOrder);
-    EXPECT_EQ(reports_.back().expected, 0);
+    EXPECT_EQ(LastReport().seen, wire::kLayoutFlagDataBandOrder);
+    EXPECT_EQ(LastReport().expected, 0);
 
     // An INTERLEAVED node refuses an ASCENDING network and joins an
     // INTERLEAVED one
     BuildService(true, DataBandOrder::INTERLEAVED);
     ExpectRefused(MakeBeacon(true, GoodVerFlags(), OwnHash()).ToBaseMessage(),
                   wire::BeaconRefusal::kLayoutFlags);
-    EXPECT_EQ(reports_.back().seen, 0);
-    EXPECT_EQ(reports_.back().expected, wire::kLayoutFlagDataBandOrder);
+    EXPECT_EQ(LastReport().seen, 0);
+    EXPECT_EQ(LastReport().expected, wire::kLayoutFlagDataBandOrder);
 
     BuildService(true, DataBandOrder::INTERLEAVED);
     service_->SetState(ProtocolState::DISCOVERY);
@@ -196,8 +201,8 @@ TEST_F(VersionedBeaconTest, OtherConfigHashIsRefused) {
     const uint8_t other = static_cast<uint8_t>(OwnHash() ^ 0x55);
     ExpectRefused(MakeBeacon(true, GoodVerFlags(), other).ToBaseMessage(),
                   wire::BeaconRefusal::kConfigHash);
-    EXPECT_EQ(reports_.back().seen, other);
-    EXPECT_EQ(reports_.back().expected, OwnHash());
+    EXPECT_EQ(LastReport().seen, other);
+    EXPECT_EQ(LastReport().expected, OwnHash());
 }
 
 TEST_F(VersionedBeaconTest, WrongPayloadSizeIsRefused) {
@@ -210,8 +215,8 @@ TEST_F(VersionedBeaconTest, WrongPayloadSizeIsRefused) {
         0xFFFF, kManager, MessageType::SYNC_BEACON_VERSIONED, payload);
     ASSERT_TRUE(longer.has_value());
     ExpectRefused(*longer, wire::BeaconRefusal::kSize);
-    EXPECT_EQ(reports_.back().seen, 16);
-    EXPECT_EQ(reports_.back().expected, 15);
+    EXPECT_EQ(LastReport().seen, 16);
+    EXPECT_EQ(LastReport().expected, 15);
 }
 
 TEST_F(VersionedBeaconTest, ReportsANetworkOnceAndCountsEveryBeacon) {
@@ -360,8 +365,8 @@ TEST_F(VersionedBeaconTest, SwitchOffRefusesTheVersionedBeacon) {
     BuildService(false);
     ExpectRefused(MakeBeacon(true, GoodVerFlags(), OwnHash()).ToBaseMessage(),
                   wire::BeaconRefusal::kVersionedFormat);
-    EXPECT_EQ(reports_.back().network_id, kNetworkId);
-    EXPECT_EQ(reports_.back().seen, wire::kWireVersion);
+    EXPECT_EQ(LastReport().network_id, kNetworkId);
+    EXPECT_EQ(LastReport().seen, wire::kWireVersion);
 }
 
 TEST_F(VersionedBeaconTest, SwitchOffStillJoinsAnUnversionedNetwork) {
