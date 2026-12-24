@@ -87,13 +87,18 @@ class LoRaMeshTestFixture : public ::testing::Test {
      * @brief Forces a mode of the library on every node of the test
      *
      * LORAMESHER_TEST_MESSAGE_POOL=0 or 1 turns the message pool off or on
-     * whatever the test configured. A run of a suite in each mode, compared
-     * by the AIRDIGEST lines, shows whether the mode changes a frame on the
-     * air.
+     * whatever the test configured, and LORAMESHER_TEST_INTERRUPT_TRANSMIT=0
+     * or 1 forces the blocking or the interrupt-driven transmit. A run of a
+     * suite in each mode, compared by the AIRDIGEST lines, shows whether
+     * the mode changes a frame on the air.
      */
     static void ApplyModeOverrides(LoRaMeshProtocolConfig& config) {
         if (const char* pool = std::getenv("LORAMESHER_TEST_MESSAGE_POOL")) {
             config.setMessagePoolEnabled(pool[0] == '1');
+        }
+        if (const char* transmit =
+                std::getenv("LORAMESHER_TEST_INTERRUPT_TRANSMIT")) {
+            config.setInterruptDrivenTransmit(transmit[0] == '1');
         }
     }
 
