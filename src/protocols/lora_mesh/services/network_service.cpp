@@ -4124,6 +4124,17 @@ Result NetworkService::ProcessNMClaim(const BaseMessage& message) {
     // we are the winner and the remote node will surrender when they hear our
     // own NM_CLAIM (queued by HandleForeignBeacon on the next beacon exchange).
     if (state_ == ProtocolState::NETWORK_MANAGER) {
+        // While networks do not merge, a claim made for another network
+        // concerns that network only
+        const uint16_t claim_network_id = claim.GetNetworkId();
+        if (!kNetworkMergeEnabled && network_id_ != 0 &&
+            claim_network_id != 0 && claim_network_id != network_id_) {
+            LOG_DEBUG(
+                "Ignoring NM_CLAIM of 0x%04X for network 0x%04X (ours: "
+                "0x%04X)",
+                claimant, claim_network_id, network_id_.load());
+            return Result::Success();
+        }
         if (their_priority < election_priority_) {
             LOG_INFO(
                 "Foreign NM 0x%04X priority 0x%02X beats ours 0x%02X — "
