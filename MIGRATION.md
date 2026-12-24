@@ -37,6 +37,9 @@ summary, see [CHANGELOG.md](CHANGELOG.md).
   configuration. `MessageType::PING` and `MessageType::PONG` no longer exist,
   and their values 0x23 and 0x24 stay reserved. The full list of removed names
   is in [CHANGELOG.md](CHANGELOG.md).
+- The library logs WARNING and ERROR lines by default (it logged DEBUG and
+  up). Add `-DLORAMESHER_LOG_LEVEL=1` (INFO) or `=0` (DEBUG) to `build_flags`
+  to get the earlier output. See the README section "Logging".
 
 See [CHANGELOG.md](CHANGELOG.md) for the full list of changes.
 

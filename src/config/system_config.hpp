@@ -14,8 +14,24 @@
 
 // #define DEBUG  // Uncomment to enable debug functionality
 
+// Lowest log level compiled into the library:
+// 0=DEBUG, 1=INFO, 2=WARNING, 3=ERROR, 4=NO_LOG.
+// Set it as a build flag (-DLORAMESHER_LOG_LEVEL=1) so that every source file
+// of the library sees the same value.
+#define LORAMESHER_DEFAULT_LOG_LEVEL 2
 #ifndef LORAMESHER_LOG_LEVEL
-#define LORAMESHER_LOG_LEVEL 0  // 0=DEBUG, 1=INFO, 2=WARNING, 3=ERROR, 4=NO_LOG
+#define LORAMESHER_LOG_LEVEL LORAMESHER_DEFAULT_LOG_LEVEL
+#endif
+
+// Periodic "STACK[task] total=.. free=.." line with the stack high-water mark
+// of each library task: 1 compiles it in at any log level, 0 leaves it out.
+// It follows the log level when not set: present at INFO and DEBUG.
+#ifndef LORAMESHER_LOG_STACK_MONITOR
+#if LORAMESHER_LOG_LEVEL <= 1
+#define LORAMESHER_LOG_STACK_MONITOR 1
+#else
+#define LORAMESHER_LOG_STACK_MONITOR 0
+#endif
 #endif
 //#define LOGGER_DISABLE_COLORS   // Disable color output
 #define LOGGER_BUFFER_SIZE 128  // Adjust buffer size for your needs

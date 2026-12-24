@@ -373,15 +373,18 @@ class RTOS {
     virtual bool GiveSemaphoreFromISR(SemaphoreHandle_t semaphore) = 0;
 
     /**
-     * @brief Creates a system-level binary semaphore that always uses real-time
+     * @brief Creates a system-level lock that always uses real-time
      *
      * System semaphores are intended for infrastructure operations (logging,
      * internal state management) that should not be affected by virtual time
      * in testing scenarios. They always use wall-clock time regardless of
      * time mode setting.
      *
-     * On ESP32/FreeRTOS, this is identical to CreateBinarySemaphore().
-     * On desktop mock, this bypasses virtual time mode.
+     * The lock is a mutex: it is created available, the task that takes it
+     * is the one that gives it back, and it must not be used from an
+     * interrupt handler. On ESP32/FreeRTOS it is a mutex with priority
+     * inheritance. On desktop mock it is a timed mutex that bypasses virtual
+     * time mode.
      *
      * @return Handle to the created system semaphore
      */

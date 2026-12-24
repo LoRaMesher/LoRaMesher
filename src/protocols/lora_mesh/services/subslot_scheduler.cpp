@@ -22,8 +22,9 @@ SubslotTiming SubslotScheduler::ComputeTiming(uint32_t slot_duration_ms,
     SubslotTiming timing;
 
     if (config.num_subslots == 0 || slot_duration_ms == 0) {
-        LOG_WARNING("Invalid subslot config: num_subslots=%d, slot_duration=%u",
-                    config.num_subslots, slot_duration_ms);
+        LOG_WARNING(
+            "Invalid subslot config: num_subslots=%d, slot_duration=%" PRIu32,
+            config.num_subslots, slot_duration_ms);
         return timing;  // is_valid = false
     }
 
@@ -75,7 +76,8 @@ SubslotTiming SubslotScheduler::ComputeTiming(uint32_t slot_duration_ms,
     }
 
     if (!compute_layout(effective_subslots, subslot_duration, tx_window)) {
-        LOG_WARNING("Subslot layout infeasible: slot_duration=%u, subslots=%d",
+        LOG_WARNING("Subslot layout infeasible: slot_duration=%" PRIu32
+                    ", subslots=%d",
                     slot_duration_ms, effective_subslots);
         return timing;  // is_valid = false
     }
@@ -109,18 +111,19 @@ SubslotTiming SubslotScheduler::ComputeTiming(uint32_t slot_duration_ms,
     // With a known ToA, confirm the transmission completes within the slot.
     if (own_toa_ms > 0 &&
         timing.tx_start_offset_ms + own_toa_ms > slot_duration_ms) {
-        LOG_WARNING("Subslot infeasible: offset=%u + ToA=%u > slot=%u",
+        LOG_WARNING("Subslot infeasible: offset=%" PRIu32 " + ToA=%" PRIu32
+                    " > slot=%" PRIu32,
                     timing.tx_start_offset_ms, own_toa_ms, slot_duration_ms);
         return timing;  // is_valid = false
     }
 
     timing.is_valid = true;
 
-    LOG_DEBUG(
-        "Subslot timing: node_id=%u, subslot=%d/%d, tx_start=%u ms, "
-        "tx_window=%u ms",
-        node_identifier, timing.assigned_subslot, usable_subslots,
-        timing.tx_start_offset_ms, timing.tx_window_ms);
+    LOG_DEBUG("Subslot timing: node_id=%u, subslot=%d/%d, tx_start=%" PRIu32
+              " ms, "
+              "tx_window=%" PRIu32 " ms",
+              node_identifier, timing.assigned_subslot, usable_subslots,
+              timing.tx_start_offset_ms, timing.tx_window_ms);
 
     return timing;
 }

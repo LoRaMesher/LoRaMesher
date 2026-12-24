@@ -402,11 +402,18 @@ void SlotScheduler::LogSlotTable(const Context& ctx,
     (void)our_hop_distance;
     return;
 #else
-    // 3 chars per slot plus row prefixes, the header and the data detail
-    constexpr size_t kBufSize = 4 * kMaxSlots;
+    if (!LOG.IsEnabled(LogLevel::kDebug)) {
+        return;
+    }
+
+    // The table is written one log line at a time from this buffer: a
+    // header, one grid row per 20 slots, then the data slot detail.
+    constexpr size_t kLineSize = 128;
     constexpr size_t kSlotsPerRow = 20;
-    std::string text(kBufSize, '\0');
-    char* buf = text.data();
+    // Longest detail item, "RX:#65535-65535(FFFF)", plus its separator
+    constexpr size_t kMaxDetailItem = 24;
+    char line[kLineSize];
+    line[0] = '\0';
 
     auto Abbrev = [](SlotAllocation::SlotType t) -> const char* {
         switch (t) {
@@ -436,19 +443,27 @@ void SlotScheduler::LogSlotTable(const Context& ctx,
     size_t off = 0;
     auto Append = [&](const char* fmt,
                       ...) __attribute__((format(printf, 2, 3))) {
-        if (off >= kBufSize)
+        if (off + 1 >= kLineSize)
             return;
         va_list args;
         va_start(args, fmt);
-        int n = vsnprintf(buf + off, kBufSize - off, fmt, args);
+        int n = vsnprintf(line + off, kLineSize - off, fmt, args);
         va_end(args);
         if (n > 0)
-            off += std::min(static_cast<size_t>(n), kBufSize - off);
+            off += std::min(static_cast<size_t>(n), kLineSize - off - 1);
+    };
+    auto EmitLine = [&]() {
+        if (off > 0) {
+            LOG.LogRaw(LogLevel::kDebug, line);
+        }
+        off = 0;
+        line[0] = '\0';
     };
 
     std::lock_guard<std::mutex> lock(mutex_);
-    Append("SlotTable[%u] NM=%04X hop=%u:\n", slot_count_, ctx.network_manager,
+    Append("SlotTable[%u] NM=%04X hop=%u:", slot_count_, ctx.network_manager,
            our_hop_distance);
+    EmitLine();
 
     // Grid rows, 20 slots per row
     for (size_t row_start = 0; row_start < slot_count_;
@@ -459,11 +474,10 @@ void SlotScheduler::LogSlotTable(const Context& ctx,
         for (size_t i = row_start; i < row_end; i++) {
             Append(i > row_start ? " %s" : "%s", Abbrev(slot_table_[i].type));
         }
-        Append("\n");
+        EmitLine();
     }
 
     // Data slot detail: group consecutive same-type slots with addresses
-    bool has_detail = false;
     size_t i = 0;
     while (i < slot_count_) {
         const auto& slot = slot_table_[i];
@@ -479,11 +493,9 @@ void SlotScheduler::LogSlotTable(const Context& ctx,
             i++;
         }
 
-        if (!has_detail)
-            Append("  ");
-        else
-            Append(" ");
-        has_detail = true;
+        if (off + kMaxDetailItem >= kLineSize)
+            EmitLine();
+        Append(off == 0 ? "  " : " ");
 
         if (slot.type == SlotAllocation::SlotType::TX) {
             if (run_start == i)
@@ -498,8 +510,7 @@ void SlotScheduler::LogSlotTable(const Context& ctx,
         }
         i++;
     }
-
-    loramesher::LOG.LogRaw(LogLevel::kDebug, buf);
+    EmitLine();
 #endif
 }
 

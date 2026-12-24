@@ -74,6 +74,11 @@ if(BUILD_DESKTOP)
     message(STATUS "Configuring for desktop build")
     # For desktop builds, ARDUINO is not defined, so system_config.hpp 
     # will automatically use LORAMESHER_BUILD_NATIVE
+    # The tests read DEBUG and INFO lines, so all levels are compiled in
+    if(NOT DEFINED LORAMESHER_LOG_LEVEL)
+        set(LORAMESHER_LOG_LEVEL 0)
+    endif()
+    add_compile_definitions(LORAMESHER_LOG_LEVEL=${LORAMESHER_LOG_LEVEL})
 elseif(ESP_PLATFORM)
     message(STATUS "Configuring for ESP-IDF build")
     # When building with ESP-IDF, it will use its own component registration

@@ -4,8 +4,12 @@
  */
 #include <gtest/gtest.h>
 
+#include <chrono>
+#include <condition_variable>
 #include <memory>
+#include <mutex>
 #include <string>
+#include <thread>
 
 #include "utils/logger.hpp"
 
@@ -110,4 +114,134 @@ TEST_F(LoggerTest, SetHandlerReturnsTheReplacedHandler) {
 TEST_F(LoggerTest, SetHandlerToNullDoesNotCrashOnSubsequentLog) {
     LOG.SetHandler(nullptr);
     EXPECT_NO_THROW(LOG.Info("after-null-handler"));
+}
+
+namespace {
+
+/// Handler whose Write() stays inside the logger lock until released.
+class BlockingLogHandler : public LogHandler {
+   public:
+    void Write(LogLevel /*level*/, const char* /*node_addr*/,
+               const char* /*message*/) override {
+        std::unique_lock<std::mutex> lock(mutex_);
+        entered_ = true;
+        changed_.notify_all();
+        changed_.wait(lock, [this] { return released_; });
+    }
+
+    void Flush() override {}
+
+    void WaitUntilEntered() {
+        std::unique_lock<std::mutex> lock(mutex_);
+        changed_.wait(lock, [this] { return entered_; });
+    }
+
+    void Release() {
+        std::lock_guard<std::mutex> lock(mutex_);
+        released_ = true;
+        changed_.notify_all();
+    }
+
+   private:
+    std::mutex mutex_;
+    std::condition_variable changed_;
+    bool entered_ = false;
+    bool released_ = false;
+};
+
+}  // namespace
+
+/**
+ * @brief A line below the run-time level returns without waiting for the
+ * logger lock, so it is dropped before any other logger work.
+ */
+TEST_F(LoggerTest, LineBelowLevelDoesNotWaitForTheLock) {
+    auto handler = std::make_unique<BlockingLogHandler>();
+    auto* blocking = handler.get();
+    std::unique_ptr<LogHandler> previous = LOG.SetHandler(std::move(handler));
+    LOG.SetLogLevel(LogLevel::kError);
+
+    std::thread holder([] { LOG.Error("holds the logger lock"); });
+    blocking->WaitUntilEntered();
+
+    const auto start = std::chrono::steady_clock::now();
+    for (int i = 0; i < 20; i++) {
+        LOG.Debug("dropped %d", i);
+        LOG.Log(LogLevel::kInfo, "dropped %d", i);
+        LOG_WARNING("dropped %d", i);
+        LOG.LogRaw(LogLevel::kWarning, "dropped");
+    }
+    const auto elapsed = std::chrono::steady_clock::now() - start;
+
+    blocking->Release();
+    holder.join();
+    LOG.SetLogLevel(LogLevel::kDebug);
+    LOG.SetHandler(std::move(previous));
+
+    // Each call that reaches the lock waits 100 ms for it.
+    EXPECT_LT(
+        std::chrono::duration_cast<std::chrono::milliseconds>(elapsed).count(),
+        1000);
+}
+
+TEST_F(LoggerTest, IsEnabledFollowsTheRunTimeLevel) {
+    LOG.SetLogLevel(LogLevel::kWarning);
+    EXPECT_FALSE(LOG.IsEnabled(LogLevel::kDebug));
+    EXPECT_FALSE(LOG.IsEnabled(LogLevel::kInfo));
+    EXPECT_TRUE(LOG.IsEnabled(LogLevel::kWarning));
+    EXPECT_TRUE(LOG.IsEnabled(LogLevel::kError));
+
+    LOG.SetLogLevel(LogLevel::kDebug);
+    EXPECT_TRUE(LOG.IsEnabled(LogLevel::kDebug));
+}
+
+TEST_F(LoggerTest, MacrosFormatAndFilterByRunTimeLevel) {
+    auto handler = std::make_unique<CountingLogHandler>();
+    auto* raw = handler.get();
+    std::unique_ptr<LogHandler> previous = LOG.SetHandler(std::move(handler));
+
+    LOG.SetLogLevel(LogLevel::kWarning);
+    LOG_INFO("info %d", 1);
+    LOG_DEBUG("debug %d", 2);
+    EXPECT_EQ(raw->writes_, 0);
+
+    LOG_WARNING("warning %s %u", "text", 3u);
+    EXPECT_EQ(raw->writes_, 1);
+    EXPECT_EQ(raw->last_message_, "warning text 3");
+    EXPECT_EQ(raw->last_level_, LogLevel::kWarning);
+
+    LOG_ERROR("no arguments");
+    EXPECT_EQ(raw->writes_, 2);
+    EXPECT_EQ(raw->last_message_, "no arguments");
+
+    LOG.SetLogLevel(LogLevel::kDebug);
+    LOG.SetHandler(std::move(previous));
+}
+
+/**
+ * @brief A macro above the compile-time level writes nothing and does not
+ * evaluate its arguments.
+ */
+TEST_F(LoggerTest, CompiledOutMacroWritesNothing) {
+    auto handler = std::make_unique<CountingLogHandler>();
+    auto* raw = handler.get();
+    std::unique_ptr<LogHandler> previous = LOG.SetHandler(std::move(handler));
+    LOG.SetLogLevel(LogLevel::kDebug);
+
+    int evaluations = 0;
+    LORAMESHER_LOG_CHECK_ONLY(LogLevel::kError, "value %d", ++evaluations);
+
+    EXPECT_EQ(raw->writes_, 0);
+    EXPECT_EQ(evaluations, 0);
+
+    LOG.SetHandler(std::move(previous));
+}
+
+TEST_F(LoggerTest, DefaultLevelIsWarningAndStackMonitorFollowsTheLevel) {
+    EXPECT_EQ(LORAMESHER_DEFAULT_LOG_LEVEL, 2);
+#if LORAMESHER_LOG_LEVEL <= 1
+    EXPECT_EQ(LORAMESHER_LOG_STACK_MONITOR, 1);
+#else
+    EXPECT_EQ(LORAMESHER_LOG_STACK_MONITOR, 0);
+#endif
 }

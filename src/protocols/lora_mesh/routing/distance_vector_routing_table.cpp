@@ -772,7 +772,8 @@ void DistanceVectorRoutingTable::UpdateLinkStatistics() {
                 if (node.routing_entry.link_quality != old_quality) {
                     LOG_DEBUG(
                         "LinkStats 0x%04X: quality %d -> %d "
-                        "(ewma=%d remote=%d exp=%d recv=%d missed=%d%s)",
+                        "(ewma=%d remote=%d exp=%" PRIu32 " recv=%" PRIu32
+                        " missed=%d%s)",
                         node.routing_entry.destination, old_quality,
                         node.routing_entry.link_quality,
                         node.link_stats.ewma_quality,
@@ -958,7 +959,7 @@ uint8_t DistanceVectorRoutingTable::RecordSourceReception(
 
     LOG_DEBUG(
         "Source 0x%04X: remote_quality=%d ewma=%d link_quality=%d "
-        "expected=%d received=%d%s%s",
+        "expected=%" PRIu32 " received=%" PRIu32 "%s%s",
         report.address, report.local_link_quality,
         source.link_stats.ewma_quality, direct_quality,
         source.link_stats.messages_expected,
@@ -1033,7 +1034,8 @@ bool DistanceVectorRoutingTable::UpdateRouteToSource(NodeRoute& source,
     if (!use_direct) {
         LOG_DEBUG(
             "Kept relay route to 0x%04X via 0x%04X (direct_cost=%u "
-            "current_cost=%u uni=%d remote_q=%d exp=%d miss=%d recv=%d)",
+            "current_cost=%u uni=%d remote_q=%d exp=%" PRIu32
+            " miss=%d recv=%" PRIu32 ")",
             source_address, source.next_hop, direct_cost, current_cost,
             direct_confirmed_unidirectional ? 1 : 0,
             source.link_stats.remote_link_quality,
@@ -1371,10 +1373,17 @@ void DistanceVectorRoutingTable::SetLogRoutingCapabilities(bool enable) {
 std::string DistanceVectorRoutingTable::FormatRouteEntry(
     const types::protocols::lora_mesh::NetworkNodeRoute& node,
     bool include_caps) {
-    char buf[160];
+    char buf[kRouteEntryLineSize];
+    FormatRouteEntry(node, include_caps, buf, sizeof(buf));
+    return std::string(buf);
+}
+
+void DistanceVectorRoutingTable::FormatRouteEntry(
+    const types::protocols::lora_mesh::NetworkNodeRoute& node,
+    bool include_caps, char* buf, size_t buf_size) {
     if (include_caps) {
         std::snprintf(
-            buf, sizeof(buf),
+            buf, buf_size,
             "RTENTRY dest=0x%04X via=0x%04X hops=%d quality=%d active=%d nm=%d "
             "cap=0x%02X slots=%d",
             node.routing_entry.destination, node.next_hop,
@@ -1384,18 +1393,26 @@ std::string DistanceVectorRoutingTable::FormatRouteEntry(
             node.routing_entry.allocated_data_slots);
     } else {
         std::snprintf(
-            buf, sizeof(buf),
+            buf, buf_size,
             "RTENTRY dest=0x%04X via=0x%04X hops=%d quality=%d active=%d nm=%d",
             node.routing_entry.destination, node.next_hop,
             node.routing_entry.hop_count, node.routing_entry.link_quality,
             node.is_active ? 1 : 0, node.is_network_manager ? 1 : 0);
     }
-    return std::string(buf);
 }
 
 void DistanceVectorRoutingTable::LogRouteEntry(
     const types::protocols::lora_mesh::NetworkNodeRoute& node) {
-    LOG_DEBUG("%s", FormatRouteEntry(node, log_capabilities_).c_str());
+#if LORAMESHER_LOG_LEVEL > 0
+    (void)node;
+#else
+    if (!LOG.IsEnabled(LogLevel::kDebug)) {
+        return;
+    }
+    char line[kRouteEntryLineSize];
+    FormatRouteEntry(node, log_capabilities_, line, sizeof(line));
+    LOG.LogRaw(LogLevel::kDebug, line);
+#endif
 }
 
 }  // namespace lora_mesh

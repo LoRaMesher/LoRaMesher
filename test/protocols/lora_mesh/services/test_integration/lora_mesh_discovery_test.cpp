@@ -231,7 +231,7 @@ TEST_F(LoRaMeshDiscoveryTests, SingleNodeSlotManagement) {
     for (size_t expected_slot = initial_slot;
          expected_slot < slot_table.size() * 2; ++expected_slot) {
         size_t wrapped_slot = expected_slot % slot_table.size();
-        LOG_DEBUG("Expecting slot %d - %d", expected_slot, wrapped_slot);
+        LOG_DEBUG("Expecting slot %zu - %zu", expected_slot, wrapped_slot);
         advanced = AdvanceTime(
             slot_duration + 200, slot_duration + 200, slot_duration / 10, 0,
             [&]() { return node.protocol->GetCurrentSlot() == wrapped_slot; });

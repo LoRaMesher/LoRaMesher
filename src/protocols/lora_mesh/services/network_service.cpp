@@ -394,7 +394,7 @@ Result NetworkService::ProcessRoutingTableMessage(const BaseMessage& message,
 
     LOG_INFO(
         "Received routing table update from 0x%04X: version %d, %zu entries at "
-        "timestamp %u (caps: 0x%02X, data_slots: %d)",
+        "timestamp %" PRIu32 " (caps: 0x%02X, data_slots: %d)",
         source, table_version, entries.size(), reception_timestamp,
         source_capabilities, source_allocated_data_slots);
 
@@ -726,13 +726,14 @@ Result NetworkService::StartDiscovery(uint32_t discovery_timeout_ms) {
     if (resume_as_manager) {
         manager_resume_deadline_ms_ =
             discovery_start_time_ + manager_resume_listen_ms_;
-        LOG_INFO(
-            "Warm restart: listening %u ms for network 0x%04X before resuming "
-            "it as manager",
-            manager_resume_listen_ms_, network_id_.load());
+        LOG_INFO("Warm restart: listening %" PRIu32
+                 " ms for network 0x%04X before resuming "
+                 "it as manager",
+                 manager_resume_listen_ms_, network_id_.load());
     }
 
-    LOG_INFO("Starting network discovery, timeout: %d ms, current time: %d ms",
+    LOG_INFO("Starting network discovery, timeout: %" PRIu32
+             " ms, current time: %" PRIu32 " ms",
              discovery_timeout_ms, discovery_start_time_);
 
     // Start discovery process
@@ -829,10 +830,10 @@ Result NetworkService::ApplySnapshot(const storage::NetworkSnapshot& snapshot) {
         warm_discovery_extension_ms_ = static_cast<uint32_t>(std::min<uint64_t>(
             hops * kWarmDiscoverySuperframesPerHop * superframe_ms,
             UINT32_MAX));
-        LOG_INFO(
-            "Warm restart: waiting up to %u extra ms for network 0x%04X before "
-            "forming a new one",
-            warm_discovery_extension_ms_, snapshot.network_id);
+        LOG_INFO("Warm restart: waiting up to %" PRIu32
+                 " extra ms for network 0x%04X before "
+                 "forming a new one",
+                 warm_discovery_extension_ms_, snapshot.network_id);
     }
     return Result::Success();
 }
@@ -1003,7 +1004,8 @@ void NetworkService::RecordSleepClockDrift(int32_t drift_ms) {
     const uint32_t awake_ms = GetRTOS().getTickCount() - tally.woke_at_ms;
     if (superframe_service_ &&
         awake_ms > superframe_service_->GetSuperframeDuration() / 2) {
-        LOG_DEBUG("Sleep clock: no sample, awake %u ms since the sleep",
+        LOG_DEBUG("Sleep clock: no sample, awake %" PRIu32
+                  " ms since the sleep",
                   awake_ms);
         return;
     }
@@ -1016,11 +1018,12 @@ void NetworkService::RecordSleepClockDrift(int32_t drift_ms) {
     // Only what the schedule moved since the last beacon is the clock's error
     const int32_t sleep_error_ms = drift_ms - schedule_offset_ms_;
     clock.AddSample(sleep_error_ms, sampled_ms);
-    LOG_INFO(
-        "Sleep clock: %d ms off after %u ms of %s sleep, error now %d ppm (%u "
-        "samples)",
-        sleep_error_ms, sampled_ms, light ? "light" : "deep", clock.GetPpm(),
-        clock.GetSamples());
+    LOG_INFO("Sleep clock: %" PRId32 " ms off after %" PRIu32
+             " ms of %s sleep, error now %" PRId32
+             " ppm (%u "
+             "samples)",
+             sleep_error_ms, sampled_ms, light ? "light" : "deep",
+             clock.GetPpm(), clock.GetSamples());
 }
 
 const char* NetworkService::GetSleepHold() const {
@@ -1158,7 +1161,8 @@ Result NetworkService::StartJoining(AddressType /* manager_address */,
     // Record discovery start time
     joining_start_time_ = GetRTOS().getTickCount();
 
-    LOG_INFO("Starting network joining, timeout: %d ms, current time: %d ms",
+    LOG_INFO("Starting network joining, timeout: %" PRIu32
+             " ms, current time: %" PRIu32 " ms",
              join_timeout_ms, joining_start_time_);
 
     // Set power-efficient slot allocation for joining
@@ -1231,8 +1235,8 @@ Result NetworkService::ProcessReceivedMessage(const BaseMessage& message,
     LOG_INFO(
         "*** RECEIVED MESSAGE: type 0x%02X from 0x%04X to 0x%04X (my state: "
         "%d, "
-        "timestamp: %u) ***",
-        static_cast<int>(message.GetType()), message.GetSource(),
+        "timestamp: %" PRIu32 ") ***",
+        static_cast<unsigned>(message.GetType()), message.GetSource(),
         message.GetDestination(), static_cast<int>(state_.load()),
         reception_timestamp);
 
@@ -1240,7 +1244,8 @@ Result NetworkService::ProcessReceivedMessage(const BaseMessage& message,
     // source leaves no trace in the routing, delivery or duplicate state
     if (!IsUnicastAddress(message.GetSource())) {
         LOG_WARNING("Dropping frame type 0x%02X from non-unicast source 0x%04X",
-                    static_cast<int>(message.GetType()), message.GetSource());
+                    static_cast<unsigned>(message.GetType()),
+                    message.GetSource());
         return Result(LoraMesherErrorCode::kInvalidParameter,
                       "Frame source is not a unicast address");
     }
@@ -1585,11 +1590,12 @@ Result NetworkService::CreateNetwork() {
     // Auto-calculate slot duration from radio ToA parameters
     uint32_t min_slot_duration = CalculateMinSlotDuration();
     if (superframe_service_) {
-        LOG_INFO(
-            "Auto-calculated slot duration: %u ms "
-            "(ToA(%u)=%u ms + guard=%u ms + margin)",
-            min_slot_duration, config_.max_packet_size,
-            CalculateTimeOnAir(config_.max_packet_size), config_.guard_time_ms);
+        LOG_INFO("Auto-calculated slot duration: %" PRIu32
+                 " ms "
+                 "(ToA(%u)=%" PRIu32 " ms + guard=%" PRIu32 " ms + margin)",
+                 min_slot_duration, config_.max_packet_size,
+                 CalculateTimeOnAir(config_.max_packet_size),
+                 config_.guard_time_ms);
         uint16_t current_slots =
             static_cast<uint16_t>(superframe_service_->GetSuperframeDuration() /
                                   superframe_service_->GetSlotDuration());
@@ -1642,9 +1648,12 @@ Result NetworkService::PerformTimingSynchronization(
 
     LOG_DEBUG(
         "%s sync beacon timing calculation: "
-        "reception_time=%u ms, corrected_reception=%u ms, propagation_delay=%u "
-        "ms, ToA=%u ms, "
-        "original_timing=%u ms, estimated_nm_time=%u ms",
+        "reception_time=%" PRIu32 " ms, corrected_reception=%" PRIu32
+        " ms, propagation_delay=%" PRIu32
+        " "
+        "ms, ToA=%" PRIu32
+        " ms, "
+        "original_timing=%" PRIu32 " ms, estimated_nm_time=%" PRIu32 " ms",
         context_name.c_str(), reception_timestamp,
         corrected_reception_timestamp, propagation_delay, time_on_air_ms,
         original_timing, estimated_nm_time);
@@ -1654,9 +1663,10 @@ Result NetworkService::PerformTimingSynchronization(
     SlotCount total_slots = sync_beacon.GetTotalSlots();
     uint16_t slot_duration = sync_beacon.GetSlotDuration();
 
-    LOG_DEBUG(
-        "%s sync beacon timing: duration %d ms, slots %d, slot_duration %d ms",
-        context_name.c_str(), superframe_duration, total_slots, slot_duration);
+    LOG_DEBUG("%s sync beacon timing: duration %" PRIu32
+              " ms, slots %d, slot_duration %d ms",
+              context_name.c_str(), superframe_duration, total_slots,
+              slot_duration);
 
     // Skip the disruptive stop/sync/start cycle when drift is small and the
     // config is unchanged: the stop/start truncates the active slot. Normal
@@ -1684,10 +1694,10 @@ Result NetworkService::PerformTimingSynchronization(
         uint32_t drift_threshold = config_.guard_time_ms / 2;
 
         if (abs_drift < drift_threshold) {
-            LOG_DEBUG(
-                "%s: drift %dms < threshold %ums (guard_time/2), skipping "
-                "resync",
-                context_name.c_str(), *drift, drift_threshold);
+            LOG_DEBUG("%s: drift %" PRId32 "ms < threshold %" PRIu32
+                      "ms (guard_time/2), skipping "
+                      "resync",
+                      context_name.c_str(), *drift, drift_threshold);
 
             schedule_offset_ms_ = *drift;
             if (pre_start_action) {
@@ -3369,9 +3379,10 @@ Result NetworkService::ProcessSyncBeacon(const BaseMessage& message,
 
     const auto& sync_beacon = sync_beacon_opt.value();
 
-    LOG_DEBUG("Received sync beacon from 0x%04X, hop count %d at timestamp %u",
-              sync_beacon.GetSource(), sync_beacon.GetHopCount(),
-              reception_timestamp);
+    LOG_DEBUG(
+        "Received sync beacon from 0x%04X, hop count %d at timestamp %" PRIu32,
+        sync_beacon.GetSource(), sync_beacon.GetHopCount(),
+        reception_timestamp);
 
     if (!IsPlausibleSyncBeacon(sync_beacon)) {
         LOG_WARNING(
@@ -4292,11 +4303,12 @@ void NetworkService::StartElectionBackoff() {
     // higher-priority NM_CLAIM is heard whenever it is sent
     SetDiscoverySlots();
 
-    LOG_INFO(
-        "Election backoff started: priority=%d, delay=%ums "
-        "(listen=%u role_bonus=%u addr_bonus=%u jitter=%u)",
-        election_priority_, backoff_ms, listen_window_ms, role_bonus_ms,
-        addr_bonus_ms, jitter_ms);
+    LOG_INFO("Election backoff started: priority=%d, delay=%" PRIu32
+             "ms "
+             "(listen=%" PRIu32 " role_bonus=%" PRIu32 " addr_bonus=%" PRIu32
+             " jitter=%" PRIu32 ")",
+             election_priority_, backoff_ms, listen_window_ms, role_bonus_ms,
+             addr_bonus_ms, jitter_ms);
 }
 
 uint32_t NetworkService::GetElectionBackoffRemaining() const {

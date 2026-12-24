@@ -8,11 +8,14 @@
 
 #include <gtest/gtest.h>
 
+#include <cstring>
 #include <string>
 
 #include "protocols/lora_mesh/routing/distance_vector_routing_table.hpp"
 #include "types/messages/loramesher/routing_table_message.hpp"
 #include "types/protocols/lora_mesh/network_node_route.hpp"
+#include "utils/alloc_counter.hpp"
+#include "utils/logger.hpp"
 
 namespace loramesher {
 namespace test {
@@ -2597,6 +2600,94 @@ TEST_F(RoutingTableUnitTest, PathRttKeptWhenSameRouteIsRefreshed) {
     auto rtt = routing_table_->GetPathRtt(kRemoteNode);
     ASSERT_TRUE(rtt.has_value());
     EXPECT_EQ(rtt->srtt_ms, 1000u);
+}
+
+// =============================================================================
+// RTENTRY log line
+// =============================================================================
+
+/**
+ * @brief The RTENTRY line written into a caller's buffer is the text the
+ * string overload returns, and it fits kRouteEntryLineSize at its longest.
+ */
+TEST_F(RoutingTableUnitTest, FormatRouteEntryIntoBufferMatchesString) {
+    NetworkNodeRoute node(0xFFFE, 0xFFFD, /*hops=*/255, /*quality=*/255,
+                          kCurrentTime);
+    node.is_network_manager = true;
+    node.routing_entry.capabilities = 0xFF;
+    node.routing_entry.allocated_data_slots = 255;
+
+    for (bool include_caps : {false, true}) {
+        char line[DistanceVectorRoutingTable::kRouteEntryLineSize];
+        DistanceVectorRoutingTable::FormatRouteEntry(node, include_caps, line,
+                                                     sizeof(line));
+        const std::string expected =
+            DistanceVectorRoutingTable::FormatRouteEntry(node, include_caps);
+        EXPECT_EQ(expected, line);
+        EXPECT_LT(expected.size(),
+                  DistanceVectorRoutingTable::kRouteEntryLineSize - 1);
+    }
+
+    char small[16];
+    DistanceVectorRoutingTable::FormatRouteEntry(node, true, small,
+                                                 sizeof(small));
+    EXPECT_EQ(std::strlen(small), sizeof(small) - 1);
+}
+
+namespace {
+
+/// Log handler that counts RTENTRY lines without allocating.
+class RouteEntryLineCounter : public LogHandler {
+   public:
+    void Write(LogLevel /*level*/, const char* /*node_addr*/,
+               const char* message) override {
+        if (std::strncmp(message, "RTENTRY ", 8) == 0) {
+            ++route_entry_lines_;
+        }
+    }
+
+    void Flush() override {}
+
+    size_t route_entry_lines_ = 0;
+};
+
+}  // namespace
+
+/**
+ * @brief Writing an RTENTRY line takes no heap allocation: route updates that
+ * allocate nothing for the table itself allocate nothing when each of them
+ * also writes its RTENTRY line.
+ */
+TEST_F(RoutingTableUnitTest, RouteEntryLogLineDoesNotAllocate) {
+    auto handler = std::make_unique<RouteEntryLineCounter>();
+    auto* lines = handler.get();
+    std::unique_ptr<LogHandler> previous = LOG.SetHandler(std::move(handler));
+    LOG.SetLogLevel(LogLevel::kDebug);
+
+    routing_table_->SetLogRoutingCapabilities(true);
+    AddDirectNeighbor(kNeighbor1);
+    routing_table_->UpdateRoute(kNeighbor1, kRemoteNode, 9, kGoodQuality, 0, 0,
+                                kCurrentTime);
+    const size_t lines_before = lines->route_entry_lines_;
+
+    size_t allocations = 0;
+    {
+        loramesher::test::AllocationCounter counter;
+        for (uint8_t round = 1; round <= 4; ++round) {
+            // A shorter path and a new slot count: the route changes.
+            routing_table_->UpdateRoute(
+                kNeighbor1, kRemoteNode, static_cast<uint8_t>(9 - round),
+                kGoodQuality, round, 0, kCurrentTime + round);
+        }
+        allocations = counter.Count();
+    }
+    const size_t lines_written = lines->route_entry_lines_ - lines_before;
+
+    // The handler stays alive until its counters have been read.
+    std::unique_ptr<LogHandler> counting = LOG.SetHandler(std::move(previous));
+
+    EXPECT_EQ(lines_written, 4u);
+    EXPECT_EQ(allocations, 0u);
 }
 
 }  // namespace test

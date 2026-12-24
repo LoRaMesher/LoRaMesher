@@ -13,6 +13,72 @@ Logger::Logger() : logger_semaphore_(nullptr) {
 }
 
 void Logger::LogRaw(LogLevel level, const char* message) {
+    if (!IsEnabled(level)) {
+        return;
+    }
+    WriteLocked(level, message);
+}
+
+void Logger::Log(LogLevel level, const char* format, ...) {
+    if (!IsEnabled(level)) {
+        return;
+    }
+    va_list args;
+    va_start(args, format);
+    LogV(level, format, args);
+    va_end(args);
+}
+
+void Logger::LogV(LogLevel level, const char* format, va_list args) {
+    if (!IsEnabled(level)) {
+        return;
+    }
+    char buffer[LOGGER_BUFFER_SIZE];
+    vsnprintf(buffer, sizeof(buffer), format, args);
+    WriteLocked(level, buffer);
+}
+
+void Logger::Debug(const char* format, ...) {
+    if (!IsEnabled(LogLevel::kDebug)) {
+        return;
+    }
+    va_list args;
+    va_start(args, format);
+    LogV(LogLevel::kDebug, format, args);
+    va_end(args);
+}
+
+void Logger::Info(const char* format, ...) {
+    if (!IsEnabled(LogLevel::kInfo)) {
+        return;
+    }
+    va_list args;
+    va_start(args, format);
+    LogV(LogLevel::kInfo, format, args);
+    va_end(args);
+}
+
+void Logger::Warning(const char* format, ...) {
+    if (!IsEnabled(LogLevel::kWarning)) {
+        return;
+    }
+    va_list args;
+    va_start(args, format);
+    LogV(LogLevel::kWarning, format, args);
+    va_end(args);
+}
+
+void Logger::Error(const char* format, ...) {
+    if (!IsEnabled(LogLevel::kError)) {
+        return;
+    }
+    va_list args;
+    va_start(args, format);
+    LogV(LogLevel::kError, format, args);
+    va_end(args);
+}
+
+void Logger::WriteLocked(LogLevel level, const char* message) {
     EnsureSemaphoreInitialized();
 
     if (!logger_semaphore_ ||
@@ -22,30 +88,6 @@ void Logger::LogRaw(LogLevel level, const char* message) {
 
     try {
         LogMessage(level, message);
-    } catch (...) {
-        GetRTOS().GiveSystemSemaphore(logger_semaphore_);
-        return;
-    }
-
-    GetRTOS().GiveSystemSemaphore(logger_semaphore_);
-}
-
-void Logger::Log(LogLevel level, const char* format, ...) {
-    EnsureSemaphoreInitialized();
-
-    char buffer[LOGGER_BUFFER_SIZE];
-    va_list args;
-    va_start(args, format);
-    vsnprintf(buffer, sizeof(buffer), format, args);
-    va_end(args);
-
-    if (!logger_semaphore_ ||
-        !GetRTOS().TakeSystemSemaphore(logger_semaphore_, 100)) {
-        return;
-    }
-
-    try {
-        LogMessage(level, buffer);
     } catch (...) {
         GetRTOS().GiveSystemSemaphore(logger_semaphore_);
         return;
@@ -68,19 +110,13 @@ void Logger::LogMessage(LogLevel level, const char* message) {
         return;
     }
 
-    if (level >= min_log_level_ && handler_) {
+    if (IsEnabled(level) && handler_) {
         handler_->Write(level, GetRTOS().GetCurrentTaskNodeAddress(), message);
     }
 }
 
 void Logger::SetLogLevel(LogLevel level) {
-    EnsureSemaphoreInitialized();
-
-    if (logger_semaphore_ &&
-        GetRTOS().TakeSystemSemaphore(logger_semaphore_, 100)) {
-        min_log_level_ = level;
-        GetRTOS().GiveSystemSemaphore(logger_semaphore_);
-    }
+    min_log_level_.store(level, std::memory_order_relaxed);
 }
 
 std::unique_ptr<LogHandler> Logger::SetHandler(

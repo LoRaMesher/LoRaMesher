@@ -112,15 +112,21 @@ class TaskMonitor {
     /**
      * @brief Iterate every registered task, log its current high-water-mark
      * in bytes, and warn if the value drops below kStackWarnBytes.
+     *
+     * The high-water-mark line is present when LORAMESHER_LOG_STACK_MONITOR
+     * is 1, whatever the compile-time log level. The warning follows the
+     * log level.
      */
     static void PollAllAndWarn() {
 #ifdef LORAMESHER_BUILD_ARDUINO
         std::lock_guard<std::mutex> lock(GetRegistry().mutex);
         for (const auto& reg : GetRegistry().entries) {
             uint32_t hwm_bytes = GetRTOS().getTaskStackWatermark(reg.handle);
-            LOG_INFO("STACK[%s] total=%u free=%u", reg.name,
-                     static_cast<unsigned>(reg.configured_bytes),
-                     static_cast<unsigned>(hwm_bytes));
+#if LORAMESHER_LOG_STACK_MONITOR
+            LOG.Log(LogLevel::kInfo, "STACK[%s] total=%u free=%u", reg.name,
+                    static_cast<unsigned>(reg.configured_bytes),
+                    static_cast<unsigned>(hwm_bytes));
+#endif
             if (hwm_bytes < config::TaskConfig::kStackWarnBytes) {
                 LOG_WARNING("Task %s stack low: %u bytes free", reg.name,
                             static_cast<unsigned>(hwm_bytes));
@@ -151,11 +157,8 @@ class TaskMonitor {
    private:
     // Separate function to handle logging to avoid stack pressure in main function
     static void log_stack_warning(const char* task_name, uint32_t watermark) {
-        static char buffer[50];  // Static buffer to avoid stack allocation
-        snprintf(buffer, sizeof(buffer), "Stack warning %s: %u\n", task_name,
-                 static_cast<unsigned>(watermark));
-
-        LOG_WARNING(buffer);
+        LOG_WARNING("Stack warning %s: %u", task_name,
+                    static_cast<unsigned>(watermark));
     }
 
     struct Registry {

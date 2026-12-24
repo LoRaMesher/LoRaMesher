@@ -527,7 +527,8 @@ void LoRaMeshProtocol::ShutdownProtocolTask() {
     task_gate_.RequestExit();
     NotifyProtocolTask(ProtocolNotificationType::SHUTDOWN);
     if (!task_gate_.WaitExited(StopTimeoutMs())) {
-        LOG_ERROR("Protocol task did not exit within %u ms; deleting it",
+        LOG_ERROR("Protocol task did not exit within %" PRIu32
+                  " ms; deleting it",
                   StopTimeoutMs());
     }
 
@@ -1402,7 +1403,7 @@ void LoRaMeshProtocol::OnSlotTransition(uint16_t current_slot,
     const auto slot_lookup = network_service_->LookUpSlot(current_slot);
     const SlotAllocation::SlotType slot_type = slot_lookup.type;
 
-    LOG_INFO("Slot %d transition: type=%s start=%u%s", current_slot,
+    LOG_INFO("Slot %d transition: type=%s start=%" PRIu32 "%s", current_slot,
              slot_utils::SlotTypeToString(slot_type).c_str(),
              superframe_service_->GetSlotStartTime(current_slot),
              new_superframe ? " (new superframe)" : "");
@@ -1437,21 +1438,23 @@ bool LoRaMeshProtocol::CanFitInSlot(uint8_t message_size,
     // A packet whose airtime alone exceeds the slot can never fit; skip the
     // TX rather than transmit and overrun into the following slot.
     if (toa_ms > slot_duration) {
-        LOG_ERROR("ToA %u ms for %u bytes exceeds slot %u ms; skipping TX",
+        LOG_ERROR("ToA %" PRIu32 " ms for %u bytes exceeds slot %" PRIu32
+                  " ms; skipping TX",
                   toa_ms, message_size, slot_duration);
         return false;
     }
 
     if (!lora_mesh::FitsInSlot(time_in_slot, additional_delay_ms, toa_ms,
                                slot_duration)) {
-        LOG_WARNING(
-            "TX skip: in_slot=%u + delay=%u + ToA=%u + margin=%u = %u > "
-            "slot=%u",
-            time_in_slot, additional_delay_ms, toa_ms,
-            lora_mesh::kRxProcessingMarginMs,
-            time_in_slot + additional_delay_ms + toa_ms +
-                lora_mesh::kRxProcessingMarginMs,
-            slot_duration);
+        LOG_WARNING("TX skip: in_slot=%" PRIu32 " + delay=%" PRIu32
+                    " + ToA=%" PRIu32 " + margin=%" PRIu32 " = %" PRIu32
+                    " > "
+                    "slot=%" PRIu32,
+                    time_in_slot, additional_delay_ms, toa_ms,
+                    lora_mesh::kRxProcessingMarginMs,
+                    time_in_slot + additional_delay_ms + toa_ms +
+                        lora_mesh::kRxProcessingMarginMs,
+                    slot_duration);
         return false;
     }
     return true;
@@ -1486,7 +1489,8 @@ Result LoRaMeshProtocol::TrySendGuardedMessage(
     // Re-queuing a message that fits no slot would keep it queued forever.
     if (!CanEverFitInSlot(message->GetTotalSize(), guard_time_ms)) {
         LOG_WARNING(
-            "Dropping %s message of %zu B from 0x%04X: it cannot fit a %u ms "
+            "Dropping %s message of %zu B from 0x%04X: it cannot fit a %" PRIu32
+            " ms "
             "slot",
             slot_utils::SlotTypeToString(slot_type).c_str(),
             message->GetTotalSize(), message->GetSource(),
@@ -1565,8 +1569,8 @@ Result LoRaMeshProtocol::TrySendSubslottedMessage(
         if (CanFitInSlot(msg_size, subslot_delay)) {
             use_subslot = true;
             if (subslot_delay > 0) {
-                LOG_DEBUG("Waiting %u ms for subslot %d", subslot_delay,
-                          subslot_timing.assigned_subslot);
+                LOG_DEBUG("Waiting %" PRIu32 " ms for subslot %d",
+                          subslot_delay, subslot_timing.assigned_subslot);
                 GetRTOS().delay(subslot_delay);
             }
         }
@@ -1849,7 +1853,7 @@ void LoRaMeshProtocol::SleepThroughSleepRun() {
     ctx.sleep_duration_ms = until_active - wake_margin;
 
     // Application-level power management (disable GPS, sensors, etc.)
-    LOG_DEBUG("Invoking prepare-sleep callback for slot %u (%u ms)",
+    LOG_DEBUG("Invoking prepare-sleep callback for slot %u (%" PRIu32 " ms)",
               ctx.current_slot, ctx.sleep_duration_ms);
     auto sleep_result = prepare_sleep_callback_(ctx);
     if (!sleep_result.allow_sleep) {
@@ -1990,7 +1994,8 @@ bool LoRaMeshProtocol::TryDeepSleep(uint32_t until_active_ms,
         LOG_DEBUG("No deep sleep: messages queued");
         return false;
     }
-    LOG_INFO("Deep sleep for %u ms (state %zu bytes, waking %u ms early)",
+    LOG_INFO("Deep sleep for %" PRIu32 " ms (state %zu bytes, waking %" PRIu32
+             " ms early)",
              sleep_ms, blob->size(), margin);
     current_power_state_ = power::PowerState::DEEP_SLEEP;
     GetRTOS().DeepSleep(static_cast<uint32_t>(sleep_clock.ToClockMs(sleep_ms)));
