@@ -294,6 +294,102 @@ TEST_F(AuthenticatedBeaconServiceTest, HeldBeaconChangesNothing) {
     EXPECT_EQ(service_->GetState(), ProtocolState::NORMAL_OPERATION);
 }
 
+/**
+ * The missed beacon count with the windows of the mode. A member enters
+ * FAULT_RECOVERY at the start of the sixth superframe after the last beacon
+ * it followed: five superframes ended without one. Its clock is then 6
+ * past that beacon, inside the election window of 16.
+ */
+TEST_F(AuthenticatedBeaconServiceTest,
+       FaultRecoveryStartsInsideTheElectionWindow) {
+    NextSuperframeWithBeacon();
+    const uint32_t seen = engine_->SeenNetTime();
+
+    uint32_t superframes = 0;
+    while (service_->GetState() == ProtocolState::NORMAL_OPERATION &&
+           superframes < 2 * security::kElectionWindow) {
+        NextSuperframe();
+        ++superframes;
+    }
+    ASSERT_EQ(service_->GetState(), ProtocolState::FAULT_RECOVERY);
+    EXPECT_EQ(superframes, kMaxNoReceivedSyncBeacons + 1u);
+    EXPECT_EQ(engine_->ClockAt(GetRTOS().getTickCount()) - seen,
+              kMaxNoReceivedSyncBeacons + 1u);
+    EXPECT_LT(kMaxNoReceivedSyncBeacons + 1u, security::kElectionWindow);
+    EXPECT_EQ(engine_->SeenNetTime(), seen);
+}
+
+/**
+ * Rule B2 for a node in FAULT_RECOVERY. A beacon heard there starts a new
+ * join, but only a beacon the engine follows: a beacon that was recorded
+ * before the node lost its manager leaves it where it is, a member of its
+ * network that waits for the election.
+ */
+TEST_F(AuthenticatedBeaconServiceTest,
+       RecordedBeaconInFaultRecoveryStartsNoJoin) {
+    NextSuperframeWithBeacon();
+    const uint32_t seen = engine_->SeenNetTime();
+    while (service_->GetState() == ProtocolState::NORMAL_OPERATION &&
+           TimeNow() < seen + 2 * security::kElectionWindow) {
+        NextSuperframe();
+    }
+    ASSERT_EQ(service_->GetState(), ProtocolState::FAULT_RECOVERY);
+    mock_->advanceTime(kInBandMs);
+    const uint32_t refused = engine_->GetStats().beacon_refused;
+
+    // The last beacon the node followed, and later ones it missed
+    for (const uint32_t recorded : {seen, seen + 1, TimeNow() - 2}) {
+        SCOPED_TRACE(recorded - seen);
+        ASSERT_TRUE(Receive(Beacon(recorded)));
+        EXPECT_EQ(service_->GetState(), ProtocolState::FAULT_RECOVERY);
+        EXPECT_TRUE(engine_->gate().joined());
+        EXPECT_FALSE(engine_->gate().tentative());
+        EXPECT_EQ(engine_->SeenNetTime(), seen);
+        EXPECT_FALSE(service_->ReceivedSyncBeaconWithin(0));
+    }
+    EXPECT_EQ(engine_->GetStats().beacon_refused, refused + 3);
+
+    // The beacon of the superframe the node's clock expects: it joins again
+    ASSERT_TRUE(Receive(Beacon(TimeNow())));
+    EXPECT_EQ(service_->GetState(), ProtocolState::JOINING);
+    EXPECT_FALSE(engine_->gate().joined());
+    EXPECT_TRUE(engine_->gate().tentative());
+    EXPECT_EQ(engine_->SeenNetTime(), TimeNow());
+}
+
+/**
+ * The data band order with the protected beacon. The beacon carries both
+ * layout flags, and a member refuses a network whose data band is laid out
+ * in another way than its own, after the tag check.
+ */
+TEST_F(AuthenticatedBeaconServiceTest, DataBandOrderMustMatchInTheMode) {
+    NextSuperframeWithBeacon();
+    NextSuperframe();
+    mock_->advanceTime(kInBandMs);
+    const uint32_t seen = engine_->SeenNetTime();
+    const uint32_t refused_before = service_->GetIncompatibleBeaconCount();
+
+    auto interleaved = SyncBeaconMessage::CreateOriginal(
+        0xFFFF, kManager, kNetworkId, kTotalSlots, kSlotMs, kManager, 0, 4, 3);
+    ASSERT_TRUE(interleaved.has_value());
+    interleaved->SetVersioned(
+        wire::MakeVerFlags(wire::kWireVersion, wire::kLayoutFlagDataBandOrder),
+        config_.slots.Sanitized().ConfigHash());
+    interleaved->SetNetTime(TimeNow());
+    ASSERT_EQ(interleaved->GetHeader().GetLayoutFlags(),
+              wire::kLayoutFlagDataBandOrder | wire::kLayoutFlagProtected);
+
+    ASSERT_TRUE(Receive(interleaved->ToBaseMessage()));
+    EXPECT_EQ(service_->GetIncompatibleBeaconCount(), refused_before + 1);
+    EXPECT_EQ(engine_->SeenNetTime(), seen);
+    EXPECT_FALSE(service_->ReceivedSyncBeaconWithin(0));
+
+    // The same beacon with the node's own order is followed
+    ASSERT_TRUE(Receive(Beacon(TimeNow())));
+    EXPECT_EQ(service_->GetIncompatibleBeaconCount(), refused_before + 1);
+    EXPECT_EQ(engine_->SeenNetTime(), TimeNow());
+}
+
 }  // namespace test
 }  // namespace lora_mesh
 }  // namespace protocols

@@ -372,10 +372,81 @@ TEST_F(AuthenticatedModeNetworkTests, LargestPayloadFillsThePacket) {
 }
 
 /**
+ * @brief The reliable prefix of 6 bytes and the tag share the packet with
+ * the payload. The largest reliable message fills the packet exactly, is
+ * acknowledged, and one byte more is refused. A message for a destination
+ * without a route is refused before any frame is made for it.
+ */
+TEST_F(AuthenticatedModeNetworkTests, LargestReliableMessageFillsThePacket) {
+    using protocols::reliability::Outcome;
+    using protocols::reliability::ReliablePrefix;
+    constexpr AddressType kNobody = 0x1444;
+
+    auto& manager =
+        CreateAuthenticatedNode("Manager", 0x1001, NodeRole::NETWORK_MANAGER);
+    auto& node = CreateAuthenticatedNode("Node", 0x1002, NodeRole::NODE_ONLY);
+    SetLinkStatus(manager, node, true);
+
+    StartUntilManager(manager);
+    ASSERT_TRUE(StartNode(node));
+    ASSERT_TRUE(WaitUntilJoined(node, manager));
+    ExpectDelivery(node, manager);
+
+    ASSERT_EQ(ReliablePrefix::kSize, 6u);
+    const size_t limit =
+        node.protocol->GetMaxDataPayloadSize() - ReliablePrefix::kSize;
+    const auto send_reliable = [&](AddressType destination, size_t size) {
+        char addr_str[8];
+        snprintf(addr_str, sizeof(addr_str), "0x%04X", node.address);
+        GetRTOS().SetCurrentTaskNodeAddress(addr_str);
+        const auto id = node.protocol->SendReliable(
+            destination, std::vector<uint8_t>(size, 0x5A), 3);
+        GetRTOS().SetCurrentTaskNodeAddress("0xFFFF");
+        return id;
+    };
+
+    // No route: nothing is queued, sealed or reported
+    const size_t reliable_before = CountSentOfType(node, 0x93);
+    EXPECT_EQ(send_reliable(kNobody, 8).source, 0u);
+    EXPECT_FALSE(
+        node.protocol->SendData(kNobody, std::vector<uint8_t>{0x01, 0x02}));
+    EXPECT_EQ(send_reliable(manager.address, limit + 1).source, 0u);
+
+    node.delivery_outcomes.clear();
+    const auto id = send_reliable(manager.address, limit);
+    ASSERT_EQ(id.source, node.address);
+    const uint32_t timeout = GetSuperframeDuration(node) * 6 + 2000;
+    ASSERT_TRUE(AdvanceTime(timeout, timeout, 15, 0, [&]() {
+        return !node.delivery_outcomes.empty();
+    })) << "the reliable message was not acknowledged";
+    EXPECT_EQ(node.delivery_outcomes.front().outcome, Outcome::Delivered);
+    EXPECT_EQ(node.delivery_outcomes.front().by, manager.address);
+
+    // One tagged frame of the full packet size, and no frame for the
+    // refused sends
+    EXPECT_EQ(CountSentOfType(node, 0x93), reliable_before + 1);
+    EXPECT_EQ(CountSentOfType(node, 0x13), 0u);
+    size_t longest = 0;
+    for (const auto& frame : virtual_network_.GetSentMessages(node.address)) {
+        if (frame.size() > 4 && frame[4] == 0x93) {
+            longest = std::max(longest, frame.size());
+        }
+    }
+    // As long as the largest plain data frame of a node with the mode off
+    EXPECT_EQ(longest, BaseHeader::Size() + DataHeader::DataFieldsSize() +
+                           ReliablePrefix::kSize + limit + 4);
+    EXPECT_EQ(longest, BaseHeader::Size() + DataHeader::DataFieldsSize() +
+                           node.protocol->GetMaxDataPayloadSize() + 4);
+    EXPECT_EQ(node.protocol->GetSecurityStats().rx_auth_failed, 0u);
+    EXPECT_EQ(manager.protocol->GetSecurityStats().rx_auth_failed, 0u);
+}
+
+/**
  * @brief Rule S5, section 13 test 5 at the level of the protocol. A frame
  * that the node may not seal yet stays in the queue and leaves later, once.
- * Here three messages are queued straight after the join, below the node's
- * floor. They arrive once each and in their order.
+ * Here three messages are queued while the node hears no beacon: more than
+ * one superframe after the last beacon it followed, a member seals no data
+ * frame. They leave when the beacons are back, once each and in their order.
  * Lean: safe_two_marks_seal_unique.
  */
 TEST_F(AuthenticatedModeNetworkTests, FrameThatIsNotSealedStaysInTheQueue) {
@@ -387,15 +458,32 @@ TEST_F(AuthenticatedModeNetworkTests, FrameThatIsNotSealedStaysInTheQueue) {
     StartUntilManager(manager);
     ASSERT_TRUE(StartNode(node));
     ASSERT_TRUE(WaitUntilJoined(node, manager));
-    const uint32_t ready_timeout = GetSuperframeDuration(node) * 2;
+    const uint32_t superframe = GetSuperframeDuration(node);
+    const uint32_t ready_timeout = superframe * 6;
     ASSERT_TRUE(AdvanceTime(ready_timeout, ready_timeout, 15, 0, [&]() {
         return static_cast<bool>(node.protocol->IsReadyToSend(manager.address));
     }));
+
+    // Two beacons are missed before the messages are queued
+    SetLinkStatus(manager, node, false);
+    AdvanceTime(superframe * 3, superframe * 3, 15, 0, []() { return false; });
+    ASSERT_EQ(node.protocol->GetState(), ProtocolState::NORMAL_OPERATION);
+    const size_t data_before = CountSentOfType(node, 0x91);
+    const uint32_t refused_before =
+        node.protocol->GetSecurityStats().tx_seal_refused;
+
     manager.received_messages.clear();
     ASSERT_TRUE(SendMessage(node, manager, {0x51, 0x01}));
     ASSERT_TRUE(SendMessage(node, manager, {0x51, 0x02}));
     ASSERT_TRUE(SendMessage(node, manager, {0x51, 0x03}));
+    AdvanceTime(superframe, superframe, 15, 0, []() { return false; });
+    EXPECT_EQ(CountSentOfType(node, 0x91), data_before)
+        << "a data frame left while the node heard no beacon";
+    EXPECT_GT(node.protocol->GetSecurityStats().tx_seal_refused,
+              refused_before);
+    ASSERT_EQ(node.protocol->GetState(), ProtocolState::NORMAL_OPERATION);
 
+    SetLinkStatus(manager, node, true);
     const auto from_node = [&]() {
         std::vector<uint8_t> order;
         for (const auto& message : manager.received_messages) {
@@ -407,15 +495,47 @@ TEST_F(AuthenticatedModeNetworkTests, FrameThatIsNotSealedStaysInTheQueue) {
         }
         return order;
     };
-    const uint32_t timeout = GetSuperframeDuration(node) * 10 + 2000;
+    const uint32_t timeout = superframe * 10 + 2000;
     ASSERT_TRUE(AdvanceTime(timeout, timeout, 15, 0,
                             [&]() { return from_node().size() >= 3; }));
-    EXPECT_GT(node.protocol->GetSecurityStats().tx_seal_refused, 0u);
 
     // Every frame went out once, in the order it was queued
-    const uint32_t more = GetSuperframeDuration(node) * 3;
+    const uint32_t more = superframe * 3;
     AdvanceTime(more, more, 15, 0, []() { return false; });
     EXPECT_EQ(from_node(), (std::vector<uint8_t>{0x01, 0x02, 0x03}));
+    EXPECT_EQ(CountSentOfType(node, 0x91), data_before + 3);
+}
+
+/**
+ * @brief Rule J5 with the wait after a join. A new member reports that it
+ * is ready to send from its second beacon as a member. That is the
+ * superframe of its floor, so the first message it queues then is sealed
+ * and arrives within that superframe.
+ */
+TEST_F(AuthenticatedModeNetworkTests, ReadyToSendComesWithTheFloor) {
+    auto& manager =
+        CreateAuthenticatedNode("Manager", 0x1001, NodeRole::NETWORK_MANAGER);
+    auto& node = CreateAuthenticatedNode("Node", 0x1002, NodeRole::NODE_ONLY);
+    SetLinkStatus(manager, node, true);
+
+    StartUntilManager(manager);
+    ASSERT_TRUE(StartNode(node));
+    ASSERT_TRUE(WaitUntilJoined(node, manager));
+    EXPECT_FALSE(node.protocol->IsReadyToSend(manager.address));
+
+    const uint32_t superframe = GetSuperframeDuration(node);
+    const uint32_t ready_timeout = superframe * 4;
+    ASSERT_TRUE(AdvanceTime(ready_timeout, ready_timeout, 15, 0, [&]() {
+        return static_cast<bool>(node.protocol->IsReadyToSend(manager.address));
+    }));
+
+    const size_t data_before = CountSentOfType(node, 0x91);
+    manager.received_messages.clear();
+    ASSERT_TRUE(SendMessage(node, manager, {0x52, 0x01}));
+    EXPECT_TRUE(AdvanceTime(superframe, superframe, 15, 0, [&]() {
+        return HasReceivedMessageFrom(manager, node.address);
+    })) << "the first message after IsReadyToSend() waited for the floor";
+    EXPECT_EQ(CountSentOfType(node, 0x91), data_before + 1);
 }
 
 /**
@@ -486,7 +606,10 @@ TEST_F(AuthenticatedModeNetworkTests, ManagerRestartStartsANewTerm) {
 TEST_F(AuthenticatedModeNetworkTests, ElectionGivesANewManagerAndANewTerm) {
     auto& first = CreateAuthenticatedNode("First", 0x1001, NodeRole::AUTO);
     auto& second = CreateAuthenticatedNode("Second", 0x1002, NodeRole::AUTO);
-    auto& third = CreateAuthenticatedNode("Third", 0x1003, NodeRole::AUTO);
+    // The address part of the election backoff puts the two claims more
+    // than two slots apart, whatever the jitter: the node that claims later
+    // hears the first claim
+    auto& third = CreateAuthenticatedNode("Third", 0x10F0, NodeRole::AUTO);
     SetLinkStatus(first, second, true);
     SetLinkStatus(first, third, true);
     SetLinkStatus(second, third, true);

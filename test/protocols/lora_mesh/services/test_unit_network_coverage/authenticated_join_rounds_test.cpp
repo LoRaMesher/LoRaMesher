@@ -1,0 +1,211 @@
+/**
+ * @file authenticated_join_rounds_test.cpp
+ * @brief The pause between join rounds in authenticated mode: what the
+ * security engine holds while the node waits and when it asks again
+ */
+
+#include <gtest/gtest.h>
+
+#include <memory>
+
+#include "os/os_port.hpp"
+#include "protocols/lora_mesh/services/message_queue_service.hpp"
+#include "protocols/lora_mesh/services/network_service.hpp"
+#include "protocols/lora_mesh/services/superframe_service.hpp"
+#include "security/memory_security_store.hpp"
+#include "security/security_engine.hpp"
+#include "types/messages/loramesher/join_response_message.hpp"
+#include "types/messages/loramesher/sync_beacon_message.hpp"
+#include "types/messages/wire_version.hpp"
+
+#ifdef ARDUINO
+
+TEST(AuthenticatedJoinRoundsTest, SkipOnArduino) {
+    GTEST_SKIP();
+}
+
+#else
+
+#include "os/rtos_mock.hpp"
+
+namespace loramesher {
+namespace protocols {
+namespace lora_mesh {
+namespace test {
+
+/**
+ * A node in DISCOVERY with its engine. The service receives frames as the
+ * protocol hands them over, after the tag check.
+ */
+class AuthenticatedJoinRoundsTest : public ::testing::Test {
+   protected:
+    using State = INetworkService::ProtocolState;
+    using Status = JoinResponseHeader::ResponseStatus;
+
+    static constexpr AddressType kNode = 0x0A50;
+    static constexpr AddressType kManager = 0x0A02;
+    static constexpr uint16_t kNetwork = 0xA0A0;
+    static constexpr uint32_t kSuperframeMs = 20000;
+    static constexpr uint32_t kDiscoveryTimeoutMs = 5000;
+    static constexpr security::Key128 kKey = {
+        0x00, 0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07,
+        0x08, 0x09, 0x0A, 0x0B, 0x0C, 0x0D, 0x0E, 0x0F};
+
+    void SetUp() override {
+        mock_ = dynamic_cast<os::RTOSMock*>(&GetRTOS());
+        ASSERT_NE(mock_, nullptr);
+        mock_->SeedRandom(42);
+        mock_->setTimeMode(os::RTOSMock::TimeMode::kVirtualTime);
+
+        queue_ = std::make_shared<MessageQueueService>(10);
+        superframe_ = std::make_shared<SuperframeService>();
+        service_ = std::make_unique<NetworkService>(kNode, queue_, superframe_,
+                                                    nullptr);
+        config_.node_address = kNode;
+        config_.node_role = NodeRole::NODE_ONLY;
+        config_.max_hops = 5;
+        config_.max_packet_size = 255;
+        config_.slots.default_data_slots = 2;
+        config_.slots.max_network_nodes = 20;
+        config_.versioned_beacon = true;
+        config_.frame_overhead = security::kTagSize;
+        ASSERT_TRUE(service_->Configure(config_));
+
+        engine_ = std::make_shared<security::SecurityEngine>(
+            kNode, std::make_shared<security::MemorySecurityStore>());
+        ASSERT_TRUE(engine_->Init(kKey));
+        service_->SetSecurityEngine(engine_);
+
+        ASSERT_TRUE(superframe_->StartSuperframe());
+        ASSERT_TRUE(service_->StartDiscovery(kDiscoveryTimeoutMs));
+        ASSERT_EQ(service_->GetState(), State::DISCOVERY);
+    }
+
+    void TearDown() override {
+        service_.reset();
+        if (superframe_) {
+            superframe_->StopSuperframe();
+        }
+        mock_->setTimeMode(os::RTOSMock::TimeMode::kRealTime);
+    }
+
+    /// Deliver the manager's beacon of @p net_time, a superframe after the
+    /// last frame
+    void HearBeacon(uint32_t net_time) {
+        mock_->advanceTime(kSuperframeMs);
+        auto beacon = SyncBeaconMessage::CreateOriginal(
+            0xFFFF, kManager, kNetwork, 20, 1000, kManager, 0, 1, 2);
+        ASSERT_TRUE(beacon.has_value());
+        beacon->SetVersioned(wire::MakeVerFlags(wire::kWireVersion, 0),
+                             config_.slots.Sanitized().ConfigHash());
+        beacon->SetNetTime(net_time);
+        Result r = service_->ProcessReceivedMessage(beacon->ToBaseMessage(),
+                                                    GetRTOS().getTickCount());
+        EXPECT_TRUE(r) << r.GetErrorMessage();
+    }
+
+    /// The manager's answer, then the restart of discovery the protocol task
+    /// does after a rejection
+    void HearRejection() {
+        auto response = JoinResponseMessage::Create(
+            kNode, kManager, kNetwork, 2, Status::REJECTED, {}, kNode, 0, 3);
+        ASSERT_TRUE(response.has_value());
+        Result r = service_->ProcessReceivedMessage(response->ToBaseMessage(),
+                                                    GetRTOS().getTickCount());
+        EXPECT_TRUE(r) << r.GetErrorMessage();
+        ASSERT_EQ(service_->GetState(), State::FAULT_RECOVERY);
+        r = service_->StartDiscovery(kDiscoveryTimeoutMs);
+        ASSERT_TRUE(r) << r.GetErrorMessage();
+        ASSERT_EQ(service_->GetState(), State::DISCOVERY);
+    }
+
+    void ExpectNoContext() {
+        EXPECT_FALSE(engine_->gate().tentative());
+        EXPECT_FALSE(engine_->gate().joined());
+        EXPECT_FALSE(engine_->gate().synced());
+    }
+
+    void ExpectTentative(uint32_t net_time) {
+        EXPECT_TRUE(engine_->gate().tentative());
+        EXPECT_FALSE(engine_->gate().joined());
+        EXPECT_EQ(engine_->SeenNetTime(), net_time);
+        EXPECT_EQ(engine_->member().owner, kManager);
+        EXPECT_EQ(engine_->member().network_id, kNetwork);
+    }
+
+    os::RTOSMock* mock_ = nullptr;
+    INetworkService::NetworkConfig config_;
+    std::shared_ptr<MessageQueueService> queue_;
+    std::shared_ptr<SuperframeService> superframe_;
+    std::unique_ptr<NetworkService> service_;
+    std::shared_ptr<security::SecurityEngine> engine_;
+};
+
+/**
+ * Rules B4 and J2 with the pause between join rounds. While a node waits
+ * after a failed round, the beacons of that network give it no tentative
+ * context, so it seals no JOIN_REQUEST. The first beacon after the pause
+ * gives the context of that superframe, and the next round asks with it.
+ */
+TEST_F(AuthenticatedJoinRoundsTest, PausedNodeHoldsNoContextOfTheNetwork) {
+    const uint32_t first = security::MakeNetTime(3, 100);
+
+    HearBeacon(first);
+    ASSERT_EQ(service_->GetState(), State::JOINING);
+    ExpectTentative(first);
+
+    HearRejection();
+    EXPECT_EQ(service_->GetFailedJoinRounds(), 1u);
+    ExpectNoContext();
+
+    // The pause after the first round is 2 superframes
+    HearBeacon(first + 1);
+    EXPECT_EQ(service_->GetState(), State::DISCOVERY);
+    ExpectNoContext();
+
+    HearBeacon(first + 2);
+    EXPECT_EQ(service_->GetState(), State::JOINING);
+    ExpectTentative(first + 2);
+}
+
+/**
+ * A node that gave a network up after three rounds asks again 256
+ * superframes later. The beacon it then hears is far ahead of the last one
+ * it used. A node that is not joined takes it as its tentative context at
+ * once: the jump limit of rule B2 is for members.
+ */
+TEST_F(AuthenticatedJoinRoundsTest, SuspendedNodeAsksAgainWithTheNewTime) {
+    uint32_t net_time = security::MakeNetTime(3, 100);
+    // Rounds 1 to 3, with the pauses of 2 and 4 superframes between them
+    for (const uint32_t pause : {2u, 4u, 0u}) {
+        HearBeacon(net_time);
+        ASSERT_EQ(service_->GetState(), State::JOINING);
+        HearRejection();
+        for (uint32_t i = 1; i < pause; ++i) {
+            HearBeacon(net_time + i);
+            ASSERT_EQ(service_->GetState(), State::DISCOVERY);
+        }
+        net_time += pause;
+    }
+    ASSERT_EQ(service_->GetFailedJoinRounds(), 3u);
+    ASSERT_TRUE(service_->IsJoinSuspended());
+    ExpectNoContext();
+
+    HearBeacon(net_time + 10);
+    EXPECT_EQ(service_->GetState(), State::DISCOVERY);
+    ExpectNoContext();
+
+    // Past the suspension, in the next term of the network
+    mock_->advanceTime(256 * kSuperframeMs);
+    const uint32_t later = security::MakeNetTime(4, 7);
+    HearBeacon(later);
+    EXPECT_EQ(service_->GetState(), State::JOINING);
+    ExpectTentative(later);
+}
+
+}  // namespace test
+}  // namespace lora_mesh
+}  // namespace protocols
+}  // namespace loramesher
+
+#endif  // ARDUINO

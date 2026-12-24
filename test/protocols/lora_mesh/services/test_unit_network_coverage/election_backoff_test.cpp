@@ -92,9 +92,10 @@ class ElectionBackoffTest : public ::testing::Test {
 };
 
 /// Latest superframe, counted from the last beacon a member followed, in
-/// which its NM_CLAIM can leave: the missed beacons that start the fault
-/// recovery, the listen window of its hop distance, the role and address
-/// bonuses with the jitter, and the superframe in which the claim is queued.
+/// which its NM_CLAIM can leave: the superframes that end without a beacon
+/// and the one whose start then begins the fault recovery, the listen window
+/// of its hop distance, the role and address bonuses with the jitter, and
+/// the superframe in which the claim is queued.
 uint32_t LatestClaimSuperframe(uint32_t hops, uint32_t superframe_ms) {
     const uint32_t listen_ms = std::max(
         kElectionListenWindowMs,
@@ -105,7 +106,7 @@ uint32_t LatestClaimSuperframe(uint32_t hops, uint32_t superframe_ms) {
                               kElectionListenWindowMs / 2;
     const uint32_t backoff_superframes =
         (listen_ms + bonus_ms + superframe_ms - 1) / superframe_ms;
-    return kMaxNoReceivedSyncBeacons + backoff_superframes + 1;
+    return kMaxNoReceivedSyncBeacons + 1 + backoff_superframes + 1;
 }
 
 /**
@@ -126,9 +127,11 @@ TEST(ElectionWindowTest, WindowCoversTheElectionOfNearNodes) {
     // One hop: any superframe of 2 s or more
     EXPECT_LE(LatestClaimSuperframe(1, 2000), security::kElectionWindow);
     EXPECT_LE(LatestClaimSuperframe(1, 77000), security::kElectionWindow);
-    // Two hops: any superframe of 4 s or more
-    EXPECT_LE(LatestClaimSuperframe(2, 4000), security::kElectionWindow);
+    EXPECT_GT(LatestClaimSuperframe(1, 1700), security::kElectionWindow);
+    // Two hops: any superframe of 4.2 s or more
+    EXPECT_LE(LatestClaimSuperframe(2, 4200), security::kElectionWindow);
     EXPECT_LE(LatestClaimSuperframe(2, 77000), security::kElectionWindow);
+    EXPECT_GT(LatestClaimSuperframe(2, 4000), security::kElectionWindow);
     // Three hops and more are outside the window
     EXPECT_GT(LatestClaimSuperframe(3, 77000), security::kElectionWindow);
     EXPECT_GT(LatestClaimSuperframe(4, 77000), security::kElectionWindow);
