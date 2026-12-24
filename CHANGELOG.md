@@ -14,8 +14,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   Nodes on 2.0.0 and nodes on 3.0.0 cannot share a network: a 2.0.0 node does
   not reject the new beacon, it misreads it. Update all nodes of a network
   together.
-- Resume snapshots use format version 5. A snapshot saved by 2.0.0 is
-  discarded and the node rejoins.
+- **The reliable prefix is 6 bytes (was 5).** DATA_RELIABLE and acknowledged
+  DATA_GROUP payloads carry a `stream_epoch` byte after `msg_seq` (#237). A
+  node with the 5-byte prefix does not reject the new one, it reads the
+  timestamp and the payload one byte off. The largest reliable payload is
+  239 bytes (was 240), and 238 bytes (was 239) for an acknowledged group
+  message.
+- Resume snapshots use format version 6 and warm-restart snapshots format
+  version 2. A snapshot saved by 2.0.0 is discarded: a member that slept
+  rejoins, and a node that restarts starts cold.
 
 These changes keep the frame formats and still need every node of a network
 on the same version to work as described:
@@ -127,6 +134,13 @@ Behaviour changes a user can notice:
   `std::nullopt` for extra info above 249 and 246 bytes (#245).
 
 ### Fixed
+- Reliable messages of a sender that restarted are no longer acknowledged
+  and dropped when their sequence falls in the window the destination
+  remembers (#237). Every reliable message carries the stream epoch of its
+  sender, and a destination that sees another epoch starts that sender's
+  stream anew. A warm restart takes the stored epoch plus one. A cold start
+  draws its epoch, so it still repeats the previous one about once in 256
+  restarts. See `PROTOCOL_SPEC.md` 3.2.6.
 - A sync beacon announcing a slot duration of 0 ms is discarded. It used to
   stop the node with a division by zero (#162).
 - A node no longer advertises the reception quality measured by a neighbour,

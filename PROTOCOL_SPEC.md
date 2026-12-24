@@ -684,7 +684,7 @@ User payload: up to 245 bytes, less when `max_packet_size` is lower
 - Sequence number + de-duplication cache detects messages already seen
 - Own messages heard back are silently dropped (source == self check)
 
-**DATA_RELIABLE Message Wire Format** (DataHeader + 5-byte reliable prefix):
+**DATA_RELIABLE Message Wire Format** (DataHeader + 6-byte reliable prefix):
 ```
 BaseHeader (6 bytes):
   destination     (2 bytes) - Final destination address
@@ -695,14 +695,20 @@ BaseHeader (6 bytes):
 DataHeader Extension (4 bytes): next_hop, ttl, seq_num (as DATA)
   seq_num is the link-layer sequence of this transmission attempt
 
-Reliable framing prefix (5 bytes):
+Reliable framing prefix (6 bytes):
   msg_seq         (1 byte)  - Message sequence in the sender's stream to this
                               destination, identical in every attempt
+  stream_epoch    (1 byte)  - Run of the sender's sequence streams: changes when
+                              the sender starts its streams anew (restart)
   send_timestamp  (4 bytes) - Send time of this attempt, echoed in the ACK for RTT
 
-User payload: up to 240 bytes (255-byte frame - 6 BaseHeader - 4 extension -
-5 prefix), less when `max_packet_size` is lower
+User payload: up to 239 bytes (255-byte frame - 6 BaseHeader - 4 extension -
+6 prefix), less when `max_packet_size` is lower
 ```
+
+The prefix was 5 bytes before 3.0.0 (`msg_seq`, `send_timestamp`). A node with the 5-byte prefix
+does not reject a 6-byte one, and the other way round: each reads the other's timestamp and
+payload one byte off. All nodes of a network must use the same prefix.
 
 **DATA_GROUP Message Wire Format** (flood with group destination):
 ```
@@ -720,7 +726,7 @@ Extension (5 bytes):
 
 User payload: up to 244 bytes (255-byte frame - 6 BaseHeader - 5 extension),
 less when `max_packet_size` is lower; when request_acks is set,
-the payload begins with the same 5-byte reliable prefix as DATA_RELIABLE
+the payload begins with the same 6-byte reliable prefix as DATA_RELIABLE
 (`msg_seq` from the sender's group stream; `seq_num` is new in every attempt).
 ```
 
@@ -745,7 +751,10 @@ ACK payload (6 bytes):
 - **Sequence streams:** `msg_seq` is allocated from a per-destination counter (and one counter shared by all acknowledged group sends), starting at a random value. A message is identified by `(source, msg_seq, destination)`. A new message is refused while an unacknowledged message of the same stream is 32 or more sequences older, so every retransmission stays inside the receiver window.
 - Every attempt is a distinct link-layer packet with a new `seq_num`. Relays de-duplicate on `(source, seq_num)`, so they forward every attempt; a relay records a packet as seen only after queuing its forward.
 - The final destination auto-generates an ACK (`acked_seq = msg_seq`) on every reception, so a retransmit after a lost ACK is still acknowledged, and delivers to the application once per message.
-- **Delivery de-duplication:** the destination keeps, per `(source, stream)`, the highest `msg_seq` seen and a 32-sequence bitmap before it. A sequence ahead of the highest is new; one inside the window is new unless already seen; one 32 or more behind, or a `send_timestamp` that went back by more than the maximum retransmission timeout (sender restart), restarts the stream. Up to 32 streams are kept, least recently used replaced. Best-effort DATA stays de-duplicated on `(source, seq_num)`.
+- **Delivery de-duplication:** the destination keeps, per `(source, stream)`, the highest `msg_seq` seen and a 32-sequence bitmap before it. A sequence ahead of the highest is new; one inside the window is new unless already seen; one 32 or more behind restarts the stream. Up to 32 streams are kept, least recently used replaced. Best-effort DATA stays de-duplicated on `(source, seq_num)`.
+- **Stream epoch (sender restart):** a sender that restarts without its streams numbers them anew from random values, so a new message can carry a sequence the destination still remembers. Every reliable message therefore carries the sender's `stream_epoch`, one value for all its streams during one run. The destination stores the epoch with each stream. A message whose epoch differs from the stored one restarts that stream and is delivered, whatever its sequence. The comparison is for equality only, so an epoch that wraps from 255 to 0 is another epoch. A `send_timestamp` that went back by more than the maximum retransmission timeout restarts the stream as well. That older rule is kept because it costs no bytes (the timestamp is needed for the RTT) and it still tells a restart when the new epoch happens to equal the stored one.
+- **How the epoch is chosen:** a start with stored state takes a counter, a start without draws a value. After a warm restart (Section 6.5) the epoch is the stored epoch plus one, modulo 256, so two starts in a row never share an epoch. A member that resumes after a deep sleep continues its streams and keeps its epoch. A cold start has nothing stored and takes one byte of the platform random source, combined by XOR with the bytes of the persistent clock, so a cold start repeats the previous epoch about once in 256 times. Then the timestamp rule and the window decide as before.
+- **What the epoch does not cover:** (1) a cold start that draws the stored epoch, as above. (2) A destination that kept a stream while the sender restarted a multiple of 256 times sees the old epoch again. (3) A copy of the previous run that arrives after the first message of the new run restarts the stream twice. Each restart forgets what was delivered, so a retransmission can be delivered a second time. A message is never acknowledged and dropped for this reason. (4) The ACK does not carry the epoch: an ACK for a message of the previous run still matches an open message of the new run with the same sequence and destination.
 - An attempt that cannot be queued locally does not consume a retry; it is re-tried one superframe later, and the message fails when 9 consecutive attempts could not be queued.
 - **Retransmission timeout:** each ACK yields a round-trip sample (`now − echo_timestamp`) for the acknowledging node, including ACKs that arrive after the message was given up on. Samples update a per-destination estimate (RFC 6298: `SRTT ← 7/8·SRTT + 1/8·R`, `RTTVAR ← 3/4·RTTVAR + 1/4·|SRTT − R|`; first sample `SRTT = R`, `RTTVAR = R/2`) stored on the destination's routing entry and cleared when the route's next hop or hop count changes. The timeout is `SRTT + 4·RTTVAR`, or `(2 × hop_count + 1) × superframe` before the first sample, clamped to `[500 ms, max_hops × 4 × superframe]`, and doubles on each retransmission up to that bound. A caller-supplied timeout override is used unchanged for every attempt.
 - The sender reports a per-message outcome (delivered with RTT, or failed after exhausting retries).
@@ -2241,20 +2250,20 @@ It encodes a resume snapshot, asks the `PrepareSleepCallback` with `requested_st
 `T − M` scaled by the learned clock error. If the application queued a message meanwhile, it erases
 the snapshot and stays up.
 
-**Resume snapshot.** Little-endian, magic `"LMR1"`, format version 5, protected by a CRC-32, and
+**Resume snapshot.** Little-endian, magic `"LMR1"`, format version 6, protected by a CRC-32, and
 embedding the warm-restart snapshot (Section 6.5.1):
 
 | Part | Size (bytes) |
 |------|--------------|
 | Magic, version, length of the embedded snapshot | 6 |
-| Warm-restart snapshot | 21 |
+| Warm-restart snapshot | 22 |
 | Timing: protocol clock, persistent clock (8), wake deadline, superframe start, superframes completed, slot duration (4 each), slot count (2) | 30 |
 | Membership: manager (2), beacon slot count (2), beacon node count, control slot, data slots, routing-table version (1 each), last sync, last sync beacon, last route cleanup (4 each), light-sleep and deep-sleep clock errors (4, signed ppm) each followed by its sample count (1), schedule offset at the last beacon (2, signed ms) | 32 |
 | Reliable group stream: started, next sequence | 2 |
 | Slot table: count (2); number (2), type (1), target (2) per slot, in slot order from slot 0; control slots (1), discovery slots (2), rebuild pending (1) | 6 + 5 per slot |
 | Routes: count (1); 22 per route, plus 33 of link statistics and 8 of round-trip time when they hold data | 1 + 22 to 63 per route |
 | Reliable unicast sequence streams: count (1); destination (2), next sequence (1) | 1 + 3 per stream |
-| Delivered reliable messages: count (1); source (2), kind (1), highest sequence (1), bitmap (4), last send timestamp (4) | 1 + 12 per stream |
+| Delivered reliable messages: count (1); source (2), kind (1), highest sequence (1), bitmap (4), last send timestamp (4), stream epoch of the sender (1) | 1 + 13 per stream |
 | Duplicate cache: count (1); source (2), sequence (1), oldest first | 1 + 3 per entry |
 | Open reliable messages: count (1). Per message: destination (2), sequence (1), flags (1), retries left, retries allowed, attempts not queued in a row and their limit (1 each), first timeout, current timeout, timeout bound, requeue delay and next deadline (4 each), payload length (1), payload. A group message adds its window deadline (4), responder count (1) and responders (2 each) | 1 + 29 + payload per message, plus 5 + 2 per responder for a group message |
 | CRC-32 of all previous bytes | 4 |
@@ -2264,7 +2273,7 @@ queued and waits to be repeated, bit 2 that this attempt is a retransmission.
 
 A member with a few neighbours saves about 300 bytes; 50 direct neighbours with their statistics
 fit in the 4 KB `RtcStateStore`. An open reliable message with a 20-byte payload adds 49 bytes.
-Eight unicast messages of 240 bytes, the most a node can have open, add 2 152 bytes. A group
+Eight unicast messages of 239 bytes, the most a node can have open, add 2 144 bytes. A group
 window with all 254 responders adds up to 788 bytes. When the store refuses a snapshot because it
 is too large, the node does not deep-sleep in that SLEEP run and keeps its state. A snapshot that
 is truncated, fails the CRC, has another magic or version, or is inconsistent is rejected and the
@@ -2907,18 +2916,19 @@ superframe phase and all timers are tick based or derived and are rebuilt after 
 | Offset | Size | Field |
 |--------|------|-------|
 | 0 | 4 | Magic `"LMS1"` |
-| 4 | 1 | Format version (1) |
+| 4 | 1 | Format version (2) |
 | 5 | 1 | Flags (bit 0: the node was network manager) |
 | 6 | 2 | Node address |
 | 8 | 2 | Network id |
 | 10 | 1 | Last sequence number used |
 | 11 | 1 | Network depth |
 | 12 | 4 | Superframe duration (ms) |
-| 16 | 1 | Reservation count N (network manager only) |
-| 17 | 3 × N | Member address (2), control slot index (1) |
-| 17 + 3N | 4 | CRC-32 of all previous bytes |
+| 16 | 1 | Stream epoch of the node's reliable messages |
+| 17 | 1 | Reservation count N (network manager only) |
+| 18 | 3 × N | Member address (2), control slot index (1) |
+| 18 + 3N | 4 | CRC-32 of all previous bytes |
 
-All fields are little-endian; the size is 21 + 3N bytes (171 bytes for 50 members). A snapshot is
+All fields are little-endian; the size is 22 + 3N bytes (172 bytes for 50 members). A snapshot is
 rejected, and the node starts cold, when it is truncated, fails the CRC, has another magic or
 version, was taken by another node, or is inconsistent (reservations of a non-manager, of the node
 itself, of a non-unicast address, of control slot 0 or duplicated).
@@ -2927,7 +2937,9 @@ itself, of a non-unicast address, of control slot 0 or duplicated).
 
 **Every node** continues its message sequence numbers at `last_sequence + 32`, past every number a
 neighbour's duplicate cache may still hold, so its first messages after the restart are not
-dropped as duplicates.
+dropped as duplicates. Its reliable sequence streams start anew with the stream epoch after the
+stored one (Section 3.2.6, stream epoch), so their first messages are not taken for
+retransmissions of the previous run.
 
 **A network manager** (snapshot flag set; a NODE_ONLY node ignores it) restores its network id and
 holds every member's control slot:
@@ -3010,7 +3022,7 @@ The base header structure used by all messages:
 | ROUTE_TABLE | network_manager(2), table_version(1), entry_count(1), source_capabilities(1), source_allocated_slots(1), source_control_slot_index(1) + entries(10 each) | 13+ bytes |
 | DATA | next_hop(2), ttl(1), seq_num(1) + payload | 10+ bytes |
 | DATA_BROADCAST | next_hop=0xFFFF(2), ttl(1), seq_num(1) + payload | 10+ bytes |
-| DATA_RELIABLE | next_hop(2), ttl(1), seq_num(1), msg_seq(1), send_timestamp(4) + payload | 15+ bytes |
+| DATA_RELIABLE | next_hop(2), ttl(1), seq_num(1), msg_seq(1), stream_epoch(1), send_timestamp(4) + payload | 16+ bytes |
 | DATA_GROUP | next_hop=0xFFFF(2), ttl(1), flags(1), seq_num(1) + payload | 11+ bytes |
 | ACK | next_hop(2), ttl(1), seq_num(1), acked_seq(1), flags(1), echo_timestamp(4) | 16 bytes |
 | NM_CLAIM | election_priority(1), network_node_count(1), network_id(2) | 10 bytes |
@@ -3040,9 +3052,9 @@ The LoRa PHY ceiling is 255 bytes. LoRaMesher additionally selects an **SF-deriv
 
 **Override semantics:** `max_packet_size` is an upper bound that is itself capped by the SF-derived limit: `LoRaMeshProtocol::Configure()` applies `min(max_packet_size, GetMaxPacketSizeForSf(sf, bw_khz))` for the live radio settings. A value below the cap is kept; a value above it (including the 255 default) is reduced to the cap. When the value was set with `LoRaMeshProtocolConfig::setMaxPacketSize()` and exceeds the cap, `Configure()` also logs a warning; values from the constructor are treated as defaults and are clamped silently. A value below 23 bytes, the size of a routing table frame with one entry, is rejected by `LoRaMeshProtocolConfig::Validate()`.
 
-**Frame overheads (unchanged):** BaseHeader is 6 bytes. Sync beacons are 21 bytes total (6 base + 15 sync-specific) and always fit regardless of SF. DATA/DATA_BROADCAST messages carry an additional 4-byte DataHeader, so the maximum data payload for a given SF is `max_packet_size - 6 (BaseHeader) - 4 (DataHeader)`. Example: at SF10/BW125 the data payload is capped at 41 bytes. DATA_RELIABLE and acknowledged DATA_GROUP carry an extra 5-byte reliable prefix (reducing the payload cap by 5); DATA_GROUP uses a 5-byte extension (one extra flags byte versus broadcast).
+**Frame overheads (unchanged):** BaseHeader is 6 bytes. Sync beacons are 21 bytes total (6 base + 15 sync-specific) and always fit regardless of SF. DATA/DATA_BROADCAST messages carry an additional 4-byte DataHeader, so the maximum data payload for a given SF is `max_packet_size - 6 (BaseHeader) - 4 (DataHeader)`. Example: at SF10/BW125 the data payload is capped at 41 bytes. DATA_RELIABLE and acknowledged DATA_GROUP carry an extra 6-byte reliable prefix (reducing the payload cap by 6); DATA_GROUP uses a 5-byte extension (one extra flags byte versus broadcast).
 
-**Enforcement:** the send calls for DATA, DATA_BROADCAST, DATA_RELIABLE and DATA_GROUP reject a payload whose frame would exceed `max_packet_size` (`kInvalidParameter`, or an invalid message id for the reliable calls) and queue nothing. With the largest `max_packet_size` of 255 the user payload is at most 245 bytes for DATA and DATA_BROADCAST, 244 for DATA_GROUP, 240 for DATA_RELIABLE and 239 for acknowledged DATA_GROUP.
+**Enforcement:** the send calls for DATA, DATA_BROADCAST, DATA_RELIABLE and DATA_GROUP reject a payload whose frame would exceed `max_packet_size` (`kInvalidParameter`, or an invalid message id for the reliable calls) and queue nothing. With the largest `max_packet_size` of 255 the user payload is at most 245 bytes for DATA and DATA_BROADCAST, 244 for DATA_GROUP, 239 for DATA_RELIABLE and 238 for acknowledged DATA_GROUP.
 
 **Routing fragmentation at high SF:** at SF10–SF12 the per-frame entry budget is smaller than `kMaxRoutingEntries = 24` (≈ 3 entries at SF12/BW125), so the routing layer fragments the table across superframes — see §4.6.
 
