@@ -953,6 +953,16 @@ uint32_t SuperframeService::CalculateNextEventTimeout() const {
     return std::max(std::min(timeout, MAX_TIMEOUT_MS), MIN_TIMEOUT_MS);
 }
 
+void SuperframeService::WakeUpdateTask() {
+    if (!notification_queue_) {
+        return;
+    }
+    // Sent straight to the queue: the task only has to come round its loop
+    SuperframeNotificationType notification =
+        SuperframeNotificationType::CONFIG_CHANGED;
+    GetRTOS().SendToQueue(notification_queue_, &notification, 0);
+}
+
 void SuperframeService::NotifyWokeUp() {
     NotifyUpdateTask(SuperframeNotificationType::WOKE_UP);
 }

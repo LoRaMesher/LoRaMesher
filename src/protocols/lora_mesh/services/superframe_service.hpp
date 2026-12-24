@@ -115,6 +115,14 @@ class SuperframeService : public ISuperframeService {
     os::TaskProgress& GetTaskProgress() { return update_progress_; }
 
     /**
+     * @brief Make the update task run a loop pass now
+     *
+     * The task leaves its wait for the next slot boundary, comes round its
+     * loop and computes the wait again. The superframe state is not touched.
+     */
+    void WakeUpdateTask();
+
+    /**
      * @brief Tell the update task that the MCU woke from sleep
      *
      * While the MCU slept, the update task's wait did not progress; it

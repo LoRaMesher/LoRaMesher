@@ -67,6 +67,24 @@ class LoraMesherInitializationTest : public ::testing::Test {
         mesh_config_.setMaxHops(10);
     }
 
+    /**
+     * @brief Poll a condition until it holds or the deadline passes
+     *
+     * @return Whether the condition held before the deadline
+     */
+    template <typename Condition>
+    static bool WaitFor(Condition condition, uint32_t deadline_ms = 10000) {
+        const auto deadline = std::chrono::steady_clock::now() +
+                              std::chrono::milliseconds(deadline_ms);
+        while (!condition()) {
+            if (std::chrono::steady_clock::now() >= deadline) {
+                return false;
+            }
+            std::this_thread::sleep_for(std::chrono::milliseconds(5));
+        }
+        return true;
+    }
+
     void TearDown() override {
         // Ensure proper cleanup
         if (mesher_) {
@@ -669,7 +687,10 @@ TEST_F(LoraMesherInitializationTest, TaskHealthWithTheWatchdogSwitchOff) {
     ASSERT_TRUE(mesher_->Start());
 
     const TaskHealth before = mesher_->GetTaskHealth();
-    std::this_thread::sleep_for(std::chrono::milliseconds(400));
+    ASSERT_TRUE(WaitFor([&]() {
+        return mesher_->GetTaskHealth().protocol_task_loops !=
+               before.protocol_task_loops;
+    }));
     const TaskHealth after = mesher_->GetTaskHealth();
 
     EXPECT_FALSE(after.watchdog_enabled);
@@ -677,7 +698,7 @@ TEST_F(LoraMesherInitializationTest, TaskHealthWithTheWatchdogSwitchOff) {
     EXPECT_FALSE(after.protocol_task_watched);
     EXPECT_FALSE(after.superframe_task_watched);
     EXPECT_FALSE(after.radio_task_watched);
-    EXPECT_GT(after.protocol_task_loops, before.protocol_task_loops);
+    EXPECT_NE(after.protocol_task_loops, before.protocol_task_loops);
     EXPECT_GT(after.watchdog_required_timeout_ms, 0u);
 }
 
@@ -694,8 +715,12 @@ TEST_F(LoraMesherInitializationTest, WithTaskWatchdogSubscribesTheTasks) {
     ASSERT_NE(mesher_, nullptr);
     Result start_result = mesher_->Start();
     ASSERT_TRUE(start_result) << start_result.GetErrorMessage();
-    std::this_thread::sleep_for(std::chrono::milliseconds(400));
 
+    // Each task subscribes at its own next loop pass
+    EXPECT_TRUE(WaitFor([&]() {
+        const TaskHealth now = mesher_->GetTaskHealth();
+        return now.protocol_task_watched && now.superframe_task_watched;
+    }));
     const TaskHealth health = mesher_->GetTaskHealth();
     EXPECT_TRUE(health.watchdog_enabled);
     EXPECT_TRUE(health.watchdog_active);

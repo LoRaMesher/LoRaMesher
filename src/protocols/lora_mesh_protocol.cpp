@@ -986,6 +986,9 @@ void LoRaMeshProtocol::SetTaskWatchdogActive(bool active) {
     watchdog_active_.store(active);
     task_progress_.SetWatchdogEnabled(active);
     superframe_service_->GetTaskProgress().SetWatchdogEnabled(active);
+    // The update task may wait a whole slot: it subscribes or unsubscribes
+    // at its next loop pass, so make that pass happen now
+    superframe_service_->WakeUpdateTask();
     hardware_->SetTaskWatchdogEnabled(active);
 }
 
