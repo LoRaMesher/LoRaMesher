@@ -199,6 +199,25 @@ Other changes:
   per row (was one multi-line message).
 
 ### Added
+- **Message pool, off by default.**
+  `LoRaMeshProtocolConfig::setMessagePoolEnabled(true)` makes the node take
+  every received, queued and forwarded frame and every radio event from a
+  pool it allocates once at `Start()`. In a host test of a five-node line
+  with unicast, reliable and broadcast traffic the library then makes no
+  heap allocation over ten superframes (21 per node and superframe without
+  the pool). A frame that finds no free block is dropped and counted, the
+  node never waits and never takes a block from the heap in its place.
+  `setMessagePoolBlocks()` sets the number of blocks (default 56, enough for
+  full queues) and `LoRaMeshProtocol::GetMessagePoolStats()` reports use,
+  high-water mark and refused frames. The pool takes 285 bytes per
+  message block on ESP32, about 16 KB by default. The frames on
+  the air do not change. Not measured on hardware yet.
+- `DataMessage`, `BroadcastMessage` and `GroupMessage` have `Parse()`,
+  `Build()` and `BuildForwarded()`, which read and write a frame in a
+  `BaseMessage` without a heap allocation. `BaseMessage::SerializeInto()`
+  writes the frame into a caller's buffer.
+- `utils::FixedPool<T>`, a fixed-capacity pool with owning pointers that
+  return their block when they go out of scope.
 - `SlotConfig` holds every parameter that shapes the superframe in one place.
   `LoRaMeshProtocolConfig::getSlotConfig()` / `setSlotConfig()` read and
   replace it as a whole; the existing setters keep working. New parameters:
@@ -355,6 +374,11 @@ Other changes:
   transitions of a superframe that was restarted are dropped (#189).
 
 ### Performance
+- A running node allocates less from the heap also without the message
+  pool: 21 allocations per node and superframe in the host test of a
+  five-node line with traffic (was 35). A `Result` with one error code holds
+  it inline, the forwarding path builds the frame in place, and the routing
+  table copies, routing slices and the delivery buffer reuse their memory.
 - The handler of a slot transition reads the entry of the current slot from
   its position in the slot table. It used to walk the whole table at every
   slot.

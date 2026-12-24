@@ -152,6 +152,7 @@ TEST_P(HeapSteadyStateTests, FiveNodeLineWithTraffic) {
         node->delivery_outcomes.reserve(64);
     }
     const size_t received_before = ReceivedTotal();
+    alloc_trace::ResetPeak();
     const alloc_trace::HeapSample before = alloc_trace::Sample();
 
     alloc_trace::StartWindow();
@@ -160,6 +161,7 @@ TEST_P(HeapSteadyStateTests, FiveNodeLineWithTraffic) {
         RunTrafficSuperframe(i, superframe_ms);
     }
     alloc_trace::StopWindow();
+    const alloc_trace::HeapSample after = alloc_trace::Sample();
 
     const size_t delivered = ReceivedTotal() - received_before;
     static alloc_trace::WindowReport report;
@@ -198,7 +200,14 @@ TEST_P(HeapSteadyStateTests, FiveNodeLineWithTraffic) {
     }
     RecordProperty("library_allocations",
                    static_cast<int>(report.library_allocations));
-    (void)before;
+    // Heap of the whole test program, the five nodes and the harness: bytes
+    // in use when the window opens, and how far above that the window went
+    std::printf(
+        "HEAP message_pool=%d live_bytes_at_start=%lld "
+        "peak_above_start=%lld live_bytes_at_end=%lld\n",
+        message_pool ? 1 : 0, static_cast<long long>(before.live_bytes),
+        static_cast<long long>(after.peak_bytes - before.live_bytes),
+        static_cast<long long>(after.live_bytes));
 
     // The pool changes where a frame is stored, not the frame: the same
     // bytes leave the same node at the same time with and without it

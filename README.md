@@ -547,6 +547,34 @@ What it does and does not do:
 
 See `PROTOCOL_SPEC.md` §9.5.
 
+**Message pool (no heap use while the node runs)**
+
+By default every received, queued and forwarded frame is allocated from the heap and freed. With the message pool the node allocates the storage for all of them once, at `Start()`, and takes nothing from the heap for frames while it runs. It is off by default.
+
+```cpp
+LoRaMeshProtocolConfig mesh_config;
+mesh_config.setMessagePoolEnabled(true);
+// Optional: number of message blocks. 0 (default) sizes the pool so that
+// the receive queue and the transmit queues can all be full at once (56).
+// mesh_config.setMessagePoolBlocks(32);
+
+// Later, from the application:
+MessagePoolStats pool = mesher->GetLoRaMeshProtocol()->GetMessagePoolStats();
+// pool.messages.capacity         blocks in the pool
+// pool.messages.in_use           blocks in use now
+// pool.messages.high_water_mark  most blocks in use at once since start
+// pool.messages.exhausted_count  frames refused because no block was free
+// pool.events.*                  the same for radio events
+// pool.storage_bytes             bytes the pool took from the heap at start
+```
+
+What it does and does not do:
+- The frames on the air are the same with and without the pool.
+- A block holds a frame of any size up to 255 bytes, so the pool takes 285 bytes per message block on ESP32: about 16 KB with the default 56 blocks. The `Message pool: ...` line at INFO level gives the size at start.
+- When no block is free the frame is dropped and counted in `exhausted_count`. `Send()` then returns `kMemoryError`. The node never waits for a block and never takes one from the heap in its place.
+- A `high_water_mark` well under `capacity` after a long run means `setMessagePoolBlocks()` can be lowered.
+- It covers the frames and radio events of a running node. Joining, leaving, a change of the slot table and a change of the routing table still use the heap, and so does the application's own code.
+
 ---
 
 ### Deployment Tips
