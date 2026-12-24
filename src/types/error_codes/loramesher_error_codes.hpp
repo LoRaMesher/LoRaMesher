@@ -38,8 +38,8 @@ enum class LoraMesherErrorCode {
     kNoRoute,                ///< No route to destination
     kQueueFull,              ///< Message queue at capacity
     kSecurityNotConfigured,  ///< Authenticated mode without a key or a store
-    kSecurityNotBuilt,             ///< Build without the authenticated mode
-    kSecurityRecordCorrupt,        ///< Stored security record not decodable
+    kSecurityNotBuilt,       ///< Build without the authenticated mode
+    kSecurityRecordCorrupt,  ///< Stored security record not decodable
 };
 
 /**
