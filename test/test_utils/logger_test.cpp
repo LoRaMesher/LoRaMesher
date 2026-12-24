@@ -236,3 +236,12 @@ TEST_F(LoggerTest, CompiledOutMacroWritesNothing) {
 
     LOG.SetHandler(std::move(previous));
 }
+
+TEST_F(LoggerTest, DefaultLevelIsWarningAndStackMonitorFollowsTheLevel) {
+    EXPECT_EQ(LORAMESHER_DEFAULT_LOG_LEVEL, 2);
+#if LORAMESHER_LOG_LEVEL <= 1
+    EXPECT_EQ(LORAMESHER_LOG_STACK_MONITOR, 1);
+#else
+    EXPECT_EQ(LORAMESHER_LOG_STACK_MONITOR, 0);
+#endif
+}

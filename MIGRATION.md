@@ -25,6 +25,9 @@ summary, see [CHANGELOG.md](CHANGELOG.md).
   exceed `max_packet_size`. The largest payload is 245 bytes.
 - A resume snapshot saved by 2.0.0 is discarded, and the node rejoins after
   the update.
+- The library logs WARNING and ERROR lines by default (it logged DEBUG and
+  up). Add `-DLORAMESHER_LOG_LEVEL=1` (INFO) or `=0` (DEBUG) to `build_flags`
+  to get the earlier output. See the README section "Logging".
 
 See [CHANGELOG.md](CHANGELOG.md) for the full list of changes.
 

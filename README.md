@@ -480,21 +480,36 @@ Once the network is operational, the NM scales slot duration to actual time-on-a
 
 ## Configuration
 
-Add these defines before including `loramesher.h` (or in `platformio.ini` as `build_flags`):
+Set these as `build_flags` in `platformio.ini`. The library's own source files read them, so a `#define` in the sketch does not reach them:
 
-```cpp
-// Log level: 0=DEBUG  1=INFO  2=WARNING  3=ERROR  4=NO_LOG (default)
-#define LORAMESHER_LOG_LEVEL 1
-
-// Enable extra internal debug logs (task monitoring, state transitions)
-// #define DEBUG
-
-// Disable ANSI color codes in log output (useful when saving to flash)
-// #define LOGGER_DISABLE_COLORS
-
-// Adjust the log message buffer size (default: 128)
-#define LOGGER_BUFFER_SIZE 256
+```ini
+build_flags =
+    ; Log level: 0=DEBUG  1=INFO  2=WARNING (default)  3=ERROR  4=NO_LOG
+    -DLORAMESHER_LOG_LEVEL=1
+    ; Stack high-water-mark line of each library task, at any log level
+    ; -DLORAMESHER_LOG_STACK_MONITOR=1
+    ; Enable extra internal debug logs (task monitoring, state transitions)
+    ; -DDEBUG
+    ; Disable ANSI color codes in log output (useful when saving to flash)
+    ; -DLOGGER_DISABLE_COLORS
 ```
+
+In the Arduino IDE with the ESP32 core, put the same flags in a `build_opt.h` file next to the sketch.
+
+### Logging
+
+The library logs WARNING and ERROR lines by default. Lines below `LORAMESHER_LOG_LEVEL` are not compiled in, so the default build carries no INFO or DEBUG text and spends no time on it. The examples set `-DLORAMESHER_LOG_LEVEL=1` in their `platformio.ini` to show INFO lines such as `PKT_RX` and `PKT_TX`. Use level 0 when you capture logs for analysis: the route (`RTENTRY`) and slot table (`SlotTable`) dumps are DEBUG lines.
+
+| Flag | Default | Effect |
+|---|---|---|
+| `LORAMESHER_LOG_LEVEL` | `2` (WARNING) | Lowest level compiled in: 0 DEBUG, 1 INFO, 2 WARNING, 3 ERROR, 4 none |
+| `LORAMESHER_LOG_STACK_MONITOR` | `1` at level 0 or 1, else `0` | `1` keeps the periodic `STACK[task] total=.. free=..` line at any log level, `0` removes it |
+
+`LORAMESHER_LOG_STACK_MONITOR=1` is the switch for field diagnosis of stack use in a WARNING build: the line reports the stack high-water mark of each library task on ESP32 and is written at INFO level.
+
+At run time `loramesher::LOG.SetLogLevel(loramesher::LogLevel::kError)` raises the level further. It cannot bring back lines that were not compiled in. A line below the run-time level returns before its text is formatted.
+
+A log line holds up to 127 characters. Every `LOG_*` call is checked by the compiler as a `printf` format, so a mismatch between a format and its arguments is a build warning.
 
 ### Spreading factor and `max_packet_size`
 

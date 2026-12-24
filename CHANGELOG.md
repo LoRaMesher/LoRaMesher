@@ -7,6 +7,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+- Default log level is WARNING (`LORAMESHER_LOG_LEVEL=2`, was DEBUG). The
+  examples set INFO in their `platformio.ini`. The `STACK[...]` line has its
+  own switch, `LORAMESHER_LOG_STACK_MONITOR`.
+- The logger tests the run-time level before it formats a line or takes its
+  lock, and its lock is a mutex with priority inheritance on ESP32.
+- `LOG_*` calls are checked by the compiler as `printf` formats. The
+  `Logger::Debug`, `Info`, `Warning` and `Error` members are variadic
+  functions (were templates).
+- The slot table dump (`SlotTable[...]`, DEBUG) is written as one log line
+  per row (was one multi-line message), and neither it nor the `RTENTRY`
+  line allocates.
+
 ## [3.0.0] - 2026-12-24
 
 ### BREAKING
