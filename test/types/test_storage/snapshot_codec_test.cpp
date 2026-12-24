@@ -165,6 +165,41 @@ TEST(SnapshotCodecTest, UnknownFlagIsRejected) {
     NetworkSnapshot snapshot = MakeManagerSnapshot();
     snapshot.superframe_duration_ms = 0;
     EXPECT_FALSE(
+        SnapshotCodec::Decode(EncodeUnchecked(snapshot, 1, 0x05)).has_value());
+}
+
+TEST(SnapshotCodecTest, ManagerTermRoundTripsInOneMoreByte) {
+    NetworkSnapshot snapshot = MakeManagerSnapshot();
+    const auto without_term = EncodeOrFail(snapshot);
+    snapshot.nm_term = 0;
+    const auto with_term = EncodeOrFail(snapshot);
+    EXPECT_EQ(with_term.size(), without_term.size() + 1);
+    EXPECT_EQ(with_term[5], 0x03);
+
+    for (uint8_t term : {uint8_t{0}, uint8_t{7}, uint8_t{255}}) {
+        snapshot.nm_term = term;
+        auto decoded = SnapshotCodec::Decode(EncodeOrFail(snapshot));
+        ASSERT_TRUE(decoded.has_value());
+        EXPECT_EQ(*decoded, snapshot);
+    }
+
+    NetworkSnapshot member = MakeMemberSnapshot();
+    member.nm_term = 42;
+    auto decoded = SnapshotCodec::Decode(EncodeOrFail(member));
+    ASSERT_TRUE(decoded.has_value());
+    EXPECT_EQ(*decoded, member);
+}
+
+TEST(SnapshotCodecTest, SnapshotWithoutTermKeepsItsBytes) {
+    NetworkSnapshot snapshot = MakeManagerSnapshot();
+    snapshot.superframe_duration_ms = 0;
+    EXPECT_EQ(EncodeOrFail(snapshot), EncodeUnchecked(snapshot, 1, 0x01));
+}
+
+TEST(SnapshotCodecTest, TermFlagWithoutTermByteIsRejected) {
+    NetworkSnapshot snapshot = MakeManagerSnapshot();
+    snapshot.superframe_duration_ms = 0;
+    EXPECT_FALSE(
         SnapshotCodec::Decode(EncodeUnchecked(snapshot, 1, 0x03)).has_value());
 }
 
