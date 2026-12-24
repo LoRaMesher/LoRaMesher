@@ -559,15 +559,15 @@ TEST_F(SlotSchedulerTest, MemberListensInTheExtraSyncLayer) {
 
     ASSERT_TRUE(scheduler_->UpdateSlotTableIfDirty(ctx, true).IsSuccess());
     auto table = scheduler_->GetSlotTable();
-    EXPECT_NE(table[0].type, SlotType::SYNC_BEACON_RX);
+    EXPECT_NE(table[1].type, SlotType::SYNC_BEACON_RX);
     EXPECT_EQ(table[2].type, SlotType::SYNC_BEACON_RX);
     EXPECT_EQ(table[3].type, SlotType::SYNC_BEACON_TX);
 
-    ctx.extra_sync_listen_layer = 1;
+    ctx.extra_sync_listen_layer = 2;
     scheduler_ = MakeScheduler();
     ASSERT_TRUE(scheduler_->UpdateSlotTableIfDirty(ctx, true).IsSuccess());
     table = scheduler_->GetSlotTable();
-    EXPECT_EQ(table[0].type, SlotType::SYNC_BEACON_RX);
+    EXPECT_EQ(table[1].type, SlotType::SYNC_BEACON_RX);
     EXPECT_EQ(table[2].type, SlotType::SYNC_BEACON_RX);
     EXPECT_EQ(table[3].type, SlotType::SYNC_BEACON_TX);
 }
