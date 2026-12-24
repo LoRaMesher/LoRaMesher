@@ -22,11 +22,10 @@ namespace test {
 
 namespace {
 
-constexpr std::array<MessageType, 15> kEveryType = {
+constexpr std::array<MessageType, 13> kEveryType = {
     MessageType::DATA,          MessageType::DATA_BROADCAST,
     MessageType::DATA_RELIABLE, MessageType::DATA_GROUP,
-    MessageType::ACK,           MessageType::PING,
-    MessageType::PONG,          MessageType::HELLO,
+    MessageType::ACK,           MessageType::HELLO,
     MessageType::ROUTE_TABLE,   MessageType::SYNC,
     MessageType::JOIN_REQUEST,  MessageType::JOIN_RESPONSE,
     MessageType::SLOT_REQUEST,  MessageType::SLOT_ALLOCATION,

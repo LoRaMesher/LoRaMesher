@@ -655,9 +655,9 @@ TEST_F(SecurityEngineTest, FrameThatCrossesTheSlotEndIsNotSealed) {
 // Rule S9 and rule R2.1
 TEST_F(SecurityEngineTest, TypesWithoutAProtectedFormAndPlainFramesAreDropped) {
     FormNetwork();
-    // PING (0x51) has no row in the table
-    std::vector<uint8_t> ping = Header(kManager, kNodeA, 0x51, 0);
-    EXPECT_EQ(Send(node_a_, ping, 2, 7).status, SealStatus::kDropped);
+    // Type 0x51 has no row in the table
+    std::vector<uint8_t> no_row = Header(kManager, kNodeA, 0x51, 0);
+    EXPECT_EQ(Send(node_a_, no_row, 2, 7).status, SealStatus::kDropped);
     // The unversioned beacon neither
     std::vector<uint8_t> old_beacon = Header(0xFFFF, kNodeA, 0x46, 0);
     EXPECT_EQ(Send(node_a_, old_beacon, 2, 7).status, SealStatus::kDropped);
@@ -666,9 +666,9 @@ TEST_F(SecurityEngineTest, TypesWithoutAProtectedFormAndPlainFramesAreDropped) {
     EXPECT_EQ(Receive(manager_, PlainData(kManager, kNodeA), 2, 7),
               OpenStatus::kPlain);
     EXPECT_EQ(manager_.engine->GetStats().rx_plain_dropped, 1u);
-    // A tagged PING is refused by its type
-    std::vector<uint8_t> tagged_ping = Hex("010a020ad104aabbccdd");
-    EXPECT_EQ(Receive(manager_, tagged_ping, 2, 7), OpenStatus::kMalformed);
+    // A tagged frame of that type is refused by its type
+    std::vector<uint8_t> tagged_no_row = Hex("010a020ad104aabbccdd");
+    EXPECT_EQ(Receive(manager_, tagged_no_row, 2, 7), OpenStatus::kMalformed);
     EXPECT_EQ(manager_.engine->GetStats().rx_malformed, 1u);
     EXPECT_EQ(FrameTagger::TotalCmacCalls(), calls);
 }

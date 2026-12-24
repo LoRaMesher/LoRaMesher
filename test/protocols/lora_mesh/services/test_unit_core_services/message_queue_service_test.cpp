@@ -394,7 +394,7 @@ TEST_F(MessageQueueServiceTest, PutBackMessageGoesToTheEndOfTheQueue) {
 }
 
 TEST_F(MessageQueueServiceTest, PutBackFirstKeepsTheOrderOfTheQueue) {
-    service_.AddMessageToQueue(SlotType::TX, MakeMessage(MessageType::PING));
+    service_.AddMessageToQueue(SlotType::TX, MakeMessage(MessageType::ACK));
     service_.AddMessageToQueue(SlotType::TX, MakeMessage(MessageType::DATA));
 
     auto head = service_.ExtractMessageOfType(SlotType::TX);
@@ -404,7 +404,7 @@ TEST_F(MessageQueueServiceTest, PutBackFirstKeepsTheOrderOfTheQueue) {
 
     auto next = service_.ExtractMessageOfType(SlotType::TX);
     ASSERT_NE(next, nullptr);
-    EXPECT_EQ(next->GetType(), MessageType::PING);
+    EXPECT_EQ(next->GetType(), MessageType::ACK);
     next = service_.ExtractMessageOfType(SlotType::TX);
     ASSERT_NE(next, nullptr);
     EXPECT_EQ(next->GetType(), MessageType::DATA);
