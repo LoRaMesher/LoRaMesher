@@ -203,8 +203,8 @@ class RadioEvent {
     }
 
    private:
-    RadioEventType type_;  ///< Type of radio event
-    MessagePtr message_;   ///< Optional message associated with event
+    RadioEventType type_;     ///< Type of radio event
+    MessagePtr message_;      ///< Optional message associated with event
     float rssi_ = 0.0f;       ///< Received Signal Strength Indicator
     float snr_ = 0.0f;        ///< Signal-to-Noise Ratio
     uint32_t timestamp_ = 0;  ///< Event timestamp

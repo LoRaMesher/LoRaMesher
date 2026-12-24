@@ -258,13 +258,12 @@ TEST_F(HardwareManagerTest, SendMessageWithCallbackAfterStart) {
     ASSERT_TRUE(hardware_manager_->Start());
 
     bool tx_callback_called = false;
-    hardware_manager_->setActionReceive(
-        [&tx_callback_called](radio::RadioEventPtr event) {
-            if (event &&
-                event->getType() == radio::RadioEventType::kTransmitted) {
-                tx_callback_called = true;
-            }
-        });
+    hardware_manager_->setActionReceive([&tx_callback_called](
+                                            radio::RadioEventPtr event) {
+        if (event && event->getType() == radio::RadioEventType::kTransmitted) {
+            tx_callback_called = true;
+        }
+    });
 
     std::vector<uint8_t> payload = {0x01, 0x02, 0x03};
     auto msg = BaseMessage::Create(0x1234, 0x5678, MessageType::DATA, payload);
