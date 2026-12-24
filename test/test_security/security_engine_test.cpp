@@ -1036,6 +1036,47 @@ TEST_F(SecurityEngineTest, BeaconWithAnUnknownLayoutFlagIsRefusedBeforeTheTag) {
     EXPECT_EQ(FrameTagger::TotalCmacCalls(), calls);
 }
 
+// Section 13 test 1, rules S1 and K2. The engine produces the vectors of
+// the specification from its own state: the manager 0x0A01 of network
+// 0xBEEF in the fifth superframe of its second term seals the beacon V1, and
+// a member seals the DATA frame V3 in slot 12 of that superframe.
+// Lean: safe_honest_tag_verifies.
+TEST_F(SecurityEngineTest, EngineProducesTheVectorsFromItsOwnState) {
+    // A restart of the manager: its second term
+    manager_.Boot();
+    ASSERT_TRUE(
+        manager_.engine->StartTerm(kNetworkId, Sched(0), SuperframeStart(0)));
+    Run(0, 4, {&node_a_, &node_b_});
+    ASSERT_TRUE(
+        manager_.engine->ManagerSuperframeStart(Sched(5), SuperframeStart(5)));
+
+    // V1: the engine writes the network time and the tag
+    const test::TestVector& v1 = test::kTestVectors[0];
+    std::vector<uint8_t> beacon_plain = Hex(v1.plain);
+    ASSERT_EQ(beacon_plain.size(), kBeaconPlainSize);
+    std::fill(beacon_plain.begin() + kBeaconNetTimeOffset, beacon_plain.end(),
+              0);
+    Sent beacon = Send(manager_, beacon_plain, 5, 0);
+    ASSERT_EQ(beacon.status, SealStatus::kSealed);
+    EXPECT_EQ(beacon.frame, Hex(v1.on_air));
+    ASSERT_EQ(HearBeacon(node_b_, beacon.frame, 5).verdict,
+              BeaconVerdict::kFollow);
+
+    // V3: DATA from 0x0A03 in slot 12
+    const test::TestVector& v3 = test::kTestVectors[2];
+    ASSERT_EQ(v3.slot, 12);
+    Sent data = Send(node_b_, Hex(v3.plain), 5, v3.slot);
+    ASSERT_EQ(data.status, SealStatus::kSealed);
+    EXPECT_EQ(data.frame, Hex(v3.on_air));
+    EXPECT_EQ(Receive(manager_, data.frame, 5, v3.slot), OpenStatus::kAccepted);
+
+    // V4: the same frame sealed one slot later has another tag
+    const test::TestVector& v4 = test::kTestVectors[3];
+    Sent later = Send(node_b_, Hex(v4.plain), 5, v4.slot);
+    ASSERT_EQ(later.status, SealStatus::kSealed);
+    EXPECT_EQ(later.frame, Hex(v4.on_air));
+}
+
 // --- Terms ------------------------------------------------------------------
 
 // Section 13 test 14. Lean: safe_manager_time_unique, risk_manager_term_in_ram.
