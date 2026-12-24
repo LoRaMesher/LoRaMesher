@@ -28,7 +28,9 @@ namespace loramesher {
 
 /// Options for reliable unicast sends.
 struct ReliableOptions {
-    uint32_t timeout_ms = 0;  ///< 0 = derive from hop count and superframe
+    /// Timeout of each attempt. 0 = derive from hop count and superframe.
+    /// Capped at INT32_MAX ms (about 24.8 days).
+    uint32_t timeout_ms = 0;
     uint8_t max_retries = 3;
 };
 
@@ -36,7 +38,8 @@ struct ReliableOptions {
 struct GroupSendOptions {
     bool request_acks = false;
     /// How long acknowledgements are collected. 0 = derive from the network
-    /// depth, the superframe duration and max_retries.
+    /// depth, the superframe duration and max_retries. Capped at INT32_MAX ms
+    /// (about 24.8 days).
     uint32_t window_ms = 0;
     uint8_t max_retries = 0;
 };
