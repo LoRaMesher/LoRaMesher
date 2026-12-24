@@ -520,6 +520,13 @@ DistanceVectorRoutingTable::GetNextBroadcastSlice(AddressType exclude_address,
     }
     BroadcastCursor cursor = broadcast_cursor_;
 
+    // A budget of one entry cannot hold a priority entry next to the normal
+    // rotation, so both sets share a single rotation.
+    if (max_entries == 1 && !priority.empty() && !normal.empty()) {
+        normal.insert(normal.begin(), priority.begin(), priority.end());
+        priority.clear();
+    }
+
     // Reserve at least one slot for the normal rotation whenever normal routes
     // exist, so priority entries can never starve it.
     size_t priority_budget = priority.size();
