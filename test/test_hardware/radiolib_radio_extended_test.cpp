@@ -230,27 +230,31 @@ TEST_F(RadioLibRadioExtendedTest, GetTimeOnAirReturnsCachedValue) {
 // --- SetLocalAddress ---
 
 TEST_F(RadioLibRadioExtendedTest, SetLocalAddressDoesNotCrash) {
-    EXPECT_NO_THROW(radio_->SetLocalAddress(0xABCD));
+    radio_->SetLocalAddress(0xABCD);
 }
 
-// --- Unsupported function exceptions ---
+// --- Operations RadioLibRadio does not offer ---
 
-TEST_F(RadioLibRadioExtendedTest, SetActionReceiveFnPtrThrows) {
-    EXPECT_THROW(radio_->setActionReceive(static_cast<void (*)(void)>(nullptr)),
-                 std::runtime_error);
+TEST_F(RadioLibRadioExtendedTest, SetActionReceiveFnPtrNotImplemented) {
+    const Result result =
+        radio_->setActionReceive(static_cast<void (*)(void)>(nullptr));
+    EXPECT_EQ(result.getErrorCode(), LoraMesherErrorCode::kNotImplemented);
 }
 
-TEST_F(RadioLibRadioExtendedTest, GetPacketLengthThrows) {
-    EXPECT_THROW(radio_->getPacketLength(), std::runtime_error);
+TEST_F(RadioLibRadioExtendedTest, GetPacketLengthReturnsZero) {
+    EXPECT_EQ(radio_->getPacketLength(), 0);
 }
 
-TEST_F(RadioLibRadioExtendedTest, ReadDataThrows) {
-    uint8_t buf[4];
-    EXPECT_THROW(radio_->readData(buf, 4), std::runtime_error);
+TEST_F(RadioLibRadioExtendedTest, ReadDataNotImplemented) {
+    uint8_t buf[4] = {1, 2, 3, 4};
+    const Result result = radio_->readData(buf, 4);
+    EXPECT_EQ(result.getErrorCode(), LoraMesherErrorCode::kNotImplemented);
+    EXPECT_EQ(buf[0], 1);
 }
 
-TEST_F(RadioLibRadioExtendedTest, ClearActionReceiveThrows) {
-    EXPECT_THROW(radio_->ClearActionReceive(), std::runtime_error);
+TEST_F(RadioLibRadioExtendedTest, ClearActionReceiveNotImplemented) {
+    const Result result = radio_->ClearActionReceive();
+    EXPECT_EQ(result.getErrorCode(), LoraMesherErrorCode::kNotImplemented);
 }
 
 // --- StartReceive idempotent ---
@@ -314,7 +318,7 @@ TEST_F(NativeHalTest, MillisIncreases) {
 }
 
 TEST_F(NativeHalTest, DelayDoesNotCrash) {
-    EXPECT_NO_THROW(hal_.delay(1));
+    hal_.delay(1);
 }
 
 TEST_F(NativeHalTest, GetSPIDefault) {

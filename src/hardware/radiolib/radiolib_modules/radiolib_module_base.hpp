@@ -6,7 +6,6 @@
 #ifdef LORAMESHER_BUILD_ARDUINO
 
 #include <memory>
-#include <stdexcept>
 #include <string>
 
 #include "RadioLib.h"
@@ -304,45 +303,70 @@ class RadioLibModuleBase : public IRadio {
         return RadioLibCodeErrors::ConvertStatus(status);
     }
 
-    // Operations not supported by the low-level RadioLib modules.
+    // Operations not supported by the low-level RadioLib modules. Each one
+    // writes an error line. A Result operation returns kNotImplemented, a
+    // getter returns zero, false or RadioState::kError.
 
     Result Configure(const RadioConfig& config) override {
         (void)config;
-        throw Unsupported("Configure");
+        return Unsupported("Configure");
     }
 
     Result setActionReceive(
         std::function<void(std::unique_ptr<RadioEvent>)> callback) override {
         (void)callback;
-        throw Unsupported("setActionReceive");
+        return Unsupported("setActionReceive");
     }
 
     float getLastPacketRSSI() override {
-        throw Unsupported("getLastPacketRSSI");
+        (void)Unsupported("getLastPacketRSSI");
+        return 0.0F;
     }
 
-    float getLastPacketSNR() override { throw Unsupported("getLastPacketSNR"); }
+    float getLastPacketSNR() override {
+        (void)Unsupported("getLastPacketSNR");
+        return 0.0F;
+    }
 
-    bool IsTransmitting() override { throw Unsupported("IsTransmitting"); }
+    bool IsTransmitting() override {
+        (void)Unsupported("IsTransmitting");
+        return false;
+    }
 
-    float getFrequency() override { throw Unsupported("getFrequency"); }
+    float getFrequency() override {
+        (void)Unsupported("getFrequency");
+        return 0.0F;
+    }
 
     uint8_t getSpreadingFactor() override {
-        throw Unsupported("getSpreadingFactor");
+        (void)Unsupported("getSpreadingFactor");
+        return 0;
     }
 
-    float getBandwidth() override { throw Unsupported("getBandwidth"); }
+    float getBandwidth() override {
+        (void)Unsupported("getBandwidth");
+        return 0.0F;
+    }
 
-    uint8_t getCodingRate() override { throw Unsupported("getCodingRate"); }
+    uint8_t getCodingRate() override {
+        (void)Unsupported("getCodingRate");
+        return 0;
+    }
 
-    uint8_t getPower() override { throw Unsupported("getPower"); }
+    uint8_t getPower() override {
+        (void)Unsupported("getPower");
+        return 0;
+    }
 
     Result setState(RadioState state) override {
         (void)state;
-        throw Unsupported("setState");
+        return Unsupported("setState");
     }
 
-    RadioState getState() override { throw Unsupported("getState"); }
+    RadioState getState() override {
+        (void)Unsupported("getState");
+        return RadioState::kError;
+    }
 
    protected:
     /// Family-specific RadioLib modem initialization (signatures differ).
@@ -387,9 +411,11 @@ class RadioLibModuleBase : public IRadio {
         return Result::Success();
     }
 
-    std::runtime_error Unsupported(const char* operation) const {
-        return std::runtime_error(std::string(operation) +
-                                  " not supported in " + module_name_);
+    /// Writes an error line for an operation this module does not offer and
+    /// returns the matching error.
+    Result Unsupported(const char* operation) const {
+        LOG_ERROR("%s not supported in %s", operation, module_name_);
+        return Result::Error(LoraMesherErrorCode::kNotImplemented);
     }
 
     const RadioType radio_type_;
