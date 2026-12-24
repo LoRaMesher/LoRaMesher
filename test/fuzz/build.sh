@@ -59,7 +59,7 @@ LINK="$CXX $FLAGS -fsanitize=fuzzer $SAN"
 LIBS="$OUT/liblm.a $OUT/libgtest.a -lpthread"
 {
     for c in base data_msg broadcast group join_request join_response nm_claim \
-        routing_table slot_request slot_allocation sync_beacon ping_pong ack; do
+        routing_table slot_request slot_allocation sync_beacon ack; do
         echo "fuzz_codec_$c fuzz_codec.cpp -DCODEC=$c"
     done
     echo "fuzz_codec_snapshot fuzz_codec.cpp -DCODEC=snapshot -DMAXLEN=8192"

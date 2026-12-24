@@ -24,7 +24,3 @@ fuzz_rx_seq/crash-8d2e16f608ea82227898099bf556171460be29fb                   # I
 # A join response assigns a control slot index at or above max_network_nodes.
 fuzz_rx_single/crash-16b7ce4630669a80531dfbcc7951d471c834dc86                # I6 own control slot index, after a frame
 fuzz_rx_seq/crash-50d78b41a3fded8248ef1e763f61254cf76046b7                   # I6 own control slot index, after a frame
-#
-# A resume blob with a control slot index at or above max_network_nodes is
-# applied.
-fuzz_restore/crash-9c982f4edb1278ce50c248e3c202db41ff6b1ed0                  # I6 own control slot index, after restore

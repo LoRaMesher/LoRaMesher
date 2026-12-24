@@ -15,7 +15,7 @@ This folder is not a PlatformIO test suite. `pio test` does not build it.
 | `fuzz_rx.cpp` | the receive path with the mock RTOS in virtual time: `fuzz_rx_seq`, `fuzz_rx_single` (`-DSINGLE_FRAME`) and `fuzz_restore` (`-DRESTORE`) |
 | `gen_seeds.cpp` | writes seed inputs with the library's own serialisers |
 | `frames.dict` | libFuzzer dictionary with message type codes and common field values |
-| `build.sh` | builds the library and the 18 harnesses |
+| `build.sh` | builds the library and the 17 harnesses |
 | `replay.sh` | runs every stored input once |
 | `corpus/<harness>.tar.gz` | minimised corpus of each harness. Every input runs clean |
 | `saved-inputs/<harness>/` | single inputs kept as regression tests |
@@ -25,14 +25,14 @@ This folder is not a PlatformIO test suite. `pio test` does not build it.
 
 | Binary | Input | Property |
 |---|---|---|
-| `fuzz_codec_<type>` (15) | raw bytes | the deserialiser returns an object or an error, no sanitizer report, and an accepted input serialises and parses again |
+| `fuzz_codec_<type>` (14) | raw bytes | the deserialiser returns an object or an error, no sanitizer report, and an accepted input serialises and parses again |
 | `fuzz_rx_single` | byte 0 = protocol state, rest = one frame | no sanitizer report, the invariants below hold, every queued frame serialises to at most 255 bytes |
 | `fuzz_rx_seq` | byte 0 = state, then records `[op][len][bytes]`: frame, clock advance, clock jump, superframe start, state timeout, application send | same |
 | `fuzz_restore` | byte 0 = flags, rest = persisted blob (snapshot or resume) | the blob is refused or applied, then three superframes run with the same invariants |
 
 Codec types: `base data_msg broadcast group join_request join_response
-nm_claim routing_table slot_request slot_allocation sync_beacon ping_pong ack
-snapshot resume`.
+nm_claim routing_table slot_request slot_allocation sync_beacon ack snapshot
+resume`.
 
 Protocol states of the receive harnesses (byte 0 modulo 6): discovery,
 joining, member, manager, fault recovery with an election pending, election.

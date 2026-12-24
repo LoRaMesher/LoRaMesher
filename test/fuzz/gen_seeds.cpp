@@ -25,7 +25,6 @@
 #include "types/messages/loramesher/slot_allocation_message.hpp"
 #include "types/messages/loramesher/slot_request_message.hpp"
 #include "types/messages/loramesher/sync_beacon_message.hpp"
-#include "types/messages/ping_pong/ping_pong_message.hpp"
 #include "types/storage/resume_snapshot_codec.hpp"
 #include "types/storage/snapshot_codec.hpp"
 
@@ -136,20 +135,13 @@ int main(int argc, char** argv) {
         Frame("route_table_nm",
               RoutingTableMessage::Create(0xFFFF, NM, NM, 1, e, 0, 2, 0));
         std::vector<RoutingTableEntry> many;
-        for (int i = 0; i < 30; i++)
+        // The most entries one frame holds
+        for (int i = 0; i < RoutingTableMessage::kMaxRoutingEntries; i++)
             many.emplace_back(0x5000 + i, 1 + i % 4, 100 + i, 2, 0, 4 + i);
         Frame("route_table_many",
               RoutingTableMessage::Create(0xFFFF, A, NM, 2, many, 0, 2, 2));
         Frame("route_table_empty",
               RoutingTableMessage::Create(0xFFFF, A, NM, 3, {}, 0, 2, 2));
-    }
-    {
-        auto p = PingPongMessage::Create(V, A, PingPongSubtype::PING, 1, 1000);
-        if (p) {
-            auto s = p->Serialize();
-            if (s)
-                Write("frames", "ping", *s);
-        }
     }
     // Persisted blobs
     {

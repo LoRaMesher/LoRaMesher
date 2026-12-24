@@ -20,7 +20,6 @@
 #include "types/messages/loramesher/slot_allocation_message.hpp"
 #include "types/messages/loramesher/slot_request_message.hpp"
 #include "types/messages/loramesher/sync_beacon_message.hpp"
-#include "types/messages/ping_pong/ping_pong_message.hpp"
 #include "types/storage/resume_snapshot_codec.hpp"
 #include "types/storage/snapshot_codec.hpp"
 #include "utils/logger.hpp"
@@ -57,8 +56,7 @@ static void ViaBase(const uint8_t* data, size_t size) {
     (void)bytes;
 }
 
-// Typed message parsed straight from a byte vector (API used by tests and
-// by ping-pong).
+// Typed message parsed straight from a byte vector (API used by tests).
 template <typename T>
 static void ViaVector(const uint8_t* data, size_t size) {
     std::vector<uint8_t> v(data, data + size);
@@ -137,10 +135,6 @@ static void slot_allocation(const uint8_t* d, size_t n) {
 static void sync_beacon(const uint8_t* d, size_t n) {
     ViaBase<SyncBeaconMessage>(d, n);
     ViaVector<SyncBeaconMessage>(d, n);
-}
-
-static void ping_pong(const uint8_t* d, size_t n) {
-    ViaVector<PingPongMessage>(d, n);
 }
 
 static void ack(const uint8_t* d, size_t n) {
