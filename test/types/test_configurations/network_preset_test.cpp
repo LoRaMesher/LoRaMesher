@@ -433,7 +433,7 @@ TEST(NetworkPresetTest, ValidateReportsAdjustmentsThatCannotWork) {
     NetworkPresetConfig config =
         NetworkPresetConfig::Create(NetworkPreset::BATTERY_SENSOR);
     config.protocol.setDefaultDataSlots(0);
-    EXPECT_EQ(config.Validate(), "Every node needs at least 1 data slot");
+    EXPECT_EQ(config.Validate(), "Default data slots must be at least 1");
 
     // 4 data slots for each of 33 nodes exceed the 100 slots of the data band
     config = NetworkPresetConfig::Create(NetworkPreset::BALANCED);
