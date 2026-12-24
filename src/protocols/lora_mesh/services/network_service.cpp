@@ -77,13 +77,27 @@ NetworkService::NetworkService(
     // A cold start numbers its packets from a random value: nodes that still
     // cache the packets of the previous run would drop a restarted count as
     // duplicates. A warm restart replaces this from its snapshot.
-    message_cache_.RestoreLastSeq(static_cast<uint8_t>(GetRTOS().GetRandom()));
+    const uint32_t start_draw = GetRTOS().GetRandom();
+    message_cache_.RestoreLastSeq(static_cast<uint8_t>(start_draw));
 
     reliable_messaging_ = std::make_unique<ReliableMessaging>(
         message_cache_, MakeReliableMessagingHost());
+    reliable_messaging_->SetStreamEpoch(ColdStartStreamEpoch(start_draw));
     slot_scheduler_ = std::make_unique<SlotScheduler>(MakeSlotSchedulerHost());
     sync_beacon_service_ = std::make_unique<SyncBeaconService>(
         superframe_service_, message_queue_service_, MakeSyncBeaconHost());
+}
+
+uint8_t NetworkService::ColdStartStreamEpoch(uint32_t random_draw) {
+    // The second byte of the draw (the first one starts the link sequence),
+    // mixed with the persistent clock: after a reset that keeps this clock
+    // running, the epoch differs even when the random source repeats itself
+    const uint64_t clock_us = GetRTOS().GetPersistentTimeUs();
+    uint8_t epoch = static_cast<uint8_t>(random_draw >> 8);
+    for (int shift = 0; shift < 64; shift += 8) {
+        epoch ^= static_cast<uint8_t>(clock_us >> shift);
+    }
+    return epoch;
 }
 
 ReliableMessaging::Host NetworkService::MakeReliableMessagingHost() {
@@ -732,6 +746,7 @@ storage::NetworkSnapshot NetworkService::CaptureSnapshot() const {
     snapshot.was_network_manager = (state_ == ProtocolState::NETWORK_MANAGER);
     snapshot.network_id = network_id_.load();
     snapshot.last_sequence = message_cache_.LastSeq();
+    snapshot.stream_epoch = reliable_messaging_->GetStreamEpoch();
     snapshot.network_depth = current_network_depth_;
     snapshot.superframe_duration_ms =
         superframe_service_ ? superframe_service_->GetSuperframeDuration() : 0;
@@ -777,6 +792,11 @@ Result NetworkService::ApplySnapshot(const storage::NetworkSnapshot& snapshot) {
     // used after the snapshot was taken
     message_cache_.RestoreLastSeq(
         static_cast<uint8_t>(snapshot.last_sequence + MessageCache::kCapacity));
+
+    // The sequence streams start anew: the epoch after the stored one tells
+    // their messages from those of the previous run
+    reliable_messaging_->SetStreamEpoch(
+        static_cast<uint8_t>(snapshot.stream_epoch + 1));
 
     const uint64_t superframe_ms = snapshot.superframe_duration_ms;
     if (snapshot.was_network_manager && snapshot.network_id != 0 &&
@@ -2399,8 +2419,7 @@ Result NetworkService::ProcessDataMessage(const BaseMessage& message,
                                             /*was_group=*/false,
                                             prefix->send_ts);
             is_new = reliable_messaging_->AcceptReliable(
-                original_src, reliability::StreamKind::kUnicast, message_seq,
-                prefix->send_ts);
+                original_src, reliability::StreamKind::kUnicast, *prefix);
         } else {
             is_new = message_cache_.RecordIfNew(original_src, seq_num);
         }

@@ -73,6 +73,7 @@ std::optional<std::vector<uint8_t>> SnapshotCodec::Encode(
     serializer.WriteUint8(snapshot.last_sequence);
     serializer.WriteUint8(snapshot.network_depth);
     serializer.WriteUint32(snapshot.superframe_duration_ms);
+    serializer.WriteUint8(snapshot.stream_epoch);
     serializer.WriteUint8(static_cast<uint8_t>(snapshot.reservations.size()));
     for (const auto& reservation : snapshot.reservations) {
         serializer.WriteUint16(reservation.address);
@@ -108,6 +109,7 @@ std::optional<NetworkSnapshot> SnapshotCodec::Decode(
     snapshot.last_sequence = *deserializer.ReadUint8();
     snapshot.network_depth = *deserializer.ReadUint8();
     snapshot.superframe_duration_ms = *deserializer.ReadUint32();
+    snapshot.stream_epoch = *deserializer.ReadUint8();
     const uint8_t reservation_count = *deserializer.ReadUint8();
 
     // The blob must hold exactly the announced reservations and the CRC

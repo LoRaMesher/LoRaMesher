@@ -328,7 +328,8 @@ class NetworkService : public INetworkService {
      * @brief Restore state captured by CaptureSnapshot() before a reset
      *
      * Call after Configure() and before StartDiscovery(). The sequence counter
-     * continues past every number the node may have used. A network manager
+     * continues past every number the node may have used, and the reliable
+     * streams take the stream epoch after the stored one. A network manager
      * snapshot (ignored for NODE_ONLY nodes) makes StartDiscovery() listen
      * briefly for its network and then resume it with the same network id,
      * holding the members' control slots until they are heard again. A member
@@ -1469,6 +1470,9 @@ class NetworkService : public INetworkService {
      *        service (queue, routing, delivery, configuration and clock).
      */
     ReliableMessaging::Host MakeReliableMessagingHost();
+    /// Stream epoch of a start without stored state, from @p random_draw and
+    /// the persistent clock.
+    static uint8_t ColdStartStreamEpoch(uint32_t random_draw);
 
     /**
      * @brief Build the callbacks through which the slot scheduler reads

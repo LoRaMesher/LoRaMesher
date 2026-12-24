@@ -45,6 +45,8 @@ struct NetworkSnapshot {
     uint16_t network_id = 0;
     /// Last sequence number the node used for its outgoing messages
     uint8_t last_sequence = 0;
+    /// Stream epoch the node sent its reliable messages with
+    uint8_t stream_epoch = 0;
     /// Network depth (maximum hops from the network manager)
     uint8_t network_depth = 0;
     /// Superframe duration of the network in milliseconds
@@ -57,6 +59,7 @@ struct NetworkSnapshot {
                was_network_manager == other.was_network_manager &&
                network_id == other.network_id &&
                last_sequence == other.last_sequence &&
+               stream_epoch == other.stream_epoch &&
                network_depth == other.network_depth &&
                superframe_duration_ms == other.superframe_duration_ms &&
                reservations == other.reservations;

@@ -1872,13 +1872,15 @@ class VirtualClock {
     os::RTOSMock* mock_;
 };
 
-/// Reliable framing prefix: [msg_seq:1][send_ts:4].
+/// Reliable framing prefix: [msg_seq:1][stream_epoch:1][send_ts:4].
 std::vector<uint8_t> ReliablePayload(uint8_t msg_seq,
                                      const std::vector<uint8_t>& app,
-                                     uint32_t send_ts = 1234) {
-    std::vector<uint8_t> out(5 + app.size());
+                                     uint32_t send_ts = 1234,
+                                     uint8_t stream_epoch = 0) {
+    std::vector<uint8_t> out(6 + app.size());
     utils::ByteSerializer ser(out.data(), out.size());
     ser.WriteUint8(msg_seq);
+    ser.WriteUint8(stream_epoch);
     ser.WriteUint32(send_ts);
     ser.WriteBytes(app.data(), app.size());
     return out;
@@ -1904,7 +1906,7 @@ TEST_F(NetworkServiceCoverageTest, ReliableRetryUsesFreshLinkSeqStableMsgSeq) {
 
     auto first = PopTx(*message_queue_);
     ASSERT_TRUE(first.has_value());
-    ASSERT_GE(first->GetPayload().size(), 5u);
+    ASSERT_GE(first->GetPayload().size(), 6u);
     EXPECT_EQ(first->GetPayload()[0], id.seq);
 
     clock.Advance(1000);
@@ -1914,7 +1916,7 @@ TEST_F(NetworkServiceCoverageTest, ReliableRetryUsesFreshLinkSeqStableMsgSeq) {
     ASSERT_TRUE(retry.has_value());
     EXPECT_NE(retry->GetSeqNum(), first->GetSeqNum())
         << "a retransmission must be a new link-layer packet";
-    ASSERT_GE(retry->GetPayload().size(), 5u);
+    ASSERT_GE(retry->GetPayload().size(), 6u);
     EXPECT_EQ(retry->GetPayload()[0], id.seq)
         << "the message sequence must stay stable across attempts";
 }
@@ -2012,9 +2014,9 @@ TEST_F(NetworkServiceCoverageTest, LateAckStillUpdatesPathRtt) {
     ASSERT_NE(id.source, 0);
     auto sent = PopTx(*message_queue_);
     ASSERT_TRUE(sent.has_value());
-    utils::ByteDeserializer deser(sent->GetPayload());
-    deser.ReadUint8();
-    uint32_t send_ts = deser.ReadUint32().value_or(0);
+    auto prefix = reliability::ReliablePrefix::Read(sent->GetPayload());
+    ASSERT_TRUE(prefix.has_value());
+    uint32_t send_ts = prefix->send_ts;
 
     // The message fails before its ACK arrives.
     clock.Advance(1000);
@@ -2143,6 +2145,48 @@ TEST_F(NetworkServiceCoverageTest, GroupFrameToNonGroupAddressIsNotRelayed) {
     EXPECT_FALSE(service_->ProcessReceivedMessage(*message, 0).IsSuccess());
 
     EXPECT_EQ(message_queue_->GetQueueSize(SlotType::TX), queued_before);
+    EXPECT_EQ(deliveries, 0);
+}
+
+TEST_F(NetworkServiceCoverageTest, ReliableOfARestartedSenderIsDelivered) {
+    service_->SetState(INetworkService::ProtocolState::NORMAL_OPERATION);
+    std::vector<std::vector<uint8_t>> delivered;
+    service_->SetDataReceivedExCallback([&](const ReceivedData& msg) {
+        delivered.emplace_back(msg.payload.begin(), msg.payload.end());
+    });
+    const size_t queued_before = message_queue_->GetQueueSize(SlotType::TX);
+
+    InjectData(*service_, 1, ReliablePayload(7, {0x01}, 50000, /*epoch=*/3),
+               MessageType::DATA_RELIABLE);
+    // A retransmission: acknowledged, not delivered again
+    InjectData(*service_, 2, ReliablePayload(7, {0x01}, 51000, /*epoch=*/3),
+               MessageType::DATA_RELIABLE);
+    // The sender restarted: the same sequence with a later timestamp and
+    // another stream epoch is a new message
+    InjectData(*service_, 3, ReliablePayload(7, {0x02}, 52000, /*epoch=*/4),
+               MessageType::DATA_RELIABLE);
+    InjectData(*service_, 4, ReliablePayload(7, {0x02}, 53000, /*epoch=*/4),
+               MessageType::DATA_RELIABLE);
+
+    ASSERT_EQ(delivered.size(), 2u);
+    EXPECT_EQ(delivered[0], std::vector<uint8_t>({0x01}));
+    EXPECT_EQ(delivered[1], std::vector<uint8_t>({0x02}));
+    // Every reception is acknowledged
+    EXPECT_EQ(message_queue_->GetQueueSize(SlotType::TX), queued_before + 4);
+}
+
+TEST_F(NetworkServiceCoverageTest, ReliableDataShorterThanItsPrefixIsDropped) {
+    service_->SetState(INetworkService::ProtocolState::NORMAL_OPERATION);
+    int deliveries = 0;
+    service_->SetDataReceivedExCallback(
+        [&](const ReceivedData&) { deliveries++; });
+
+    // Five bytes: one short of [msg_seq][stream_epoch][send_ts]
+    auto msg = DataMessage::Create(0x1001, 0x3003, 0x1001, {7, 0, 0, 0, 0}, 10,
+                                   1, MessageType::DATA_RELIABLE);
+    ASSERT_TRUE(msg.has_value());
+    EXPECT_FALSE(
+        service_->ProcessReceivedMessage(msg->ToBaseMessage(), 0).IsSuccess());
     EXPECT_EQ(deliveries, 0);
 }
 

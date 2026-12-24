@@ -11,21 +11,27 @@ namespace loramesher {
 namespace protocols {
 namespace reliability {
 
-bool DeliveryWindows::Accept(AddressType source, StreamKind kind, uint8_t seq,
-                             uint32_t send_ts, uint32_t restart_regression_ms) {
+bool DeliveryWindows::Accept(AddressType source, StreamKind kind, uint8_t epoch,
+                             uint8_t seq, uint32_t send_ts,
+                             uint32_t restart_regression_ms) {
     Stream* stream = Find(source, kind);
     if (stream == nullptr) {
         stream = &Allocate();
         stream->source = source;
         stream->kind = kind;
-        Start(*stream, seq, send_ts);
+        Start(*stream, epoch, seq, send_ts);
         return true;
     }
     stream->last_used = ++use_clock_;
 
+    if (epoch != stream->epoch) {
+        Start(*stream, epoch, seq, send_ts);
+        return true;
+    }
+
     const int32_t ts_delta = static_cast<int32_t>(send_ts - stream->last_ts);
     if (ts_delta < -static_cast<int32_t>(restart_regression_ms)) {
-        Start(*stream, seq, send_ts);
+        Start(*stream, epoch, seq, send_ts);
         return true;
     }
     if (ts_delta > 0) {
@@ -45,7 +51,7 @@ bool DeliveryWindows::Accept(AddressType source, StreamKind kind, uint8_t seq,
 
     const uint8_t behind = static_cast<uint8_t>(stream->highest - seq);
     if (behind >= kWindow) {
-        Start(*stream, seq, send_ts);
+        Start(*stream, epoch, seq, send_ts);
         return true;
     }
     const uint32_t bit = 1u << behind;
@@ -71,7 +77,8 @@ std::vector<storage::DeliveryStream> DeliveryWindows::GetStreams() const {
     result.reserve(used.size());
     for (const Stream* stream : used) {
         result.push_back({stream->source, stream->kind == StreamKind::kGroup,
-                          stream->highest, stream->bitmap, stream->last_ts});
+                          stream->highest, stream->bitmap, stream->last_ts,
+                          stream->epoch});
     }
     return result;
 }
@@ -101,6 +108,7 @@ bool DeliveryWindows::RestoreStreams(
         stream.source = streams[i].source;
         stream.kind =
             streams[i].group ? StreamKind::kGroup : StreamKind::kUnicast;
+        stream.epoch = streams[i].epoch;
         stream.highest = streams[i].highest;
         stream.bitmap = streams[i].bitmap;
         stream.last_ts = streams[i].last_send_ts;
@@ -135,7 +143,9 @@ DeliveryWindows::Stream& DeliveryWindows::Allocate() {
     return *oldest;
 }
 
-void DeliveryWindows::Start(Stream& stream, uint8_t seq, uint32_t send_ts) {
+void DeliveryWindows::Start(Stream& stream, uint8_t epoch, uint8_t seq,
+                            uint32_t send_ts) {
+    stream.epoch = epoch;
     stream.highest = seq;
     stream.bitmap = 1u;
     stream.last_ts = send_ts;
