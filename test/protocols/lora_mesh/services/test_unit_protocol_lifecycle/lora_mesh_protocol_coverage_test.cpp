@@ -581,6 +581,56 @@ TEST_F(LoraMeshProtocolCoverageTest, AuthenticatedModeWithoutStoreIsRefused) {
 }
 
 /**
+ * @brief Section 5.3. A stored record that cannot be decoded stops the node
+ * with its own error code. When the application asks for it the record is
+ * replaced and the node is configured.
+ */
+TEST_F(LoraMeshProtocolCoverageTest, CorruptSecurityRecordIsRefusedOrReplaced) {
+    auto store = std::make_shared<security::MemorySecurityStore>();
+    store->CorruptRecord();
+
+    auto protocol = std::make_unique<protocols::LoRaMeshProtocol>();
+    ASSERT_TRUE(protocol->Init(hardware_manager_, 0x1001));
+    LoRaMeshProtocolConfig config(0x1001);
+    config.setSecurityMode(security::SecurityMode::kAuthenticated);
+    config.setNetworkKey(kLifecycleKey);
+    config.setSecurityStore(store);
+    Result result = protocol->Configure(config);
+    EXPECT_FALSE(result);
+    EXPECT_EQ(result.getErrorCode(),
+              LoraMesherErrorCode::kSecurityRecordCorrupt);
+    EXPECT_EQ(protocol->GetSecurityMode(), security::SecurityMode::kDisabled);
+    security::SecurityRecord record;
+    EXPECT_FALSE(store->Load(record));
+
+    // The application asks for the replacement
+    protocol = std::make_unique<protocols::LoRaMeshProtocol>();
+    ASSERT_TRUE(protocol->Init(hardware_manager_, 0x1001));
+    config.setNetworkKey(kLifecycleKey);
+    config.setSecurityRecordRecovery(true);
+    std::vector<security::SecurityEvent> events;
+    protocol->SetSecurityEventCallback(
+        [&events](security::SecurityEvent event, uint32_t) {
+            events.push_back(event);
+        });
+    ASSERT_TRUE(protocol->Configure(config));
+    EXPECT_EQ(protocol->GetSecurityMode(),
+              security::SecurityMode::kAuthenticated);
+    ASSERT_TRUE(store->Load(record));
+    EXPECT_EQ(record.reserved_term, security::kTermMax);
+
+    // The replacement is reported once, when the node starts
+    EXPECT_TRUE(events.empty());
+    ASSERT_TRUE(protocol->Start());
+    ASSERT_EQ(events.size(), 1u);
+    EXPECT_EQ(events.front(), security::SecurityEvent::kSecurityRecordReplaced);
+    ASSERT_TRUE(protocol->Stop());
+    ASSERT_TRUE(protocol->Start());
+    EXPECT_EQ(events.size(), 1u);
+    ASSERT_TRUE(protocol->Stop());
+}
+
+/**
  * @brief Section 10. With a key and a store the mode is on, the payload
  * limit is 4 bytes lower and the statistics start at zero. A key without
  * the mode changes nothing.

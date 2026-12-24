@@ -39,6 +39,7 @@ enum class LoraMesherErrorCode {
     kQueueFull,              ///< Message queue at capacity
     kSecurityNotConfigured,  ///< Authenticated mode without a key or a store
     kSecurityNotBuilt,             ///< Build without the authenticated mode
+    kSecurityRecordCorrupt,        ///< Stored security record not decodable
 };
 
 /**
@@ -127,6 +128,8 @@ class LoraMesherErrorCategory : public std::error_category {
                 return "Authenticated mode needs a network key and a store";
             case LoraMesherErrorCode::kSecurityNotBuilt:
                 return "This build does not contain the authenticated mode";
+            case LoraMesherErrorCode::kSecurityRecordCorrupt:
+                return "The stored security record cannot be decoded";
             default:
                 return "Unknown error";
         }

@@ -1590,6 +1590,79 @@ TEST_F(SecurityEngineTest, ColdNodeAcceptsNothingFromARecordedSession) {
     EXPECT_EQ(node_a_.engine->GetStats().rx_accepted, 1u);  // the beacon
 }
 
+// Section 5.3. A record that cannot be decoded stops the node, and the
+// record stays as it is.
+TEST(SecurityEngineRecord, CorruptRecordIsReported) {
+    TestNode node(kNodeA);
+    node.Boot();
+    node.store->CorruptRecord();
+    const uint32_t writes = node.store->store_count();
+
+    SecurityEngine engine(kNodeA, node.store);
+    const Result result = engine.Init(test::kVectorNetworkKey);
+    ASSERT_FALSE(result);
+    EXPECT_EQ(result.getErrorCode(),
+              LoraMesherErrorCode::kSecurityRecordCorrupt);
+    EXPECT_EQ(node.store->store_count(), writes);
+}
+
+// Section 5.3, rule T4. When the application asks for it, a record that
+// cannot be decoded is replaced by one without a term: the node joins and
+// exchanges frames as a member, and does not become a manager.
+// Lean: safe_exhausted_node_refuses_role.
+TEST_F(SecurityEngineTest, ReplacedRecordLeavesAMemberWithoutATerm) {
+    FormNetwork();
+    node_a_.store->CorruptRecord();
+    node_a_.engine = std::make_unique<SecurityEngine>(kNodeA, node_a_.store);
+    ASSERT_TRUE(node_a_.engine->Init(test::kVectorNetworkKey, true));
+    EXPECT_TRUE(node_a_.engine->RecordWasReplaced());
+    node_a_.engine->SetConfigHash(kConfigHash);
+    node_a_.engine->SetEventCallback(
+        [this](SecurityEvent event, uint32_t value) {
+            node_a_.events.emplace_back(event, value);
+        });
+    SecurityRecord record;
+    ASSERT_TRUE(node_a_.store->Load(record));
+    EXPECT_EQ(record.reserved_term, kTermMax);
+
+    EXPECT_FALSE(
+        node_a_.engine->StartTerm(kNetworkId, Sched(3), SuperframeStart(3)));
+    EXPECT_EQ(node_a_.CountEvents(SecurityEvent::kTermSpaceExhausted), 1u);
+    EXPECT_FALSE(node_a_.engine->IsManager());
+
+    const std::vector<uint8_t> beacon = NextSuperframe(3);
+    ASSERT_EQ(HearBeacon(node_a_, beacon, 3).verdict, BeaconVerdict::kFollow);
+    Join(node_a_, 3);
+
+    // The next boot reads the new record
+    node_a_.Boot();
+    EXPECT_FALSE(node_a_.engine->RecordWasReplaced());
+}
+
+// A store that cannot be read is not written, with or without the request
+TEST(SecurityEngineRecord, UnreadableStoreIsNeverReplaced) {
+    class UnreadableStore : public ISecurityStore {
+       public:
+        Result Load(SecurityRecord&) override {
+            return Result(LoraMesherErrorCode::kHardwareError, "No storage");
+        }
+
+        Result Store(const SecurityRecord&) override {
+            ++writes;
+            return Result::Success();
+        }
+
+        uint32_t writes = 0;
+    };
+
+    auto store = std::make_shared<UnreadableStore>();
+    SecurityEngine engine(kNodeA, store);
+    const Result result = engine.Init(test::kVectorNetworkKey, true);
+    ASSERT_FALSE(result);
+    EXPECT_EQ(result.getErrorCode(), LoraMesherErrorCode::kHardwareError);
+    EXPECT_EQ(store->writes, 0u);
+}
+
 // --- Failed checks ----------------------------------------------------------
 
 /// Offers @p count frames with a wrong tag to @p node

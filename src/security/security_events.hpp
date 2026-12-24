@@ -32,6 +32,7 @@ enum class SecurityEvent : uint8_t {
     kProtectedNetworkOnChannel,  ///< Tagged frames heard by a plain node
     kTimeJumpNeedsRejoin,  ///< A beacon far ahead of the node's time, it rejoins
     kSnapshotSecurityMismatch,  ///< Resume snapshot of another key or mode
+    kSecurityRecordReplaced,  ///< Record not decodable, replaced: no term left
 };
 
 /// Counters of the authenticated mode, all since the node was configured

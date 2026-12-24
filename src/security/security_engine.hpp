@@ -106,8 +106,16 @@ class SecurityEngine {
      *
      * A record that belongs to another key is replaced by a fresh one that
      * keeps only the boot number.
+     *
+     * A record that cannot be decoded gives kSecurityRecordCorrupt. With
+     * @p replace_corrupt_record it is replaced by a record that has no
+     * term left: the node works as a member and does not take the manager
+     * role under this key, because the terms it used are not known.
      */
-    Result Init(const Key128& network_key);
+    Result Init(const Key128& network_key, bool replace_corrupt_record = false);
+
+    /// Init() replaced a record that could not be decoded
+    bool RecordWasReplaced() const { return record_replaced_; }
 
     void SetEventCallback(SecurityEventCallback callback);
 
@@ -294,6 +302,7 @@ class SecurityEngine {
     uint8_t config_hash_ = 0;
     bool is_manager_ = false;
     bool key_changed_ = false;
+    bool record_replaced_ = false;
 
     mutable std::mutex stats_mutex_;
     SecurityStats stats_;

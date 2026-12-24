@@ -85,7 +85,8 @@ SecurityEngine::SecurityEngine(AddressType node_address,
       store_(std::move(store)),
       tagger_(std::move(backend)) {}
 
-Result SecurityEngine::Init(const Key128& network_key) {
+Result SecurityEngine::Init(const Key128& network_key,
+                            bool replace_corrupt_record) {
     if (!store_) {
         return Result(LoraMesherErrorCode::kInvalidState, "No security store");
     }
@@ -96,7 +97,26 @@ Result SecurityEngine::Init(const Key128& network_key) {
     SecurityRecord record;
     Result loaded = store_->Load(record);
     if (!loaded) {
-        return loaded;
+        if (loaded.getErrorCode() != LoraMesherErrorCode::kSerializationError) {
+            // The store could not be read: nothing is known and nothing is
+            // written
+            return loaded;
+        }
+        if (!replace_corrupt_record) {
+            return Result(LoraMesherErrorCode::kSecurityRecordCorrupt,
+                          "The security record cannot be decoded");
+        }
+        // The terms this node used are not known, so it keeps none. A
+        // resume snapshot is not applied either.
+        record = SecurityRecord{};
+        record.key_check = tagger_.KeyCheck();
+        record.reserved_term = kTermMax;
+        Result stored = store_->Store(record);
+        if (!stored) {
+            return stored;
+        }
+        record_replaced_ = true;
+        key_changed_ = true;
     }
     if (record.key_check != tagger_.KeyCheck()) {
         // A record of another key, or no record yet: only the boot number

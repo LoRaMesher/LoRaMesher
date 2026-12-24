@@ -418,8 +418,9 @@ Result LoRaMeshProtocol::ConfigureSecurity() {
     } else {
         auto engine =
             std::make_shared<security::SecurityEngine>(node_address_, store);
-        result = engine->Init(key);
+        result = engine->Init(key, config_.getSecurityRecordRecovery());
         if (result) {
+            security_record_replaced_ = engine->RecordWasReplaced();
             engine->SetEventCallback(
                 [this](security::SecurityEvent event, uint32_t value) {
                     if (security_event_callback_) {
@@ -634,6 +635,16 @@ Result LoRaMeshProtocol::Start() {
     }
 
     LOG_DEBUG("Starting LoRaMesh protocol... for node 0x%04X", node_address_);
+
+    if (security_record_replaced_) {
+        // Reported once, at the first start after the record was replaced
+        security_record_replaced_ = false;
+        LOG_WARNING("Security record replaced: this node has no term left");
+        if (security_event_callback_) {
+            security_event_callback_(
+                security::SecurityEvent::kSecurityRecordReplaced, 0);
+        }
+    }
 
     DrainProtocolQueues();
 

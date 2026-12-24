@@ -651,6 +651,24 @@ class LoRaMeshProtocolConfig : public BaseProtocolConfig {
     }
 
     /**
+     * @brief Chooses what a node does with a stored security record that
+     * cannot be decoded
+     *
+     * Off (default): the node does not start and reports
+     * kSecurityRecordCorrupt. On: the record is replaced by one that has no
+     * term left, the node reports kSecurityRecordReplaced, works as a member
+     * and does not take the manager role under this network key.
+     */
+    void setSecurityRecordRecovery(bool enabled) {
+        security_record_recovery_ = enabled;
+    }
+
+    /**
+     * @brief Whether a security record that cannot be decoded is replaced
+     */
+    bool getSecurityRecordRecovery() const { return security_record_recovery_; }
+
+    /**
      * @brief Get the subslot config for sync beacon slots
      *
      * @return const SubslotConfig& Sync beacon subslot configuration
@@ -832,6 +850,8 @@ class LoRaMeshProtocolConfig : public BaseProtocolConfig {
     security::NetworkKeySlot network_key_;
     /// Non-volatile record of the authenticated mode
     std::shared_ptr<security::ISecurityStore> security_store_;
+    /// Replace a security record that cannot be decoded
+    bool security_record_recovery_ = false;
 
     /// Subslot config for sync beacon TX slots (ADDRESS_HASH by default).
     /// A deterministic per-superframe hash of the address reshuffles same-hop

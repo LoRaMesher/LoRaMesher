@@ -1015,6 +1015,8 @@ class LoRaMeshProtocol : public Protocol {
     uint8_t tag_check_cap_ = 2;
     /// Frames of the other kind dropped until the last superframe start
     uint32_t other_kind_drops_seen_ = 0;
+    /// The stored security record was replaced when the node was configured
+    bool security_record_replaced_ = false;
     /// A discarded resume snapshot is still in the store
     bool state_erase_pending_ = false;
     /// Superframes in a row that brought frames of the other kind

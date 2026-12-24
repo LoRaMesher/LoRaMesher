@@ -53,6 +53,12 @@ class MemorySecurityStore : public ISecurityStore {
         return Result::Success();
     }
 
+    /// Damages the stored record: its check value no longer matches
+    void CorruptRecord() {
+        has_record_ = true;
+        bytes_[0] ^= 0xFF;
+    }
+
     /// Makes the next @p count writes fail and leave the record unchanged
     void FailNextWrites(uint32_t count) { failing_writes_ = count; }
 

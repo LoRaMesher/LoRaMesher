@@ -85,7 +85,9 @@ Result LoraMesher::InitializeProtocol() {
         if (!last_error && (last_error.getErrorCode() ==
                                 LoraMesherErrorCode::kSecurityNotConfigured ||
                             last_error.getErrorCode() ==
-                                LoraMesherErrorCode::kSecurityNotBuilt)) {
+                                LoraMesherErrorCode::kSecurityNotBuilt ||
+                            last_error.getErrorCode() ==
+                                LoraMesherErrorCode::kSecurityRecordCorrupt)) {
             return last_error;
         }
         return Result(LoraMesherErrorCode::kConfigurationError,

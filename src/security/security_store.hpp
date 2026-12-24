@@ -48,7 +48,8 @@ class ISecurityStore {
      * @brief Reads the record
      *
      * A store that holds no record yet returns success and leaves a
-     * default record. An error means the store could not be read.
+     * default record. kSerializationError means that a record is stored and
+     * cannot be decoded. Any other error means the store could not be read.
      */
     virtual Result Load(SecurityRecord& record) = 0;
 

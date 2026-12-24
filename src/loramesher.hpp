@@ -911,6 +911,31 @@ class LoraMesher::Builder {
     }
 
     /**
+     * @brief Lets a node start when its stored security record cannot be
+     * decoded
+     *
+     * Without this call such a node does not start and Start() returns
+     * kSecurityRecordCorrupt. With it the record is replaced by one that
+     * has no term left: the node reports kSecurityRecordReplaced, works as
+     * a member, and does not take the manager role until the network key
+     * changes. Must follow withLoRaMeshProtocol().
+     *
+     * @param enabled Replace a record that cannot be decoded
+     * @return Builder& Reference to this builder for method chaining
+     */
+    Builder& withSecurityRecordRecovery(bool enabled = true) {
+        auto protocol_config = config_.getProtocolConfig();
+        if (protocol_config.getProtocolType() ==
+            protocols::ProtocolType::kLoraMesh) {
+            auto lora_config = protocol_config.getLoRaMeshConfig();
+            lora_config.setSecurityRecordRecovery(enabled);
+            protocol_config.setLoRaMeshConfig(lora_config);
+            config_.setProtocolConfig(protocol_config);
+        }
+        return *this;
+    }
+
+    /**
      * @brief Set the store that keeps the mesh state across resets
      *
      * Use an RtcStateStore to survive deep sleep and an NvsStateStore to
