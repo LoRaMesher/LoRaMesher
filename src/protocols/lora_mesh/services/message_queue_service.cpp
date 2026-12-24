@@ -96,6 +96,22 @@ Result MessageQueueService::RequeueMessage(
     return Result::Success();
 }
 
+Result MessageQueueService::RequeueMessageFirst(
+    types::protocols::lora_mesh::SlotAllocation::SlotType type,
+    std::unique_ptr<BaseMessage> message) {
+
+    size_t idx = static_cast<size_t>(type);
+    if (idx == 0 || idx >= kNumSlotTypes) {
+        return Result(LoraMesherErrorCode::kInvalidArgument,
+                      "Invalid slot type");
+    }
+
+    std::lock_guard<std::mutex> lock(queue_mutex_);
+    auto& queue = message_queues_[idx];
+    queue.insert(queue.begin(), std::move(message));
+    return Result::Success();
+}
+
 bool MessageQueueService::IsQueueEmpty(
     types::protocols::lora_mesh::SlotAllocation::SlotType type) const {
 

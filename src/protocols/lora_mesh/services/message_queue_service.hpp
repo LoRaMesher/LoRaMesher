@@ -73,6 +73,22 @@ class MessageQueueService : public IMessageQueueService {
         std::unique_ptr<BaseMessage> message);
 
     /**
+     * @brief Put back a message taken with ExtractMessageOfType() as the
+     * next one to be taken
+     *
+     * Like RequeueMessage(), with the message at the head of the queue, so
+     * the order of the queue is the order before the message was taken.
+     *
+     * @param type Slot type of the queue the message was taken from
+     * @param message The message to put back
+     * @return Result kSuccess if queued; kInvalidArgument if the slot type is
+     *         out of range.
+     */
+    Result RequeueMessageFirst(
+        types::protocols::lora_mesh::SlotAllocation::SlotType type,
+        std::unique_ptr<BaseMessage> message);
+
+    /**
      * @brief Set maximum queue size
      *
      * @param max_size Maximum size (0 = unlimited)

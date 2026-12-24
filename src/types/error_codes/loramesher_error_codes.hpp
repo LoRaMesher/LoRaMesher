@@ -12,31 +12,32 @@ namespace loramesher {
  * Defines all possible error conditions that can occur during radio operations.
  */
 enum class LoraMesherErrorCode {
-    kSuccess = 0,         ///< Operation completed successfully
-    kUnknownError,        ///< Unknown error occurred
-    kConfigurationError,  ///< Failed to configure radio parameters
-    kTransmissionError,   ///< Failed to transmit data
-    kReceptionError,      ///< Failed to receive data
-    kInvalidState,        ///< Radio in invalid state for operation
-    kHardwareError,       ///< Hardware-level error occurred
-    kTimeout,             ///< Operation timed out
-    kInvalidParameter,    ///< Invalid parameter provided
-    kBufferOverflow,      ///< Buffer overflow detected
-    kNotInitialized,      ///< Radio not initialized
-    kCrcError,            ///< CRC check failed
-    kPreambleError,       ///< Preamble detection failed
-    kSyncWordError,       ///< Sync word validation failed
-    kFrequencyError,      ///< Frequency setting error
-    kCalibrationError,    ///< Calibration failed
-    kMemoryError,         ///< Memory allocation/access error
-    kBusyError,           ///< Radio busy with another operation
-    kInterruptError,      ///< Interrupt handling error
-    kModulationError,     ///< Modulation parameter error
-    kInvalidArgument,     ///< Invalid argument error
-    kNotImplemented,      ///< Feature not implemented
-    kSerializationError,  ///< Failed message serialization
-    kNoRoute,             ///< No route to destination
-    kQueueFull,           ///< Message queue at capacity
+    kSuccess = 0,            ///< Operation completed successfully
+    kUnknownError,           ///< Unknown error occurred
+    kConfigurationError,     ///< Failed to configure radio parameters
+    kTransmissionError,      ///< Failed to transmit data
+    kReceptionError,         ///< Failed to receive data
+    kInvalidState,           ///< Radio in invalid state for operation
+    kHardwareError,          ///< Hardware-level error occurred
+    kTimeout,                ///< Operation timed out
+    kInvalidParameter,       ///< Invalid parameter provided
+    kBufferOverflow,         ///< Buffer overflow detected
+    kNotInitialized,         ///< Radio not initialized
+    kCrcError,               ///< CRC check failed
+    kPreambleError,          ///< Preamble detection failed
+    kSyncWordError,          ///< Sync word validation failed
+    kFrequencyError,         ///< Frequency setting error
+    kCalibrationError,       ///< Calibration failed
+    kMemoryError,            ///< Memory allocation/access error
+    kBusyError,              ///< Radio busy with another operation
+    kInterruptError,         ///< Interrupt handling error
+    kModulationError,        ///< Modulation parameter error
+    kInvalidArgument,        ///< Invalid argument error
+    kNotImplemented,         ///< Feature not implemented
+    kSerializationError,     ///< Failed message serialization
+    kNoRoute,                ///< No route to destination
+    kQueueFull,              ///< Message queue at capacity
+    kSecurityNotConfigured,  ///< Authenticated mode without a key or a store
 };
 
 /**
@@ -121,6 +122,8 @@ class LoraMesherErrorCategory : public std::error_category {
                 return "No route to destination";
             case LoraMesherErrorCode::kQueueFull:
                 return "Message queue full";
+            case LoraMesherErrorCode::kSecurityNotConfigured:
+                return "Authenticated mode needs a network key and a store";
             default:
                 return "Unknown error";
         }

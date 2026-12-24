@@ -1,0 +1,494 @@
+/**
+ * @file authenticated_mode_network_test.cpp
+ * @brief Networks of nodes in authenticated mode, and nodes of both modes on
+ * one channel
+ */
+
+#include <gtest/gtest.h>
+
+#include <algorithm>
+#include <map>
+#include <memory>
+#include <utility>
+#include <vector>
+
+#include "lora_mesh_test_fixture.hpp"
+#include "security/frame_tag.hpp"
+#include "security/memory_security_store.hpp"
+#include "security/security_events.hpp"
+#include "types/messages/loramesher/data_header.hpp"
+
+namespace loramesher {
+namespace test {
+
+using ProtocolState = protocols::lora_mesh::INetworkService::ProtocolState;
+using security::SecurityEvent;
+
+namespace {
+
+constexpr security::Key128 kNetworkKey = {0x00, 0x01, 0x02, 0x03, 0x04, 0x05,
+                                          0x06, 0x07, 0x08, 0x09, 0x0A, 0x0B,
+                                          0x0C, 0x0D, 0x0E, 0x0F};
+
+constexpr security::Key128 kOtherKey = {0xF0, 0xE1, 0xD2, 0xC3, 0xB4, 0xA5,
+                                        0x96, 0x87, 0x78, 0x69, 0x5A, 0x4B,
+                                        0x3C, 0x2D, 0x1E, 0x0F};
+
+}  // namespace
+
+class AuthenticatedModeNetworkTests : public LoRaMeshTestFixture {
+   protected:
+    /// A node in authenticated mode. Its store outlives a reboot.
+    TestNode& CreateAuthenticatedNode(
+        const std::string& name, AddressType address, NodeRole role,
+        const security::Key128& key = kNetworkKey) {
+        auto store = std::make_shared<security::MemorySecurityStore>();
+        stores_[address] = store;
+        TestNode& node = CreateNode(
+            name, address, role, PinConfig(), RadioConfig(),
+            [key, store](LoRaMeshProtocolConfig& config) {
+                config.setSecurityMode(security::SecurityMode::kAuthenticated);
+                config.setNetworkKey(key);
+                config.setSecurityStore(store);
+            });
+        WatchEvents(node);
+        return node;
+    }
+
+    /// Collects the events of the authenticated mode of @p node
+    void WatchEvents(TestNode& node) {
+        if (!node.protocol) {
+            return;
+        }
+        const AddressType address = node.address;
+        node.protocol->SetSecurityEventCallback(
+            [this, address](SecurityEvent event, uint32_t /*value*/) {
+                std::lock_guard<std::mutex> lock(events_mutex_);
+                events_[address].push_back(event);
+            });
+    }
+
+    size_t CountEvents(const TestNode& node, SecurityEvent event) {
+        std::lock_guard<std::mutex> lock(events_mutex_);
+        size_t count = 0;
+        for (const SecurityEvent seen : events_[node.address]) {
+            if (seen == event) {
+                ++count;
+            }
+        }
+        return count;
+    }
+
+    void StartUntilManager(TestNode& node) {
+        ASSERT_TRUE(StartNode(node));
+        uint32_t timeout = GetDiscoveryTimeout(node) * 2 + 500;
+        ASSERT_TRUE(AdvanceTime(timeout, timeout, 15, 0,
+                                [&]() {
+                                    return node.protocol->GetState() ==
+                                           ProtocolState::NETWORK_MANAGER;
+                                }))
+            << node.name << " did not become network manager";
+    }
+
+    bool WaitUntilJoined(TestNode& node, TestNode& manager,
+                         uint32_t extra_superframes = 0) {
+        uint32_t timeout =
+            GetDiscoveryTimeout(node) * 4 +
+            GetSuperframeDuration(manager) * (6 + extra_superframes) + 2000;
+        return AdvanceTime(timeout, timeout, 15, 0, [&]() {
+            return node.protocol->GetState() ==
+                       ProtocolState::NORMAL_OPERATION &&
+                   node.protocol->GetNetworkManager() == manager.address;
+        });
+    }
+
+    void ExpectDelivery(TestNode& from, TestNode& to) {
+        to.received_messages.clear();
+        uint32_t ready_timeout = GetSuperframeDuration(from) * 6 + 2000;
+        ASSERT_TRUE(
+            AdvanceTime(ready_timeout, ready_timeout, 15, 0,
+                        [&]() {
+                            return static_cast<bool>(
+                                from.protocol->IsReadyToSend(to.address));
+                        }))
+            << from.name << " never became ready to send to " << to.name;
+        ASSERT_TRUE(SendMessage(from, to, {0xC0, 0xFF, 0xEE}));
+        uint32_t timeout = GetSuperframeDuration(from) * 6 + 2000;
+        EXPECT_TRUE(AdvanceTime(
+            timeout, timeout, 15, 0,
+            [&]() { return HasReceivedMessageFrom(to, from.address); }))
+            << to.name << " did not receive data from " << from.name;
+    }
+
+    /// Frames a node sent, split by the protected bit of the type
+    std::pair<size_t, size_t> CountSentFrames(const TestNode& node) {
+        size_t tagged = 0;
+        size_t plain = 0;
+        for (const auto& frame :
+             virtual_network_.GetSentMessages(node.address)) {
+            if (frame.size() > 4 && (frame[4] & 0x80) != 0) {
+                ++tagged;
+            } else {
+                ++plain;
+            }
+        }
+        return {tagged, plain};
+    }
+
+    std::map<AddressType, std::shared_ptr<security::MemorySecurityStore>>
+        stores_;
+    std::mutex events_mutex_;
+    std::map<AddressType, std::vector<SecurityEvent>> events_;
+};
+
+/**
+ * @brief Manager, relay and leaf in a line form a network in authenticated
+ * mode. The leaf joins through the relay, the relay forwards the beacons and
+ * data crosses both hops. Section 13 test 24 (not modelled): the multi-hop
+ * network synchronises and stays in normal operation.
+ */
+TEST_F(AuthenticatedModeNetworkTests, LineNetworkFormsAndDelivers) {
+    auto& manager =
+        CreateAuthenticatedNode("Manager", 0x1001, NodeRole::NETWORK_MANAGER);
+    auto& relay = CreateAuthenticatedNode("Relay", 0x1002, NodeRole::NODE_ONLY);
+    auto& leaf = CreateAuthenticatedNode("Leaf", 0x1003, NodeRole::NODE_ONLY);
+    SetLinkStatus(manager, relay, true);
+    SetLinkStatus(relay, leaf, true);
+    SetLinkStatus(manager, leaf, false);
+
+    EXPECT_EQ(manager.protocol->GetSecurityMode(),
+              security::SecurityMode::kAuthenticated);
+
+    StartUntilManager(manager);
+    ASSERT_TRUE(StartNode(relay));
+    ASSERT_TRUE(WaitUntilJoined(relay, manager)) << "relay did not join";
+    ASSERT_TRUE(StartNode(leaf));
+    ASSERT_TRUE(WaitUntilJoined(leaf, manager, 6)) << "leaf did not join";
+
+    ExpectDelivery(leaf, manager);
+    ExpectDelivery(manager, leaf);
+
+    // Every frame on the air carries the protected bit
+    for (const TestNode* node : {&manager, &relay, &leaf}) {
+        const auto [tagged, plain] = CountSentFrames(*node);
+        EXPECT_GT(tagged, 0u) << node->name;
+        EXPECT_EQ(plain, 0u) << node->name;
+    }
+    // Beacons are the 29-byte protected layout, from manager and relay
+    for (const TestNode* node : {&manager, &relay}) {
+        size_t beacons = 0;
+        for (const auto& frame :
+             virtual_network_.GetSentMessages(node->address)) {
+            if (frame.size() > 6 && frame[4] == 0xC1) {
+                ++beacons;
+                EXPECT_EQ(frame.size(), 29u);
+                EXPECT_EQ(frame[5], 23);
+                EXPECT_EQ(frame[6] & 0x1F, 0x02);
+            }
+        }
+        EXPECT_GT(beacons, 0u) << node->name;
+    }
+
+    // The nodes stay synchronised over the following superframes
+    const uint32_t settle = GetSuperframeDuration(manager) * 6;
+    AdvanceTime(settle, settle, 15, 0, []() { return false; });
+    EXPECT_EQ(relay.protocol->GetState(), ProtocolState::NORMAL_OPERATION);
+    EXPECT_EQ(leaf.protocol->GetState(), ProtocolState::NORMAL_OPERATION);
+
+    // Rule S1 on the air: no node sent the same bytes twice, so no stamp
+    // was used for two frames
+    for (const TestNode* node : {&manager, &relay, &leaf}) {
+        auto frames = virtual_network_.GetSentMessages(node->address);
+        std::sort(frames.begin(), frames.end());
+        EXPECT_EQ(std::adjacent_find(frames.begin(), frames.end()),
+                  frames.end())
+            << node->name << " sent one frame twice";
+    }
+
+    // Section 13 test 24: over two hops every sender and receiver computed
+    // the same slot for every frame, so no tag check failed
+    for (const TestNode* node : {&manager, &relay, &leaf}) {
+        const security::SecurityStats stats =
+            node->protocol->GetSecurityStats();
+        EXPECT_GT(stats.tx_sealed, 0u) << node->name;
+        EXPECT_GT(stats.rx_accepted, 0u) << node->name;
+        EXPECT_EQ(stats.rx_auth_failed, 0u) << node->name;
+        EXPECT_EQ(stats.rx_plain_dropped, 0u) << node->name;
+        EXPECT_EQ(stats.fail_count, 0u) << node->name;
+        EXPECT_EQ(stats.terms_used, 1u) << node->name;
+    }
+}
+
+/**
+ * @brief Section 13 test 22, section 8. A node in authenticated mode and a
+ * plain network ignore each other and both report it. The node then creates
+ * its own network. Lean: safe_mixed_accept_only_own_kind.
+ */
+TEST_F(AuthenticatedModeNetworkTests, PlainAndAuthenticatedNodesStayApart) {
+    auto& plain_manager = CreateManagerNode("PlainManager", 0x1001);
+    WatchEvents(plain_manager);
+    auto& node =
+        CreateAuthenticatedNode("Authenticated", 0x1002, NodeRole::AUTO);
+    SetLinkStatus(plain_manager, node, true);
+
+    StartUntilManager(plain_manager);
+    ASSERT_TRUE(StartNode(node));
+    EXPECT_FALSE(WaitUntilJoined(node, plain_manager));
+
+    // The authenticated node made its own network next to the plain one
+    EXPECT_EQ(node.protocol->GetState(), ProtocolState::NETWORK_MANAGER);
+    EXPECT_NE(node.protocol->GetNetworkManager(), plain_manager.address);
+    EXPECT_EQ(plain_manager.protocol->GetNetworkNodes().size(), 0u);
+
+    const uint32_t more = GetSuperframeDuration(plain_manager) * 6;
+    AdvanceTime(more, more, 15, 0, []() { return false; });
+
+    const security::SecurityStats node_stats =
+        node.protocol->GetSecurityStats();
+    EXPECT_GT(node_stats.rx_plain_dropped, 0u);
+    EXPECT_EQ(node_stats.rx_accepted, 0u);
+    EXPECT_EQ(CountEvents(node, SecurityEvent::kPlainNetworkOnChannel), 1u);
+
+    const security::SecurityStats plain_stats =
+        plain_manager.protocol->GetSecurityStats();
+    EXPECT_GT(plain_stats.rx_protected_dropped, 0u);
+    EXPECT_EQ(plain_stats.tx_sealed, 0u);
+    EXPECT_EQ(
+        CountEvents(plain_manager, SecurityEvent::kProtectedNetworkOnChannel),
+        1u);
+    EXPECT_EQ(plain_manager.protocol->GetSecurityMode(),
+              security::SecurityMode::kDisabled);
+}
+
+/**
+ * @brief Section 13 test 22, section 8.4. Two networks with different keys
+ * stay apart and count each other's frames as failed checks.
+ */
+TEST_F(AuthenticatedModeNetworkTests, TwoKeysStayApart) {
+    auto& manager =
+        CreateAuthenticatedNode("Manager", 0x1001, NodeRole::NETWORK_MANAGER);
+    auto& stranger = CreateAuthenticatedNode("Stranger", 0x1002,
+                                             NodeRole::NODE_ONLY, kOtherKey);
+    SetLinkStatus(manager, stranger, true);
+
+    StartUntilManager(manager);
+    ASSERT_TRUE(StartNode(stranger));
+    EXPECT_FALSE(WaitUntilJoined(stranger, manager));
+
+    EXPECT_EQ(stranger.protocol->GetState(), ProtocolState::DISCOVERY);
+    const security::SecurityStats stats = stranger.protocol->GetSecurityStats();
+    EXPECT_GT(stats.rx_auth_failed, 0u);
+    EXPECT_EQ(stats.fail_count, stats.rx_auth_failed);
+    EXPECT_EQ(stats.rx_accepted, 0u);
+    EXPECT_EQ(stats.tx_sealed, 0u);
+    EXPECT_EQ(manager.protocol->GetNetworkNodes().size(), 0u);
+}
+
+/**
+ * @brief Section 13 test 21. With the mode off a network forms as before:
+ * no frame carries the protected bit and the tag code is never called.
+ * Lean: safe_off_is_transparent.
+ */
+TEST_F(AuthenticatedModeNetworkTests, ModeOffRunsNoTagCode) {
+    const uint32_t cmac_calls = security::FrameTagger::TotalCmacCalls();
+    auto& manager = CreateManagerNode("Manager", 0x1001);
+    auto& node = CreateNode("Node", 0x1002, NodeRole::NODE_ONLY);
+    SetLinkStatus(manager, node, true);
+
+    StartUntilManager(manager);
+    ASSERT_TRUE(StartNode(node));
+    ASSERT_TRUE(WaitUntilJoined(node, manager));
+    ExpectDelivery(node, manager);
+
+    EXPECT_EQ(security::FrameTagger::TotalCmacCalls(), cmac_calls);
+    for (const TestNode* each : {&manager, &node}) {
+        const auto [tagged, plain] = CountSentFrames(*each);
+        EXPECT_EQ(tagged, 0u) << each->name;
+        EXPECT_GT(plain, 0u) << each->name;
+        EXPECT_EQ(each->protocol->GetSecurityMode(),
+                  security::SecurityMode::kDisabled);
+        const security::SecurityStats stats =
+            each->protocol->GetSecurityStats();
+        EXPECT_EQ(stats.tx_sealed, 0u);
+        EXPECT_EQ(stats.rx_accepted, 0u);
+        EXPECT_EQ(stats.rx_protected_dropped, 0u);
+    }
+}
+
+/**
+ * @brief Section 10. The payload limit a node reports is 4 bytes lower in
+ * authenticated mode. A payload at the limit is delivered in a frame that
+ * is as long on the air as the longest plain frame, and one byte more is
+ * refused. Lean: cost_max_payload.
+ */
+TEST_F(AuthenticatedModeNetworkTests, LargestPayloadFillsThePacket) {
+    auto& manager =
+        CreateAuthenticatedNode("Manager", 0x1001, NodeRole::NETWORK_MANAGER);
+    auto& node = CreateAuthenticatedNode("Node", 0x1002, NodeRole::NODE_ONLY);
+    auto& plain = CreateNode("Plain", 0x1003, NodeRole::NODE_ONLY);
+    SetLinkStatus(manager, node, true);
+    SetLinkStatus(manager, plain, false);
+    SetLinkStatus(node, plain, false);
+
+    const size_t limit = node.protocol->GetMaxDataPayloadSize();
+    const size_t plain_limit = plain.protocol->GetMaxDataPayloadSize();
+    ASSERT_GT(limit, 0u);
+    EXPECT_EQ(limit + 4, plain_limit);
+
+    StartUntilManager(manager);
+    ASSERT_TRUE(StartNode(node));
+    ASSERT_TRUE(WaitUntilJoined(node, manager));
+    ExpectDelivery(node, manager);
+
+    EXPECT_FALSE(
+        SendMessage(node, manager, std::vector<uint8_t>(limit + 1, 0x5A)));
+    manager.received_messages.clear();
+    ASSERT_TRUE(SendMessage(node, manager, std::vector<uint8_t>(limit, 0x5A)));
+    const uint32_t timeout = GetSuperframeDuration(node) * 6 + 2000;
+    EXPECT_TRUE(AdvanceTime(timeout, timeout, 15, 0, [&]() {
+        return HasReceivedMessageFrom(manager, node.address);
+    }));
+
+    size_t longest = 0;
+    for (const auto& frame : virtual_network_.GetSentMessages(node.address)) {
+        longest = std::max(longest, frame.size());
+    }
+    const size_t plain_overhead =
+        BaseHeader::Size() + DataHeader::DataFieldsSize();
+    EXPECT_EQ(longest, plain_overhead + plain_limit);
+    EXPECT_EQ(longest, plain_overhead + limit + 4);
+}
+
+/**
+ * @brief Rule S5, section 13 test 5 at the level of the protocol. A frame
+ * that the node may not seal yet stays in the queue and leaves later, once.
+ * Here three messages are queued straight after the join, below the node's
+ * floor. They arrive once each and in their order.
+ * Lean: safe_two_marks_seal_unique.
+ */
+TEST_F(AuthenticatedModeNetworkTests, FrameThatIsNotSealedStaysInTheQueue) {
+    auto& manager =
+        CreateAuthenticatedNode("Manager", 0x1001, NodeRole::NETWORK_MANAGER);
+    auto& node = CreateAuthenticatedNode("Node", 0x1002, NodeRole::NODE_ONLY);
+    SetLinkStatus(manager, node, true);
+
+    StartUntilManager(manager);
+    ASSERT_TRUE(StartNode(node));
+    ASSERT_TRUE(WaitUntilJoined(node, manager));
+    const uint32_t ready_timeout = GetSuperframeDuration(node) * 2;
+    ASSERT_TRUE(AdvanceTime(ready_timeout, ready_timeout, 15, 0, [&]() {
+        return static_cast<bool>(node.protocol->IsReadyToSend(manager.address));
+    }));
+    manager.received_messages.clear();
+    ASSERT_TRUE(SendMessage(node, manager, {0x51, 0x01}));
+    ASSERT_TRUE(SendMessage(node, manager, {0x51, 0x02}));
+    ASSERT_TRUE(SendMessage(node, manager, {0x51, 0x03}));
+
+    const auto from_node = [&]() {
+        std::vector<uint8_t> order;
+        for (const auto& message : manager.received_messages) {
+            const auto payload = message.GetPayload();
+            if (message.GetSource() == node.address && payload.size() == 2 &&
+                payload[0] == 0x51) {
+                order.push_back(payload[1]);
+            }
+        }
+        return order;
+    };
+    const uint32_t timeout = GetSuperframeDuration(node) * 10 + 2000;
+    ASSERT_TRUE(AdvanceTime(timeout, timeout, 15, 0,
+                            [&]() { return from_node().size() >= 3; }));
+    EXPECT_GT(node.protocol->GetSecurityStats().tx_seal_refused, 0u);
+
+    // Every frame went out once, in the order it was queued
+    const uint32_t more = GetSuperframeDuration(node) * 3;
+    AdvanceTime(more, more, 15, 0, []() { return false; });
+    EXPECT_EQ(from_node(), (std::vector<uint8_t>{0x01, 0x02, 0x03}));
+}
+
+/**
+ * @brief A manager that loses power starts a new network in a new term taken
+ * from its flash record. Its member loses the old network, joins the new one
+ * and data flows again. No beacon time is sent twice. Section 13 test 14.
+ * Lean: safe_manager_time_unique.
+ */
+TEST_F(AuthenticatedModeNetworkTests, ManagerRestartStartsANewTerm) {
+    auto& manager =
+        CreateAuthenticatedNode("Manager", 0x1001, NodeRole::NETWORK_MANAGER);
+    auto& node = CreateAuthenticatedNode("Node", 0x1002, NodeRole::NODE_ONLY);
+    SetLinkStatus(manager, node, true);
+
+    StartUntilManager(manager);
+    ASSERT_TRUE(StartNode(node));
+    ASSERT_TRUE(WaitUntilJoined(node, manager));
+    ExpectDelivery(node, manager);
+    EXPECT_EQ(manager.protocol->GetSecurityStats().terms_used, 1u);
+
+    ShutdownNode(manager);
+    ASSERT_TRUE(BootNode(manager));
+    WatchEvents(manager);
+    const uint32_t timeout = GetDiscoveryTimeout(manager) * 2 + 500;
+    ASSERT_TRUE(AdvanceTime(timeout, timeout, 15, 0, [&]() {
+        return manager.protocol->GetState() == ProtocolState::NETWORK_MANAGER;
+    }));
+    EXPECT_EQ(manager.protocol->GetSecurityStats().terms_used, 2u);
+
+    // The member joins the network of the restarted manager
+    const uint32_t rejoin_timeout =
+        GetDiscoveryTimeout(node) * 4 + GetSuperframeDuration(manager) * 40;
+    ASSERT_TRUE(AdvanceTime(rejoin_timeout, rejoin_timeout, 15, 0, [&]() {
+        return node.protocol->GetState() == ProtocolState::NORMAL_OPERATION &&
+               !manager.protocol->GetNetworkNodes().empty();
+    })) << "node did not return";
+    // A member exchanges data from the second superframe after its join
+    const uint32_t settle = GetSuperframeDuration(manager) * 3;
+    AdvanceTime(settle, settle, 15, 0, []() { return false; });
+    ExpectDelivery(node, manager);
+    ExpectDelivery(manager, node);
+    EXPECT_EQ(node.protocol->GetSecurityStats().terms_used, 2u);
+
+    // No beacon time was sent twice
+    std::vector<uint32_t> times;
+    for (const auto& frame :
+         virtual_network_.GetSentMessages(manager.address)) {
+        if (frame.size() == 29 && frame[4] == 0xC1) {
+            times.push_back(static_cast<uint32_t>(frame[21]) |
+                            (static_cast<uint32_t>(frame[22]) << 8) |
+                            (static_cast<uint32_t>(frame[23]) << 16) |
+                            (static_cast<uint32_t>(frame[24]) << 24));
+        }
+    }
+    ASSERT_GT(times.size(), 4u);
+    for (size_t i = 1; i < times.size(); ++i) {
+        EXPECT_GT(times[i], times[i - 1]) << "beacon " << i;
+    }
+}
+
+/**
+ * @brief A member that loses power joins again with a new challenge.
+ * Section 13 test 13 at the level of the protocol.
+ */
+TEST_F(AuthenticatedModeNetworkTests, MemberRestartJoinsAgain) {
+    auto& manager =
+        CreateAuthenticatedNode("Manager", 0x1001, NodeRole::NETWORK_MANAGER);
+    auto& node = CreateAuthenticatedNode("Node", 0x1002, NodeRole::NODE_ONLY);
+    SetLinkStatus(manager, node, true);
+
+    StartUntilManager(manager);
+    ASSERT_TRUE(StartNode(node));
+    ASSERT_TRUE(WaitUntilJoined(node, manager));
+    security::SecurityRecord first;
+    ASSERT_TRUE(stores_[node.address]->Load(first));
+    EXPECT_EQ(first.boot_number, 1u);
+
+    ShutdownNode(node);
+    ASSERT_TRUE(BootNode(node));
+    ASSERT_TRUE(WaitUntilJoined(node, manager, 20));
+    security::SecurityRecord second;
+    ASSERT_TRUE(stores_[node.address]->Load(second));
+    EXPECT_EQ(second.boot_number, 2u);
+    ExpectDelivery(node, manager);
+}
+
+}  // namespace test
+}  // namespace loramesher

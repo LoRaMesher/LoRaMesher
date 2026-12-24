@@ -35,6 +35,7 @@ struct DeepSleepScenario {
     NodeRebootFixture::Topology topology;
     int node_count;
     float target_duty_cycle;
+    bool authenticated = false;
 };
 
 std::ostream& operator<<(std::ostream& out, const DeepSleepScenario& scenario) {
@@ -68,6 +69,7 @@ class DeepSleepTest : public NodeRebootFixture,
         spec.node_count = scenario.node_count;
         spec.member_role = NodeRole::NODE_ONLY;
         spec.target_duty_cycle = scenario.target_duty_cycle;
+        spec.authenticated = scenario.authenticated;
         spec.member_deep_sleep = TestDeepSleepPolicy();
         spec.member_light_sleep = light_sleep_clock_ppm != 0;
         spec.member_light_sleep_clock_ppm = light_sleep_clock_ppm;
@@ -457,6 +459,11 @@ TEST_P(DeepSleepTest, ReadinessBoundsTheQueueAndKeepsDeepSleep) {
 }
 
 TEST_P(DeepSleepTest, NewNodeJoinsThroughADeepSleepingSponsor) {
+    if (GetParam().authenticated) {
+        GTEST_SKIP() << "In authenticated mode a resumed member accepts only "
+                        "beacons until it has followed one, and the discovery "
+                        "band lies before that beacon";
+    }
     auto nodes = FormNetwork(GetParam());
     ASSERT_FALSE(HasFatalFailure());
     TestNode& manager = *nodes.front();
@@ -484,6 +491,34 @@ TEST_P(DeepSleepTest, NewNodeJoinsThroughADeepSleepingSponsor) {
         << "The sponsor kept deep-sleeping while the newcomer joined";
     EXPECT_EQ(CountOf(fallback_boots_, sponsor.address), 0u);
     EXPECT_EQ(ExpectDataFlows(newcomer, manager, 2), 2u);
+}
+
+// A resume snapshot saved with authenticated mode on is not resumed with the
+// mode off, and the other way round: the node boots as after a power cut.
+TEST_P(DeepSleepTest, SnapshotOfTheOtherModeIsNotResumed) {
+    auto nodes = FormNetwork(GetParam());
+    ASSERT_FALSE(HasFatalFailure());
+    ASSERT_TRUE(WaitForResumes(nodes, 1)) << DescribeNetwork(nodes);
+    TestNode& member = *nodes.back();
+    const AddressType address = member.address;
+    const size_t fallbacks = CountOf(fallback_boots_, address);
+
+    // The next boot of the member runs in the other mode
+    if (GetParam().authenticated) {
+        security_stores_.erase(address);
+    } else {
+        security_stores_[address] =
+            std::make_shared<security::MemorySecurityStore>();
+    }
+    ASSERT_TRUE(AdvanceTime(
+        superframe_ms_ * 4, superframe_ms_ * 4, kStepMs, 0,
+        [&]() { return CountOf(fallback_boots_, address) > fallbacks; }))
+        << DescribeNetwork(nodes);
+    ASSERT_NE(member.protocol, nullptr);
+    EXPECT_EQ(member.protocol->GetSecurityMode(),
+              GetParam().authenticated
+                  ? security::SecurityMode::kDisabled
+                  : security::SecurityMode::kAuthenticated);
 }
 
 TEST_P(DeepSleepTest, LateWakeFallsBackToRejoining) {
@@ -518,6 +553,21 @@ INSTANTIATE_TEST_SUITE_P(
         DeepSleepScenario{"Line3", NodeRebootFixture::Topology::kLine, 3, 1.0f},
         DeepSleepScenario{"Line4_LowDuty", NodeRebootFixture::Topology::kLine,
                           4, 0.2f}),
+    [](const ::testing::TestParamInfo<DeepSleepScenario>& info) {
+        return std::string(info.param.label);
+    });
+
+// A star with every node in authenticated mode: a member seals nothing
+// between the capture of its state and the beacon after its resume, and data
+// still reaches it exactly once. Section 13 tests 7, 8 and 9 of the
+// specification of the mode. Lean: safe_nothing_passes_before_beacon,
+// safe_slot_leaf_wakes, safe_leaf_resync.
+// A line is left out: its relay deep-sleeps before the far node has joined,
+// and a member that deep-sleeps does not sponsor a join in this mode.
+INSTANTIATE_TEST_SUITE_P(
+    Authenticated, DeepSleepTest,
+    ::testing::Values(DeepSleepScenario{
+        "Star3", NodeRebootFixture::Topology::kStar, 3, 1.0f, true}),
     [](const ::testing::TestParamInfo<DeepSleepScenario>& info) {
         return std::string(info.param.label);
     });

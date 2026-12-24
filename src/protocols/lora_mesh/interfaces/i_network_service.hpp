@@ -84,6 +84,10 @@ class INetworkService {
 
         /// When true, RTENTRY log lines include capability/data-slot fields.
         bool log_routing_capabilities = false;
+
+        /// Bytes the authenticated mode adds to every frame on air: 0 with
+        /// the mode off, 4 with it on. max_packet_size counts them.
+        uint8_t frame_overhead = 0;
     };
 
     // Node management methods

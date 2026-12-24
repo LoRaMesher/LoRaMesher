@@ -8,6 +8,9 @@
 #include <cstdint>
 #include <memory>
 #include <string>
+#include "security/network_key.hpp"
+#include "security/security_events.hpp"
+#include "security/security_store.hpp"
 #include "types/configurations/radio_configuration.hpp"
 #include "types/configurations/slot_config.hpp"
 #include "types/messages/base_message.hpp"
@@ -24,6 +27,10 @@ namespace loramesher {
  * This class provides common configuration parameters that apply to all protocol types,
  * while allowing protocol-specific configurations to extend it.
  */
+namespace protocols {
+class LoRaMeshProtocol;
+}  // namespace protocols
+
 class BaseProtocolConfig {
    public:
     /**
@@ -74,8 +81,24 @@ class BaseProtocolConfig {
      */
     virtual std::string Validate() const { return ""; }
 
+    /**
+     * @brief Selects the frame protection of the node
+     *
+     * kDisabled by default. With kAuthenticated every frame carries a
+     * 4-byte tag made with the network key. Payloads stay readable. Every
+     * node of a network uses the same mode.
+     */
+    void setSecurityMode(security::SecurityMode mode) { security_mode_ = mode; }
+
+    /**
+     * @brief Frame protection of the node
+     */
+    security::SecurityMode getSecurityMode() const { return security_mode_; }
+
    protected:
     AddressType node_address_;  ///< The node's address in the network
+    security::SecurityMode security_mode_ =
+        security::SecurityMode::kDisabled;  ///< Frame protection
 };
 
 /**
@@ -113,6 +136,12 @@ class LoRaMeshProtocolConfig : public BaseProtocolConfig {
     /// Smallest max_packet_size: a routing table frame with one entry, the
     /// largest frame a node must be able to send
     static constexpr uint8_t kMinPacketSize = 23;
+
+    /// Bytes the authenticated mode adds to every frame
+    static constexpr uint8_t kAuthenticationTagSize = 4;
+
+    /// The protocol is the only reader of the network key
+    friend class protocols::LoRaMeshProtocol;
 
     /**
      * @brief Constructor with LoRaMesh-specific parameters
@@ -586,6 +615,42 @@ class LoRaMeshProtocolConfig : public BaseProtocolConfig {
     }
 
     /**
+     * @brief Installs the 16-byte network key of the authenticated mode
+     *
+     * The same key goes on every node of the network, out of band. There
+     * is no default key. The mode is selected with setSecurityMode().
+     */
+    void setNetworkKey(const security::Key128& key) { network_key_.Set(key); }
+
+    /**
+     * @brief Whether a network key was installed and not yet consumed
+     */
+    bool hasNetworkKey() const { return network_key_.Has(); }
+
+    /**
+     * @brief Erases the network key from this configuration object
+     */
+    void clearNetworkKey() { network_key_.Clear(); }
+
+    /**
+     * @brief Sets where the authenticated mode keeps its record across
+     * power loss (terms, boot number, count of failed checks)
+     *
+     * On ESP32 the protocol uses non-volatile storage (NVS) when no store
+     * is set. A native build must set one.
+     */
+    void setSecurityStore(std::shared_ptr<security::ISecurityStore> store) {
+        security_store_ = std::move(store);
+    }
+
+    /**
+     * @brief Store of the authenticated mode, nullptr when none was set
+     */
+    std::shared_ptr<security::ISecurityStore> getSecurityStore() const {
+        return security_store_;
+    }
+
+    /**
      * @brief Get the subslot config for sync beacon slots
      *
      * @return const SubslotConfig& Sync beacon subslot configuration
@@ -669,6 +734,11 @@ class LoRaMeshProtocolConfig : public BaseProtocolConfig {
         }
         if (max_packet_size_ < kMinPacketSize) {
             return "Max packet size too small (minimum 23 bytes)";
+        }
+        if (authenticated &&
+            max_packet_size_ < kMinPacketSize + kAuthenticationTagSize) {
+            return "Max packet size too small for the authenticated mode "
+                   "(minimum 27 bytes)";
         }
         const std::string slot_error = ValidateSlotParameters();
         if (!slot_error.empty()) {
@@ -758,6 +828,10 @@ class LoRaMeshProtocolConfig : public BaseProtocolConfig {
     std::shared_ptr<storage::IStateStore> state_store_;
     /// When a member deep-sleeps (disabled by default)
     power::DeepSleepPolicy deep_sleep_policy_;
+    /// Network key until the protocol consumes it
+    security::NetworkKeySlot network_key_;
+    /// Non-volatile record of the authenticated mode
+    std::shared_ptr<security::ISecurityStore> security_store_;
 
     /// Subslot config for sync beacon TX slots (ADDRESS_HASH by default).
     /// A deterministic per-superframe hash of the address reshuffles same-hop

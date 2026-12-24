@@ -11,6 +11,7 @@
 #include "os/os_port.hpp"
 #include "protocols/lora_mesh_protocol.hpp"
 #include "protocols/protocol_manager.hpp"
+#include "security/security_events.hpp"
 #include "types/configurations/protocol_configuration.hpp"
 
 namespace loramesher {
@@ -151,6 +152,23 @@ TEST_F(ProtocolManagerTest, StartAllProtocolsEmpty) {
 TEST_F(ProtocolManagerTest, InitAllProtocolsEmpty) {
     Result result = manager_->InitAllProtocols(hardware_manager_, kNodeAddress);
     EXPECT_TRUE(result);
+}
+
+/**
+ * A LoRaMesh protocol asked for authenticated mode without a key is not
+ * created, and the reason is kept.
+ */
+TEST_F(ProtocolManagerTest, LoraMeshInAuthenticatedModeNeedsAKey) {
+    LoRaMeshProtocolConfig lm_cfg(kNodeAddress);
+    lm_cfg.setSecurityMode(security::SecurityMode::kAuthenticated);
+    ProtocolConfig cfg;
+    cfg.setLoRaMeshConfig(lm_cfg);
+
+    EXPECT_TRUE(manager_->GetLastError());
+    auto protocol = manager_->CreateProtocolWithConfig(cfg, hardware_manager_);
+    EXPECT_EQ(protocol, nullptr);
+    EXPECT_EQ(manager_->GetLastError().getErrorCode(),
+              LoraMesherErrorCode::kSecurityNotConfigured);
 }
 
 // ---- CreateProtocol kLoraMesh ----

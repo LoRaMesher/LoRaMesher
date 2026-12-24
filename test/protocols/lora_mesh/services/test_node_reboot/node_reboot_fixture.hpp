@@ -25,6 +25,7 @@
 #include "../test_routing/routing_test_fixture.hpp"
 #include "os/rtos_mock.hpp"
 #include "protocols/lora_mesh/services/network_service.hpp"
+#include "security/memory_security_store.hpp"
 #include "types/storage/memory_state_store.hpp"
 
 namespace loramesher {
@@ -113,6 +114,8 @@ class NodeRebootFixture : public RoutingTestFixture {
         DataBandOrder manager_data_band_order = DataBandOrder::ASCENDING;
         /// Data band order the members are configured with
         DataBandOrder member_data_band_order = DataBandOrder::ASCENDING;
+        /// Every node runs in authenticated mode with one network key
+        bool authenticated = false;
     };
 
    protected:
@@ -138,6 +141,10 @@ class NodeRebootFixture : public RoutingTestFixture {
                 (i == 0) ? NodeRole::NETWORK_MANAGER : spec.member_role;
             if (spec.with_store) {
                 stores_[address] = std::make_shared<LimitedStateStore>();
+            }
+            if (spec.authenticated) {
+                security_stores_[address] =
+                    std::make_shared<security::MemorySecurityStore>();
             }
             TestNode& node =
                 CreateNode("Node" + std::to_string(i), address, role,
@@ -222,6 +229,12 @@ class NodeRebootFixture : public RoutingTestFixture {
             auto it = stores_.find(address);
             if (it != stores_.end()) {
                 config.setStateStore(it->second);
+            }
+            auto security_it = security_stores_.find(address);
+            if (security_it != security_stores_.end()) {
+                config.setSecurityMode(security::SecurityMode::kAuthenticated);
+                config.setNetworkKey(kTestNetworkKey);
+                config.setSecurityStore(security_it->second);
             }
         };
     }
@@ -700,6 +713,14 @@ class NodeRebootFixture : public RoutingTestFixture {
 
     NetworkSpec spec_;
     std::map<AddressType, std::shared_ptr<LimitedStateStore>> stores_;
+    /// Flash record of the authenticated mode of every node, kept across
+    /// its reboots
+    std::map<AddressType, std::shared_ptr<security::MemorySecurityStore>>
+        security_stores_;
+    /// Network key of the nodes in authenticated mode
+    static constexpr security::Key128 kTestNetworkKey = {
+        0x00, 0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07,
+        0x08, 0x09, 0x0A, 0x0B, 0x0C, 0x0D, 0x0E, 0x0F};
     uint32_t superframe_ms_ = 0;
     uint32_t discovery_timeout_ms_ = 0;
     uint16_t formed_network_id_ = 0;

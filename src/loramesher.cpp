@@ -66,9 +66,34 @@ Result LoraMesher::InitializeProtocol() {
     active_protocol_ = protocol_manager_->CreateProtocolWithConfig(
         protocol_config, hardware_manager_);
 
+    // The protocol holds what it derived from the network key. The copies
+    // of the key in the configuration are erased.
+    if (protocol_config.getProtocolType() ==
+        protocols::ProtocolType::kLoraMesh) {
+        LoRaMeshProtocolConfig mesh_config =
+            protocol_config.getLoRaMeshConfig();
+        if (mesh_config.hasNetworkKey()) {
+            mesh_config.clearNetworkKey();
+            protocol_config.setLoRaMeshConfig(mesh_config);
+            config_.setProtocolConfig(protocol_config);
+        }
+    }
+
     if (!active_protocol_) {
+        // An incomplete setup of the authenticated mode is reported as such
+        const Result& last_error = protocol_manager_->GetLastError();
+        if (!last_error && last_error.getErrorCode() ==
+                               LoraMesherErrorCode::kSecurityNotConfigured) {
+            return last_error;
+        }
         return Result(LoraMesherErrorCode::kConfigurationError,
                       "Failed to create protocol with configuration");
+    }
+
+    if (security_event_callback_) {
+        if (auto mesh_protocol = GetLoRaMeshProtocol()) {
+            mesh_protocol->SetSecurityEventCallback(security_event_callback_);
+        }
     }
 
     LOG_INFO("Protocol initialized successfully");
@@ -332,6 +357,32 @@ void LoraMesher::SetIncompatibleNetworkCallback(
 uint32_t LoraMesher::GetIncompatibleBeaconCount() const {
     auto mesh_protocol = GetLoRaMeshProtocol();
     return mesh_protocol ? mesh_protocol->GetIncompatibleBeaconCount() : 0;
+}
+
+void LoraMesher::SetSecurityEventCallback(
+    security::SecurityEventCallback callback) {
+    security_event_callback_ = std::move(callback);
+    auto mesh_protocol = GetLoRaMeshProtocol();
+    if (mesh_protocol) {
+        mesh_protocol->SetSecurityEventCallback(security_event_callback_);
+    }
+}
+
+security::SecurityStats LoraMesher::GetSecurityStats() const {
+    auto mesh_protocol = GetLoRaMeshProtocol();
+    return mesh_protocol ? mesh_protocol->GetSecurityStats()
+                         : security::SecurityStats{};
+}
+
+security::SecurityMode LoraMesher::GetSecurityMode() const {
+    auto mesh_protocol = GetLoRaMeshProtocol();
+    return mesh_protocol ? mesh_protocol->GetSecurityMode()
+                         : security::SecurityMode::kDisabled;
+}
+
+size_t LoraMesher::GetMaxDataPayloadSize() const {
+    auto mesh_protocol = GetLoRaMeshProtocol();
+    return mesh_protocol ? mesh_protocol->GetMaxDataPayloadSize() : 0;
 }
 
 void LoraMesher::SetNodeCapabilities(uint8_t capabilities) {

@@ -4,6 +4,7 @@
  */
 #pragma once
 
+#include <cstddef>
 #include <cstdint>
 #include <functional>
 
@@ -89,11 +90,15 @@ uint32_t ComputeSlotDurationMs(uint32_t max_packet_toa_ms,
  * @param data_slots Data slots the manager owns
  * @param max_packet_size Largest packet (bytes)
  * @param time_on_air Time on air (ms) of a packet of the given size
+ * @param beacon_extra Bytes a sync beacon carries beyond the plain layout
+ * @param frame_overhead Bytes added to every frame (the routing table frame
+ *        grows by it, a largest packet already contains it)
  * @return uint32_t Planned time on air (ms)
  */
 uint32_t ComputeManagerTxTimeMs(
     uint8_t node_count, uint8_t data_slots, uint8_t max_packet_size,
-    const std::function<uint32_t(uint8_t)>& time_on_air);
+    const std::function<uint32_t(uint8_t)>& time_on_air,
+    size_t beacon_extra = 0, size_t frame_overhead = 0);
 
 }  // namespace lora_mesh
 }  // namespace protocols

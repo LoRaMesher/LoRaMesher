@@ -134,13 +134,15 @@ uint32_t ComputeSlotDurationMs(uint32_t max_packet_toa_ms,
 
 uint32_t ComputeManagerTxTimeMs(
     uint8_t node_count, uint8_t data_slots, uint8_t max_packet_size,
-    const std::function<uint32_t(uint8_t)>& time_on_air) {
+    const std::function<uint32_t(uint8_t)>& time_on_air, size_t beacon_extra,
+    size_t frame_overhead) {
     const uint8_t sync_size = static_cast<uint8_t>(
-        BaseHeader::Size() + SyncBeaconHeader::SyncBeaconFieldsSize());
+        BaseHeader::Size() + SyncBeaconHeader::SyncBeaconFieldsSize() +
+        beacon_extra);
     const uint8_t rt_entries = (node_count > 0) ? node_count - 1 : 0;
     const uint8_t rt_size = static_cast<uint8_t>(std::min(
         BaseHeader::Size() + RoutingTableHeader::RoutingTableFieldsSize() +
-            rt_entries * RoutingTableEntry::Size(),
+            rt_entries * RoutingTableEntry::Size() + frame_overhead,
         static_cast<size_t>(255)));
     return time_on_air(sync_size) + time_on_air(rt_size) +
            data_slots * time_on_air(max_packet_size);

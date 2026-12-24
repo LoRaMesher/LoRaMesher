@@ -94,6 +94,11 @@ Result SyncBeaconService::SendSyncBeacon(const Context& ctx) {
     sync_beacon_opt->SetVersioned(
         wire::MakeVerFlags(wire::kWireVersion, ctx.layout_flags),
         ctx.config_hash);
+    if (ctx.has_net_time) {
+        // The value is replaced when the frame is sealed, with the time of
+        // the superframe the beacon opens
+        sync_beacon_opt->SetNetTime(ctx.net_time);
+    }
 
     // Convert to base message and queue for transmission
     BaseMessage base_msg = sync_beacon_opt.value().ToBaseMessage();

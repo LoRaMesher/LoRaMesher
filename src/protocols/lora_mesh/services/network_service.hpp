@@ -22,6 +22,7 @@
 #include "protocols/lora_mesh/services/slot_scheduler.hpp"
 #include "protocols/lora_mesh/services/sync_beacon_service.hpp"
 #include "protocols/reliability/reliable_delivery.hpp"
+#include "security/security_engine.hpp"
 #include "types/application/application_types.hpp"
 #include "types/hardware/i_hardware_manager.hpp"
 #include "types/messages/loramesher/ack_payload.hpp"
@@ -879,6 +880,36 @@ class NetworkService : public INetworkService {
      */
     void SetIncompatibleNetworkCallback(IncompatibleNetworkCallback callback);
 
+    /**
+     * @brief Gives the service the authenticated mode of the node
+     *
+     * Set once, before the protocol starts. Without it the service runs
+     * with the mode off.
+     *
+     * @param engine State of the authenticated mode, or nullptr
+     */
+    void SetSecurityEngine(std::shared_ptr<security::SecurityEngine> engine);
+
+    /**
+     * @brief Schedule of the superframe in progress, for the network time
+     */
+    security::SecurityEngine::Schedule GetSecuritySchedule() const;
+
+   private:
+    /**
+     * @brief Handles a beacon of a new manager or time that waits for the
+     * next one to confirm it
+     */
+    void HoldSyncBeacon(const SyncBeaconMessage& sync_beacon,
+                        uint32_t current_time);
+
+    /**
+     * @brief Ties the network time of a beacon to the schedule taken from it
+     */
+    void AnchorSecurityToBeacon(const SyncBeaconMessage& sync_beacon,
+                                uint32_t reception_timestamp);
+
+   public:
     /**
      * @brief Number of sync beacons refused as incompatible
      */
@@ -1974,6 +2005,8 @@ class NetworkService : public INetworkService {
         DataBandOrder::ASCENDING};
 
     IncompatibleNetworkCallback incompatible_network_callback_;
+    /// Authenticated mode of the node, nullptr with the mode off
+    std::shared_ptr<security::SecurityEngine> security_engine_;
     /// Sync beacons refused as incompatible
     uint32_t incompatible_beacon_count_ = 0;
     /// Networks and reasons already reported to the application
