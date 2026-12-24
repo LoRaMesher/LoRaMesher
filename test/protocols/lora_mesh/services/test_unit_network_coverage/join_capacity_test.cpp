@@ -328,6 +328,30 @@ TEST_F(JoinCapacityTest, JoinsOfOneSuperframeFillTheNodeLimit) {
     EXPECT_EQ(third.control_slot_index, 4);
 }
 
+TEST_F(JoinCapacityTest, JoinBeyondMaxHopsIsRefused) {
+    Node& manager = MakeManager();
+    const AddressType sponsor = 0x2001;
+    ASSERT_EQ(RequestJoin(manager, sponsor).status, ResponseStatus::ACCEPTED);
+
+    // A relayed request counts one hop more than the relays it passed
+    auto relayed = [&](AddressType source, uint8_t relays) {
+        auto request = JoinRequestMessage::Create(
+            kManager, source, kDataSlots, {}, kManager, sponsor, relays);
+        EXPECT_TRUE(request.has_value());
+        EXPECT_TRUE(manager.service->ProcessReceivedMessage(
+            request->ToBaseMessage(), 0));
+        auto response = TakeJoinResponse(manager);
+        EXPECT_TRUE(response.has_value());
+        return response ? response->GetStatus() : ResponseStatus::RETRY_LATER;
+    };
+
+    EXPECT_EQ(relayed(0x2002, kMaxHops - 1), ResponseStatus::ACCEPTED)
+        << "a node at hop max_hops was refused";
+    EXPECT_EQ(relayed(0x2003, kMaxHops), ResponseStatus::REJECTED)
+        << "a node one hop beyond max_hops was admitted";
+    EXPECT_FALSE(manager.service->IsNodeInNetwork(0x2003));
+}
+
 }  // namespace test
 }  // namespace lora_mesh
 }  // namespace protocols

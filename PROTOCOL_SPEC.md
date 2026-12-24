@@ -1554,7 +1554,7 @@ Superframe defaultSuperframe = {
 **Protocol Configuration** (`types/configurations/protocol_configuration.hpp`):
 ```cpp
 // Relevant timing parameters from LoRaMeshProtocolConfig
-uint8_t max_hops_ = 10;           // Maximum number of hops for routing (1-16)
+uint8_t max_hops_ = 5;            // Maximum number of hops for routing (1-16)
 uint32_t guard_time_ms_ = 50;     // TX guard time for RX readiness (10-500ms)
 float target_duty_cycle_ = 0.01f;  // Target TX duty cycle (0.001–1.0, default 1%)
 ```
@@ -2612,6 +2612,16 @@ The protocol implements a coordinated join process to ensure network stability a
 
 **Addressing**: the destination of a JOIN_REQUEST is the Network Manager announced in the sync beacon the joining node heard. Only a node in the NETWORK_MANAGER state processes a request, and only when that destination is its own address, so a request for the manager of another network in range is ignored. A node that has left the NETWORK_MANAGER state (it yielded to another manager or its role changed) no longer answers.
 
+**Depth limit**: the Network Manager refuses (`REJECTED`) a JOIN_REQUEST that reached it over more
+hops than its own `max_hops` (default 5, at most 16). The hop count is the number of relays the
+request passed plus one, so with the default a node up to 5 hops from the manager is admitted and a
+node at hop 6 is not. What a refused node does next is in Section 6.3.3. A network deeper than 5 hops
+needs a larger
+`max_hops` on every node: the value also bounds the routes a node accepts (Section 4.1.2), the TTL
+of data frames (`2 × max_hops`) and the reliable retransmission timeout, so nodes that disagree on
+it do not form one network of that depth. Raising it lengthens the sync and discovery bands by one
+slot pair per hop.
+
 **Join Request Buffering Process**:
 
 ```cpp
@@ -3183,7 +3193,7 @@ Recovery flow when sync is lost:
 | Slots per Superframe | configurable | 255 | Configurable via SuperframeConfig |
 | Routes per Node | 40 | 255 | Memory-dependent (std::array size) |
 | Message Queue Depth | 10 | 255 | Per-slot queue |
-| Hop Count Limit | 10 | 255 | Prevents routing loops |
+| Hop Count Limit | 5 (default `max_hops`) | 16 | Bounds the network depth and prevents routing loops. Section 6.3.1 |
 
 ### 9.3 LoRa Air Time Calculations
 

@@ -198,6 +198,10 @@ class LoRaMeshProtocolConfig : public BaseProtocolConfig {
     /// a sync beacon may announce.
     static constexpr uint8_t kMaxHopsLimit = 16;
 
+    /// Network depth a node accepts unless configured otherwise: a route, and
+    /// a join, more than this many hops from the network manager is refused
+    static constexpr uint8_t kDefaultMaxHops = 5;
+
     /// Smallest max_packet_size: a routing table frame with one entry, the
     /// largest frame a node must be able to send
     static constexpr uint8_t kMinPacketSize = 23;
@@ -220,7 +224,7 @@ class LoRaMeshProtocolConfig : public BaseProtocolConfig {
      */
     explicit LoRaMeshProtocolConfig(
         AddressType node_address = 0, uint32_t hello_interval = 60000,
-        uint32_t route_timeout = 180000, uint8_t max_hops = 5,
+        uint32_t route_timeout = 180000, uint8_t max_hops = kDefaultMaxHops,
         uint8_t max_packet_size = 255, uint8_t default_data_slots = 2,
         uint32_t joining_timeout_ms = 30000, uint8_t max_network_nodes = 50,
         uint32_t guard_time_ms = 50, uint32_t wake_up_guard_ms = 20,
@@ -797,8 +801,9 @@ class LoRaMeshProtocolConfig : public BaseProtocolConfig {
     uint32_t hello_interval_ =
         60000;  ///< Interval between hello messages in ms
     uint32_t route_timeout_ =
-        180000;              ///< Time after which routes are considered stale
-    uint8_t max_hops_ = 10;  ///< Maximum number of hops for routing
+        180000;  ///< Time after which routes are considered stale
+    uint8_t max_hops_ =
+        kDefaultMaxHops;             ///< Maximum number of hops for routing
     uint8_t max_packet_size_ = 255;  ///< Maximum packet size
     bool max_packet_size_user_set_ =
         false;  ///< True when setMaxPacketSize() was called
