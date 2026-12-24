@@ -894,6 +894,8 @@ A receiver handles a beacon that verified as follows:
 
 A change of manager therefore takes two beacons per hop.
 
+A member that heard the beacon of the current superframe handles no further beacon outside the sync slots of its own schedule. A beacon of the network time it follows already gives it no timing and does not count as a beacon received, unless it travelled fewer hops than the one the member used. A member that missed the beacon of the superframe listens for one in any slot in which its radio receives.
+
 The clock of a node runs on while it sleeps or misses beacons. A node never goes back in time: after 8 superframes of sleep it follows the beacon of the superframe its clock expects, and refuses a beacon that was recorded before or during the sleep. A beacon of the superframe just before the clock is still followed, so that a clock that is one superframe ahead finds its network again.
 
 #### 3.4.4 What a node sends and accepts

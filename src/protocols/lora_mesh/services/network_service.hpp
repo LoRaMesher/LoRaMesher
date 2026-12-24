@@ -904,6 +904,27 @@ class NetworkService : public INetworkService {
                         uint32_t current_time);
 
     /**
+     * @brief Whether a member that is in step leaves a beacon unhandled
+     *
+     * Authenticated mode. A member that heard the beacon of the current
+     * superframe handles no beacon outside the sync slots of its own
+     * schedule. A beacon of the network time it already follows changes
+     * nothing unless it travelled fewer hops than the one it used.
+     *
+     * @param sync_beacon Beacon that verified
+     * @param reception_timestamp Tick at which its reception ended
+     */
+    bool IsBeaconOutOfStep(const SyncBeaconMessage& sync_beacon,
+                           uint32_t reception_timestamp) const;
+
+    /**
+     * @brief Whether a reception that ended at a tick began in the sync
+     * slots of this node's schedule, with a quarter of a slot of tolerance
+     */
+    bool StartedInSyncBand(uint32_t reception_timestamp,
+                           uint32_t time_on_air_ms) const;
+
+    /**
      * @brief Ties the network time of a beacon to the schedule taken from it
      */
     void AnchorSecurityToBeacon(const SyncBeaconMessage& sync_beacon,
@@ -1746,6 +1767,8 @@ class NetworkService : public INetworkService {
     bool is_synchronized_;
     uint32_t last_sync_time_;
     uint32_t last_sync_beacon_received_ = 0;
+    /// Hop count of the beacon whose timing the node took last, 0xFF if none
+    uint8_t sync_beacon_hop_used_ = 0xFF;
     uint8_t table_version_;
     uint32_t discovery_start_time_;
     uint32_t joining_start_time_;

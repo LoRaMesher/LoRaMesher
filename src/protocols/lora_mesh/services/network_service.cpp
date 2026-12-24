@@ -3635,6 +3635,13 @@ Result NetworkService::ProcessSyncBeacon(const BaseMessage& message,
         if (!sync_beacon.GetHeader().HasNetTime()) {
             return Result::Success();
         }
+        if (IsBeaconOutOfStep(sync_beacon, reception_timestamp)) {
+            LOG_DEBUG(
+                "Sync beacon from 0x%04X outside the node's sync slots "
+                "or of the time it already follows, ignoring",
+                sync_beacon.GetSource());
+            return Result::Success();
+        }
         const security::BeaconVerdict verdict = security_engine_->OnBeacon(
             sync_beacon.GetNetworkId(), sync_beacon.GetNetworkManager(),
             sync_beacon.GetHeader().GetNetTime(), current_time);
@@ -3710,6 +3717,7 @@ Result NetworkService::ProcessSyncBeacon(const BaseMessage& message,
     // Only a beacon of the network this node follows counts as received, so
     // a foreign network nearby does not hide the loss of its own manager
     last_sync_beacon_received_ = current_time;
+    sync_beacon_hop_used_ = sync_beacon.GetHopCount();
 
     {
         std::lock_guard<std::mutex> lock(network_mutex_);
@@ -3973,6 +3981,54 @@ void NetworkService::HoldSyncBeacon(const SyncBeaconMessage& sync_beacon,
                         forward_result.GetErrorMessage().c_str());
         }
     }
+}
+
+bool NetworkService::StartedInSyncBand(uint32_t reception_timestamp,
+                                       uint32_t time_on_air_ms) const {
+    const uint32_t slot_ms = superframe_service_->GetSlotDuration();
+    const uint32_t superframe_ms = superframe_service_->GetSuperframeDuration();
+    if (slot_ms == 0 || superframe_ms == 0) {
+        return true;
+    }
+    const uint32_t band_ms =
+        (static_cast<uint32_t>(current_network_depth_) + 1) * slot_ms;
+    const uint32_t tolerance_ms = slot_ms / 4;
+    // Position of the start of the reception inside the superframe, moved
+    // forward by the tolerance so that a start just before the superframe
+    // counts as well
+    const uint32_t superframe_start =
+        GetRTOS().getTickCount() -
+        superframe_service_->GetTimeSinceSuperframeStart();
+    const uint32_t reception_start = reception_timestamp - time_on_air_ms;
+    const int64_t elapsed =
+        static_cast<int32_t>(reception_start - superframe_start);
+    int64_t position = (elapsed + tolerance_ms) % superframe_ms;
+    if (position < 0) {
+        position += superframe_ms;
+    }
+    return position < static_cast<int64_t>(band_ms) + 2 * tolerance_ms;
+}
+
+bool NetworkService::IsBeaconOutOfStep(const SyncBeaconMessage& sync_beacon,
+                                       uint32_t reception_timestamp) const {
+    if (state_ != ProtocolState::NORMAL_OPERATION || !superframe_service_) {
+        return false;
+    }
+    // A member that missed the beacon of this superframe listens for one
+    // wherever it comes
+    if (HeardSyncBeaconThisSuperframe()) {
+        const uint32_t time_on_air_ms = CalculateTimeOnAir(static_cast<uint8_t>(
+            sync_beacon.GetTotalSize() + config_.frame_overhead));
+        if (!StartedInSyncBand(reception_timestamp, time_on_air_ms)) {
+            return true;
+        }
+    }
+    // The beacon of the time the node follows already: only a copy that
+    // travelled fewer hops is worth its timing
+    return sync_beacon_hop_used_ != 0xFF &&
+           sync_beacon.GetHeader().GetNetTime() ==
+               security_engine_->SeenNetTime() &&
+           sync_beacon.GetHopCount() >= sync_beacon_hop_used_;
 }
 
 void NetworkService::AnchorSecurityToBeacon(
@@ -4508,6 +4564,7 @@ void NetworkService::ResetNetworkState() {
     no_received_sync_beacon_count_ = 0;
     sync_beacon_outstanding_ = false;
     last_sync_beacon_received_ = 0;
+    sync_beacon_hop_used_ = 0xFF;
 
     // Timers
     discovery_start_time_ = 0;
