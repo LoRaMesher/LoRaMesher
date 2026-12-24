@@ -246,6 +246,11 @@ class SecurityEngine {
     /// Highest network time the node has seen in a beacon it followed
     uint32_t SeenNetTime() const { return gate_.seen(); }
 
+    /// The node follows a beacon of the current or the last superframe.
+    /// False after a resume and after two missed beacons, until the next
+    /// beacon is followed.
+    bool InStep() const { return gate_.synced() && !gate_.locked(); }
+
     const MemberTime& member() const { return member_; }
 
     uint32_t beacon_fwd_high() const { return beacon_fwd_high_; }
@@ -380,6 +385,8 @@ class SecurityEngine {
     }
 
     uint32_t SeenNetTime() const { return 0; }
+
+    bool InStep() const { return false; }
 
     uint32_t ClockAt(uint32_t) const { return 0; }
 

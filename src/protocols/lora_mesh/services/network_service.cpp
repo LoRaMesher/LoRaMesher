@@ -4014,6 +4014,11 @@ bool NetworkService::IsBeaconOutOfStep(const SyncBeaconMessage& sync_beacon,
     if (state_ != ProtocolState::NORMAL_OPERATION || !superframe_service_) {
         return false;
     }
+    // A member that is not in step, after a resume or after missed beacons,
+    // takes the next beacon wherever it comes: its own schedule may be off
+    if (!security_engine_->InStep()) {
+        return false;
+    }
     // A member that missed the beacon of this superframe listens for one
     // wherever it comes
     if (HeardSyncBeaconThisSuperframe()) {
