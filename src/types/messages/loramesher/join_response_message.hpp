@@ -30,6 +30,7 @@ class JoinResponseMessage : public IConvertibleToBaseMessage {
       * @param allocated_slots Number of data slots allocated
       * @param status Response status code
       * @param superframe_info Optional superframe configuration information
+      *        (at most 246 bytes)
       * @param next_hop Next hop for message forwarding (0 for direct)
       * @param target_address Target node address for final delivery (0 for direct)
       * @param control_slot_index Assigned control slot index (0xFF = unassigned)
