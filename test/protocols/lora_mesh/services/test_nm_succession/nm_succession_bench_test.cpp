@@ -5,10 +5,18 @@
  * Every scenario runs with the same topology, seed and failure in both
  * modes and prints its measurements as a "BENCH," line. The tests assert
  * only that the network formed: the comparison is in the printed numbers.
+ *
+ * The cases are skipped unless the environment variable
+ * LORAMESHER_SUCCESSION_BENCH is set to 1:
+ *
+ *   LORAMESHER_SUCCESSION_BENCH=1 pio test -e test_native_profile \
+ *       -f protocols/lora_mesh/services/test_nm_succession
  */
 
 #include <gtest/gtest.h>
 
+#include <cstdlib>
+#include <string>
 #include <tuple>
 
 #include "nm_succession_bench.hpp"
@@ -17,6 +25,12 @@ namespace loramesher {
 namespace test {
 
 namespace {
+
+/// True when the benchmark cases were asked for
+bool BenchmarkRequested() {
+    const char* value = std::getenv("LORAMESHER_SUCCESSION_BENCH");
+    return value != nullptr && std::string(value) == "1";
+}
 
 std::vector<Scenario> AllScenarios() {
     using Access = SuccessionBenchFixture;
@@ -106,6 +120,9 @@ TEST_P(SuccessionBench, Run) {
     const auto scenarios = AllScenarios();
     const auto& [index, succession, seed] = GetParam();
     const Scenario& sc = scenarios[static_cast<size_t>(index)];
+    if (!BenchmarkRequested()) {
+        GTEST_SKIP() << "set LORAMESHER_SUCCESSION_BENCH=1 to run";
+    }
     UseTestSeed(seed);
 
     const Metrics m = RunScenario(sc, succession);
@@ -139,6 +156,9 @@ class SuccessionCost
 
 TEST_P(SuccessionCost, NormalOperation) {
     const auto& [topology, succession] = GetParam();
+    if (!BenchmarkRequested()) {
+        GTEST_SKIP() << "set LORAMESHER_SUCCESSION_BENCH=1 to run";
+    }
     Scenario sc;
     switch (topology) {
         case 0:
