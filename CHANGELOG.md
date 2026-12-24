@@ -34,11 +34,19 @@ on the same version to work as described:
 - Route expiry (#181, #182): a 2.0.0 node keeps advertising a route to a node
   that left, and a 3.0.0 node whose next hop is that node keeps the route
   too.
+- Neighbouring networks (#224, #226): a 2.0.0 manager still yields to an
+  NM_CLAIM of another network, and a 2.0.0 node still takes the routing table
+  of a node of another network and advertises those routes to its own
+  network.
+- Group frames (#243): a 2.0.0 node still relays a DATA_GROUP frame whose
+  destination is not a group address.
 
 Changes that need no matching update of the other nodes: #162, #171, #174,
-#175, #177 and #179 act on the node that runs them. For #171, a node of
-another implementation that addressed the first hop of a sponsored join
-request to the sponsor is answered only through the sponsor's forward.
+#175, #177, #179, #188, #189, #193 to #196, #203 to #205, #211, #213, #216,
+#228, #233, #235, #239 and #245 act on the node that runs them. For #171, a
+node of another implementation that addressed the first hop of a sponsored
+join request to the sponsor is answered only through the sponsor's forward.
+For #216, give every node of a network the same route timeout.
 
 ### Added
 - `SlotConfig` holds every parameter that shapes the superframe in one place.
@@ -71,6 +79,53 @@ request to the sponsor is answered only through the sponsor's forward.
   times out after `route_timeout_ms`, and a longer path through the same next
   hop is taken up only after that timeout. See `PROTOCOL_SPEC.md` §4.
 
+Behaviour changes a user can notice:
+- **Configurations that are now rejected.** `LoRaMeshProtocolConfig::Validate()`
+  returns an error for `default_data_slots = 0`, `max_network_nodes < 2`,
+  `max_data_slots < default_data_slots`, a `max_packet_size` below 23 bytes,
+  and slot parameters whose full network at the hop limit needs more slots
+  than `max_superframe_slots`. These configurations used to be accepted and
+  gave a network that carries nothing or that no node can join (#193). See
+  `PROTOCOL_SPEC.md` §5.1.
+- **The configured route timeout is used.** The value given to the
+  `LoRaMeshProtocolConfig` constructor or to `setRouteTimeout()` now sets when
+  a route goes inactive, and its node is removed 120 s later. It used to be
+  checked and then ignored: every node ran with 180 s and 300 s. The default
+  stays 180 s, so only code that sets another value sees a change (#216).
+- **A new network sends its first sync beacon at once.** A node that creates
+  a network after a discovery timeout sends the first beacon in slot 0 of its
+  first superframe. It used to send it one superframe later, so neighbours
+  now find the network sooner (#189).
+- **The discovery timeout differs at every start.** The jitter added to it is
+  drawn from the platform's random source at each discovery start. It used to
+  be derived from the node address, so a node waited the same time at every
+  start and addresses 1 to 8 got no jitter (#188).
+- **A node that falls behind skips the slot.** When the protocol task serves a
+  slot after it ended (after `Pause()` and `Resume()`, or after a callback
+  that ran past a slot boundary), the node no longer transmits in the slot
+  that is current by then. Its frames wait for its next slot (#211).
+- **Frames with an invalid address are dropped.** A received frame whose
+  source is not a unicast address (`0x0001`–`0x7FFF`) is discarded before any
+  handler runs (#194), and a DATA_GROUP frame whose destination is not a
+  group address is discarded and not relayed (#243).
+- **Networks in range of each other stay apart.** A Network Manager ignores an
+  NM_CLAIM that carries another network id, so an election next door no
+  longer makes it give up its network (#224). A node that belongs to a
+  network discards a ROUTE_TABLE whose sender follows another manager, so the
+  nodes of the other network no longer appear in its routing table, its
+  control band and its node count (#226).
+- **A node switched to `NODE_ONLY` during an election stops running for
+  manager.** It used to send its NM_CLAIM and create a network all the same
+  (#239).
+- `ReliableOptions::timeout_ms` and `GroupSendOptions::window_ms` are capped
+  at `INT32_MAX` ms (about 24.8 days). A larger value used to make the send
+  fail within a few timer runs (#235).
+- The state store is erased at every start, also when `Load()` returns no
+  snapshot. An `IStateStore` of the application therefore gets a `Clear()`
+  call at each start (#196).
+- `JoinRequestMessage::Create` and `JoinResponseMessage::Create` return
+  `std::nullopt` for extra info above 249 and 246 bytes (#245).
+
 ### Fixed
 - A sync beacon announcing a slot duration of 0 ms is discarded. It used to
   stop the node with a division by zero (#162).
@@ -101,6 +156,39 @@ request to the sponsor is answered only through the sponsor's forward.
   warning. It used to be queued again at every slot (#179).
 - `pio run -e esp32` links: the environment builds the simple example with
   the library (#173).
+- A node no longer warm-restarts from a snapshot of an earlier run. After a
+  watchdog, panic or reset-pin restart `RtcStateStore::Load()` returns
+  nothing and left the blob in RTC memory, and a later software reset loaded
+  it (#196).
+- A warm restart snapshot with a node address or a reservation in the group
+  range is refused, and a manager leaves such an address out of the snapshot
+  it saves (#195).
+- A broadcast from a non-unicast source no longer blocks deep sleep. Its entry
+  in the duplicate cache made the resume snapshot fail to encode until 32
+  newer broadcasts had pushed it out (#194).
+- When a direct neighbour times out, the routes through it go inactive in the
+  same pass, also a route refreshed after the neighbour was last heard, such
+  as the route to the manager (#203).
+- A full routing table evicts the node seen longest ago also after the
+  millisecond counter wraps, and never the neighbour whose routing table it
+  is processing (#204).
+- With room for a single entry per routing broadcast, routes that carry
+  capabilities are broadcast again. They share one rotation with the other
+  routes (#205).
+- The protocol task handles every queued radio event on each turn. After one
+  dropped notification every received frame used to be handled only when the
+  next frame arrived (#213).
+- A message put back because it did not fit the rest of the slot is kept when
+  the queue filled up in the meantime. It used to be freed (#233).
+- A sponsor listens to the data slots of the node it sponsored from the first
+  superframe in which that node owns them. It used to sleep through them for
+  one superframe (#228).
+- A join message whose extra info does not fit the one-byte payload size is
+  refused at creation. The size byte used to wrap and `ToBaseMessage()` wrote
+  past its buffer or returned a cut payload (#245).
+- A `NETWORK_MANAGER` role node no longer serves, as manager, the slot 0
+  transition its discovery superframe had queued at `Start()`. Queued slot
+  transitions of a superframe that was restarted are dropped (#189).
 
 ### Performance
 - The handler of a slot transition reads the entry of the current slot from
@@ -119,6 +207,16 @@ request to the sponsor is answered only through the sponsor's forward.
 - The payload limits in `PROTOCOL_SPEC.md` are corrected to 245 bytes (DATA,
   DATA_BROADCAST), 244 (DATA_GROUP), 240 (DATA_RELIABLE) and 239
   (acknowledged DATA_GROUP).
+- `PROTOCOL_SPEC.md` §2 describes the seven states and the transitions the
+  code takes, the NM election included. It listed six states and three
+  transitions that never happen.
+- `PROTOCOL_SPEC.md` corrections: the air time table of §9.3 is recomputed
+  from `airtime::CalculateTimeOnAirMs` and pinned by a test (the old values
+  were about half the real ones), the frame has no checksum and no length
+  prefix of its own, the sync beacon `payload_size` is the size of its
+  fields, and the missed-beacon counter reads 5 after four missed beacons.
+- `MessageQueueService::RequeueMessage()` puts a message taken with
+  `ExtractMessageOfType()` back whatever the queue size.
 
 ## [2.0.0] - 2026-12-10
 
