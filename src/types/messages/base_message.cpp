@@ -123,6 +123,21 @@ std::optional<BaseMessage> BaseMessage::CreateFromSerialized(
                   header->GetType(), *payload);
 }
 
+std::optional<size_t> BaseMessage::AnnouncedPayloadSize(
+    std::span<const uint8_t> data, size_t min_payload_size) {
+    if (data.size() < BaseHeader::Size() || data.size() > kMaxSerializedSize) {
+        return std::nullopt;
+    }
+
+    // The payload size is the last field of the base header
+    const size_t announced = data[BaseHeader::Size() - 1];
+    if (announced > data.size() - BaseHeader::Size() ||
+        announced < min_payload_size) {
+        return std::nullopt;
+    }
+    return announced;
+}
+
 std::optional<std::vector<uint8_t>> BaseMessage::Serialize() const {
     std::vector<uint8_t> serialized(GetTotalSize());
     utils::ByteSerializer serializer(serialized);
@@ -137,6 +152,10 @@ std::optional<std::vector<uint8_t>> BaseMessage::Serialize() const {
 
     // Serialize the payload
     serializer.WriteBytes(payload_data_, payload_size_);
+    if (serializer.HasOverflowed()) {
+        LOG_ERROR("Message does not fit in its serialization buffer");
+        return std::nullopt;
+    }
     return serialized;
 }
 
