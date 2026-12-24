@@ -2255,6 +2255,55 @@ Stable `network_id_` (set at `CreateNetwork()`, preserved from received beacons)
 - **Implicit designation**: With `NodeRole::AUTO` (default), nodes use election priority base 64–191. An election among `AUTO` nodes can leave the mesh split into separate networks that never merge (§10.6.9), so deployments use explicit roles (§6.1.2)
 - **Join-only nodes**: Configure with `NodeRole::NODE_ONLY` to prevent network creation entirely
 
+#### 5.9.1 Ranked Succession (optional, off by default)
+
+Implemented as an optional feature. `LoRaMeshProtocolConfig::setSuccessionEnabled(true)` replaces
+the election above for a node that holds a control slot. Every node of a network uses the same
+setting. With the switch off, frames and behavior are exactly as described in the rest of this
+document.
+
+**View.** Each node keeps a view `(nm_term, network_manager)`. `nm_term` is one byte, 0 when a
+network is created, compared in serial arithmetic (a term is newer when it is 1 to 127 ahead
+modulo 256). A view is better when its term is newer, or when the terms are equal and its manager
+address is lower.
+
+**Wire format.** One trailing `nm_term` byte follows the last field of SYNC_BEACON (payload 14 to
+15 bytes) and the last entry of ROUTE_TABLE. It is written only when the switch is on. A receiver
+without the feature ignores the extra byte. A frame without the byte is handled by the rules of the
+sections above.
+
+**Rules.**
+
+1. *Keep the schedule.* A member that misses beacons stays in NORMAL_OPERATION and keeps its
+   control and data slots. Data between members continues. Listening expands at
+   `kExpandListeningThreshold` as before.
+2. *Take over by rank.* A member with role AUTO or NETWORK_MANAGER and control slot index `i`
+   takes over when it has missed
+   `succession_base_missed_beacons (2) + i × succession_gap_superframes (3)` consecutive beacons.
+   It increments `nm_term`, names itself manager, keeps the network id, the superframe phase and
+   its own control slot index, and sends the beacon in sync slot 0 of the same superframe. It
+   holds the control slot indices of the announced band that it does not know as reserved until
+   their owners are heard.
+3. *Follow.* A member follows a beacon of its network whose view equals its own or is better and
+   ignores a beacon with a worse view (the ignored beacon does not count as heard).
+4. *Merge.* A node that reads a strictly better view in a SYNC_BEACON or in a ROUTE_TABLE whose
+   named manager it has in its routing table adopts that view. A manager that adopts a view
+   becomes a member again and keeps its control slot index.
+
+A manager with the switch on listens in the sync slots after slot 0, where forwarded beacons of a
+better view arrive.
+
+A `NODE_ONLY` member never takes over. Any member that has missed
+`base + max(node_count, i + 1) × gap` beacons, the point where no rank is left, enters
+FAULT_RECOVERY as in 5.9.
+
+A node promoted to `NETWORK_MANAGER` role at run time while it is a member takes over with rule 2.
+
+**Limits.** `nm_term` is not stored in the deep-sleep or warm-restart snapshots. Two parts of a
+network that drift to different superframe phases are not merged by these rules. A ROUTE_TABLE
+frame carries no network id, so rule 4 trusts the routing table for the membership of the named
+manager.
+
 ### 5.10 Application Data Slot Timing API
 
 #### 5.10.1 Motivation
