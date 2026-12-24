@@ -49,8 +49,8 @@ cmake --build . --target run_all_tests
 # Build for ESP32
 pio run
 
-# Run native tests
-pio test -e test_native
+# Run native tests (see section 4.2.1 for the tiers)
+scripts/lmtest.sh smoke
 ```
 
 ### 1.3 Project Structure Overview
@@ -416,9 +416,9 @@ test/
 # Create new feature branch
 git checkout -b feature/new-routing-algorithm
 
-# Build and test on native platform
+# Build and test on native platform (see 4.2.1 for the tiers)
 pio run -e native
-pio test -e test_native
+scripts/lmtest.sh fast
 
 # Build for ESP32
 pio run -e esp32
@@ -444,7 +444,63 @@ ctest --verbose
 
 ### 4.2 Testing Workflow
 
-#### 4.2.1 Unit Testing
+#### 4.2.1 How to run tests
+
+All tests run on the host, no hardware is needed. Work from a copy of the repository on
+the Linux filesystem, not on `/mnt/<drive>`.
+
+| When | Command | What runs |
+|---|---|---|
+| Before a commit | `scripts/lmtest.sh smoke` | 3 suites, about 430 cases |
+| Before a push | `scripts/lmtest.sh fast` | 23 suites, about 2,000 cases |
+| Full regression | push, GitHub runs it on every push | 28 suites, about 2,200 cases |
+| One suite | `scripts/lmtest.sh protocols/lora_mesh/services/test_routing` | that suite |
+| One case | `scripts/lmtest.sh <suite> -- --gtest_filter='Fixture.Case'` | that case |
+| Everything, locally | `LM_JOBS=8 scripts/lmtest.sh full` | only when someone asks for it |
+
+The runner builds each suite once, runs the test programs side by side, each on one
+core, and prints one table. It ends with exit code 0 only when every suite built and
+every case passed. Suite names are the ones `pio test --list-tests` prints.
+
+Times measured on a 12 core machine that was busy with other work: smoke about half a
+minute, fast and full about 3 minutes, when the compiler cache already holds the
+objects. The first run on a machine compiles every test file and took 25 minutes for
+the full tier.
+
+What each tier leaves out:
+
+- **smoke** runs `test_integration`, `test_unit_network_coverage` and
+  `test_routing_unit`. It covers about 60% of the lines of `src/`. It is a quick check
+  that nothing obvious broke, not proof that a change is right.
+- **fast** leaves out the 5 heavy suites: `test_node_reboot`, `test_routing`,
+  `test_network_stress`, `test_routing_nm_merge` and `test_tdma`. It covers 85.5% of the
+  lines of `src/`, the full set covers 87.3%. The heavy suites add little line coverage,
+  but they are where the behaviour of several nodes together is proven. If you changed
+  the test files of a heavy suite, run that suite by name as well.
+- **full** leaves nothing out. GitHub runs it in about 9 minutes, with coverage.
+
+Rules:
+
+- The runner uses the environment `test_native`. It has the address and undefined
+  behaviour sanitizers on, and its compiled objects are shared by ccache with every
+  other checkout on the machine. Do not set `CCACHE_DIR`, and do not use
+  `test_native_profile` for local runs: its objects are never shared.
+- One build at a time per checkout. The runner takes care of this for itself. Do not
+  start `pio test` or `pio run` in a checkout while the runner works there.
+- When you run a test program directly, judge it by its exit code: 0 means every case
+  passed, anything else means a failure. Lines that start with `[  FAILED  ]` name the
+  cases. Do not conclude from the last lines of the output.
+- To repeat a failure from GitHub, run the same suite with
+  `LORAMESHER_TEST_SEED=<seed printed by the failure>` and a `--gtest_filter` on the
+  case.
+- Do not edit sources while a build is running.
+
+Results of the last run are in `.pio/lmtest/last/`: one log per test program under
+`res/`, the log files of the cases under `work/`, and the programs of the suites that
+failed under `bin/`. `scripts/lmtest.sh --help` lists the settings (`LM_JOBS`,
+`LM_SHARDS`, `LM_ENV`, `LM_TIMEOUT`).
+
+#### 4.2.2 Unit Testing
 ```cpp
 // Example unit test structure
 TEST_F(NetworkServiceTest, RouteCalculationTest) {
@@ -461,7 +517,7 @@ TEST_F(NetworkServiceTest, RouteCalculationTest) {
 }
 ```
 
-#### 4.2.2 Integration Testing
+#### 4.2.3 Integration Testing
 ```cpp
 // Example integration test
 TEST_F(LoRaMeshTestFixture, NetworkDiscoveryTest) {
@@ -880,7 +936,7 @@ void InitializeHardware() {
 7. **Submit Pull Request**: Provide detailed description
 
 #### 8.1.2 Pull Request Requirements
-- [ ] All tests pass (`pio test -e test_native`)
+- [ ] `scripts/lmtest.sh fast` passes, and the full run on GitHub is green
 - [ ] Code follows style guidelines
 - [ ] New features have corresponding tests
 - [ ] Documentation updated if needed

@@ -549,6 +549,19 @@ pio test -e test_native --list-tests
 
 > Run as a background task — integration tests take several minutes.
 
+For daily work there is a runner with three tiers. It builds each suite once and runs
+the test programs side by side:
+
+```bash
+scripts/lmtest.sh smoke   # 3 suites, before a commit
+scripts/lmtest.sh fast    # every suite except the 5 heavy ones, before a push
+scripts/lmtest.sh full    # every suite (GitHub runs this on every push)
+```
+
+It ends with exit code 0 only when every case passed. A test program that you run
+directly does the same. `CONTRIBUTOR_GUIDE.md` section 4.2.1 says what each tier leaves
+out.
+
 To check that the library also compiles and links for ESP32, without hardware:
 
 ```bash
