@@ -25,7 +25,7 @@ jobs:
 
     - name: Build ESP32 Examples with the latest platform
       run: |
-        for example in simple_example reliable_example group_example gateway_uplink; do
+        for example in simple_example reliable_example group_example gateway_uplink preset_example; do
           (
             cd "examples/$example"
             sed -i 's|https://github.com/LoRaMesher/LoRaMesher[^[:space:]]*|symlink://../../|' platformio.ini
