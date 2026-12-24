@@ -1872,8 +1872,11 @@ Result NetworkService::ProcessJoinRequest(const BaseMessage& message,
     auto next_hop = join_request_opt->GetHeader().GetNextHop();
     auto sponsor_address = join_request_opt->GetHeader().GetSponsorAddress();
 
-    // Handle sponsor-based join request forwarding
-    if (network_manager_ != node_address_) {
+    // Handle sponsor-based join request forwarding. A node that gave up the
+    // manager role still holds its own address as manager until it hears the
+    // beacon of another one, so the state decides as well.
+    if (state_ != ProtocolState::NETWORK_MANAGER ||
+        network_manager_ != node_address_) {
         // If we are the designated sponsor, forward to network manager via routing table
         if (sponsor_address != 0 && sponsor_address == node_address_ &&
             next_hop == node_address_) {
@@ -1894,6 +1897,14 @@ Result NetworkService::ProcessJoinRequest(const BaseMessage& message,
             LOG_DEBUG("Ignoring join request - not for us");
             return Result::Success();
         }
+    }
+
+    // A manager only answers the requests addressed to it; a request for
+    // the manager of another network in range is left to that manager
+    if (message.GetDestination() != node_address_) {
+        LOG_DEBUG("Ignoring join request addressed to manager 0x%04X",
+                  message.GetDestination());
+        return Result::Success();
     }
 
     // sponsor_address = sponsor_address == node_address_ ? 0 : sponsor_address;
@@ -2129,6 +2140,14 @@ Result NetworkService::ProcessJoinResponse(const BaseMessage& message,
 
     LOG_INFO("Join response from 0x%04X: status=%d, network=0x%04X, slots=%d",
              source, static_cast<int>(status), network_id, allocated_slots);
+
+    // Only the manager this node asked can answer; a sponsor relays the
+    // response with the manager as source
+    if (source != network_manager_) {
+        LOG_DEBUG("Ignoring join response - not from manager 0x%04X",
+                  network_manager_.load());
+        return Result::Success();
+    }
 
     if (status == JoinResponseStatus::ACCEPTED) {
         // Store the assigned control slot index
