@@ -1511,6 +1511,20 @@ class NetworkService : public INetworkService {
     uint8_t GetMaxHopsFromRoutingTable() const;
 
     /**
+     * @brief Whether a routing table comes from a node of another network
+     *
+     * A node that is joining, has joined or manages a network compares the
+     * manager named in the routing table header with its own. The answer is
+     * false for a node without a network and for a header that names no
+     * manager.
+     *
+     * @param sender_network_manager Manager address of the routing table header
+     * @return true if the sender follows a different network manager
+     */
+    bool IsRoutingTableOfAnotherNetwork(
+        AddressType sender_network_manager) const;
+
+    /**
      * @brief Compute election priority for this node
      *
      * Lower value = higher priority. NETWORK_MANAGER role gets lower base
