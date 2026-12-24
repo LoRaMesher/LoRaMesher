@@ -352,12 +352,12 @@ enum class MessageType : uint8_t {
     ROUTE_TABLE = 0x32,  // 0011 0010: Routing table update
 
     // System messages (0x4x)
-    SYNC = 0x41,         // 0100 0001: Synchronization packet
+    SYNC = 0x41,         // 0100 0001: Versioned sync beacon (SYNC_BEACON_VERSIONED, Section 3.2.4.1)
     JOIN_REQUEST = 0x42, // 0100 0010: Request to join network
     JOIN_RESPONSE = 0x43,// 0100 0011: Response to join request
     SLOT_REQUEST = 0x44, // 0100 0100: Request slot allocation
     SLOT_ALLOCATION = 0x45, // 0100 0101: Slot allocation response
-    SYNC_BEACON = 0x46,  // 0100 0110: Multi-hop sync beacon
+    SYNC_BEACON = 0x46,  // 0100 0110: Unversioned multi-hop sync beacon
     NM_CLAIM = 0x47,     // 0100 0111: Broadcast during NM election to claim the Network Manager role
 };
 ```
@@ -620,6 +620,52 @@ struct SyncBeaconHeader {
 **Node Count**: The `node_count` field carries the Network Manager's authoritative count of control slots needed. All nodes use this value to determine `allocated_control_slots` in their slot frame, replacing the previous independent computation `max(routing_table.size(), my_control_slot_index + 1)`. This ensures all nodes agree on the slot frame structure regardless of their routing table view. The NM computes this as `max_assigned_control_slot_index + 1`.
 
 **Receiver validation**: A node discards a received beacon as a whole, adopting none of its fields, when `slot_duration_ms` is 0, when `max_hops` exceeds the protocol hop limit (16), when `total_slots` exceeds the largest superframe the node can schedule (Section 5.1), or when `total_slots` is non-zero and smaller than `max_hops + 1`.
+
+#### 3.2.4.1 Versioned Sync Beacon
+
+A node configured with `LoRaMeshProtocolConfig::setVersionedBeacon(true)` sends and accepts the versioned sync beacon, type `SYNC_BEACON_VERSIONED = 0x41`, in place of `SYNC_BEACON = 0x46`. The switch is off by default. Every node of a network must use the same setting.
+
+The versioned beacon has the size of the unversioned one, 21 bytes. Two new bytes are paid for by a packed hops byte and a 3-byte propagation delay.
+
+| Offset | Size | Field | Notes |
+|--------|------|-------|-------|
+| 0 | 2 | destination | 0xFFFF |
+| 2 | 2 | source | Current transmitter |
+| 4 | 1 | type | 0x41 |
+| 5 | 1 | payload_size | 15. A beacon with any other value is refused. |
+| 6 | 1 | `ver_flags` | Bits 7 to 5: `wire_version`, 1 for this format. Bits 4 to 0: `layout_flags`. |
+| 7 | 1 | `config_hash` | Hash of the shared slot configuration. 0 means "not checked". |
+| 8 | 2 | network_id | |
+| 10 | 2 | total_slots | |
+| 12 | 2 | slot_duration_ms | |
+| 14 | 2 | network_manager | |
+| 16 | 1 | `hops` | Bits 7 to 4: hop_count. Bits 3 to 0: max_hops. Both 0 to 15. |
+| 17 | 3 | propagation_delay_ms | 24 bits, little-endian. Patched just before transmission, as in the unversioned beacon. |
+| 20 | 1 | node_count | |
+
+**`wire_version`**: 0 is never sent. 1 is this format. 7 is reserved.
+
+**`layout_flags`**: bit 0 is `DATA_BAND_ORDER`, bits 1 to 4 are reserved. All five bits are critical, because each of them changes the slot table or the frame format: a node refuses a network that sets a bit it does not implement. This firmware implements none of them and sends 0.
+
+**`config_hash`**: CRC-8 (polynomial 0x07, initial value 0) over `default_data_slots`, `max_data_slots`, `max_network_nodes`, `discovery_slots_per_hop` and `min_superframe_slots` (2 bytes, little-endian), in that order. A result of 0 is sent as 0xFF. The hash detects a configuration mistake. It gives no protection against a sender that wants to deceive: two different configurations have the same hash with a chance of about 1 in 255.
+
+**Network depth**: `max_hops` is limited to 15 with the versioned beacon. `Validate()` refuses a larger value.
+
+**Receiver rules**. A node synchronises to a beacon only if all of these hold. Otherwise it changes no state, counts the beacon and reports the network once to the callback set with `SetIncompatibleNetworkCallback()`:
+
+| Check | Reported reason |
+|-------|-----------------|
+| The beacon type is the one the node is configured for | `kLegacyFormat` (a 0x46 beacon heard by a versioned node) or `kVersionedFormat` (a 0x41 beacon heard by an unversioned node) |
+| `payload_size` is 15 | `kSize` |
+| `wire_version` is 1 | `kWireVersion` |
+| No unsupported bit in `layout_flags` | `kLayoutFlags` |
+| `config_hash` is 0 or equals the node's own hash | `kConfigHash` |
+
+From a beacon of the other type a node reads only `network_id` and `network_manager` for the report, never the timing. The checks of the unversioned beacon (Receiver validation above) apply to the versioned beacon as well.
+
+**Forwarding**: a relay rebuilds the beacon as before and copies `ver_flags` and `config_hash` unchanged. It never forwards a beacon it refused.
+
+**Not part of this format**: a node that hears only refused beacons still creates its own network after the discovery timeout, as it does today when it hears nothing. Frames other than the beacon carry no version.
 
 #### 3.2.5 NM Election Messages
 ```cpp
@@ -3305,6 +3351,7 @@ The base header structure used by all messages:
 | Message Type | Additional Fields | Total Size |
 |--------------|-------------------|------------|
 | SYNC_BEACON | network_id(2), total_slots(2), slot_duration_ms(2), network_manager(2), hop_count(1), propagation_delay_ms(4), max_hops(1), node_count(1) | 21 bytes |
+| SYNC_BEACON_VERSIONED | ver_flags(1), config_hash(1), network_id(2), total_slots(2), slot_duration_ms(2), network_manager(2), hops(1), propagation_delay_ms(3), node_count(1) | 21 bytes |
 | JOIN_REQUEST | requested_slots(1), next_hop(2), sponsor_address(2), hop_count(1) | 12 bytes |
 | JOIN_RESPONSE | network_id(2), allocated_slots(1), status(1), next_hop(2), target_address(2), control_slot_index(1) | 15 bytes |
 | ROUTE_TABLE | network_manager(2), table_version(1), entry_count(1), source_capabilities(1), source_allocated_slots(1), source_control_slot_index(1) + entries(10 each) | 13+ bytes |

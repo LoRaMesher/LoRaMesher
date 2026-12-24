@@ -670,6 +670,29 @@ The figures are for 10 nodes, 3 hops deep, coding rate 4/5, and come from the co
 
 See `examples/preset_example`.
 
+### Versioned sync beacon
+
+By default a node sends the 21-byte sync beacon of type `0x46`. With the versioned beacon the manager also announces a wire version, layout flags and a hash of the slot configuration that all nodes must share, in a beacon of the same size (type `0x41`):
+
+```cpp
+LoRaMeshProtocolConfig mesh_config;
+mesh_config.setVersionedBeacon(true);   // default: false
+
+mesher->SetIncompatibleNetworkCallback(
+    [](const wire::IncompatibleNetwork& network) {
+        // network.reason: kLegacyFormat, kVersionedFormat, kSize,
+        //                 kWireVersion, kLayoutFlags or kConfigHash
+        // network.network_id, network.network_manager, network.seen, network.expected
+    });
+```
+
+- Set it on every node of a network. A node with the versioned beacon and a node without it do not join each other. Each one reports the other's network once through the callback and counts its beacons (`GetIncompatibleBeaconCount()`).
+- A node whose `default_data_slots`, `max_data_slots`, `max_network_nodes`, `discovery_slots_per_hop` or `min_superframe_slots` differ from the manager's refuses the network with reason `kConfigHash`, before it transmits anything.
+- `max_hops` is limited to 15.
+- The hash catches configuration mistakes. It is not a protection against a sender that wants to deceive.
+
+The layout is in [PROTOCOL_SPEC.md](PROTOCOL_SPEC.md), Section 3.2.4.1.
+
 ### Spreading factor and `max_packet_size`
 
 LoRaMesher selects a default `max_packet_size` from the active spreading factor and bandwidth so that time-on-air — and therefore TDMA slot duration — stays within practical bounds at high SF.
