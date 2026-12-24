@@ -169,6 +169,7 @@ stateDiagram-v2
     NORMAL_OPERATION --> FAULT_RECOVERY : Sync beacons missed
     NETWORK_MANAGER --> DISCOVERY : Yield or demotion
     NETWORK_MANAGER --> JOINING : Own network under a lower-address manager
+    FAULT_RECOVERY --> JOINING : Sync beacon received
     FAULT_RECOVERY --> NM_ELECTION : Election backoff expired
     FAULT_RECOVERY --> DISCOVERY : No election or stronger claim
     FAULT_RECOVERY --> NETWORK_MANAGER : No election (role NETWORK_MANAGER)
@@ -266,8 +267,10 @@ Two events act from several states and are left out of the diagram:
 - **Transitions**:
   - Election backoff expires (role AUTO or NETWORK_MANAGER, Section 5.9) → `NM_ELECTION`
   - NM_CLAIM received from a claimant that outranks the node (Section 5.9) → `DISCOVERY`
-  - No election pending (NODE_ONLY node, also one that took that role during the backoff, sync
-    beacon heard during the backoff, or entry from `JOINING`) → discovery restarts: `DISCOVERY`, or `NETWORK_MANAGER` for the NETWORK_MANAGER
+  - Sync beacon received, for every role → `JOINING`: the node joins the manager named in the
+    beacon with that beacon, as it does in `NM_ELECTION`. A pending election is cancelled
+  - No election pending (NODE_ONLY node, also one that took that role during the backoff, or entry
+    from `JOINING`) → discovery restarts: `DISCOVERY`, or `NETWORK_MANAGER` for the NETWORK_MANAGER
     role
 
 #### NM_ELECTION
@@ -292,6 +295,7 @@ Two events act from several states and are left out of the diagram:
 | NORMAL_OPERATION | FAULT_RECOVERY | Connection Lost | Missed-beacon counter at `kMaxNoReceivedSyncBeacons` (four consecutive missed beacons) |
 | NETWORK_MANAGER | DISCOVERY | Yield | NM_CLAIM for its own network from a claimant that outranks it, or demotion at run time |
 | NETWORK_MANAGER | JOINING | Yield | Sync beacon with its own `network_id` that names a manager with a lower address |
+| FAULT_RECOVERY | JOINING | Network Found | Valid sync beacon received, any role |
 | FAULT_RECOVERY | NM_ELECTION | Backoff Expired | Election backoff ran out, NM_CLAIM sent |
 | FAULT_RECOVERY | DISCOVERY | Surrender | NM_CLAIM from a claimant that outranks the node |
 | FAULT_RECOVERY | DISCOVERY | Restart Discovery | No election pending, role AUTO or NODE_ONLY |
@@ -3193,8 +3197,9 @@ Recovery flow when sync is lost:
 5. Resets synchronization state
 6. Role NODE_ONLY: returns to `DISCOVERY` state to rejoin network. Role AUTO or NETWORK_MANAGER:
    starts the election backoff and, when it expires, sends an NM_CLAIM and enters `NM_ELECTION`
-   (Section 5.9). A sync beacon heard during the backoff cancels the election and discovery
-   restarts.
+   (Section 5.9). A sync beacon heard in `FAULT_RECOVERY` cancels the election and starts the join
+   with that beacon, for every role. A node with the NETWORK_MANAGER role therefore joins the
+   manager it hears and does not create a second network.
 
 
 ---

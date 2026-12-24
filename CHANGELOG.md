@@ -139,6 +139,11 @@ Behaviour changes a user can notice:
   beacons and joins that manager. It used to ignore the beacon, and the
   network stayed split. Two managers that send their beacons at the same
   instant still do not find each other (#242).
+- A node that lost its manager and hears a sync beacon before its election
+  starts joins the manager named in that beacon. It used to cancel the
+  election and restart discovery, which for a node with the
+  `NETWORK_MANAGER` role meant creating a second network next to the one it
+  had just heard (#242).
 - Network Manager election: two claims with the same priority are ordered by
   address, so exactly one node yields (#166).
 - Network Manager election: a node with the `NETWORK_MANAGER` role always

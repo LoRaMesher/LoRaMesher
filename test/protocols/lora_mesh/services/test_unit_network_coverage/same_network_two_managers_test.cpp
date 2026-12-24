@@ -237,6 +237,41 @@ TEST_F(SameNetworkTwoManagersTest, YieldedManagerDoesNotRecreateAtOnce) {
     EXPECT_EQ(manager->service->GetState(), State::DISCOVERY);
 }
 
+/**
+ * A node that lost its manager and hears a sync beacon joins the manager the
+ * beacon names, whatever its role.
+ */
+TEST_F(SameNetworkTwoManagersTest, BeaconInFaultRecoveryStartsTheJoin) {
+    for (NodeRole role :
+         {NodeRole::AUTO, NodeRole::NODE_ONLY, NodeRole::NETWORK_MANAGER}) {
+        SCOPED_TRACE(testing::Message() << "role " << static_cast<int>(role));
+        auto node = MakeNode(kHighManager, role);
+        ASSERT_TRUE(node->superframe->StartSuperframe());
+        node->service->SetState(State::FAULT_RECOVERY);
+        node->service->StartElectionBackoff();
+
+        Deliver(*node, Beacon(kOtherNetwork, kLowManager));
+
+        EXPECT_EQ(node->service->GetState(), State::JOINING);
+        EXPECT_EQ(node->service->GetNetworkManagerAddress(), kLowManager);
+        EXPECT_FALSE(node->service->IsElectionPending());
+        EXPECT_FALSE(node->service->IsNetworkCreator());
+    }
+}
+
+TEST_F(SameNetworkTwoManagersTest,
+       ForwardedBeaconInFaultRecoveryStartsTheJoin) {
+    auto node = MakeNode(kHighManager, NodeRole::NETWORK_MANAGER);
+    ASSERT_TRUE(node->superframe->StartSuperframe());
+    node->service->SetState(State::FAULT_RECOVERY);
+    node->service->StartElectionBackoff();
+
+    Deliver(*node, Beacon(kOtherNetwork, kLowManager, kMember));
+
+    EXPECT_EQ(node->service->GetState(), State::JOINING);
+    EXPECT_EQ(node->service->GetNetworkManagerAddress(), kLowManager);
+}
+
 }  // namespace test
 }  // namespace lora_mesh
 }  // namespace protocols
