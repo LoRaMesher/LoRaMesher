@@ -19,6 +19,7 @@
 #include "types/messages/loramesher/join_request_message.hpp"
 #include "types/messages/loramesher/join_response_message.hpp"
 #include "types/messages/loramesher/routing_table_message.hpp"
+#include "types/messages/loramesher/sync_beacon_message.hpp"
 
 #ifdef ARDUINO
 
@@ -65,6 +66,27 @@ class ForeignRoutingTableTest : public ::testing::Test {
         mock_ = dynamic_cast<os::RTOSMock*>(&GetRTOS());
         ASSERT_NE(mock_, nullptr);
         mock_->SeedRandom(42);
+    }
+
+    void TearDown() override {
+        if (virtual_time_) {
+            mock_->setTimeMode(os::RTOSMock::TimeMode::kRealTime);
+        }
+    }
+
+    /// Beacons are accepted half a superframe apart: let the test move the
+    /// clock
+    void UseVirtualTime() {
+        mock_->setTimeMode(os::RTOSMock::TimeMode::kVirtualTime);
+        virtual_time_ = true;
+    }
+
+    /// A sync beacon of @p manager for a superframe of 20 slots of 1000 ms
+    static BaseMessage Beacon(AddressType manager, uint16_t network_id) {
+        auto beacon = SyncBeaconMessage::CreateOriginal(
+            0xFFFF, manager, network_id, 20, 1000, manager, 0, 1, 2);
+        EXPECT_TRUE(beacon.has_value());
+        return beacon->ToBaseMessage();
     }
 
     std::unique_ptr<Node> MakeNode(AddressType address, NodeRole role,
@@ -144,6 +166,7 @@ class ForeignRoutingTableTest : public ::testing::Test {
     }
 
     os::RTOSMock* mock_ = nullptr;
+    bool virtual_time_ = false;
 };
 
 TEST_F(ForeignRoutingTableTest,
@@ -202,6 +225,42 @@ TEST_F(ForeignRoutingTableTest, MemberIgnoresRoutingTableOfAnotherNetwork) {
     EXPECT_FALSE(Knows(*member_a, kMemberB));
     EXPECT_FALSE(Knows(*member_a, kManagerB));
     EXPECT_EQ(member_a->service->GetNetworkManagerAddress(), kManagerA);
+}
+
+TEST_F(ForeignRoutingTableTest, NodeWithoutNetworkTakesAnyRoutingTable) {
+    auto node = MakeNode(kMemberA1, NodeRole::NODE_ONLY);
+    node->service->SetState(State::DISCOVERY);
+
+    Deliver(*node, RoutingTable(kMemberB, kManagerB, 3));
+
+    EXPECT_TRUE(Knows(*node, kMemberB));
+    EXPECT_EQ(node->service->GetNetworkManagerAddress(), kManagerB);
+}
+
+TEST_F(ForeignRoutingTableTest, MemberFollowsManagerChangeOfItsNetwork) {
+    UseVirtualTime();
+    const uint16_t network_a = 0xA0A0;
+    const AddressType new_manager = kMemberA2;
+    const AddressType neighbour = 0x0A04;
+    auto member_a = MakeNode(kMemberA1, NodeRole::NODE_ONLY);
+    member_a->service->SetState(State::DISCOVERY);
+    Deliver(*member_a, Beacon(kManagerA, network_a));
+    member_a->service->SetState(State::NORMAL_OPERATION);
+    ASSERT_EQ(member_a->service->GetNetworkManagerAddress(), kManagerA);
+
+    // A neighbour already follows the manager elected after kManagerA left
+    Deliver(*member_a, RoutingTable(neighbour, new_manager, 3));
+    EXPECT_FALSE(Knows(*member_a, neighbour));
+
+    // The first beacon of the new manager carries the same network id
+    mock_->advanceTime(11000);
+    Deliver(*member_a, Beacon(new_manager, network_a),
+            GetRTOS().getTickCount());
+    ASSERT_EQ(member_a->service->GetNetworkManagerAddress(), new_manager);
+
+    Deliver(*member_a, RoutingTable(neighbour, new_manager, 3),
+            GetRTOS().getTickCount());
+    EXPECT_TRUE(Knows(*member_a, neighbour));
 }
 
 }  // namespace test

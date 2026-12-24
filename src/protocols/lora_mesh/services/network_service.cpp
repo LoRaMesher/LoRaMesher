@@ -339,6 +339,18 @@ size_t NetworkService::RemoveInactiveNodes() {
     return nodes_removed;
 }
 
+bool NetworkService::IsRoutingTableOfAnotherNetwork(
+    AddressType sender_network_manager) const {
+    const ProtocolState state = state_;
+    const bool in_network = state == ProtocolState::NORMAL_OPERATION ||
+                            state == ProtocolState::NETWORK_MANAGER ||
+                            state == ProtocolState::JOINING;
+    const AddressType own_network_manager = network_manager_;
+    return in_network && own_network_manager != 0 &&
+           sender_network_manager != 0 &&
+           sender_network_manager != own_network_manager;
+}
+
 Result NetworkService::ProcessRoutingTableMessage(const BaseMessage& message,
                                                   uint32_t reception_timestamp,
                                                   float rssi, float snr) {
@@ -353,6 +365,17 @@ Result NetworkService::ProcessRoutingTableMessage(const BaseMessage& message,
 
     auto source = message.GetSource();
     auto network_manager = routing_msg.GetNetworkManager();
+
+    // A node that belongs to a network takes routing tables only from senders
+    // that follow the same network manager
+    if (IsRoutingTableOfAnotherNetwork(network_manager)) {
+        LOG_DEBUG(
+            "Ignoring routing table from 0x%04X: it follows manager 0x%04X "
+            "(ours: 0x%04X)",
+            source, network_manager, network_manager_.load());
+        return Result::Success();
+    }
+
     auto table_version = routing_msg.GetTableVersion();
     auto entries = routing_msg.GetEntries();
     uint8_t source_capabilities = routing_msg.GetSourceCapabilities();
