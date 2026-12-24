@@ -432,7 +432,7 @@ The Network Manager assigns each joining node a unique `control_slot_index` trac
 - Valid indices are `0 .. max_network_nodes - 1`, so a network holds at most `max_network_nodes` nodes, the NM included. When no index is free the NM answers `REJECTED`
 - Value `0xFF` indicates unassigned (used for non-ACCEPTED responses)
 
-**Receiver validation**: A joining node acts on an `ACCEPTED` response only when `control_slot_index` is one a member can hold: not 0 (the NM's index), not `0xFF`, below `max_network_nodes`, and inside the slot table after the sync band. Any other `ACCEPTED` response is dropped as a whole and counted. The node stays in JOINING and retries as if no response had arrived.
+**Receiver validation**: A joining node drops a response, whatever its status, whose `network_id` differs from the network of the beacon it answered with its request. It acts on an `ACCEPTED` response only when `control_slot_index` is one a member can hold: not 0 (the NM's index), not `0xFF`, below `max_network_nodes`, and inside the slot table after the sync band. Any other `ACCEPTED` response is dropped as a whole and counted. The node stays in JOINING and retries as if no response had arrived.
 
 This ensures collision-free CONTROL slot allocation, prevents index inflation on re-join, and recycles indices from departed nodes. Each node's CONTROL_TX slot position is: `sync_beacon_slots + control_slot_index`.
 
@@ -3391,7 +3391,7 @@ line is written above debug level. The same checks apply to a saved resume snaps
 | Counter | Refused |
 |---------|---------|
 | `kSyncBeacon` | Sync beacon that fails the receiver validation of Section 3.2.4 |
-| `kJoinResponse` | `ACCEPTED` join response without a control slot index a member can hold |
+| `kJoinResponse` | Join response for another network than the one asked, or `ACCEPTED` join response without a control slot index a member can hold |
 | `kResumeSnapshot` | Resume snapshot with a value outside what the node can hold |
 
 ### 8.2 Error Recovery Mechanisms

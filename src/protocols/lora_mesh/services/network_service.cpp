@@ -2265,6 +2265,17 @@ Result NetworkService::ProcessJoinResponse(const BaseMessage& message,
         return Result::Success();
     }
 
+    // The response answers the request for the network whose beacon this
+    // node heard; one that names another network is dropped as a whole
+    if (network_id_ != 0 && network_id != network_id_) {
+        CountRangeCheckFailure(RangeCheckFailure::kJoinResponse);
+        LOG_DEBUG(
+            "Dropping join response - network 0x%04X is not the one asked "
+            "(0x%04X)",
+            network_id, network_id_.load());
+        return Result::Error(LoraMesherErrorCode::kInvalidParameter);
+    }
+
     if (status == JoinResponseStatus::ACCEPTED) {
         // A member needs a control slot index it can hold; without one it
         // could never transmit, so the response is dropped as a whole

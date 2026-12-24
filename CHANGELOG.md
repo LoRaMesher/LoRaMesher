@@ -214,6 +214,9 @@ Other changes:
   control band it announces (`max_hops + 1 + node_count`), or whose manager
   address is 0 or the broadcast address, is discarded as a whole. `ProcessReceivedMessage` returns `kInvalidParameter` for a discarded
   beacon (it returned success) and no warning is logged.
+- **A join response must name the network asked.** A joining node drops a
+  response of any status whose network id differs from the network whose
+  beacon it answered, and keeps trying to join.
 - **An `ACCEPTED` join response needs a usable control slot index.** A
   joining node drops a response whose index is 0, `0xFF`, at or above
   `max_network_nodes`, or outside the slot table, and keeps trying to join.

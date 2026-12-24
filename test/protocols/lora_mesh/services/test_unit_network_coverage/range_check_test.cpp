@@ -108,9 +108,10 @@ class RangeCheckTest : public ::testing::Test {
         ASSERT_EQ(service_->GetNetworkManagerAddress(), kManager);
     }
 
-    Result ReceiveAcceptedJoin(uint8_t control_slot_index) {
+    Result ReceiveAcceptedJoin(uint8_t control_slot_index,
+                               uint16_t network_id = kNetworkId) {
         auto response = JoinResponseMessage::Create(
-            kNodeAddress, kManager, kNetworkId, 2, Status::ACCEPTED, {}, 0, 0,
+            kNodeAddress, kManager, network_id, 2, Status::ACCEPTED, {}, 0, 0,
             control_slot_index);
         EXPECT_TRUE(response.has_value());
         return Receive(response->ToBaseMessage());
@@ -311,6 +312,35 @@ TEST_F(RangeCheckTest, SavedJoinResponseFramesAreDropped) {
         EXPECT_EQ(service_->GetMyControlSlotIndex(), 0xFF);
     }
     EXPECT_EQ(service_->GetRangeCheckFailureCount(Check::kJoinResponse), 2u);
+}
+
+// --- Join response: network id ----------------------------------------------
+
+TEST_F(RangeCheckTest, JoinResponseForAnotherNetworkIsDropped) {
+    EnterJoining();
+    ASSERT_EQ(service_->GetNetworkId(), kNetworkId);
+
+    // From the manager this node asked, with a usable index, for a network
+    // this node did not ask to join
+    const Result accepted = ReceiveAcceptedJoin(1, kNetworkId + 1);
+
+    EXPECT_FALSE(accepted);
+    EXPECT_EQ(service_->GetState(), State::JOINING);
+    EXPECT_EQ(service_->GetNetworkId(), kNetworkId);
+    EXPECT_EQ(service_->GetMyControlSlotIndex(), 0xFF);
+    EXPECT_EQ(service_->GetRangeCheckFailureCount(Check::kJoinResponse), 1u);
+
+    // A refusal for another network does not end the join round either
+    auto rejected = JoinResponseMessage::Create(
+        kNodeAddress, kManager, kNetworkId + 1, 0, Status::REJECTED);
+    ASSERT_TRUE(rejected.has_value());
+    EXPECT_FALSE(Receive(rejected->ToBaseMessage()));
+    EXPECT_EQ(service_->GetState(), State::JOINING);
+    EXPECT_EQ(service_->GetRangeCheckFailureCount(Check::kJoinResponse), 2u);
+
+    // The response for the network asked is taken
+    EXPECT_TRUE(ReceiveAcceptedJoin(1));
+    EXPECT_EQ(service_->GetState(), State::NORMAL_OPERATION);
 }
 
 TEST_F(RangeCheckTest, RejectedJoinNeedsNoControlSlot) {

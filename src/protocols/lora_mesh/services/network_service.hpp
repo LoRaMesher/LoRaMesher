@@ -506,8 +506,8 @@ class NetworkService : public INetworkService {
     enum class RangeCheckFailure : uint8_t {
         /// Sync beacon whose schedule parameters contradict each other
         kSyncBeacon = 0,
-        /// Accepted join response without a control slot index a member can
-        /// hold
+        /// Join response for another network than the one asked, or accepted
+        /// join response without a control slot index a member can hold
         kJoinResponse,
         /// Saved resume state with a value outside what this node can hold
         kResumeSnapshot,
