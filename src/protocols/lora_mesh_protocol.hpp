@@ -519,6 +519,26 @@ class LoRaMeshProtocol : public Protocol {
     uint8_t GetDataSlotsPerSuperframe() const;
 
     /**
+     * @brief Counters of the interrupt-driven transmit
+     */
+    struct InterruptTransmitStats {
+        uint32_t started = 0;    ///< Transmissions started
+        uint32_t completed = 0;  ///< Ended by the interrupt of the radio
+        uint32_t timed_out = 0;  ///< Ended by the timeout, no interrupt came
+        /// Transmit turns passed because a frame was still in the air. A
+        /// frame waiting for such a turn stays queued.
+        uint32_t deferred = 0;
+    };
+
+    /**
+     * @brief Counters of the interrupt-driven transmit
+     *
+     * @return InterruptTransmitStats All zero while the transmit is not
+     *         interrupt driven (setInterruptDrivenTransmit)
+     */
+    InterruptTransmitStats GetInterruptTransmitStats() const;
+
+    /**
      * @brief Counters of the message pool
      *
      * @return MessagePoolStats Blocks in use, high-water marks and refused
@@ -651,6 +671,31 @@ class LoRaMeshProtocol : public Protocol {
      * @param receive_failure_text Log text for a failed switch to receive
      */
     void SetRadioStateAfterEvent(const char* receive_failure_text);
+
+    /**
+     * @brief Whether a frame started with the interrupt-driven transmit is
+     *        still in the air
+     *
+     * A slot that finds one keeps its own frame queued and counts it.
+     *
+     * @return bool True if the slot cannot transmit
+     */
+    bool TransmitStillInTheAir();
+
+    /**
+     * @brief Sends a frame taken from a queue, or puts it back
+     *
+     * With the interrupt-driven transmit a frame that finds the radio still
+     * transmitting goes back to its queue and is counted. In every other
+     * case the frame is sent.
+     *
+     * @param slot_type Queue the frame was taken from
+     * @param message The frame
+     * @return Result Result of the send or of putting the frame back
+     */
+    Result SendOrKeepQueued(
+        types::protocols::lora_mesh::SlotAllocation::SlotType slot_type,
+        MessagePtr message);
 
     /**
      * @brief Handle slot transition callback from superframe service
@@ -964,6 +1009,10 @@ class LoRaMeshProtocol : public Protocol {
                 ///< radio stays in RX for the whole slot to catch every sender
     uint32_t current_slot_arrival_time_ms_ =
         0;  ///< GetTimeInSlot() at slot boundary (from SlotTransitionData)
+    /// Frames kept queued because a frame was still in the air
+    std::atomic<uint32_t> transmits_deferred_{0};
+    /// Copy of the configuration switch, read in the slot handlers
+    bool interrupt_driven_transmit_ = false;
 
     // Runtime role change — written by application threads, read on the
     // protocol task when draining ROLE_CHANGE_REQUEST notifications.

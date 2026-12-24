@@ -388,6 +388,8 @@ Result LoRaMeshProtocol::Start() {
     DrainProtocolQueues();
     SetUpMessagePool();
     network_service_->ReserveWorkingMemory();
+    interrupt_driven_transmit_ = config_.getInterruptDrivenTransmit();
+    hardware_->SetInterruptDrivenTransmit(interrupt_driven_transmit_);
 
     Result result = WireCallbacks();
     if (!result) {
@@ -501,6 +503,39 @@ void LoRaMeshProtocol::SetUpMessagePool() {
 
 MessagePoolStats LoRaMeshProtocol::GetMessagePoolStats() const {
     return message_pool_ ? message_pool_->GetStats() : MessagePoolStats{};
+}
+
+LoRaMeshProtocol::InterruptTransmitStats
+LoRaMeshProtocol::GetInterruptTransmitStats() const {
+    InterruptTransmitStats stats;
+    if (hardware_) {
+        const radio::TransmitStats radio_stats = hardware_->GetTransmitStats();
+        stats.started = radio_stats.started;
+        stats.completed = radio_stats.completed;
+        stats.timed_out = radio_stats.timed_out;
+    }
+    stats.deferred = transmits_deferred_.load(std::memory_order_relaxed);
+    return stats;
+}
+
+bool LoRaMeshProtocol::TransmitStillInTheAir() {
+    if (!interrupt_driven_transmit_ || !hardware_->IsTransmitting()) {
+        return false;
+    }
+    transmits_deferred_.fetch_add(1, std::memory_order_relaxed);
+    return true;
+}
+
+Result LoRaMeshProtocol::SendOrKeepQueued(SlotAllocation::SlotType slot_type,
+                                          MessagePtr message) {
+    // The radio took a frame while this one waited for its start time: this
+    // one goes back to its queue for the node's next slot
+    if (TransmitStillInTheAir()) {
+        return message_queue_service_->RequeueMessage(slot_type,
+                                                      std::move(message));
+    }
+    message->InvokePreSendCallback();
+    return hardware_->SendMessage(*message);
 }
 
 void LoRaMeshProtocol::RollbackStart() {
@@ -1379,8 +1414,11 @@ void LoRaMeshProtocol::ProcessRadioEvents() {
                 break;
             }
             case radio::RadioEventType::kTransmitted:
+            case radio::RadioEventType::kTransmittedTimeout:
                 // After TX in a listening window (subslotted or RX slot),
                 // return to RX to catch later transmissions in the slot.
+                // A transmission the radio never reported leaves the radio
+                // in the same state. The radio counts it.
                 SetRadioStateAfterEvent(
                     "Failed to set radio to receive after TX in listening "
                     "slot");
@@ -1517,6 +1555,12 @@ Result LoRaMeshProtocol::TrySendGuardedMessage(
     SlotAllocation::SlotType slot_type) {
     uint32_t guard_time_ms = config_.getGuardTime();
 
+    // The frame of the previous slot is still in the air: this slot's frame
+    // stays queued for the node's next slot
+    if (TransmitStillInTheAir()) {
+        return Result::Success();
+    }
+
     auto message = message_queue_service_->ExtractMessageOfType(slot_type);
     if (!message)
         return Result::Success();
@@ -1545,12 +1589,19 @@ Result LoRaMeshProtocol::TrySendGuardedMessage(
         return Result::Success();
     }
 
-    if (guard_time_ms > 0) {
-        GetRTOS().delay(guard_time_ms);
+    uint32_t wait_ms = guard_time_ms;
+    if (interrupt_driven_transmit_) {
+        // The frame starts one guard time after the slot start. The time
+        // this handler already took is part of the guard, not added to it.
+        const uint32_t time_in_slot = superframe_service_->GetTimeInSlot();
+        wait_ms =
+            time_in_slot < guard_time_ms ? guard_time_ms - time_in_slot : 0;
+    }
+    if (wait_ms > 0) {
+        GetRTOS().delay(wait_ms);
     }
 
-    message->InvokePreSendCallback();
-    return hardware_->SendMessage(*message);
+    return SendOrKeepQueued(slot_type, std::move(message));
 }
 
 uint16_t LoRaMeshProtocol::ComputeSubslotIdentifier(
@@ -1573,6 +1624,10 @@ uint16_t LoRaMeshProtocol::ComputeSubslotIdentifier(
 Result LoRaMeshProtocol::TrySendSubslottedMessage(
     SlotAllocation::SlotType slot_type, const lora_mesh::SubslotConfig& config,
     uint16_t identifier) {
+    if (TransmitStillInTheAir()) {
+        return Result::Success();
+    }
+
     auto message = message_queue_service_->ExtractMessageOfType(slot_type);
     if (!message)
         return Result::Success();
@@ -1625,8 +1680,7 @@ Result LoRaMeshProtocol::TrySendSubslottedMessage(
         LOG_DEBUG("Subslot doesn't fit, sending immediately");
     }
 
-    message->InvokePreSendCallback();
-    return hardware_->SendMessage(*message);
+    return SendOrKeepQueued(slot_type, std::move(message));
 }
 
 void LoRaMeshProtocol::ProcessSlotMessages(SlotAllocation::SlotType slot_type) {
@@ -1843,6 +1897,13 @@ void LoRaMeshProtocol::SleepThroughSleepRun() {
     if (!result) {
         LOG_ERROR("Failed to set radio to sleep: %s",
                   result.GetErrorMessage().c_str());
+    }
+
+    // A frame still in the air keeps the MCU awake for this slot: the radio
+    // sleeps when the frame has left, and a later slot of the run sleeps
+    // the MCU
+    if (interrupt_driven_transmit_ && hardware_->IsTransmitting()) {
+        return;
     }
 
     // The MCU sleeps once per run of SLEEP slots, through the whole run: a

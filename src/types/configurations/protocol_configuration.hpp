@@ -477,6 +477,32 @@ class LoRaMeshProtocolConfig : public BaseProtocolConfig {
         message_pool_blocks_ = blocks;
     }
 
+    /**
+     * @brief Whether a transmission returns while the frame is in the air
+     *
+     * @return bool True if the transmit is interrupt driven
+     */
+    bool getInterruptDrivenTransmit() const {
+        return interrupt_driven_transmit_;
+    }
+
+    /**
+     * @brief Transmit without holding the protocol task for the time on air
+     *
+     * Off by default: the protocol task starts a transmission and waits in
+     * the radio driver until the frame has left. On: the task starts the
+     * transmission and goes on, and the interrupt of the radio reports the
+     * end of the frame as a radio event. A transmission whose interrupt
+     * does not come is ended by a timeout. The frame starts one guard time
+     * after the slot start, measured from the slot start. The bytes on the
+     * air are the same in both modes.
+     *
+     * @param enable True for the interrupt-driven transmit
+     */
+    void setInterruptDrivenTransmit(bool enable) {
+        interrupt_driven_transmit_ = enable;
+    }
+
     /** @brief Get the churn margin (absolute extra slots, default 2) */
     uint8_t getChurnMarginSlots() const {
         return slot_config_.churn_margin_slots;
@@ -791,6 +817,8 @@ class LoRaMeshProtocolConfig : public BaseProtocolConfig {
     bool message_pool_enabled_ = true;
     /// Message blocks of the pool, 0 to derive the number
     uint16_t message_pool_blocks_ = 0;
+    /// A transmission returns while the frame is in the air
+    bool interrupt_driven_transmit_ = false;
     float link_quality_ewma_alpha_ =
         0.30f;  ///< EWMA smoothing factor for link quality
     uint8_t consecutive_missed_for_inactivation_ =
