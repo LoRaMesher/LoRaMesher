@@ -150,5 +150,55 @@ TEST(MessageBoundsTest, DataMessage) {
     EXPECT_FALSE(DataMessage::CreateFromSerialized(short_announce).has_value());
 }
 
+// ---------------------------------------------------------------------------
+// BroadcastMessage
+// ---------------------------------------------------------------------------
+
+TEST(MessageBoundsTest, BroadcastMessage) {
+    const size_t max_payload =
+        BaseMessage::kMaxPayloadSize - BroadcastMessage::kBroadcastFieldsSize;
+    const std::vector<uint8_t> payload = Pattern(max_payload);
+
+    auto largest = BroadcastMessage::Create(kSrc, 3, 9, payload);
+    ASSERT_TRUE(largest.has_value());
+    BaseMessage base = largest->ToBaseMessage();
+    EXPECT_EQ(base.GetPayload().size(), BaseMessage::kMaxPayloadSize);
+    auto from_base = BroadcastMessage::CreateFromBaseMessage(base);
+    ASSERT_TRUE(from_base.has_value());
+    EXPECT_EQ(from_base->GetPayload(), payload);
+
+    auto frame = largest->Serialize();
+    ASSERT_TRUE(frame.has_value());
+    EXPECT_EQ(frame->size(), BaseMessage::kMaxSerializedSize);
+    auto parsed = BroadcastMessage::CreateFromSerialized(*frame);
+    ASSERT_TRUE(parsed.has_value());
+    EXPECT_EQ(parsed->GetPayload(), payload);
+    EXPECT_EQ(parsed->ToBaseMessage().GetPayload().size(),
+              BaseMessage::kMaxPayloadSize);
+
+    // One byte more
+    EXPECT_FALSE(BroadcastMessage::Create(kSrc, 3, 9, Pattern(max_payload + 1))
+                     .has_value());
+    EXPECT_FALSE(BroadcastMessage::CreateFromSerialized(WithOneByteMore(*frame))
+                     .has_value());
+
+    // Announced length larger than the bytes present
+    EXPECT_FALSE(
+        BroadcastMessage::CreateFromSerialized(WithLastByteMissing(*frame))
+            .has_value());
+    auto small = BroadcastMessage::Create(kSrc, 3, 9, Pattern(5));
+    ASSERT_TRUE(small.has_value());
+    auto small_frame = small->Serialize();
+    ASSERT_TRUE(small_frame.has_value());
+    EXPECT_FALSE(BroadcastMessage::CreateFromSerialized(
+                     AnnouncingOneByteMore(*small_frame))
+                     .has_value());
+
+    auto with_tail =
+        BroadcastMessage::CreateFromSerialized(WithOneByteMore(*small_frame));
+    ASSERT_TRUE(with_tail.has_value());
+    EXPECT_EQ(with_tail->GetPayload(), Pattern(5));
+}
+
 }  // namespace test
 }  // namespace loramesher
