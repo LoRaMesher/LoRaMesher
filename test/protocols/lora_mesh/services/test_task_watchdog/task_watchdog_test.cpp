@@ -55,13 +55,13 @@ class TaskWatchdogTest : public NodeRebootFixture {
         spec.topology = Topology::kStar;
         spec.node_count = node_count;
         spec.member_role = NodeRole::NODE_ONLY;
-        spec.extra_config = [stated_timeout_ms](
-                                LoRaMeshProtocolConfig& config) {
-            TaskWatchdogConfig task_watchdog;
-            task_watchdog.enabled = true;
-            task_watchdog.platform_timeout_ms = stated_timeout_ms;
-            config.setTaskWatchdog(task_watchdog);
-        };
+        spec.extra_config =
+            [stated_timeout_ms](LoRaMeshProtocolConfig& config) {
+                TaskWatchdogConfig task_watchdog;
+                task_watchdog.enabled = true;
+                task_watchdog.platform_timeout_ms = stated_timeout_ms;
+                config.setTaskWatchdog(task_watchdog);
+            };
         return spec;
     }
 
@@ -87,8 +87,7 @@ class TaskWatchdogTest : public NodeRebootFixture {
 
     static bool IsWatched(const TestNode& node, const std::string& task) {
         const auto watched = WatchedTasksOf(node);
-        return std::find(watched.begin(), watched.end(), task) !=
-               watched.end();
+        return std::find(watched.begin(), watched.end(), task) != watched.end();
     }
 
     /**
@@ -160,8 +159,8 @@ TEST_F(TaskWatchdogTest, SwitchOffSubscribesNothingAndCountersAdvance) {
     for (auto* node : nodes) {
         before.push_back(node->protocol->GetTaskHealth());
     }
-    EXPECT_TRUE(StaysHealthy(nodes, nodes.front()->address,
-                             superframe_ms_ * 5, formed_network_id_))
+    EXPECT_TRUE(StaysHealthy(nodes, nodes.front()->address, superframe_ms_ * 5,
+                             formed_network_id_))
         << DescribeNetwork(nodes);
 
     for (size_t i = 0; i < nodes.size(); ++i) {
@@ -173,8 +172,7 @@ TEST_F(TaskWatchdogTest, SwitchOffSubscribesNothingAndCountersAdvance) {
         EXPECT_FALSE(health.radio_task_watched) << nodes[i]->name;
         EXPECT_GT(health.protocol_task_loops, before[i].protocol_task_loops)
             << nodes[i]->name;
-        EXPECT_GT(health.superframe_task_loops,
-                  before[i].superframe_task_loops)
+        EXPECT_GT(health.superframe_task_loops, before[i].superframe_task_loops)
             << nodes[i]->name;
         EXPECT_GT(health.radio_task_loops, before[i].radio_task_loops)
             << nodes[i]->name;
@@ -203,8 +201,8 @@ TEST_F(TaskWatchdogTest, HealthyNetworkStaysUnderTheWatchdog) {
     EXPECT_LE(required_ms, 5000u);
 
     const uint32_t feeds_before = Mock()->GetWatchdogStats().feeds;
-    EXPECT_TRUE(StaysHealthy(nodes, nodes.front()->address,
-                             superframe_ms_ * 20, formed_network_id_))
+    EXPECT_TRUE(StaysHealthy(nodes, nodes.front()->address, superframe_ms_ * 20,
+                             formed_network_id_))
         << DescribeNetwork(nodes);
     EXPECT_EQ(ExpectDataFlows(*nodes[1], *nodes[0], 3), 3u);
     EXPECT_EQ(ExpectDataFlows(*nodes[0], *nodes[2], 3), 3u);
@@ -364,11 +362,10 @@ TEST_F(TaskWatchdogTest, LightSleepingMembersDoNotTrip) {
     ASSERT_FALSE(HasFatalFailure());
     const uint32_t required_ms = TightenWatchdog(nodes);
     std::cout << "[watchdog] light sleep: superframe " << superframe_ms_
-              << " ms, required timeout " << required_ms << " ms"
-              << std::endl;
+              << " ms, required timeout " << required_ms << " ms" << std::endl;
 
-    EXPECT_TRUE(StaysHealthy(nodes, nodes.front()->address,
-                             superframe_ms_ * 12, formed_network_id_))
+    EXPECT_TRUE(StaysHealthy(nodes, nodes.front()->address, superframe_ms_ * 12,
+                             formed_network_id_))
         << DescribeNetwork(nodes);
 
     const auto stats = Mock()->GetWatchdogStats();
@@ -396,8 +393,8 @@ TEST_F(TaskWatchdogTest, DeepSleepingMembersDoNotTrip) {
     ASSERT_FALSE(HasFatalFailure());
     TightenWatchdog(nodes);
 
-    EXPECT_TRUE(StaysHealthy(nodes, nodes.front()->address,
-                             superframe_ms_ * 20, formed_network_id_))
+    EXPECT_TRUE(StaysHealthy(nodes, nodes.front()->address, superframe_ms_ * 20,
+                             formed_network_id_))
         << DescribeNetwork(nodes);
 
     size_t deep_sleeps = 0;
@@ -474,8 +471,8 @@ TEST_F(TaskWatchdogTest, SlowestRadioSettingsNeedMoreThanTheDefaultTimeout) {
         CreateNode("Manager", kBaseAddress, NodeRole::NETWORK_MANAGER,
                    PinConfig(), radio, watched(kStatedTimeoutMs));
     TestNode& member =
-        CreateNode("Member", kBaseAddress + 1, NodeRole::NODE_ONLY,
-                   PinConfig(), radio, watched(kStatedTimeoutMs));
+        CreateNode("Member", kBaseAddress + 1, NodeRole::NODE_ONLY, PinConfig(),
+                   radio, watched(kStatedTimeoutMs));
     SetLinkStatus(manager, member, true);
     std::vector<TestNode*> nodes{&manager, &member};
     StartAndFormNetwork(nodes);
@@ -483,8 +480,7 @@ TEST_F(TaskWatchdogTest, SlowestRadioSettingsNeedMoreThanTheDefaultTimeout) {
     const uint32_t required_ms = TightenWatchdog(nodes);
     std::cout << "[watchdog] SF12, 125 kHz: slot " << GetSlotDuration(manager)
               << " ms, superframe " << superframe_ms_
-              << " ms, required timeout " << required_ms << " ms"
-              << std::endl;
+              << " ms, required timeout " << required_ms << " ms" << std::endl;
     EXPECT_GT(required_ms, 5000u);
 
     EXPECT_TRUE(StaysHealthy(nodes, manager.address, superframe_ms_ * 6,
