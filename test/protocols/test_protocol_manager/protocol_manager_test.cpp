@@ -10,7 +10,6 @@
 #include "mocks/mock_radio_test_helpers.hpp"
 #include "os/os_port.hpp"
 #include "protocols/lora_mesh_protocol.hpp"
-#include "protocols/ping_pong_protocol.hpp"
 #include "protocols/protocol_manager.hpp"
 #include "types/configurations/protocol_configuration.hpp"
 
@@ -50,6 +49,17 @@ class FailingHardwareManager : public hardware::IHardwareManager {
     hal::IHal* getHal() override { return nullptr; }
 
     void SetLocalAddress(AddressType /*address*/) override {}
+};
+
+// ---------------------------------------------------------------------------
+// Protocol configuration of a type the manager has no protocol for
+// ---------------------------------------------------------------------------
+
+class CustomProtocolConfig : public BaseProtocolConfig {
+   public:
+    ProtocolType getProtocolType() const override {
+        return ProtocolType::kCustomProtocol;
+    }
 };
 
 class ProtocolManagerTest : public ::testing::Test {
@@ -93,62 +103,28 @@ TEST_F(ProtocolManagerTest, CreateReturnsNonNull) {
 // ---- GetProtocol on empty manager ----
 
 TEST_F(ProtocolManagerTest, GetProtocolEmptyReturnsNull) {
-    EXPECT_EQ(manager_->GetProtocol(ProtocolType::kPingPong), nullptr);
     EXPECT_EQ(manager_->GetProtocol(ProtocolType::kLoraMesh), nullptr);
 }
 
 // ---- ConfigureProtocol on non-existing ----
 
 TEST_F(ProtocolManagerTest, ConfigureNonExistingProtocolFails) {
-    PingPongProtocolConfig pp_cfg;
+    LoRaMeshProtocolConfig lm_cfg;
     ProtocolConfig cfg;
-    cfg.setPingPongConfig(pp_cfg);
+    cfg.setLoRaMeshConfig(lm_cfg);
 
-    Result result = manager_->ConfigureProtocol(ProtocolType::kPingPong, cfg);
+    Result result = manager_->ConfigureProtocol(ProtocolType::kLoraMesh, cfg);
     EXPECT_FALSE(result);
     EXPECT_EQ(result.getErrorCode(), LoraMesherErrorCode::kInvalidState);
 }
 
-// ---- CreateProtocol ----
+// ---- GetProtocolAs on empty manager ----
 
-TEST_F(ProtocolManagerTest, CreatePingPongProtocol) {
-    auto protocol = manager_->CreateProtocol(ProtocolType::kPingPong,
-                                             hardware_manager_, kNodeAddress);
-    ASSERT_NE(protocol, nullptr);
-    EXPECT_EQ(protocol->GetProtocolType(), ProtocolType::kPingPong);
-}
-
-TEST_F(ProtocolManagerTest, CreatePingPongProtocolCached) {
-    auto p1 = manager_->CreateProtocol(ProtocolType::kPingPong,
-                                       hardware_manager_, kNodeAddress);
-    auto p2 = manager_->CreateProtocol(ProtocolType::kPingPong,
-                                       hardware_manager_, kNodeAddress);
-    ASSERT_NE(p1, nullptr);
-    ASSERT_NE(p2, nullptr);
-    // Second call should return the same instance
-    EXPECT_EQ(p1.get(), p2.get());
-}
-
-TEST_F(ProtocolManagerTest, GetProtocolAfterCreate) {
-    manager_->CreateProtocol(ProtocolType::kPingPong, hardware_manager_,
-                             kNodeAddress);
-    auto protocol = manager_->GetProtocol(ProtocolType::kPingPong);
-    EXPECT_NE(protocol, nullptr);
-}
-
-TEST_F(ProtocolManagerTest, GetProtocolAsSpecificType) {
-    manager_->CreateProtocol(ProtocolType::kPingPong, hardware_manager_,
-                             kNodeAddress);
-    auto pp =
-        manager_->GetProtocolAs<PingPongProtocol>(ProtocolType::kPingPong);
-    EXPECT_NE(pp, nullptr);
-}
-
-TEST_F(ProtocolManagerTest, GetProtocolAsWrongType) {
+TEST_F(ProtocolManagerTest, GetProtocolAsBeforeCreate) {
     // Protocol not created → nullptr
-    auto pp =
-        manager_->GetProtocolAs<PingPongProtocol>(ProtocolType::kLoraMesh);
-    EXPECT_EQ(pp, nullptr);
+    auto lm =
+        manager_->GetProtocolAs<LoRaMeshProtocol>(ProtocolType::kLoraMesh);
+    EXPECT_EQ(lm, nullptr);
 }
 
 // ---- StopAllProtocols / StartAllProtocols ----
@@ -158,8 +134,8 @@ TEST_F(ProtocolManagerTest, StopAllProtocolsEmpty) {
     EXPECT_TRUE(result);
 }
 
-TEST_F(ProtocolManagerTest, StopAllProtocolsWithPingPong) {
-    manager_->CreateProtocol(ProtocolType::kPingPong, hardware_manager_,
+TEST_F(ProtocolManagerTest, StopAllProtocolsWithLoraMesh) {
+    manager_->CreateProtocol(ProtocolType::kLoraMesh, hardware_manager_,
                              kNodeAddress);
     Result result = manager_->StopAllProtocols();
     EXPECT_TRUE(result) << result.GetErrorMessage();
@@ -170,42 +146,11 @@ TEST_F(ProtocolManagerTest, StartAllProtocolsEmpty) {
     EXPECT_TRUE(result);
 }
 
-TEST_F(ProtocolManagerTest, StartAllProtocolsWithPingPong) {
-    manager_->CreateProtocol(ProtocolType::kPingPong, hardware_manager_,
-                             kNodeAddress);
-    Result result = manager_->StartAllProtocols();
-    EXPECT_TRUE(result) << result.GetErrorMessage();
-}
-
 // ---- InitAllProtocols ----
 
 TEST_F(ProtocolManagerTest, InitAllProtocolsEmpty) {
     Result result = manager_->InitAllProtocols(hardware_manager_, kNodeAddress);
     EXPECT_TRUE(result);
-}
-
-// ---- CreateProtocolWithConfig ----
-
-TEST_F(ProtocolManagerTest, CreateWithPingPongConfig) {
-    PingPongProtocolConfig pp_cfg(kNodeAddress, 3000, 2);
-    ProtocolConfig cfg;
-    cfg.setPingPongConfig(pp_cfg);
-
-    auto protocol = manager_->CreateProtocolWithConfig(cfg, hardware_manager_);
-    ASSERT_NE(protocol, nullptr);
-    EXPECT_EQ(protocol->GetProtocolType(), ProtocolType::kPingPong);
-}
-
-TEST_F(ProtocolManagerTest, CreateWithPingPongConfigCached) {
-    PingPongProtocolConfig pp_cfg(kNodeAddress);
-    ProtocolConfig cfg;
-    cfg.setPingPongConfig(pp_cfg);
-
-    auto p1 = manager_->CreateProtocolWithConfig(cfg, hardware_manager_);
-    auto p2 = manager_->CreateProtocolWithConfig(cfg, hardware_manager_);
-    ASSERT_NE(p1, nullptr);
-    // Second call returns cached instance
-    EXPECT_EQ(p1.get(), p2.get());
 }
 
 // ---- CreateProtocol kLoraMesh ----
@@ -248,18 +193,6 @@ TEST_F(ProtocolManagerTest, ConfigureLoraMeshAfterCreate) {
     EXPECT_TRUE(result) << result.GetErrorMessage();
 }
 
-TEST_F(ProtocolManagerTest, ConfigurePingPongAfterCreate) {
-    manager_->CreateProtocol(ProtocolType::kPingPong, hardware_manager_,
-                             kNodeAddress);
-
-    PingPongProtocolConfig pp_cfg(kNodeAddress);
-    ProtocolConfig cfg;
-    cfg.setPingPongConfig(pp_cfg);
-
-    Result result = manager_->ConfigureProtocol(ProtocolType::kPingPong, cfg);
-    EXPECT_TRUE(result) << result.GetErrorMessage();
-}
-
 // ---- CreateProtocolWithConfig kLoraMesh ----
 
 TEST_F(ProtocolManagerTest, CreateWithLoraMeshConfig) {
@@ -281,15 +214,6 @@ TEST_F(ProtocolManagerTest, CreateWithLoraMeshConfigCached) {
     auto p2 = manager_->CreateProtocolWithConfig(cfg, hardware_manager_);
     ASSERT_NE(p1, nullptr);
     EXPECT_EQ(p1.get(), p2.get());
-}
-
-// ---- InitAllProtocols with existing protocol ----
-
-TEST_F(ProtocolManagerTest, InitAllProtocolsWithPingPong) {
-    manager_->CreateProtocol(ProtocolType::kPingPong, hardware_manager_,
-                             kNodeAddress);
-    Result result = manager_->InitAllProtocols(hardware_manager_, kNodeAddress);
-    EXPECT_TRUE(result) << result.GetErrorMessage();
 }
 
 // ---- StartAllProtocols with LoraMesh ----
@@ -330,31 +254,28 @@ TEST_F(ProtocolManagerTest, CreateProtocolCustomTypeReturnsNull) {
 // ---- CreateProtocolWithConfig with invalid/unknown type → default → nullptr ----
 
 TEST_F(ProtocolManagerTest, CreateProtocolWithConfigInvalidTypeReturnsNull) {
-    // Build a ProtocolConfig whose internal type is set to an unknown value.
-    // We construct a PingPong config and then manually force the type by
-    // using the generic unique_ptr constructor with a custom BaseProtocolConfig.
-    // The simplest approach: call CreateProtocol with the bad type first,
-    // confirm null, then verify manager still works.
-    auto bad_protocol = manager_->CreateProtocol(
-        static_cast<ProtocolType>(99), hardware_manager_, kNodeAddress);
+    // A configuration of a type the manager has no protocol for.
+    ProtocolConfig custom_cfg(std::make_unique<CustomProtocolConfig>());
+    auto bad_protocol =
+        manager_->CreateProtocolWithConfig(custom_cfg, hardware_manager_);
     EXPECT_EQ(bad_protocol, nullptr);
 
     // After the failed creation the manager must still be usable.
     auto good_protocol = manager_->CreateProtocol(
-        ProtocolType::kPingPong, hardware_manager_, kNodeAddress);
+        ProtocolType::kLoraMesh, hardware_manager_, kNodeAddress);
     EXPECT_NE(good_protocol, nullptr);
 }
 
-// ---- ConfigureProtocol with an unknown type hits the default: → error ----
+// ---- ConfigureProtocol for a type that is not registered → error ----
 
 TEST_F(ProtocolManagerTest, ConfigureProtocolUnknownTypeReturnsError) {
-    // Insert a PingPong protocol, then try to configure with a ProtocolConfig
-    // whose getProtocolType() returns kLoraMesh while the stored key is kPingPong.
-    // The simplest path to hit ConfigureProtocol's default: branch is to create
-    // a ProtocolConfig that reports kCustomProtocol, but we cannot store such a
-    // key via CreateProtocol (it returns nullptr).  Instead we verify that
-    // ConfigureProtocol returns kInvalidState when the protocol isn't registered,
-    // and add a second check that it returns kInvalidParameter for mismatched type.
+    // No protocol of type kCustomProtocol can be registered, because
+    // CreateProtocol returns nullptr for it.
+    ProtocolConfig custom_cfg(std::make_unique<CustomProtocolConfig>());
+    Result custom_result =
+        manager_->ConfigureProtocol(ProtocolType::kCustomProtocol, custom_cfg);
+    EXPECT_FALSE(custom_result);
+    EXPECT_EQ(custom_result.getErrorCode(), LoraMesherErrorCode::kInvalidState);
 
     // Protocol not registered → kInvalidState
     LoRaMeshProtocolConfig lm_cfg(kNodeAddress);
@@ -368,20 +289,18 @@ TEST_F(ProtocolManagerTest, ConfigureProtocolUnknownTypeReturnsError) {
 }
 
 TEST_F(ProtocolManagerTest, ConfigureProtocolWrongConfigTypeReturnsError) {
-    // Create a LoraMesh protocol, then try to configure it with a PingPong config.
-    // getLoRaMeshConfig() will throw std::bad_cast, which ConfigureProtocol
-    // catches and returns kInvalidParameter.
+    // Create a LoraMesh protocol, then try to configure it with a configuration
+    // of another type. getLoRaMeshConfig() will throw std::bad_cast, which
+    // ConfigureProtocol catches and returns kInvalidParameter.
     manager_->CreateProtocol(ProtocolType::kLoraMesh, hardware_manager_,
                              kNodeAddress);
 
-    // Pass a ProtocolConfig that wraps PingPong but call ConfigureProtocol with
+    // Pass a ProtocolConfig of the custom type but call ConfigureProtocol with
     // kLoraMesh type so it tries to cast to LoRaMeshConfig and throws bad_cast.
-    PingPongProtocolConfig pp_cfg(kNodeAddress);
-    ProtocolConfig mismatch_cfg;
-    mismatch_cfg.setPingPongConfig(pp_cfg);
+    ProtocolConfig mismatch_cfg(std::make_unique<CustomProtocolConfig>());
 
     // ConfigureProtocol(kLoraMesh, ...) will call config.getLoRaMeshConfig()
-    // which throws std::bad_cast because the inner config is PingPong.
+    // which throws std::bad_cast because the inner config is not LoRaMesh.
     Result result =
         manager_->ConfigureProtocol(ProtocolType::kLoraMesh, mismatch_cfg);
     EXPECT_FALSE(result);
@@ -404,30 +323,7 @@ TEST_F(ProtocolManagerTest, InitAllProtocolsWithLoraMesh) {
     EXPECT_TRUE(result) << result.GetErrorMessage();
 }
 
-// ---- StartAllProtocols / StopAllProtocols with both protocols ----
-
-TEST_F(ProtocolManagerTest, StartStopAllProtocolsBoth) {
-    manager_->CreateProtocol(ProtocolType::kPingPong, hardware_manager_,
-                             kNodeAddress);
-    manager_->CreateProtocol(ProtocolType::kLoraMesh, hardware_manager_,
-                             kNodeAddress);
-
-    Result start_result = manager_->StartAllProtocols();
-    EXPECT_TRUE(start_result) << start_result.GetErrorMessage();
-
-    Result stop_result = manager_->StopAllProtocols();
-    EXPECT_TRUE(stop_result) << stop_result.GetErrorMessage();
-}
-
 // ---- Init failure paths ----
-
-TEST_F(ProtocolManagerTest, CreateProtocolPingPongInitFailure) {
-    auto failing_hw = std::make_shared<FailingHardwareManager>();
-
-    auto protocol = manager_->CreateProtocol(ProtocolType::kPingPong,
-                                             failing_hw, kNodeAddress);
-    EXPECT_EQ(protocol, nullptr);
-}
 
 TEST_F(ProtocolManagerTest, CreateProtocolLoraMeshInitFailure) {
     auto failing_hw = std::make_shared<FailingHardwareManager>();
@@ -437,20 +333,9 @@ TEST_F(ProtocolManagerTest, CreateProtocolLoraMeshInitFailure) {
     EXPECT_EQ(protocol, nullptr);
 }
 
-TEST_F(ProtocolManagerTest, CreateProtocolWithConfigPingPongInitFailure) {
-    auto failing_hw = std::make_shared<FailingHardwareManager>();
-
-    PingPongProtocolConfig pp_cfg(kNodeAddress, 3000, 2);
-    ProtocolConfig cfg;
-    cfg.setPingPongConfig(pp_cfg);
-
-    auto protocol = manager_->CreateProtocolWithConfig(cfg, failing_hw);
-    EXPECT_EQ(protocol, nullptr);
-}
-
 TEST_F(ProtocolManagerTest, InitAllProtocolsWithFailingHardware) {
-    // Create a PingPong protocol with working hardware so it gets stored
-    manager_->CreateProtocol(ProtocolType::kPingPong, hardware_manager_,
+    // Create a LoraMesh protocol with working hardware so it gets stored
+    manager_->CreateProtocol(ProtocolType::kLoraMesh, hardware_manager_,
                              kNodeAddress);
 
     // Re-initialize all protocols with hardware that fails Initialize()

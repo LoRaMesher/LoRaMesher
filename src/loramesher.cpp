@@ -176,7 +176,7 @@ Result LoraMesher::Send(AddressType destination,
         return mesh_protocol->SendData(destination, data);
     }
 
-    // Fallback for non-mesh protocols (e.g., PingPong)
+    // Fallback when the active protocol is not the mesh protocol
     auto message_opt = BaseMessage::Create(destination, node_address_,
                                            MessageType::DATA, data);
 
@@ -572,18 +572,9 @@ LoraMesher::GetSlotTable() const {
 protocols::ProtocolType LoraMesher::GetActiveProtocolType() const {
     if (!active_protocol_) {
         // Return a default if no protocol is active
-        return protocols::ProtocolType::kPingPong;
+        return protocols::ProtocolType::kLoraMesh;
     }
     return active_protocol_->GetProtocolType();
-}
-
-std::shared_ptr<protocols::PingPongProtocol> LoraMesher::GetPingPongProtocol() {
-    if (!protocol_manager_) {
-        return nullptr;
-    }
-
-    return protocol_manager_->GetProtocolAs<protocols::PingPongProtocol>(
-        protocols::ProtocolType::kPingPong);
 }
 
 std::shared_ptr<protocols::LoRaMeshProtocol> LoraMesher::GetLoRaMeshProtocol() {

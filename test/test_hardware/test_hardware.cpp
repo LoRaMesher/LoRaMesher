@@ -139,7 +139,7 @@ TEST_F(HardwareManagerTest, SendMessageWithoutRunningFails) {
     auto mgr = CreateManager();
     ASSERT_TRUE(mgr->Initialize());
     // Not started → SendMessage should fail
-    auto opt_msg = BaseMessage::Create(0x1234, 0x5678, MessageType::PING,
+    auto opt_msg = BaseMessage::Create(0x1234, 0x5678, MessageType::DATA,
                                        std::vector<uint8_t>{0x01});
     ASSERT_TRUE(opt_msg.has_value());
     Result result = mgr->SendMessage(*opt_msg);
@@ -151,7 +151,7 @@ TEST_F(HardwareManagerTest, SendMessageAfterStartSucceeds) {
     auto mgr = CreateManager();
     ASSERT_TRUE(mgr->Initialize());
     ASSERT_TRUE(mgr->Start());
-    auto opt_msg = BaseMessage::Create(0x1234, 0x5678, MessageType::PING,
+    auto opt_msg = BaseMessage::Create(0x1234, 0x5678, MessageType::DATA,
                                        std::vector<uint8_t>{0x01});
     ASSERT_TRUE(opt_msg.has_value());
     Result result = mgr->SendMessage(*opt_msg);
@@ -170,7 +170,7 @@ TEST_F(HardwareManagerTest, SendMessageWithCallbackInvokesCallback) {
     };
     ASSERT_TRUE(mgr->setActionReceive(cb));
 
-    auto opt_msg = BaseMessage::Create(0x1234, 0x5678, MessageType::PING,
+    auto opt_msg = BaseMessage::Create(0x1234, 0x5678, MessageType::DATA,
                                        std::vector<uint8_t>{0xAB});
     ASSERT_TRUE(opt_msg.has_value());
     Result result = mgr->SendMessage(*opt_msg);

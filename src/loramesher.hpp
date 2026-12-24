@@ -12,7 +12,6 @@
 #include "config/system_config.hpp"
 #include "hardware/hardware_manager.hpp"
 #include "protocols/lora_mesh_protocol.hpp"
-#include "protocols/ping_pong_protocol.hpp"
 #include "protocols/protocol_manager.hpp"
 #include "types/application/application_types.hpp"
 #include "types/configurations/loramesher_configuration.hpp"
@@ -190,13 +189,6 @@ class LoraMesher {
      * @return protocols::ProtocolType The active protocol type
      */
     protocols::ProtocolType GetActiveProtocolType() const;
-
-    /**
-     * @brief Get the ping-pong protocol interface if active
-     * 
-     * @return std::shared_ptr<protocols::PingPongProtocol> The protocol instance or nullptr
-     */
-    std::shared_ptr<protocols::PingPongProtocol> GetPingPongProtocol();
 
     /**
      * @brief Get the LoRaMesh protocol instance
@@ -873,20 +865,6 @@ class LoraMesher::Builder {
         duty_cycle.limit = limit;
         duty_cycle.window_ms = window_ms;
         config_.setDutyCycleConfig(duty_cycle);
-        return *this;
-    }
-
-    /**
-     * @brief Configure for PingPong protocol
-     * 
-     * @param config The PingPong protocol configuration
-     * @return Builder& Reference to this builder for method chaining
-     */
-    Builder& withPingPongProtocol(
-        const PingPongProtocolConfig& config = PingPongProtocolConfig()) {
-        ProtocolConfig protocol_config;
-        protocol_config.setPingPongConfig(config);
-        config_.setProtocolConfig(protocol_config);
         return *this;
     }
 

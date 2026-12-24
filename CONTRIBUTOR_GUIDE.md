@@ -98,7 +98,6 @@ graph TB
     subgraph "Protocol Layer"
         PM[ProtocolManager]
         LMP[LoRaMeshProtocol]
-        PPP[PingPongProtocol]
     end
     
     subgraph "Service Layer"
@@ -121,7 +120,6 @@ graph TB
     APP --> API
     API --> PM
     PM --> LMP
-    PM --> PPP
     LMP --> NS
     LMP --> SS
     LMP --> MQS
@@ -341,7 +339,6 @@ src/
 ├── loramesher.cpp              # Main API implementation
 ├── protocols/                  # Protocol implementations
 │   ├── lora_mesh_protocol.cpp  # Main mesh protocol
-│   ├── ping_pong_protocol.cpp  # Simple P2P protocol
 │   ├── protocol_manager.cpp    # Protocol factory/manager
 │   └── services/               # Protocol services
 │       ├── network_service.cpp         # Routing and network management
@@ -677,8 +674,6 @@ std::unique_ptr<IProtocol> CreateProtocol(ProtocolType type) {
     switch (type) {
         case ProtocolType::LORA_MESH:
             return std::make_unique<LoRaMeshProtocol>(hardwareManager_);
-        case ProtocolType::PING_PONG:
-            return std::make_unique<PingPongProtocol>(hardwareManager_);
         case ProtocolType::CUSTOM:
             return std::make_unique<CustomProtocol>(hardwareManager_);
         default:

@@ -1505,11 +1505,10 @@ TEST_F(ComprehensiveSlotAllocationTest,
 
 TEST_F(ComprehensiveSlotAllocationTest,
        ProcessReceivedMessageUnknownTypeReturnsError) {
-    // Use DATA_MSG category raw byte as unknown type via direct BaseMessage
+    // 0x23 is a reserved type that the NetworkService switch does not handle
     uint8_t dummy_payload[1] = {0xFF};
     auto msg_opt = BaseMessage::Create(
-        test_node_address_, 0x2000,
-        MessageType::PING,  // PING is not handled in NetworkService switch
+        test_node_address_, 0x2000, static_cast<MessageType>(0x23),
         std::span<const uint8_t>(dummy_payload, 1));
     ASSERT_TRUE(msg_opt.has_value());
 

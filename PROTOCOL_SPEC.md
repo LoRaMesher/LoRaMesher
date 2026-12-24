@@ -345,8 +345,7 @@ enum class MessageType : uint8_t {
 
     // Control messages (0x2x)
     ACK = 0x21,          // 0010 0001: Acknowledgment of a reliable/group message
-    PING = 0x23,         // 0010 0011: Ping request
-    PONG = 0x24,         // 0010 0100: Pong response
+    // 0x23 and 0x24 are reserved.
 
     // Routing messages (0x3x)
     HELLO = 0x31,        // 0011 0001: Hello packet (reserved, not currently used)
@@ -3611,7 +3610,7 @@ struct DiscoveryResponse {
 
 **Purpose**: Explicit discovery messages will allow nodes to actively query for available networks instead of passively waiting for sync beacons.
 
-**Note**: Original type code 0x24 was reassigned because it conflicts with PONG (0x24). The proposed code 0x47 for DISCOVERY_REQUEST also conflicts with NM_CLAIM (0x47, now implemented). New type codes must be allocated if this protocol is implemented.
+**Note**: Original type code 0x24 was reassigned because 0x24 is reserved. The proposed code 0x47 for DISCOVERY_REQUEST also conflicts with NM_CLAIM (0x47, now implemented). New type codes must be allocated if this protocol is implemented.
 
 #### 10.6.4 Network Manager Election Protocol
 

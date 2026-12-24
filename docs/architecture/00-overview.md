@@ -26,7 +26,7 @@ Dependencies point **downward only**. A lower layer must never `#include` a high
   Application API     loramesher.{hpp,cpp}                       facade + Builder
         │
         ▼ depends on
-  Protocol layer      protocols/ (protocol_manager, lora_mesh, ping_pong)
+  Protocol layer      protocols/ (protocol_manager, lora_mesh)
         │             owns the state machine; coordinates services
         ▼
   Service layer       protocols/lora_mesh/services/ + protocols/reliability/

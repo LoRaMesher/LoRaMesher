@@ -1493,8 +1493,6 @@
             DATA: 0x11,
             
             ACK: 0x21,
-            PING: 0x23,
-            PONG: 0x24,
             
             HELLO: 0x31,
             ROUTE_TABLE: 0x32,
@@ -1513,8 +1511,6 @@
             [MessageType.ANY]: 'ANY',
             [MessageType.DATA]: 'DATA',
             [MessageType.ACK]: 'ACK',
-            [MessageType.PING]: 'PING',
-            [MessageType.PONG]: 'PONG',
             [MessageType.HELLO]: 'HELLO',
             [MessageType.ROUTE_TABLE]: 'ROUTE_TABLE',
             [MessageType.SYNC]: 'SYNC',
@@ -1609,9 +1605,9 @@
         const _workerCode = `
         'use strict';
         const MessageType={ANY:0,DATA_MSG:16,CONTROL_MSG:32,ROUTING_MSG:48,SYSTEM_MSG:64,
-            DATA:17,ACK:33,PING:35,PONG:36,HELLO:49,ROUTE_TABLE:50,SYNC:65,JOIN_REQUEST:66,
+            DATA:17,ACK:33,HELLO:49,ROUTE_TABLE:50,SYNC:65,JOIN_REQUEST:66,
             JOIN_RESPONSE:67,SLOT_REQUEST:68,SLOT_ALLOCATION:69,SYNC_BEACON:70,NM_CLAIM:71};
-        const MessageTypeName={0:'ANY',17:'DATA',33:'ACK',35:'PING',36:'PONG',49:'HELLO',
+        const MessageTypeName={0:'ANY',17:'DATA',33:'ACK',49:'HELLO',
             50:'ROUTE_TABLE',65:'SYNC',66:'JOIN_REQUEST',67:'JOIN_RESPONSE',68:'SLOT_REQUEST',
             69:'SLOT_ALLOCATION',70:'SYNC_BEACON',71:'NM_CLAIM'};
         function getMainType(t){return t&0xF0;}
@@ -3436,7 +3432,6 @@
                     case 'ROUTE_TABLE':                   return 'R';
                     case 'DATA':                          return 'D';
                     case 'ACK':                           return 'A';
-                    case 'PING': case 'PONG':             return 'P';
                     case 'HELLO': case 'SYNC':            return 'H';
                     case 'NM_CLAIM':                          return 'N';
                     case 'SLOT_REQUEST':

@@ -30,6 +30,13 @@ summary, see [CHANGELOG.md](CHANGELOG.md).
   largest `SendReliable()` payload is 239 bytes (was 240) and the largest
   acknowledged `SendGroup()` payload 238 bytes (was 239). A longer payload
   returns an invalid message id, as before.
+- The ping pong protocol is removed. Replace `withPingPongProtocol()` with
+  `withLoRaMeshProtocol()`, and exchange application data with `Send()` and
+  `SetDataCallback()`. A builder without a protocol step, and a default
+  `ProtocolConfig`, now use the LoRaMesh protocol with its default
+  configuration. `MessageType::PING` and `MessageType::PONG` no longer exist,
+  and their values 0x23 and 0x24 stay reserved. The full list of removed names
+  is in [CHANGELOG.md](CHANGELOG.md).
 
 See [CHANGELOG.md](CHANGELOG.md) for the full list of changes.
 

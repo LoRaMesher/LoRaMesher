@@ -321,14 +321,15 @@ TEST_F(LoraMeshProtocolCoverageTest,
 }
 
 /**
- * @brief SendMessage() with PING type routes to default TX slot (lines 374-376).
+ * @brief SendMessage() with a type that has no slot of its own routes to the
+ * default TX slot. 0x23 is a reserved type.
  */
 TEST_F(LoraMeshProtocolCoverageTest, SendMessageDefaultTypeRoutesTX) {
     auto protocol = CreateInitialized();
 
-    std::vector<uint8_t> ping_payload{0x01};
-    auto opt_msg =
-        BaseMessage::Create(0x2000, 0x1001, MessageType::PING, ping_payload);
+    std::vector<uint8_t> payload{0x01};
+    auto opt_msg = BaseMessage::Create(0x2000, 0x1001,
+                                       static_cast<MessageType>(0x23), payload);
     ASSERT_TRUE(opt_msg.has_value());
 
     Result result = protocol->SendMessage(*opt_msg);

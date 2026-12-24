@@ -29,12 +29,6 @@ struct TaskConfig {
     /// Superframe update task. Measured peak ~1.9 KB on a 13-node ESP32
     /// network.
     static constexpr size_t kSuperframeStackSize = 3072;
-
-    /// PingPong message-processing task.
-    static constexpr size_t kPingPongProcessStackSize = 2048;
-
-    /// PingPong timeout task.
-    static constexpr size_t kPingPongTimeoutStackSize = 2048;
 };
 
 /**
