@@ -380,7 +380,8 @@ size_t DistanceVectorRoutingTable::RemoveInactiveNodes(
     size_t initial_size = nodes_.size();
     bool topology_changed = false;
 
-    // First, mark routes as inactive if they've timed out
+    // First, mark routes as inactive if they've timed out. A direct
+    // neighbour that times out takes the multi-hop routes through it along.
     for (auto& node : nodes_) {
         if (node.IsExpired(current_time, route_timeout_ms) && node.is_active) {
             node.is_active = false;
@@ -389,6 +390,21 @@ size_t DistanceVectorRoutingTable::RemoveInactiveNodes(
             NotifyRouteUpdate(false, node.routing_entry.destination, 0, 0);
             LogRouteEntry(node);
             topology_changed = true;
+
+            if (node.routing_entry.hop_count != 1) {
+                continue;
+            }
+            AddressType lost_hop = node.routing_entry.destination;
+            for (auto& other : nodes_) {
+                if (other.next_hop == lost_hop && other.is_active &&
+                    other.routing_entry.hop_count > 1) {
+                    other.is_active = false;
+                    other.link_stats.recovery_counter = 0;
+                    NotifyRouteUpdate(false, other.routing_entry.destination, 0,
+                                      0);
+                    LogRouteEntry(other);
+                }
+            }
         }
     }
 

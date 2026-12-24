@@ -1020,6 +1020,8 @@ size_t RemoveInactiveNodes(uint32_t current_time,
         if (node.IsExpired(current_time, route_timeout_ms) && node.is_active) {
             node.is_active = false;
             NotifyRouteUpdate(false, node.routing_entry.destination, 0, 0);
+            // A direct neighbor that timed out: mark the active multi-hop
+            // routes whose next hop it is inactive as well
         }
     }
 
@@ -1038,6 +1040,8 @@ size_t RemoveInactiveNodes(uint32_t current_time,
 - `node_timeout_ms`: `route_timeout_ms` + 120,000 ms — removes nodes entirely after extended inactivity
 
 **Route Freshness**: A route's `last_seen` is refreshed only through its own next hop: by a routing table received directly from the node for a direct neighbor, and by an advertisement of the destination from the route's next hop, with a path no longer than the stored one, for a multi-hop route (Section 4.2). A mention of the destination by any other neighbor does not refresh the route, whether it is active or inactive, since that neighbor may hold the same route through the same next hop. When a next hop stops advertising a destination, every route through it is marked inactive after `route_timeout_ms` and removed after `node_timeout_ms`.
+
+**Timeout Cascade**: When phase 1 marks a direct neighbor (hop count 1) inactive, every active multi-hop route whose next hop is that neighbor is marked inactive in the same pass, whatever its own `last_seen`. Such a route may have been refreshed without its next hop being heard, for example the route to the network manager by a sync beacon.
 
 **Rotation-Aware Timeout Scaling**: `NetworkService` scales the timeouts passed to `RemoveInactiveNodes()` so the aging window spans at least three full rotations (one superframe each without broadcast slicing, see §4.6): a node that misses one routing broadcast, such as a member that resumed from deep sleep after its beacon, keeps its route. The configured value is the floor.
 
