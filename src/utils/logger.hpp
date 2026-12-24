@@ -218,6 +218,18 @@ class Logger {
     void SetLogLevel(LogLevel level);
 
     /**
+     * @brief Whether a message of @p level passes the run-time level.
+     *
+     * Lets a caller skip the work of preparing text that would be dropped.
+     *
+     * @param level The severity level to test.
+     * @return true if a message of that level would be written.
+     */
+    bool IsEnabled(LogLevel level) const {
+        return level >= min_log_level_.load(std::memory_order_relaxed);
+    }
+
+    /**
      * @brief Set a custom log handler.
      *
      * @param handler Unique pointer to the log handler implementation.
@@ -237,12 +249,25 @@ class Logger {
 
     /**
      * @brief Log a formatted message with the specified level.
+     *
+     * The run-time level is tested first: a message below it returns before
+     * any formatting and without taking the logger lock.
+     *
      * @param level The severity level of the message.
-     * @param format The format string.
+     * @param format The printf-style format string.
      * @param ... Variable arguments for formatting.
      * @thread_safety Thread-safe
      */
     void Log(LogLevel level, const char* format, ...);
+
+    /**
+     * @brief Log a formatted message from an argument list.
+     * @param level The severity level of the message.
+     * @param format The printf-style format string.
+     * @param args Arguments for formatting.
+     * @thread_safety Thread-safe
+     */
+    void LogV(LogLevel level, const char* format, va_list args);
 
     /**
      * @brief Flushes all pending log messages.
@@ -256,31 +281,16 @@ class Logger {
     void Flush();
 
     // Convenience methods for different log levels with formatting
-    template <typename... Args>
-    void Debug(const char* format, Args... args) {
-        Log(LogLevel::kDebug, format, args...);
-    }
-
-    template <typename... Args>
-    void Info(const char* format, Args... args) {
-        Log(LogLevel::kInfo, format, args...);
-    }
-
-    template <typename... Args>
-    void Warning(const char* format, Args... args) {
-        Log(LogLevel::kWarning, format, args...);
-    }
-
-    template <typename... Args>
-    void Error(const char* format, Args... args) {
-        Log(LogLevel::kError, format, args...);
-    }
+    void Debug(const char* format, ...);
+    void Info(const char* format, ...);
+    void Warning(const char* format, ...);
+    void Error(const char* format, ...);
 
     Logger(const Logger&) = delete;
     Logger& operator=(const Logger&) = delete;
 
    private:
-    LogLevel min_log_level_{LogLevel::kDebug};
+    std::atomic<LogLevel> min_log_level_{LogLevel::kDebug};
     std::unique_ptr<LogHandler> handler_;
     // Binary semaphore for thread safety using RTOS abstraction
     os::SemaphoreHandle_t logger_semaphore_;
@@ -288,6 +298,7 @@ class Logger {
     std::atomic<bool> shutdown_requested_{false};
 
     void LogMessage(LogLevel level, const char* message);
+    void WriteLocked(LogLevel level, const char* message);
     void EnsureSemaphoreInitialized();
 };
 
