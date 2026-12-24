@@ -542,6 +542,115 @@ TEST_F(AuthenticatedModeNetworkTests, ElectionGivesANewManagerAndANewTerm) {
 }
 
 /**
+ * @brief Rules R2.3 and F5 at the level of the protocol. In a slot that
+ * allows two tag checks a member checks two forged frames and drops the
+ * third without a tag check. The count starts again with the next slot.
+ */
+TEST_F(AuthenticatedModeNetworkTests, ThirdForgedFrameOfASlotCostsNoTagCheck) {
+    using SlotType = types::protocols::lora_mesh::SlotAllocation::SlotType;
+    auto& manager =
+        CreateAuthenticatedNode("Manager", 0x1001, NodeRole::NETWORK_MANAGER);
+    auto& node = CreateAuthenticatedNode("Node", 0x1002, NodeRole::NODE_ONLY);
+    // A transmitter without the key that only the member hears
+    auto& forger = CreateNode("Forger", 0x1009, NodeRole::NODE_ONLY);
+    SetLinkStatus(manager, node, true);
+    SetLinkStatus(forger, node, true);
+    SetLinkStatus(forger, manager, false);
+
+    StartUntilManager(manager);
+    ASSERT_TRUE(StartNode(node));
+    ASSERT_TRUE(WaitUntilJoined(node, manager));
+    ExpectDelivery(node, manager);
+
+    // A slot in which the member listens for the manager's control frame
+    const auto table = node.protocol->GetSlotTable();
+    int listen_slot = -1;
+    for (size_t i = 0; i < table.size(); ++i) {
+        if (table[i].type == SlotType::CONTROL_RX) {
+            listen_slot = static_cast<int>(i);
+            break;
+        }
+    }
+    ASSERT_GE(listen_slot, 0) << "the member has no control receive slot";
+
+    // A DATA frame for the member with a tag that is not the right one
+    const auto forged = [&](uint8_t salt) {
+        std::vector<uint8_t> frame = {
+            static_cast<uint8_t>(node.address & 0xFF),
+            static_cast<uint8_t>(node.address >> 8),
+            static_cast<uint8_t>(manager.address & 0xFF),
+            static_cast<uint8_t>(manager.address >> 8),
+            0x91,
+            0x0A,
+            static_cast<uint8_t>(node.address & 0xFF),
+            static_cast<uint8_t>(node.address >> 8),
+            0x05,
+            salt,
+            0x68,
+            0x69,
+            0xDE,
+            0xAD,
+            0xBE,
+            salt};
+        return frame;
+    };
+    const uint32_t airtime = GetTimeOnAirOverhead(16);
+    const uint32_t gap = airtime + 6;
+    ASSERT_GT(GetSlotDuration(node), 3 * gap + 20)
+        << "three frames do not fit one slot";
+
+    const auto step = [&](uint32_t ms) {
+        AdvanceTime(ms, ms, ms, 0, []() { return false; });
+    };
+    const auto wait_for_slot_start = [&]() {
+        const uint32_t limit = GetSuperframeDuration(node) * 2;
+        uint32_t waited = 0;
+        while (node.protocol->GetCurrentSlot() == listen_slot &&
+               waited < limit) {
+            step(2);
+            waited += 2;
+        }
+        while (node.protocol->GetCurrentSlot() != listen_slot &&
+               waited < limit) {
+            step(2);
+            waited += 2;
+        }
+        return node.protocol->GetCurrentSlot() == listen_slot;
+    };
+
+    // Only the forger is heard during the slot
+    ASSERT_TRUE(wait_for_slot_start());
+    SetLinkStatus(manager, node, false);
+    security::SecurityStats before = node.protocol->GetSecurityStats();
+    for (uint8_t i = 0; i < 3; ++i) {
+        virtual_network_.TransmitMessage(forger.address, forged(i));
+        step(gap);
+    }
+    ASSERT_EQ(node.protocol->GetCurrentSlot(), listen_slot)
+        << "the frames ran into the next slot";
+    step(10);
+    SetLinkStatus(manager, node, true);
+    security::SecurityStats after = node.protocol->GetSecurityStats();
+    EXPECT_EQ(after.rx_auth_failed - before.rx_auth_failed, 2u);
+    EXPECT_EQ(after.rx_check_cap - before.rx_check_cap, 1u);
+    EXPECT_EQ(after.rx_accepted, before.rx_accepted);
+
+    // The same slot of the next superframe allows two checks again
+    ASSERT_TRUE(wait_for_slot_start());
+    SetLinkStatus(manager, node, false);
+    before = node.protocol->GetSecurityStats();
+    virtual_network_.TransmitMessage(forger.address, forged(7));
+    step(gap + 10);
+    SetLinkStatus(manager, node, true);
+    after = node.protocol->GetSecurityStats();
+    EXPECT_EQ(after.rx_auth_failed - before.rx_auth_failed, 1u);
+    EXPECT_EQ(after.rx_check_cap, before.rx_check_cap);
+
+    // The member is still in its network
+    ExpectDelivery(node, manager);
+}
+
+/**
  * @brief A member that loses power joins again with a new challenge.
  * Section 13 test 13 at the level of the protocol.
  */
