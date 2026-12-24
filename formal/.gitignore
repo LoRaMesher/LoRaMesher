@@ -1,1 +1,6 @@
 .lake/
+__pycache__/
+# The root .gitignore ignores coverage* (test coverage output). These are sources.
+!COVERAGE.md
+!coverage.json
+!tools/coverage.py

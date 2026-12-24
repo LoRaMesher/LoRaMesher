@@ -6,6 +6,23 @@ commit, `6f8ef0a`). Integer widths, wraparound, casts and comparisons are kept e
 the C++, because that is where most defects hide. Each property of a component is a theorem
 checked by the Lean kernel.
 
+## Coverage
+
+<!-- coverage:begin (written by tools/coverage.py, do not edit by hand) -->
+**Model coverage: 42% of functions mirrored (280 of 666), 1381 theorems**
+
+| Measure | Value |
+|---|---|
+| Non-trivial C++ functions that have a Lean mirror | 280 of 666 (42 %) |
+| Mirrored functions with at least one theorem about their mirror | 238 of 280 (85 % of the mirrored, 36 % of all) |
+| Protocol questions of the checklist (14) | 8 any size, 4 bounded, 1 examples, 1 not modelled |
+| Theorems in the model | 1381 in 117 files |
+
+These numbers count functions that have a model. They do not say that the model is
+faithful, and a theorem is a statement about the model. Details, per component and per
+file: [COVERAGE.md](COVERAGE.md).
+<!-- coverage:end -->
+
 ## Components
 
 Seven folders mirror the firmware as it is.
@@ -20,7 +37,14 @@ Seven folders mirror the firmware as it is.
 | `LoRaMesher/Fsm` | state machine, join, network manager election | `lora_mesh_protocol.cpp`, parts of `network_service.cpp` |
 | `LoRaMesher/Persist` | snapshots, warm restart, deep sleep resume, addresses, configuration | `types/storage/**`, `address_generator.cpp` |
 
-Four folders are design studies built on top of them.
+Two folders look at the model as a whole.
+
+| Folder | Content | Builds on |
+|---|---|---|
+| `LoRaMesher/Liveness` | stuck states and loops: exits of the state machine under local timers, join cycles that never end, timers of the task loop, loops with a bound that depends on the input | `Fsm`, `Timing` |
+| `LoRaMesher/Compose` | the first theorem that puts two components together: join admission, the join handshake and the slot tables | `Fsm`, `Slots`, `Timing` |
+
+Six folders are design studies built on top of them.
 
 | Folder | Study | Builds on |
 |---|---|---|
@@ -28,6 +52,8 @@ Four folders are design studies built on top of them.
 | `LoRaMesher/SlotOpt` | simple optimisations of the slot table: order of the data band, selective listening, direct lookup | `Slots`, `Timing` |
 | `LoRaMesher/Sleep` | the time a node spends awake, and ways to sleep more | `Slots`, `SlotOpt`, `Election`, `Timing` |
 | `LoRaMesher/Config` | cost model of the configuration settings: throughput, delay, sleep, duty cycle | `Election`, and the slot plan of pull request #161 |
+| `LoRaMesher/Formation` | the cold start: how a network forms today, where two networks appear, and a "hail and defer" design | `Fsm`, `Election`, `Merge` |
+| `LoRaMesher/Merge` | two networks that meet: what the firmware does with foreign frames today, when one network hears the other, which network survives, a handshake and a timed switch | `Basic`, `Slots`, `Election` |
 
 `LoRaSpec/Airtime.lean` is the exact Semtech time on air formula that the timing model
 compares the firmware against.
@@ -42,7 +68,10 @@ compares the firmware against.
 - `gain_<name>`: a proven gain of a proposed improvement.
 - `safe_<name>`, `risk_<name>`, `cost_<name>`: in the design studies, what a proposed change
   keeps, what it can break and what it costs.
-- every other theorem is a property proven for the firmware as it is.
+- every other theorem is a property proven for the model of the firmware as it is.
+
+A line `-- mirrors: src/<file>::<Class>::<Function>` above a definition names the C++ function
+the definition mirrors. [tools/coverage.py](tools/coverage.py) reads these lines.
 
 The reports in `reports/` list, per component, what was modelled, what is proven, the
 defects with their call paths, the candidates that were refuted, and the limits.
@@ -113,6 +142,29 @@ the model until such a test exists.
   (section 7), [sleep](reports/lm-sleep-report.md) (section 6) and
   [configuration](reports/lm-config-report.md) (section 8) reports.
 
+The candidates below come from the three newest reports. Each one is being checked on the
+C++ now, and no result is stated here.
+
+| Candidate | Report | What the model or the reading says | Status |
+|---|---|---|---|
+| F1 | [formation](reports/lm-formation-report.md), 1.3 and 1.4 | The discovery jitter is a fixed function of the node address. Two nodes with close addresses that power up together both create a network, and they do so at every power-up | being checked |
+| F2 | [formation](reports/lm-formation-report.md), 1.5 | The discovery window (30 to 35 s) is shorter than the beacon period of the smallest network. A node that starts later can miss every beacon and create a second network | being checked |
+| F3 | [formation](reports/lm-formation-report.md), 1.4 | Two managers created this way have different network ids, each ignores the beacon of the other, and they stay two networks | being checked |
+| D1 | [merge](reports/lm-merge-report.md), 3.2 | A ROUTE_TABLE frame of another network enters the routing table and changes the slot schedule | being checked |
+| D2 | [merge](reports/lm-merge-report.md), 3.2 | An NM_CLAIM of another network makes a manager give up its network | being checked |
+| N1 | [coverage and liveness](reports/lm-coverage-liveness-report.md), section 5 | A slot transition served late transmits in a slot of another node | being checked |
+| N2 | same | A node that is never admitted goes round DISCOVERY, JOINING and FAULT_RECOVERY for ever | being checked |
+| N3 | same | The discovery window is 30 s whatever the superframe of the network in range | being checked |
+| N4 | same | The state timers do not run while notifications keep the task loop busy | being checked |
+| N5 | same | One lost `RADIO_EVENT` notification delays every later frame until `Stop` | being checked |
+| N6 | same | The manager stores the requested slot count where it granted fewer | being checked |
+| N7 | same | A resumed manager can hand out a control slot index outside the band | being checked |
+| N8 | same | The route update callback runs under `table_mutex_`, in two paths also under `network_mutex_` | being checked |
+| N9 | same | Five smaller items: an interrupt during `Sleep()`, tasks deleted while they may own a mutex, callbacks replaced with no lock, the table of sequence streams that never frees an entry, a skipped `CONFIG_CHANGED` notification | being checked |
+
+The labels F1 to F3 are given here. The formation report lists these items in its short form
+(points 2 and 3) and in its section 1.7 without a label.
+
 ### Design studies
 
 These are studies on the model. Nothing in them was measured on hardware.
@@ -130,8 +182,42 @@ These are studies on the model. Nothing in them was measured on hardware.
   in the sync beacon and the cost of a bigger beacon. The tables come from
   [beacon_cost.py](reports/beacon_cost.py).
 
+- [Formation](reports/lm-formation-report.md): how a network forms from a cold start today,
+  the ways it ends with two networks, and a "hail and defer" design with its proofs.
+- [Merge](reports/lm-merge-report.md): how two networks could find each other and become one.
+  Detection cost, decision rule, five proposals, and what is proven about each.
+- [Coverage and liveness](reports/lm-coverage-liveness-report.md): which C++ functions have a
+  mirror, which protocol questions have an answer, stuck states and loops in the model, and a
+  reading of the task, lock and queue structure of the C++ (a reading, no proof).
+
 The numbers of the election, slot optimisation, sleep and configuration studies for SF9 to
 SF12 change with pull request #161 (512-slot cap, 21-byte beacon).
+
+### Literature surveys and readings
+
+These documents have no Lean model. They are background for the design studies.
+
+- [How mesh and TDMA networks find each other and merge](reports/lm-merge-literature.md).
+- [Automatic roles and energy-aware routing](reports/lm-energy-roles-literature.md).
+- [Multi-rate slots and bulk transfer](reports/lm-multirate-literature.md).
+- [Impact of more than one radio configuration](reports/lm-multirate-impact.md): a reading of
+  the C++ that lists every place that assumes one radio configuration for the whole network,
+  and what it costs to lift each assumption.
+
+## How to raise coverage
+
+1. Add a definition that mirrors a C++ function, in the folder of its component. Keep the
+   integer widths, the casts and the order of operations of the C++. Above it (above its doc
+   comment) write `-- mirrors: src/<file>::<Class>::<Function>`. For an overload add `#2`,
+   `#3` after the name. When the definition covers only a part of the function, say so in
+   parentheses after the tag, for example `(partial)`.
+2. Prove a property of it, as a theorem whose statement names the definition.
+3. Run `python formal/tools/coverage.py` and commit `COVERAGE.md`, `coverage.json` and this
+   file with your change.
+
+[COVERAGE.md](COVERAGE.md) lists the largest functions that have no mirror yet. When a C++
+function is renamed or removed, the script fails and names the tag to fix. When an answer of
+the protocol checklist changes, edit [tools/properties.json](tools/properties.json).
 
 ## Build
 
@@ -143,10 +229,15 @@ cd formal
 lake build LoRaMesher
 ```
 
+`python formal/tools/coverage.py --check` (Python 3, no package needed) tells whether
+`COVERAGE.md`, `coverage.json` and the coverage block of this file are up to date and whether
+every mirror tag still names a C++ function. The workflow `.github/workflows/formal.yml` runs
+both when `formal/` or `src/` changes.
+
 The build prints no warning. No `sorry`, no `native_decide`, no added axiom: each component
 has an `Audit.lean` that fails the build or prints the axioms when a declaration depends on
 anything other than `propext`, `Classical.choice` and `Quot.sound`. A full build takes
-several minutes. The slow parts are `LoRaMesher/Timing/Airtime.lean` (the kernel checks
+9 to 14 minutes on a laptop. The slow parts are `LoRaMesher/Timing/Airtime.lean` (the kernel checks
 18,432 radio settings) and the grid checks of `LoRaMesher/Config`.
 
 ## Limits
@@ -157,3 +248,6 @@ found several places where the model or a report was inaccurate, and the reports
 them. The model has no concurrency (tasks, mutexes), no radio physics beyond time on air, and
 floats only in the time on air check and in the superframe sizing. Network-level theorems
 cover small networks. The reports say, for each component, what was left out.
+
+The coverage figures count C++ functions that have a model. They do not say that a model is
+faithful to its function.
