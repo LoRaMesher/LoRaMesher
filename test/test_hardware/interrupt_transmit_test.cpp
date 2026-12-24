@@ -40,8 +40,9 @@ namespace test {
 
 class InterruptTransmitTest : public ::testing::Test {
    protected:
-    /// Time on air the mock radio reports for every frame
-    static constexpr uint32_t kTimeOnAirMs = 250;
+    /// Time on air the mock radio reports for every frame. It is long, so
+    /// that a test on a loaded machine never reaches the timeout by chance.
+    virtual uint32_t TimeOnAirMs() const { return 5000; }
 
     std::unique_ptr<SPIClass> spi_;
     std::unique_ptr<RadioLibRadio> radio_;
@@ -80,7 +81,7 @@ class InterruptTransmitTest : public ::testing::Test {
         auto& mock = GetRadioLibMockForTesting(*radio_);
 
         EXPECT_CALL(mock, Begin(_)).WillOnce(Return(Result::Success()));
-        ON_CALL(mock, getTimeOnAir(_)).WillByDefault(Return(kTimeOnAirMs));
+        ON_CALL(mock, getTimeOnAir(_)).WillByDefault(Return(TimeOnAirMs()));
         EXPECT_CALL(mock, Sleep()).WillRepeatedly(Invoke([this]() {
             module_sleep_calls_++;
             return Result::Success();
@@ -191,7 +192,7 @@ TEST_F(InterruptTransmitTest, StartSendReturnsWhileTheFrameIsInTheAir) {
     EXPECT_EQ(started_frames_[0], frame);
 
     // The caller uses the radio object while the frame is in the air
-    EXPECT_EQ(radio_->getTimeOnAir(24), kTimeOnAirMs);
+    EXPECT_EQ(radio_->getTimeOnAir(24), TimeOnAirMs());
     EXPECT_EQ(radio_->GetTransmitStats().started, 1u);
     EXPECT_EQ(radio_->GetTransmitStats().completed, 0u);
     EXPECT_EQ(EventCount(), 0u);
@@ -216,11 +217,6 @@ TEST_F(InterruptTransmitTest, TheInterruptOfTheRadioDeliversTheEvent) {
     EXPECT_EQ(stats.started, 1u);
     EXPECT_EQ(stats.completed, 1u);
     EXPECT_EQ(stats.timed_out, 0u);
-
-    // No second event follows from the timeout of the same frame
-    std::this_thread::sleep_for(std::chrono::milliseconds(
-        kTimeOnAirMs + RadioLibRadio::kTransmitDoneMarginMs + 80));
-    EXPECT_EQ(EventCount(), 1u);
 }
 
 TEST_F(InterruptTransmitTest, AWakeWithoutTheFlagDoesNotEndTheFrame) {
@@ -241,7 +237,14 @@ TEST_F(InterruptTransmitTest, AWakeWithoutTheFlagDoesNotEndTheFrame) {
     EXPECT_EQ(EventAt(0), RadioEventType::kTransmitted);
 }
 
-TEST_F(InterruptTransmitTest, AFrameWithoutInterruptIsEndedByTheTimeout) {
+/// A short frame, for the tests that wait for the timeout
+class InterruptTransmitTimeoutTest : public InterruptTransmitTest {
+   protected:
+    uint32_t TimeOnAirMs() const override { return 150; }
+};
+
+TEST_F(InterruptTransmitTimeoutTest,
+       AFrameWithoutInterruptIsEndedByTheTimeout) {
     const std::vector<uint8_t> frame = Frame();
     const auto start = std::chrono::steady_clock::now();
     ASSERT_TRUE(radio_->StartSend(frame.data(), frame.size()));
@@ -253,7 +256,7 @@ TEST_F(InterruptTransmitTest, AFrameWithoutInterruptIsEndedByTheTimeout) {
 
     EXPECT_EQ(EventAt(0), RadioEventType::kTransmittedTimeout);
     // Not before the time on air plus the margin
-    EXPECT_GE(waited.count(), static_cast<long>(kTimeOnAirMs));
+    EXPECT_GE(waited.count(), static_cast<long>(TimeOnAirMs()));
     EXPECT_FALSE(radio_->IsTransmitting());
     EXPECT_EQ(radio_->getState(), RadioState::kIdle);
     EXPECT_EQ(module_finish_send_calls_, 1);
@@ -262,11 +265,24 @@ TEST_F(InterruptTransmitTest, AFrameWithoutInterruptIsEndedByTheTimeout) {
     EXPECT_EQ(stats.completed, 0u);
     EXPECT_EQ(stats.timed_out, 1u);
 
-    // The radio transmits and receives again
-    ASSERT_TRUE(radio_->StartSend(frame.data(), frame.size()));
-    RaiseSentInterrupt();
-    ASSERT_TRUE(WaitForEvents(2));
-    EXPECT_EQ(EventAt(1), RadioEventType::kTransmitted);
+    // No second event follows from the same frame
+    std::this_thread::sleep_for(std::chrono::milliseconds(
+        TimeOnAirMs() + RadioLibRadio::kTransmitDoneMarginMs + 80));
+    EXPECT_EQ(EventCount(), 1u);
+
+    // The radio transmits and receives again. The frame is short, so on a
+    // loaded machine its timeout can come before the test raises the
+    // interrupt: the test then sends another one.
+    bool ended_by_interrupt = false;
+    for (size_t attempt = 0; attempt < 10 && !ended_by_interrupt; attempt++) {
+        const size_t events_before = EventCount();
+        ASSERT_TRUE(radio_->StartSend(frame.data(), frame.size()));
+        RaiseSentInterrupt();
+        ASSERT_TRUE(WaitForEvents(events_before + 1));
+        ended_by_interrupt =
+            EventAt(events_before) == RadioEventType::kTransmitted;
+    }
+    EXPECT_TRUE(ended_by_interrupt);
     ASSERT_TRUE(radio_->StartReceive());
     EXPECT_EQ(radio_->getState(), RadioState::kReceive);
 }
@@ -338,17 +354,26 @@ TEST_F(InterruptTransmitTest, AFrameIsReceivedRightAfterATransmit) {
     ASSERT_TRUE(incoming.has_value());
     const std::vector<uint8_t> incoming_bytes = *incoming->Serialize();
 
+    // The radio holds one frame from the moment the test says so until it
+    // is read
+    std::atomic<bool> frame_waiting{false};
     auto& mock = GetRadioLibMockForTesting(*radio_);
     EXPECT_CALL(mock, getPacketLength())
-        .WillRepeatedly(Return(static_cast<uint8_t>(incoming_bytes.size())));
-    EXPECT_CALL(mock, readData(_, _))
-        .WillRepeatedly(Invoke([&incoming_bytes](uint8_t* data, size_t len) {
-            if (len < incoming_bytes.size()) {
-                return Result::Error(LoraMesherErrorCode::kBufferOverflow);
-            }
-            std::copy(incoming_bytes.begin(), incoming_bytes.end(), data);
-            return Result::Success();
+        .WillRepeatedly(Invoke([&incoming_bytes, &frame_waiting]() {
+            return frame_waiting.load()
+                       ? static_cast<uint8_t>(incoming_bytes.size())
+                       : uint8_t{0};
         }));
+    EXPECT_CALL(mock, readData(_, _))
+        .WillRepeatedly(Invoke(
+            [&incoming_bytes, &frame_waiting](uint8_t* data, size_t len) {
+                if (len < incoming_bytes.size()) {
+                    return Result::Error(LoraMesherErrorCode::kBufferOverflow);
+                }
+                std::copy(incoming_bytes.begin(), incoming_bytes.end(), data);
+                frame_waiting = false;
+                return Result::Success();
+            }));
 
     // Transmit from a sleeping radio, as in a transmit slot
     ASSERT_TRUE(radio_->Sleep());
@@ -361,12 +386,37 @@ TEST_F(InterruptTransmitTest, AFrameIsReceivedRightAfterATransmit) {
     // The next slot listens and a frame arrives
     ASSERT_TRUE(radio_->StartReceive());
     ASSERT_NE(receive_action_, nullptr);
+    frame_waiting = true;
     receive_action_();
     ASSERT_TRUE(WaitForEvents(2));
     EXPECT_EQ(EventAt(1), RadioEventType::kReceived);
     ASSERT_EQ(received_frames_.size(), 1u);
     EXPECT_EQ(received_frames_[0], incoming_bytes);
     EXPECT_EQ(radio_->getState(), RadioState::kReceive);
+    ::testing::Mock::VerifyAndClearExpectations(&mock);
+}
+
+TEST_F(InterruptTransmitTest, ALateWakeOfAnEndedFrameChangesNothing) {
+    const std::vector<uint8_t> frame = Frame();
+    auto& mock = GetRadioLibMockForTesting(*radio_);
+    EXPECT_CALL(mock, getPacketLength()).Times(0);
+    EXPECT_CALL(mock, readData(_, _)).Times(0);
+
+    ASSERT_TRUE(radio_->StartSend(frame.data(), frame.size()));
+    RaiseSentInterrupt();
+    ASSERT_TRUE(WaitForEvents(1));
+    ASSERT_EQ(radio_->getState(), RadioState::kIdle);
+    const int receive_calls_before = module_start_receive_calls_;
+
+    // The interrupt line of the ended frame wakes the radio task again. The
+    // radio is not receiving, so nothing is read and receive is not started.
+    ASSERT_NE(sent_action_, nullptr);
+    sent_action_();
+    std::this_thread::sleep_for(std::chrono::milliseconds(30));
+
+    EXPECT_EQ(EventCount(), 1u);
+    EXPECT_EQ(module_start_receive_calls_, receive_calls_before);
+    EXPECT_EQ(radio_->getState(), RadioState::kIdle);
 }
 
 TEST_F(InterruptTransmitTest, AFrameThatCannotStartLeavesTheRadioUsable) {

@@ -245,6 +245,7 @@ Result RadioLibRadio::StartSend(const uint8_t* data, size_t len) {
 
     current_state_ = RadioState::kTransmit;
     has_state_after_transmit_ = false;
+    wake_after_transmit_ = false;
     transmit_deadline_ms_.store(
         GetRTOS().getTickCount() + toa_cache_ms_[len] + kTransmitDoneMarginMs,
         std::memory_order_release);
@@ -281,6 +282,7 @@ Result RadioLibRadio::StartReceive() {
         has_state_after_transmit_ = true;
         return Result::Success();
     }
+    wake_after_transmit_ = false;
 
     // Check if already in receive mode
     if (current_state_ == RadioState::kReceive) {
@@ -345,6 +347,7 @@ Result RadioLibRadio::Sleep() {
         has_state_after_transmit_ = true;
         return Result::Success();
     }
+    wake_after_transmit_ = false;
 
     if (current_state_ == RadioState::kSleep) {
         LOG_DEBUG("Already Sleeping");
@@ -617,9 +620,22 @@ void RadioLibRadio::HandleInterrupt() {
         return;
     }
 
+    // The interrupt of a frame that was already ended (by the check at its
+    // start or by the timeout) can wake this task once more. Until the
+    // owner of the radio asks for a state, such a wake reads nothing
+    // outside receive.
+    const bool after_transmit = wake_after_transmit_;
+    if (after_transmit && current_state_ != RadioState::kReceive) {
+        return;
+    }
+
     // Check if we received data
     uint8_t length = current_module_->getPacketLength();
     if (length == 0) {
+        if (after_transmit) {
+            // Receive was started when the frame ended and goes on
+            return;
+        }
         LOG_DEBUG("No data received");
         current_module_->StartReceive();
         lock.unlock();
@@ -750,6 +766,7 @@ void RadioLibRadio::CompleteTransmitLocked(bool timed_out) {
             current_state_ = RadioState::kSleep;
         }
     }
+    wake_after_transmit_ = true;
 
     // An event that finds no free block in the pool is dropped. The pool
     // counts it.

@@ -446,6 +446,10 @@ class RadioLibRadio : public IRadio {
     RadioState state_after_transmit_{RadioState::kIdle};
     /// Whether state_after_transmit_ holds a request. Requires radio_mutex_.
     bool has_state_after_transmit_{false};
+    /// A transmission ended and no state was asked for since. A wake of the
+    /// radio task in that time may belong to the frame that ended. Cleared
+    /// by StartReceive(), Sleep() and StartSend().
+    bool wake_after_transmit_ = false;
     std::atomic<uint32_t> transmits_started_{0};
     std::atomic<uint32_t> transmits_completed_{0};
     std::atomic<uint32_t> transmits_timed_out_{0};
