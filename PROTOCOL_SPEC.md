@@ -2494,7 +2494,8 @@ void ProcessJoinRequest(const JoinRequest& request) {
         return;
     }
     
-    // Buffer the join request for next superframe boundary
+    // Buffer the join request, with the granted slot count, for the next
+    // superframe boundary
     pending_joins_.push_back(request);
     
     // Send immediate acceptance response
@@ -2512,7 +2513,7 @@ void ApplyPendingJoin() {
     
     // Re-establish routes for all pending joins
     for (const auto& pending : pending_joins_) {
-        addNodeToNetwork(pending.nodeId, pending.requestedSlots);
+        addNodeToNetwork(pending.nodeId, pending.grantedSlots);
     }
     
     // Single slot table rebuild for all joins
