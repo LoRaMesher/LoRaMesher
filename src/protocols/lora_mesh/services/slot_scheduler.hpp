@@ -241,6 +241,14 @@ class SlotScheduler {
     /// Number of control slots allocated in the slot table.
     uint8_t GetAllocatedControlSlots() const;
 
+    /**
+     * @brief Allocate now the copy of the routing nodes a rebuild works on
+     *
+     * Called once when the node starts, so that the first rebuild takes no
+     * memory from the heap.
+     */
+    void ReserveWorkingMemory();
+
    private:
     /// Rebuild the table from the current routing nodes and @p ctx.
     Result RebuildSlotTable(const Context& ctx);

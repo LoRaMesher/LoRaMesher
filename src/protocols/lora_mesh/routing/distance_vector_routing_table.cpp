@@ -651,6 +651,28 @@ void DistanceVectorRoutingTable::SetMaxHops(uint8_t max_hops) {
     max_hops_ = max_hops;
 }
 
+void DistanceVectorRoutingTable::SetNetworkManagerFlag(
+    AddressType manager_address, uint32_t current_time) {
+    std::lock_guard<std::mutex> lock(table_mutex_);
+    for (auto& node : nodes_) {
+        const AddressType address = node.routing_entry.destination;
+        if (address == node_address_) {
+            continue;
+        }
+        node.UpdateNodeInfo(address == manager_address,
+                            node.routing_entry.capabilities,
+                            node.GetAllocatedDataSlots(), current_time);
+        LOG_DEBUG("Updated node 0x%04X in routing table (caps=0x%02X)", address,
+                  node.routing_entry.capabilities);
+    }
+}
+
+void DistanceVectorRoutingTable::ReserveWorkingMemory() {
+    std::lock_guard<std::mutex> lock(table_mutex_);
+    slice_priority_scratch_.reserve(nodes_.capacity());
+    slice_normal_scratch_.reserve(nodes_.capacity());
+}
+
 void DistanceVectorRoutingTable::SetMaxNodes(size_t max_nodes) {
     std::lock_guard<std::mutex> lock(table_mutex_);
     max_nodes_ = max_nodes;

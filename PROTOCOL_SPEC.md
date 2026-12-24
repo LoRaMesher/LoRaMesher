@@ -3523,6 +3523,8 @@ With `setMessagePoolEnabled(true)` the node allocates one pool at start and take
 - **Frames longer than a block**: a received frame longer than the node's `max_packet_size` is dropped and counted in `oversize_count`. No frame the node builds is longer than its own limit.
 - **Exhaustion**: a request that finds no free block returns an error and is counted. The frame is dropped. The node does not wait and does not use the heap in its place.
 
+**Working memory.** At `Start()` the node also reserves, for a routing table of `max_network_nodes` entries, the buffers it works with while it runs: two copies of the routing table (expected routing messages, slot table rebuild), the two lists the routing slice is built from, the slice itself (24 entries) and the list of join requests that wait for the next superframe. A change of the network (formation, join, leave, route change) then takes no memory from the heap. Calls of the application that return a copy (`GetRoutingTable()`, `GetNetworkNodes()`) allocate that copy.
+
 #### 9.4.4 Total Memory Footprint
 - **ESP32 Usage**: Fits comfortably within ESP32's 520KB SRAM
 - **Acceptable for**: ESP32 with >100KB RAM available

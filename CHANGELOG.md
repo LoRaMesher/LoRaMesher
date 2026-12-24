@@ -216,6 +216,12 @@ Other changes:
   frame longer than the node's own limit is dropped and counted
   (`oversize_count`). The frames on the air do not change. Not measured on
   hardware yet.
+- The node reserves its working memory at `Start()` (copies of the routing
+  table, the routing slice, the list of pending join requests), marks the
+  network manager in the routing table in place and looks for another next
+  hop without a copy of the table. In host tests with the message pool the
+  library makes no heap allocation while a network of five nodes forms,
+  while a sixth node joins and while it leaves.
 - `DataMessage`, `BroadcastMessage` and `GroupMessage` have `Parse()`,
   `Build()` and `BuildForwarded()`, which read and write a frame in a
   `BaseMessage` without a heap allocation. `BaseMessage::SerializeInto()`

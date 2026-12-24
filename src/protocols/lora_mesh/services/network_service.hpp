@@ -712,6 +712,17 @@ class NetworkService : public INetworkService {
     void ScheduleRoutingMessageExpectations();
 
     /**
+     * @brief Allocate now the working memory the service uses while it runs
+     *
+     * Reserves the copies of the routing table, the routing slice, the
+     * list of join requests that wait for the next superframe and the
+     * buffers of the routing table and of the slot scheduler for a full
+     * table. Called when the protocol starts, so that the first use of each
+     * buffer takes no memory from the heap.
+     */
+    void ReserveWorkingMemory();
+
+    /**
      * @brief Reset link quality statistics for new measurement period
      */
     void ResetLinkQualityStats();

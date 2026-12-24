@@ -542,7 +542,24 @@ AddressType NetworkService::FindNextHop(AddressType destination) const {
     //     apply a unidirectional penalty to it)
     //   - the best fallback candidate with TDMA reachability and no
     //     unidirectional risk.
-    const auto nodes = routing_table_->GetNodesCopy();
+    // The table holds one entry per destination. The entries of this
+    // destination are copied out, a few at most, because the checks below
+    // call back into the routing table.
+    struct Matches {
+        AddressType destination = 0;
+        size_t count = 0;
+        std::array<NetworkNodeRoute, 4> nodes;
+    } matches;
+
+    matches.destination = destination;
+    routing_table_->ForEachNode([&matches](const NetworkNodeRoute& node) {
+        if (node.routing_entry.destination == matches.destination &&
+            node.is_active && matches.count < matches.nodes.size()) {
+            matches.nodes[matches.count++] = node;
+        }
+    });
+    const std::span<const NetworkNodeRoute> nodes(matches.nodes.data(),
+                                                  matches.count);
     uint16_t best_cost = UINT16_MAX;
     AddressType fallback = 0;
     uint16_t fallback_cost = UINT16_MAX;
@@ -1348,14 +1365,7 @@ void NetworkService::SetNetworkManager(AddressType manager_address) {
 
         // Update network manager status for nodes
         uint32_t current_time = GetRTOS().getTickCount();
-        for (const auto& node : routing_table_->GetNodesCopy()) {
-            bool is_manager =
-                (node.routing_entry.destination == manager_address);
-            routing_table_->UpdateNode(node.routing_entry.destination,
-                                       is_manager, node.GetAllocatedDataSlots(),
-                                       node.routing_entry.capabilities,
-                                       current_time);
-        }
+        routing_table_->SetNetworkManagerFlag(manager_address, current_time);
     }
 }
 
@@ -1777,6 +1787,18 @@ Result NetworkService::PerformTimingSynchronization(
     }
 
     return Result::Success();
+}
+
+void NetworkService::ReserveWorkingMemory() {
+    if (routing_table_) {
+        routing_table_->ReserveWorkingMemory();
+        routing_table_->CopyNodesInto(expectation_nodes_scratch_);
+    }
+    routing_slice_scratch_.reserve(RoutingTableMessage::kMaxRoutingEntries);
+    pending_joins_.reserve(kMaxPendingJoins);
+    if (slot_scheduler_) {
+        slot_scheduler_->ReserveWorkingMemory();
+    }
 }
 
 void NetworkService::ScheduleRoutingMessageExpectations() {
@@ -3278,18 +3300,25 @@ uint8_t NetworkService::GetAllocatedDataSlots() const {
     // Accumulate in a wider type and clamp to the configured budget so a single
     // out-of-range (e.g. corrupted) per-node count can never overflow uint8_t
     // and produce a bogus superframe size.
-    uint16_t total_allocated = 0;
-    bool is_self_active = false;
-    routing_table_->ForEachNode([&](const NetworkNodeRoute& node) {
+    // One pointer is captured, so that the visitor needs no heap
+    struct Sum {
+        uint16_t total_allocated = 0;
+        bool is_self_active = false;
+        AddressType self = 0;
+    } sum;
+
+    sum.self = node_address_;
+    routing_table_->ForEachNode([&sum](const NetworkNodeRoute& node) {
         if (!node.is_active) {
             return;
         }
-        total_allocated += node.GetAllocatedDataSlots();
-        if (node.GetAddress() == node_address_) {
-            is_self_active = true;
+        sum.total_allocated += node.GetAllocatedDataSlots();
+        if (node.GetAddress() == sum.self) {
+            sum.is_self_active = true;
         }
     });
-    if (!is_self_active) {
+    uint16_t total_allocated = sum.total_allocated;
+    if (!sum.is_self_active) {
         total_allocated += local_allocated_data_slots_;
     }
 

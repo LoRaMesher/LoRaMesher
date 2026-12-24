@@ -96,6 +96,11 @@ class DistanceVectorRoutingTable : public IRoutingTable {
     void FillNextBroadcastSlice(AddressType exclude_address, size_t max_entries,
                                 std::vector<RoutingTableEntry>& out) override;
 
+    void ReserveWorkingMemory() override;
+
+    void SetNetworkManagerFlag(AddressType manager_address,
+                               uint32_t current_time) override;
+
     uint8_t GetLinkQuality(AddressType node_address) const override;
 
     uint8_t GetDirectLinkQuality(AddressType node_address) const override;

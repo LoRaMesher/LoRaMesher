@@ -576,7 +576,8 @@ What it does and does not do:
 - A received frame longer than the node's own packet limit does not fit a block. It is dropped and counted in `oversize_count`. Nodes of one network should use the same `max_packet_size`.
 - When no block is free the frame is dropped and counted in `exhausted_count`. `Send()` then returns `kMemoryError`. The node never waits for a block and never takes one from the heap in its place.
 - A `high_water_mark` well under `capacity` after a long run means `setMessagePoolBlocks()` can be lowered.
-- It covers the frames and radio events of a running node. Joining, leaving, a change of the slot table and a change of the routing table still use the heap, and so does the application's own code.
+- The node also reserves its working memory at `Start()`: the copies of the routing table it works on, the routing slice it sends and the list of join requests. In host tests with the pool the library then takes nothing from the heap while a network forms, while a node joins, while a node leaves and under traffic.
+- Still on the heap after `Start()`: what a call of the application asks for (`GetRoutingTable()` and the other getters that return a copy, a new callback), a change of configuration, `Stop()` and a new `Start()`, and the application's own code.
 
 ---
 

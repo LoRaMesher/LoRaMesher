@@ -387,6 +387,7 @@ Result LoRaMeshProtocol::Start() {
 
     DrainProtocolQueues();
     SetUpMessagePool();
+    network_service_->ReserveWorkingMemory();
 
     Result result = WireCallbacks();
     if (!result) {
