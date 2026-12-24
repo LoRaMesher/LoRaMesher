@@ -6,7 +6,6 @@
 #include "superframe_service.hpp"
 #include <algorithm>
 #include <cstdlib>
-#include <random>
 
 #include "config/task_config.hpp"
 #include "os/os_port.hpp"
@@ -311,6 +310,10 @@ Result SuperframeService::StartSuperframeDiscovery() {
 
     LOG_DEBUG("Starting superframe discovery");
 
+    // One draw per discovery start: the timeout stays the same for every
+    // caller until the next start
+    discovery_jitter_draw_ = GetRTOS().GetRandom();
+
     return UpdateSuperframeConfig(DEFAULT_DISCOVERY_SLOT_COUNT,
                                   DEFAULT_SLOT_DURATION_MS);
 }
@@ -348,14 +351,14 @@ uint32_t SuperframeService::GetDiscoveryTimeout() {
     // Base discovery timeout: 3 superframes worth of time
     uint32_t base_timeout = total_slots_ * slot_duration_ms_ * 3;
 
-    // Add per-node jitter to prevent simultaneous network creation when
-    // multiple nodes start at nearly the same time. Seeded with the node
-    // address so each node deterministically picks a different offset.
+    // Add jitter to prevent simultaneous network creation when multiple
+    // nodes start at nearly the same time. The jitter is the random value
+    // drawn at the discovery start, reduced to [0, max jitter].
     if (discovery_jitter_max_ms_ > 0) {
-        std::minstd_rand rng(node_address_);
-        std::uniform_int_distribution<uint32_t> dist(0,
-                                                     discovery_jitter_max_ms_);
-        return base_timeout + dist(rng);
+        const uint64_t jitter_range =
+            static_cast<uint64_t>(discovery_jitter_max_ms_) + 1;
+        return base_timeout +
+               static_cast<uint32_t>(discovery_jitter_draw_ % jitter_range);
     }
 
     return base_timeout;
