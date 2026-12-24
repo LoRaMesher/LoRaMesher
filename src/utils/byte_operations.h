@@ -65,11 +65,12 @@ class ByteSerializer {
     /**
       * @brief Writes a 16-bit unsigned integer to the buffer
       * @param value The value to write
-      * @note Writes in little-endian format
+      * @note Writes in little-endian format. Writes nothing if the value does
+      *       not fit, see HasOverflowed()
       */
     void WriteUint16(uint16_t value) {
-        if (offset_ + 2 > capacity_) {
-            throw std::runtime_error("Buffer overflow during write");
+        if (!Reserve(2)) {
+            return;
         }
         data_[offset_++] = value & 0xFF;
         data_[offset_++] = (value >> 8) & 0xFF;
@@ -81,8 +82,8 @@ class ByteSerializer {
       * @note Writes in little-endian format
       */
     void WriteUint32(uint32_t value) {
-        if (offset_ + 4 > capacity_) {
-            throw std::runtime_error("Buffer overflow during write");
+        if (!Reserve(4)) {
+            return;
         }
         data_[offset_++] = value & 0xFF;
         data_[offset_++] = (value >> 8) & 0xFF;
@@ -95,8 +96,8 @@ class ByteSerializer {
       * @param value The value to write
       */
     void WriteUint8(uint8_t value) {
-        if (offset_ + 1 > capacity_) {
-            throw std::runtime_error("Buffer overflow during write");
+        if (!Reserve(1)) {
+            return;
         }
         data_[offset_++] = value;
     }
@@ -107,8 +108,8 @@ class ByteSerializer {
       * @param length Number of bytes to write
       */
     void WriteBytes(const uint8_t* data, size_t length) {
-        if (offset_ + length > capacity_) {
-            throw std::runtime_error("Buffer overflow during write");
+        if (!Reserve(length)) {
+            return;
         }
         std::memcpy(&data_[offset_], data, length);
         offset_ += length;
@@ -120,10 +121,32 @@ class ByteSerializer {
       */
     size_t getOffset() const { return offset_; }
 
+    /**
+      * @brief Whether a write did not fit in the buffer
+      * @details A write that does not fit writes nothing, and every later
+      *          write is refused, so the buffer never holds a frame with a gap.
+      * @return true if at least one write was refused
+      */
+    bool HasOverflowed() const { return overflowed_; }
+
    private:
-    uint8_t* data_;    ///< Pointer to the target buffer
-    size_t capacity_;  ///< Total capacity of the buffer
-    size_t offset_;    ///< Current position in the buffer
+    /**
+      * @brief Checks that the next write fits
+      * @param bytes Number of bytes about to be written
+      * @return true if the bytes fit and no earlier write was refused
+      */
+    bool Reserve(size_t bytes) {
+        if (overflowed_ || offset_ > capacity_ || bytes > capacity_ - offset_) {
+            overflowed_ = true;
+            return false;
+        }
+        return true;
+    }
+
+    uint8_t* data_;            ///< Pointer to the target buffer
+    size_t capacity_;          ///< Total capacity of the buffer
+    size_t offset_;            ///< Current position in the buffer
+    bool overflowed_ = false;  ///< Set once a write did not fit
 };
 
 /**

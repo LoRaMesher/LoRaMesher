@@ -2,21 +2,32 @@ name: Test
 
 on: [push, pull_request]
 
+# The workflow token can only read the repository. A job that needs more
+# asks for it in its own permissions block.
+permissions:
+  contents: read
+
+# A newer push to the same pull request cancels the runs of the older one.
+# Runs of a push to a branch are never cancelled.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.sha }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
   esp32-build:
     runs-on: ubuntu-24.04
     steps:
-    - uses: actions/checkout@v7
+    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
     - name: Set up Python
-      uses: actions/setup-python@v7
+      uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
       with:
         python-version: '3.x'
 
     - name: Install PlatformIO
       run: |
         python -m pip install --upgrade pip
-        pip install platformio
+        pip install platformio==6.1.19
 
     - name: Build ESP32 Examples
       run: |
@@ -28,21 +39,29 @@ jobs:
           )
         done
 
-  build:
+  # The suites run in 4 jobs. scripts/lmtest.sh lists them, longest first,
+  # and shard k takes every fourth one, so a new suite needs no change here.
+  tests:
+    name: Tests (shard ${{ matrix.shard }})
     runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [0, 1, 2, 3]
 
     steps:
-    - uses: actions/checkout@v7
+    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
     - name: Set up Python
-      uses: actions/setup-python@v7
+      uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
       with:
         python-version: '3.x'
 
     - name: Install PlatformIO
       run: |
         python -m pip install --upgrade pip
-        pip install platformio
+        pip install platformio==6.1.19
 
     - name: Install LLVM 18
       run: |
@@ -50,53 +69,151 @@ jobs:
         sudo apt-get install -y llvm-18 clang-18 ccache
 
     - name: Restore compiler cache
-      uses: actions/cache@v6
+      uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
       with:
         path: ~/.cache/ccache
-        key: ccache-test-native-profile-${{ github.sha }}
-        restore-keys: ccache-test-native-profile-
+        key: ccache-test-native-profile-${{ matrix.shard }}-${{ github.sha }}
+        restore-keys: |
+          ccache-test-native-profile-${{ matrix.shard }}-
+          ccache-test-native-profile-
+
+    - name: Select the suites of this shard
+      run: |
+        bash scripts/lmtest.sh --list full \
+          | awk -v k=${{ matrix.shard }} '(NR - 1) % 4 == k' > shard-suites.txt
+        cat shard-suites.txt
+        test -s shard-suites.txt
 
     # ccache's default cache directory is ~/.cache/ccache
     - name: Run Tests
       run: |
+        filters=()
+        while read -r suite; do filters+=(-f "$suite"); done < shard-suites.txt
         LLVM_PROFILE_FILE="$(pwd)/.pio/coverage/%e-%p.profraw" \
-          pio test -e test_native_profile -v \
+          pio test -e test_native_profile -v "${filters[@]}" \
           --junit-output-path test-results.xml
+
+    # The results, the logs, the coverage data and the last test program of
+    # the shard, for the build job.
+    - name: Collect the results of the shard
+      if: always()
+      run: |
+        mkdir -p shard-out/coverage
+        cp test-results.xml shard-out/ 2>/dev/null || true
+        cp -r test_logs shard-out/ 2>/dev/null || true
+        cp .pio/coverage/*.profraw shard-out/coverage/ 2>/dev/null || true
+        cp .pio/build/test_native_profile/program shard-out/ 2>/dev/null || true
+
+    - name: Upload the results of the shard
+      if: always()
+      uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+      with:
+        name: test-shard-${{ matrix.shard }}
+        path: shard-out/
+        retention-days: 3
+        if-no-files-found: ignore
+
+  # Same suites with AddressSanitizer and UndefinedBehaviorSanitizer
+  # (environment test_native), through the test runner.
+  sanitizers:
+    name: Sanitizers (ASan, UBSan)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    steps:
+    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+    - name: Set up Python
+      uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+      with:
+        python-version: '3.x'
+
+    - name: Install PlatformIO
+      run: |
+        python -m pip install --upgrade pip
+        pip install platformio==6.1.19
+
+    - name: Install LLVM 18
+      run: |
+        sudo apt-get update -q
+        sudo apt-get install -y llvm-18 clang-18 ccache
+
+    - name: Restore compiler cache
+      uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: ~/.cache/ccache
+        key: ccache-test-native-${{ github.sha }}
+        restore-keys: ccache-test-native-
+
+    - name: Run every suite with the sanitizers
+      run: bash scripts/lmtest.sh full
+
+    - name: Upload the logs of the run
+      if: failure()
+      uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+      with:
+        name: sanitizer-test-logs
+        path: .pio/lmtest/last/
+        include-hidden-files: true
+        retention-days: 14
+        if-no-files-found: ignore
+
+  # Gathers the 4 shards: one summary, one coverage report, and the result
+  # of the required check.
+  build:
+    needs: tests
+    if: always()
+    runs-on: ubuntu-24.04
+
+    steps:
+    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+    - name: Install LLVM 18
+      run: |
+        sudo apt-get update -q
+        sudo apt-get install -y llvm-18
+
+    - name: Download the results of the shards
+      uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+      with:
+        pattern: test-shard-*
+        path: shards
 
     - name: Test Results Summary
       if: always()
       run: |
         python3 << 'PYEOF'
         import xml.etree.ElementTree as ET
-        import os, sys, shutil
+        import glob, os, sys, shutil
 
-        junit_path = "test-results.xml"
+        junit_paths = sorted(glob.glob("shards/*/test-results.xml"))
+        expected_shards = 4
         summary_path = os.environ.get("GITHUB_STEP_SUMMARY", "/dev/stdout")
-        logs_dir = "test_logs"
+        logs_dirs = sorted(glob.glob("shards/*/test_logs"))
         failed_logs_dir = "failed_test_logs"
 
         with open(summary_path, "a") as out:
             out.write("## Test Results\n\n")
 
-            if not os.path.isfile(junit_path):
-                out.write("> **Warning:** No test results file found. "
+            if len(junit_paths) < expected_shards:
+                out.write(f"> **Warning:** {len(junit_paths)} of "
+                          f"{expected_shards} shards wrote a results file. "
                           "Tests may have failed to build.\n\n")
-                sys.exit(0)
 
-            try:
-                tree = ET.parse(junit_path)
-            except ET.ParseError as e:
-                out.write(f"> **Warning:** Could not parse `{junit_path}` "
-                          f"(`{e}`). Tests likely crashed before writing a "
-                          f"complete report.\n\n")
+            roots = []
+            for junit_path in junit_paths:
+                try:
+                    roots.append(ET.parse(junit_path).getroot())
+                except ET.ParseError as e:
+                    out.write(f"> **Warning:** Could not parse `{junit_path}` "
+                              f"(`{e}`). Tests likely crashed before writing "
+                              f"a complete report.\n\n")
+            if not roots:
                 sys.exit(0)
-
-            root = tree.getroot()
 
             # Count from individual test cases (root totals include empty suites)
             total = failures = errors = skipped = 0
             failed_tests = []
-            for ts in root.iter("testsuite"):
+            for ts in (ts for root in roots for ts in root.iter("testsuite")):
                 for tc in ts.findall("testcase"):
                     total += 1
                     fail_el = tc.find("failure")
@@ -121,7 +238,8 @@ jobs:
                     elif skip_el is not None:
                         skipped += 1
             passed = total - failures - errors - skipped
-            elapsed = root.attrib.get("time", "?")
+            elapsed = round(sum(float(root.attrib.get("time", 0) or 0)
+                                for root in roots), 1)
 
             if failures + errors == 0:
                 icon = "\u2705"
@@ -150,12 +268,14 @@ jobs:
                     # Suite name in junit looks like "test_native_profile:protocols/.../test_routing"
                     # but log filename uses just the gtest fixture: "TopologyRoutingTests_RingTopologyFiveNodes.log"
                     log_basename = f"{suite.split(':')[-1].replace('/', '_')}_{name}.log"
-                    candidates = [
-                        os.path.join(logs_dir, log_basename),
-                        # Also try the gtest-style "<TestSuite>_<TestName>.log" format
-                        # produced by SetupFileLogging in the fixture
-                        os.path.join(logs_dir, f"{name}.log"),
-                    ]
+                    candidates = []
+                    for logs_dir in logs_dirs:
+                        candidates += [
+                            os.path.join(logs_dir, log_basename),
+                            # Also try the gtest-style "<TestSuite>_<TestName>.log" format
+                            # produced by SetupFileLogging in the fixture
+                            os.path.join(logs_dir, f"{name}.log"),
+                        ]
                     found = None
                     for c in candidates:
                         if os.path.isfile(c):
@@ -163,9 +283,9 @@ jobs:
                             break
                     if not found:
                         # Fall back: any file in test_logs containing the test name
-                        for entry in os.listdir(logs_dir) if os.path.isdir(logs_dir) else []:
-                            if name in entry and entry.endswith(".log"):
-                                found = os.path.join(logs_dir, entry)
+                        for entry in glob.glob("shards/*/test_logs/*.log"):
+                            if name in os.path.basename(entry):
+                                found = entry
                                 break
 
                     if found:
@@ -179,12 +299,12 @@ jobs:
                         out.write("\n```\n\n")
                         out.write("</details>\n\n")
                     else:
-                        out.write(f"> _(no matching log file in `{logs_dir}/`)_\n\n")
+                        out.write("> _(no matching log file in `test_logs/`)_\n\n")
         PYEOF
 
     - name: Upload failing test logs
-      if: failure()
-      uses: actions/upload-artifact@v7
+      if: always()
+      uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
       with:
         name: failed-test-logs
         path: failed_test_logs/
@@ -194,15 +314,31 @@ jobs:
     - name: Generate Coverage Report
       if: always()
       run: |
-        if ! ls .pio/coverage/*.profraw 1>/dev/null 2>&1; then
+        if ! ls shards/*/coverage/*.profraw 1>/dev/null 2>&1; then
           echo "No profile data found (tests may have failed to build)."
           exit 0
         fi
-        llvm-profdata-18 merge -sparse .pio/coverage/*.profraw \
-          -o .pio/coverage/loramesher.profdata
+        llvm-profdata-18 merge -sparse shards/*/coverage/*.profraw \
+          -o loramesher.profdata
 
-        REPORT=$(llvm-cov-18 report .pio/build/test_native_profile/program \
-          -instr-profile=.pio/coverage/loramesher.profdata \
+        # The last test program of every shard: the first is the main
+        # binary, the others are added with -object.
+        PROGRAMS=()
+        for program in shards/*/program; do
+          [ -f "$program" ] || continue
+          if [ ${#PROGRAMS[@]} -eq 0 ]; then
+            PROGRAMS+=("$program")
+          else
+            PROGRAMS+=(-object "$program")
+          fi
+        done
+        if [ ${#PROGRAMS[@]} -eq 0 ]; then
+          echo "No test program found (tests may have failed to build)."
+          exit 0
+        fi
+
+        REPORT=$(llvm-cov-18 report "${PROGRAMS[@]}" \
+          -instr-profile=loramesher.profdata \
           --ignore-filename-regex='(test/|googletest|\.pio)')
 
         echo "## Test Coverage" >> $GITHUB_STEP_SUMMARY
@@ -242,7 +378,7 @@ jobs:
         github.ref == 'refs/heads/main' &&
         steps.badge_secrets.outputs.available == 'true' &&
         env.COVERAGE != ''
-      uses: schneegans/dynamic-badges-action@v1.9.0
+      uses: schneegans/dynamic-badges-action@28b0fa8bdeb46170ac397105ece0c1fe58f68910 # v1.9.0
       with:
         auth: ${{ secrets.GIST_TOKEN }}
         gistID: ${{ secrets.GIST_ID }}
@@ -250,3 +386,13 @@ jobs:
         label: coverage
         message: ${{ env.COVERAGE }}
         color: ${{ env.COVERAGE_COLOR }}
+
+    # The required check "build" fails when a shard failed, was cancelled or
+    # did not run.
+    - name: Result of the shards
+      if: always()
+      env:
+        TESTS_RESULT: ${{ needs.tests.result }}
+      run: |
+        echo "tests: $TESTS_RESULT"
+        test "$TESTS_RESULT" = success

@@ -42,6 +42,16 @@ std::optional<BroadcastMessage> BroadcastMessage::CreateFromSerialized(
         return std::nullopt;
     }
 
+    // The frame holds the payload its base header announces, no more than a
+    // BaseMessage carries
+    auto announced =
+        BaseMessage::AnnouncedPayloadSize(data, kBroadcastFieldsSize);
+    if (!announced) {
+        LOG_ERROR("Invalid length for broadcast message: %zu bytes",
+                  data.size());
+        return std::nullopt;
+    }
+
     utils::ByteDeserializer deserializer(data);
 
     // Deserialize base header
@@ -78,13 +88,11 @@ std::optional<BroadcastMessage> BroadcastMessage::CreateFromSerialized(
         return std::nullopt;
     }
 
-    // Read remaining bytes as user payload
-    std::vector<uint8_t> payload;
-    if (data.size() > kMinSize) {
-        size_t payload_size = data.size() - kMinSize;
-        payload.resize(payload_size);
-        std::copy(data.begin() + kMinSize, data.end(), payload.begin());
-    }
+    // The user payload follows the broadcast fields, up to the announced
+    // length
+    std::vector<uint8_t> payload(
+        data.begin() + kMinSize,
+        data.begin() + BaseHeader::Size() + *announced);
 
     return BroadcastMessage(base_header->GetSource(), *ttl, *seq_num, payload);
 }
@@ -139,7 +147,13 @@ BaseMessage BroadcastMessage::ToBaseMessage() const {
     size_t total_payload_size = kBroadcastFieldsSize + payload_.size();
 
     std::array<uint8_t, BaseMessage::kMaxPayloadSize> payload_buf{};
-    utils::ByteSerializer serializer(payload_buf.data(), total_payload_size);
+    if (total_payload_size > payload_buf.size()) {
+        LOG_ERROR("Broadcast message payload too large: %zu > %zu",
+                  total_payload_size, payload_buf.size());
+        return BaseMessage(kBroadcastAddress, source_,
+                           MessageType::DATA_BROADCAST, {});
+    }
+    utils::ByteSerializer serializer(payload_buf.data(), payload_buf.size());
 
     // next_hop = broadcast address
     serializer.WriteUint16(kBroadcastAddress);
@@ -159,6 +173,12 @@ BaseMessage BroadcastMessage::ToBaseMessage() const {
 }
 
 std::optional<std::vector<uint8_t>> BroadcastMessage::Serialize() const {
+    if (GetTotalSize() > BaseMessage::kMaxSerializedSize) {
+        LOG_ERROR("Broadcast message too large: %zu > %zu", GetTotalSize(),
+                  BaseMessage::kMaxSerializedSize);
+        return std::nullopt;
+    }
+
     std::vector<uint8_t> serialized(GetTotalSize());
     utils::ByteSerializer serializer(serialized);
 

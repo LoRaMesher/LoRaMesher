@@ -56,8 +56,10 @@ SlotPlan ComputeSlotPlan(const SlotPlanInput& input) {
         static_cast<SlotCount>(plan.sync_beacon_slots + plan.control_slots +
                                plan.discovery_slots + plan.total_data_slots);
 
+    // A node follows the superframe size the Network Manager announced. Its
+    // own smallest size applies until it has heard one, and to the creator
     plan.total_superframe_slots =
-        std::max<SlotCount>(input.announced_slots, floor_slots);
+        input.announced_slots != 0 ? input.announced_slots : floor_slots;
 
     if (input.network_creator) {
         plan.tx_time_ms = input.nm_tx_time_ms;

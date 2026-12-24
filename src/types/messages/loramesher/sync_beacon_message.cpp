@@ -74,6 +74,13 @@ std::optional<SyncBeaconMessage> SyncBeaconMessage::CreateFromSerialized(
         return std::nullopt;
     }
 
+    if (!BaseMessage::AnnouncedPayloadSize(
+            data, SyncBeaconHeader::SyncBeaconFieldsSize())) {
+        LOG_ERROR("Invalid length for sync beacon message: %zu bytes",
+                  data.size());
+        return std::nullopt;
+    }
+
     utils::ByteDeserializer deserializer(data);
 
     // Deserialize the header
@@ -206,12 +213,15 @@ BaseMessage SyncBeaconMessage::ToBaseMessage() const {
     size_t total_message_size =
         header_.SyncBeaconFieldsSize() + BaseHeader::Size();
 
-    std::array<uint8_t, 256> payload_buf{};
-    utils::ByteSerializer serializer(payload_buf.data(), total_message_size);
+    std::array<uint8_t,
+               BaseHeader::Size() + SyncBeaconHeader::SyncBeaconFieldsSize()>
+        payload_buf{};
+    utils::ByteSerializer serializer(payload_buf.data(), payload_buf.size());
 
     // Serialize the sync beacon header-specific fields
     Result result = header_.Serialize(serializer);
-    if (!result.IsSuccess()) {
+    if (!result.IsSuccess() || serializer.HasOverflowed() ||
+        serializer.getOffset() != total_message_size) {
         LOG_ERROR("Failed to serialize sync beacon header");
         return BaseMessage(header_.GetDestination(), header_.GetSource(),
                            MessageType::SYNC_BEACON, {});

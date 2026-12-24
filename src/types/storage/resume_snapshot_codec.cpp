@@ -413,6 +413,12 @@ bool ResumeSnapshotCodec::IsValid(const ResumeSnapshot& snapshot) {
         snapshot.member.network_manager == network.node_address) {
         return false;
     }
+    // A member holds a control slot index of its own: index 0 is the
+    // Network Manager's and 0xFF means unassigned
+    if (snapshot.member.control_slot_index == 0 ||
+        snapshot.member.control_slot_index == 0xFF) {
+        return false;
+    }
     const ResumeTiming& timing = snapshot.timing;
     if (timing.total_slots == 0 || timing.slot_duration_ms == 0 ||
         static_cast<uint64_t>(timing.total_slots) * timing.slot_duration_ms !=
@@ -424,7 +430,9 @@ bool ResumeSnapshotCodec::IsValid(const ResumeSnapshot& snapshot) {
         return false;
     }
 
-    if (snapshot.schedule.slots.size() > kMaxSlots) {
+    // The slot table lies inside the superframe it was saved with
+    if (snapshot.schedule.slots.size() > kMaxSlots ||
+        snapshot.schedule.slots.size() > timing.total_slots) {
         return false;
     }
     // The slot table is saved in slot order
