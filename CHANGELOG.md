@@ -15,9 +15,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   beacon grows to 29 bytes and carries a network time. The largest payload
   is 4 bytes smaller (`GetMaxDataPayloadSize()`). New:
   `SetSecurityEventCallback()`, `GetSecurityStats()`, `GetSecurityMode()`,
-  `withSecurityStore()`. The mode authenticates frames and does not encrypt
-  them. Its limits are listed in the README. With the mode off the frames
-  and the behaviour are unchanged.
+  `withSecurityStore()`, `withSecurityRecordRecovery()`. The mode
+  authenticates frames and does not encrypt them. Its limits are listed in
+  the README. With the mode off the frames and the behaviour are unchanged.
 - The code of authenticated mode is compiled only with
   `LORAMESHER_ENABLE_AUTHENTICATED_MODE=1` (default 0). In a build without
   it a node that is configured for the mode does not start and reports

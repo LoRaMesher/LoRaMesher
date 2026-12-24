@@ -894,7 +894,7 @@ A receiver handles a beacon that verified as follows:
 
 A change of manager therefore takes two beacons per hop.
 
-A member that heard the beacon of the current superframe handles no further beacon outside the sync slots of its own schedule. A beacon of the network time it follows already gives it no timing and does not count as a beacon received, unless it travelled fewer hops than the one the member used. A member that missed the beacon of the superframe listens for one in any slot in which its radio receives.
+A member that heard the beacon of the current superframe handles no further beacon outside the sync slots of its own schedule. A beacon of the network time it follows already gives it no timing and does not count as a beacon received. The one exception is a copy that travelled fewer hops than the one the member used and that arrives while the member's clock still reads that time. A member that missed the beacon of the superframe listens for one in any slot in which its radio receives.
 
 The clock of a node runs on while it sleeps or misses beacons. A node never goes back in time: after 8 superframes of sleep it follows the beacon of the superframe its clock expects, and refuses a beacon that was recorded before or during the sleep. A beacon of the superframe just before the clock is still followed, so that a clock that is one superframe ahead finds its network again.
 
@@ -911,6 +911,8 @@ The clock of a node runs on while it sleeps or misses beacons. A node never goes
 The state of the mode (31 bytes) is part of the resume snapshot. A resume snapshot with it uses format version 6. A snapshot of a node with the mode off is unchanged (version 5).
 
 A node seals nothing between the capture of its resume snapshot and the first beacon it follows after the resume. Until then it accepts only beacons. After that it accepts only frames above the stamps it stored. The discovery slots at the end of a superframe lie between the resume and the beacon, so a member that deep-sleeps every superframe does not hear a JOIN_REQUEST and does not sponsor a join. A snapshot that belongs to the other mode is discarded with `kSnapshotSecurityMismatch` and the node joins again.
+
+A node that captured a snapshot and then stays awake erases it from the state store and reads the store back. While the store still holds a snapshot the node seals and accepts nothing. It tries the erase again at the start of every superframe.
 
 #### 3.4.6 Joining
 
@@ -930,6 +932,8 @@ Each side reports the other once: `kPlainNetworkOnChannel` after plain frames in
 
 `GetSecurityStats()` returns counters of sealed, accepted, failed, refused and dropped frames. Failed tag checks are also counted in flash per key. The node raises `kAuthFailuresNotice` at 1,024, `kAuthFailuresWarning` at 65,536 and `kKeyChangeRecommended` at 1,048,576. No count makes the node stop accepting frames. `kTermsConsumedFast` is raised when 16 or more terms are used within 24 hours.
 
+A stored record that cannot be decoded (wrong size, magic, version or CRC) stops the node: the configuration fails with `kSecurityRecordCorrupt` and nothing is written. When the application sets `setSecurityRecordRecovery(true)`, the node writes a record with the last term (1,048,575) as its reserved term, boot number 0 and no failed checks, and raises `kSecurityRecordReplaced` when it starts. Such a node joins and works as a member. It refuses the manager role with `kTermSpaceExhausted`, because the terms it used before are not known. A resume snapshot is not applied in that start. A store that cannot be read at all fails the configuration in both cases and is never written.
+
 #### 3.4.9 Limits
 
 - The mode does not encrypt. Anyone with a LoRa receiver can read every payload and every header.
@@ -937,8 +941,10 @@ Each side reports the other once: `kPlainNetworkOnChannel` after plain frames in
 - One device cannot be removed. To exclude a device, a new key must be installed on all the others. There is no key change over the air.
 - The tag has 4 bytes. One forged frame is accepted with a chance of 1 in 4 billion per attempt. A node only counts the failed checks that it hears itself.
 - Jamming, traffic analysis (who sends, when, how much) and a relay that repeats a frame inside its own slot are outside the protection.
+- A node that missed the last beacon, or that just woke from deep sleep, can be made to follow the recorded beacon of the superframe before the one its clock expects. It then accepts the frames that were recorded in that superframe, less than two superframes late. Whoever keeps the true beacons away from a node can go on feeding it the recorded network with that delay. Each frame is still accepted only once, and a beacon that is older is refused: a node does not go back in time by more than one superframe.
 - A node that powers up waits two superframes after joining before it exchanges data.
 - The key lives in the flash of the device. Protecting the flash is the job of the platform.
+- A key must not be installed a second time. The record of a node keeps the terms of one key only, so under an earlier key the terms start again at 1 and frames recorded under it carry valid times again.
 - A beacon that is repeated inside its own sync slot can shift a node's timing by less than the sync band.
 
 ---
