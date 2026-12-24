@@ -894,6 +894,18 @@ A receiver handles a beacon that verified as follows:
 
 A change of manager therefore takes two beacons per hop.
 
+A manager judges the beacon of another manager of its own network (Section 5.9) by the same table before it looks at the addresses:
+
+| Beacon of another manager of the manager's own network | Result |
+|--------|--------|
+| `net_time` more than 1 superframe below the manager's own time | Nothing. A beacon that was recorded earlier never makes a manager give its network up. |
+| `net_time` from 1 superframe below to 1 superframe above the manager's own time | The manager with the higher address yields, as with the mode off |
+| `net_time` further ahead, first beacon | Held |
+| The next beacon of that manager | The manager yields, whatever the two addresses are: the members follow the later time |
+| 65,536 or more ahead | The manager yields at once |
+
+A manager that yields joins the other manager with a new challenge (Section 3.4.6).
+
 A member that heard the beacon of the current superframe handles no further beacon outside the sync slots of its own schedule. A beacon of the network time it follows already gives it no timing and does not count as a beacon received. The one exception is a copy that travelled fewer hops than the one the member used and that arrives while the member's clock still reads that time. A member that missed the beacon of the superframe, and a member that has followed no beacon since it resumed from deep sleep, listen for one in any slot in which their radio receives.
 
 The clock of a node runs on while it sleeps or misses beacons. A node never goes back in time: after 8 superframes of sleep it follows the beacon of the superframe its clock expects, and refuses a beacon that was recorded before or during the sleep. A beacon of the superframe just before the clock is still followed, so that a clock that is one superframe ahead finds its network again.
@@ -903,12 +915,13 @@ The clock of a node runs on while it sleeps or misses beacons. A node never goes
 - A node sends one frame per slot. The frame must start and end inside the slot of its stamp. A frame that cannot be sent now stays in the queue.
 - A member sends and accepts ordinary frames only while its time is at most 1 superframe past the last beacon it followed. After two missed beacons it is silent until it hears a beacon again. Election frames (`NM_CLAIM`) use a window of 16 superframes.
 - A node accepts a frame only if the frame's slot is not below the last slot it accepted in. A frame that it already accepted in the current slot is recognised by its tag and dropped. Relayed copies of a group message in the same slot are still accepted.
-- A node that joined accepts and sends ordinary frames from the second superframe after its join, and election frames from the 17th.
+- A node that joined accepts and sends ordinary frames from the second superframe after its join, and election frames from the 17th. `IsReadyToSend()` reports a new member ready from its second sync beacon as a member (Section 6.3.2), which is that superframe.
+- `max_packet_size` must be at least 29 bytes, the size of the sync beacon in this mode.
 - A node checks at most a fixed number of tags per slot: the number of subslots of the slot plus one in a sync or discovery slot, 2 in any other slot. Further frames are dropped without an AES operation and counted.
 
 #### 3.4.5 Deep sleep
 
-The state of the mode (31 bytes) is part of the resume snapshot. A resume snapshot with it uses format version 6. A snapshot of a node with the mode off is unchanged (version 5).
+The state of the mode (31 bytes) is part of the resume snapshot. A resume snapshot with it uses format version 7. A snapshot of a node with the mode off is unchanged (version 6). A node reads no snapshot of an earlier version. `Configure` counts the 31 bytes when it checks the state store against the largest snapshot (Section 5.8.4).
 
 A node seals nothing between the capture of its resume snapshot and the first beacon it follows after the resume. Until then it accepts only beacons. After that it accepts only frames above the stamps it stored. The discovery slots at the end of a superframe lie between the resume and the beacon, so a member that deep-sleeps every superframe does not hear a JOIN_REQUEST and does not sponsor a join. A snapshot that belongs to the other mode is discarded with `kSnapshotSecurityMismatch` and the node joins again.
 

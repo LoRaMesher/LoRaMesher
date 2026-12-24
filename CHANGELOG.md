@@ -22,9 +22,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `LORAMESHER_ENABLE_AUTHENTICATED_MODE=1` (default 0). In a build without
   it a node that is configured for the mode does not start and reports
   `kSecurityNotBuilt`.
-- Resume snapshots of a node in authenticated mode use format version 6
+- Resume snapshots of a node in authenticated mode use format version 7
   and are 31 bytes longer. Snapshots of a node with the mode off stay at
-  version 5.
+  version 6.
 
 ## [3.0.0] - 2026-12-24
 
