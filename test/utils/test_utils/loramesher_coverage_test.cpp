@@ -1545,6 +1545,64 @@ TEST_F(BuilderCoverageTest, WithProtocolConfig) {
 }
 
 /**
+ * @brief Without withDutyCycleLimit() the ledger uses one hour at 1 %
+ */
+TEST_F(BuilderCoverageTest, DutyCycleLedgerDefaults) {
+    auto mesher = LoraMesher::Builder()
+                      .withRadioConfig(radio_config_)
+                      .withPinConfig(pin_config_)
+                      .withLoRaMeshProtocol()
+                      .Build();
+    ASSERT_NE(mesher, nullptr);
+
+    const DutyCycleStatus status = mesher->GetDutyCycleStatus();
+    EXPECT_EQ(status.window_ms, 3600000u);
+    EXPECT_EQ(status.budget_ms, 36000u);
+    EXPECT_FLOAT_EQ(status.limit, 0.01f);
+    EXPECT_EQ(status.airtime_ms, 0u);
+    EXPECT_EQ(mesher->GetAirtimeUsedMs(), 0u);
+    EXPECT_EQ(mesher->GetTimeUntilFrameAllowed(100), 0u);
+}
+
+/**
+ * @brief withDutyCycleLimit() sets the limit and the window of the ledger
+ */
+TEST_F(BuilderCoverageTest, WithDutyCycleLimit) {
+    auto mesher = LoraMesher::Builder()
+                      .withRadioConfig(radio_config_)
+                      .withPinConfig(pin_config_)
+                      .withLoRaMeshProtocol()
+                      .withDutyCycleLimit(0.1f, 600000)
+                      .Build();
+    ASSERT_NE(mesher, nullptr);
+
+    const DutyCycleStatus status = mesher->GetDutyCycleStatus();
+    EXPECT_EQ(status.window_ms, 600000u);
+    EXPECT_EQ(status.budget_ms, 60000u);
+    EXPECT_FLOAT_EQ(status.limit, 0.1f);
+}
+
+/**
+ * @brief A limit or window out of range makes Build() throw
+ */
+TEST_F(BuilderCoverageTest, WithDutyCycleLimitOutOfRangeThrows) {
+    EXPECT_THROW(LoraMesher::Builder()
+                     .withRadioConfig(radio_config_)
+                     .withPinConfig(pin_config_)
+                     .withLoRaMeshProtocol()
+                     .withDutyCycleLimit(0.0f)
+                     .Build(),
+                 std::invalid_argument);
+    EXPECT_THROW(LoraMesher::Builder()
+                     .withRadioConfig(radio_config_)
+                     .withPinConfig(pin_config_)
+                     .withLoRaMeshProtocol()
+                     .withDutyCycleLimit(0.01f, 500)
+                     .Build(),
+                 std::invalid_argument);
+}
+
+/**
  * @brief withNodeCapabilities() stores capabilities in the LoRaMesh config
  * (covers lines 400-410 in loramesher.hpp).
  */

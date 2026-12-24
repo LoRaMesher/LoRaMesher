@@ -3,6 +3,7 @@
 
 #include <cstdint>
 
+#include "duty_cycle_config.hpp"
 #include "pin_configuration.hpp"
 #include "protocol_configuration.hpp"
 #include "radio_configuration.hpp"
@@ -109,6 +110,22 @@ class Config {
     }
 
     /**
+     * @brief Gets the window and limit of the duty cycle ledger
+     * @return Reference to the current duty cycle settings
+     */
+    const DutyCycleConfig& getDutyCycleConfig() const {
+        return dutyCycleConfig_;
+    }
+
+    /**
+     * @brief Sets the window and limit of the duty cycle ledger
+     * @param config New duty cycle settings
+     */
+    void setDutyCycleConfig(const DutyCycleConfig& config) {
+        dutyCycleConfig_ = config;
+    }
+
+    /**
      * @brief Creates a configuration with default values
      * @return Default configuration object
      */
@@ -127,9 +144,10 @@ class Config {
     std::string Validate() const;
 
    private:
-    PinConfig pinConfig_;            ///< Pin configuration settings
-    RadioConfig radioConfig_;        ///< Radio hardware configuration
-    ProtocolConfig protocolConfig_;  ///< Protocol-specific settings
+    PinConfig pinConfig_;              ///< Pin configuration settings
+    RadioConfig radioConfig_;          ///< Radio hardware configuration
+    ProtocolConfig protocolConfig_;    ///< Protocol-specific settings
+    DutyCycleConfig dutyCycleConfig_;  ///< Duty cycle ledger settings
 
     uint32_t sleepDuration_;  ///< Sleep duration in milliseconds
     bool enableDeepSleep_;    ///< Flag controlling deep sleep functionality

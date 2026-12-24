@@ -4,6 +4,7 @@
  */
 #pragma once
 
+#include "types/configurations/duty_cycle_config.hpp"
 #include "types/error_codes/result.hpp"
 #include "types/radio/radio.hpp"
 #include "types/radio/radio_state.hpp"
@@ -284,6 +285,31 @@ class IHardwareManager {
      * @return float Bandwidth in kHz
      */
     virtual float getBandwidth() const { return 125.0F; }
+
+    /**
+     * @brief Read the duty cycle ledger of this node's transmissions
+     *
+     * Non-pure to keep test mocks minimal: a hardware manager without a
+     * ledger reports an empty status.
+     *
+     * @return DutyCycleStatus Airtime used in the sliding window and its
+     *         share of the configured limit
+     */
+    virtual DutyCycleStatus GetDutyCycleStatus() { return {}; }
+
+    /**
+     * @brief Time until a frame of @p length bytes fits the duty cycle limit
+     *
+     * Informative only: SendMessage() never waits for it.
+     *
+     * @param length Frame length in bytes, as given to getTimeOnAir()
+     * @return 0 if the frame fits now (also without a ledger), the wait in
+     *         milliseconds otherwise, UINT32_MAX if the frame alone exceeds
+     *         the budget of a window
+     */
+    virtual uint32_t GetTimeUntilFrameAllowed(uint8_t /* length */) {
+        return 0;
+    }
 };
 
 }  // namespace hardware

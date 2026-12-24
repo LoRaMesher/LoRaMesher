@@ -55,7 +55,8 @@ Config Config::CreateDefault() {
 
 bool Config::IsValid() const {
     return pinConfig_.IsValid() && radioConfig_.IsValid() &&
-           protocolConfig_.IsValid() && sleepDuration_ > 0;
+           protocolConfig_.IsValid() && dutyCycleConfig_.IsValid() &&
+           sleepDuration_ > 0;
 }
 
 std::string Config::Validate() const {
@@ -68,6 +69,9 @@ std::string Config::Validate() const {
     }
     if (!protocolConfig_.IsValid()) {
         errors += "Protocol config errors: " + protocolConfig_.Validate();
+    }
+    if (!dutyCycleConfig_.IsValid()) {
+        errors += "Duty cycle window or limit out of range. ";
     }
     if (sleepDuration_ == 0) {
         errors += "Invalid sleep duration. ";
