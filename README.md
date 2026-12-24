@@ -941,6 +941,33 @@ grep -aE "STRESS SCORECARD|^(reliable|non-reliable|group|relay|collision|TDMA|su
 
 ---
 
+### Data Band Order Measurement (experimental switches)
+
+Three optional behaviours are off by default and can be measured with `test/protocols/lora_mesh/services/test_data_band_order/`:
+
+| Switch | Setter on `LoRaMeshProtocolConfig` | Scope |
+|--------|------------------------------------|-------|
+| Interleaved order of the data band | `setDataBandOrder(DataBandOrder::INTERLEAVED)` | Network-wide: every node must use the same order |
+| Data TX only after the superframe's sync beacon | `setDataTxRequiresSyncBeacon(true)` | Per node |
+| Late dequeue in guarded TX slots | `setLateTxDequeue(true)` | Per node |
+
+See `PROTOCOL_SPEC.md` §5.1 and §5.7.7 for what each one does. The suite runs every scenario (lines of 3 to 8 nodes, a tree, two rings, every start slot of the superframe, control indices out of hop order, a join under traffic, missed beacons, an incomplete routing table, a route change, 10 % and 30 % frame loss) once per combination of switches and per seed, and asserts correctness only.
+
+```bash
+pio test -e test_native_profile -f "protocols/lora_mesh/services/test_data_band_order" --without-testing
+
+# One combination and seed (names: off, interleaved, beaconrule, latedequeue, all; seeds 42, 7, 2024).
+# Without LORAMESHER_BAND_BENCH_FULL=1 only the 3-node line with seed 42 runs (as in CI).
+LORAMESHER_BAND_BENCH_FULL=1 .pio/build/test_native_profile/program --gtest_filter='Variants/DataBandBench.*/interleaved_s42' > bench.log 2>&1
+
+grep -aE "^\[(SAMPLE|NET|JOIN|LOSS|LATE|OVERLAP)\]" bench.log
+```
+
+- `[SAMPLE]`: one message: flow, payload size class, hops, whether it was delivered and its delay in ms (with the slot duration and the superframe length to convert).
+- `[NET]`: one line per network: members, managers, control indices, data frames sent, data slots with two transmitters in range of one receiver (`data_overlaps`), disagreements between slot tables, and data slots given up by the beacon rule.
+
+---
+
 ## Contributing
 
 ### One-Time Setup

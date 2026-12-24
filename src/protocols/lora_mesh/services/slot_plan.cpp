@@ -42,7 +42,7 @@ SlotPlan ComputeSlotPlan(const SlotPlanInput& input) {
     SlotPlan plan;
     plan.control_slots = input.control_slots;
 
-    // Every control index owns default_data_slots consecutive data slots
+    // Every control index owns default_data_slots data slots
     plan.total_data_slots = static_cast<SlotCount>(std::min<uint32_t>(
         static_cast<uint32_t>(plan.control_slots) * config.default_data_slots,
         config.max_data_slots));

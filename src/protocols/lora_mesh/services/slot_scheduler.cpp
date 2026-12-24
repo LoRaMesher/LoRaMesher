@@ -319,13 +319,14 @@ void SlotScheduler::FillSlotTableLocked(
     }
 
     // ── Phase 3: Data slots (control-index indexed TX/RX/SLEEP) ──────────────
-    // Data slot k belongs to control index k / default_data_slots, so every
-    // node derives the same owner for each slot regardless of which nodes its
-    // routing table knows.
+    // The owner of data slot k follows from the configured band order, the
+    // size of the control band and default_data_slots, so every node derives
+    // the same owner for each slot regardless of which nodes its routing
+    // table knows.
     for (uint16_t k = 0; k < plan.total_data_slots && slot_index < slot_count_;
          k++) {
         uint8_t control_index =
-            static_cast<uint8_t>(k / ctx.slots.default_data_slots);
+            DataSlotControlIndex(ctx.slots, plan.control_slots, k);
         if (control_index == ctx.my_control_slot_index) {
             AllocateSlot(SlotAllocation::SlotType::TX, ctx.node_address);
             continue;

@@ -33,6 +33,15 @@ static_assert(kMaxSuperframeSlots >= kMinSuperframeSlots,
 static_assert(kMaxSuperframeSlots <= kMaxAnnouncedSlots,
               "LORAMESHER_MAX_SLOTS exceeds what the sync beacon can announce");
 
+/// Order in which the data band hands its slots to the control indices
+enum class DataBandOrder : uint8_t {
+    /// The slots of a control index are consecutive, indices ascending
+    ASCENDING = 0,
+    /// The first slots of each index run in ascending index order and the
+    /// remaining ones in descending order, alternating block by block
+    INTERLEAVED = 1,
+};
+
 /**
  * @brief Parameters that shape the superframe
  *
@@ -60,6 +69,8 @@ struct SlotConfig {
     /// Largest superframe the Network Manager announces
     SlotCount max_superframe_slots =
         static_cast<SlotCount>(kMaxSuperframeSlots);
+    /// Order of the data band
+    DataBandOrder data_band_order = DataBandOrder::ASCENDING;
 
     /// Largest value accepted for churn_margin_slots
     static constexpr uint8_t kMaxChurnMarginSlots = 32;
@@ -85,5 +96,39 @@ struct SlotConfig {
 
     bool operator==(const SlotConfig& other) const = default;
 };
+
+/**
+ * @brief Control index that owns a slot of the data band
+ *
+ * The owner depends only on values every node of the network shares, so all
+ * nodes derive the same owner for each slot.
+ *
+ * ASCENDING gives slot k to index k / default_data_slots. INTERLEAVED splits
+ * the band in blocks of default_data_slots slots: in block b the first
+ * default_data_slots - default_data_slots / 2 slots belong to index b and the
+ * remaining ones to index control_slots - 1 - b. With one data slot per node
+ * both orders are the same.
+ *
+ * @param config Layout parameters of the superframe
+ * @param control_slots Size of the control band (one index per node)
+ * @param data_slot Position of the slot inside the data band
+ * @return Control index of the owner; 0 when a node owns no data slot
+ */
+constexpr uint8_t DataSlotControlIndex(const SlotConfig& config,
+                                       uint8_t control_slots,
+                                       SlotCount data_slot) {
+    const uint16_t per_node = config.default_data_slots;
+    if (per_node == 0) {
+        return 0;
+    }
+    const uint16_t block = data_slot / per_node;
+    if (config.data_band_order == DataBandOrder::INTERLEAVED) {
+        const uint16_t ascending = per_node - per_node / 2;
+        if (data_slot % per_node >= ascending && block < control_slots) {
+            return static_cast<uint8_t>(control_slots - 1 - block);
+        }
+    }
+    return static_cast<uint8_t>(block);
+}
 
 }  // namespace loramesher
