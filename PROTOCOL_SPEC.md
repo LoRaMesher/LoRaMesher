@@ -1496,6 +1496,14 @@ struct SyncBeaconHeader {
 // Total: 20 bytes (6 base + 14 sync fields)
 ```
 
+**First beacon of a network:**
+
+A node that creates a network (`CreateNetwork()` after a discovery timeout, at start with the NETWORK_MANAGER role, on a promotion to that role, or when a warm-restarted manager resumes its network) and follows no other network's schedule starts its superframe at that instant. Slot 0 begins at creation, its transition is reported at once and the first SYNC_BEACON is sent in it, one guard time after creation. The following beacons are one superframe apart.
+
+A node that becomes Network Manager while it follows a schedule learned from sync beacons (a member elected after the manager was lost) keeps that schedule. Its first SYNC_BEACON is sent in the next slot 0 of it, at most one superframe later.
+
+Each time the superframe is put at slot 0 on request (a start on the node's own time base, or the restart for discovery) a new schedule epoch begins. A slot transition reported in an earlier epoch is not served: its slot belongs to a superframe that no longer runs.
+
 #### 5.3.1.1 Slot Allocation Updates via Sync Beacon
 
 The sync beacon serves dual purposes: network synchronization and slot allocation coordination. When a new node joins the network, the `total_slots` and `node_count` fields communicate the updated superframe structure to all nodes.

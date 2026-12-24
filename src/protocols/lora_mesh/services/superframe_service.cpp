@@ -76,10 +76,12 @@ Result SuperframeService::StartSuperframe() {
     // We cannot update this superframe since after the syncronization,
     // we are setting this to start, and we do not want to update our
     // superframe_start_time_.
-    if (update_start_time_in_new_superframe) {
+    const bool starts_at_slot_zero = update_start_time_in_new_superframe;
+    if (starts_at_slot_zero) {
         superframe_start_time_ = current_time;
         is_synchronized_ = true;  // Consider synchronized when starting
-        last_slot_ = 0xFFFF;
+        last_slot_ = 0;
+        ++schedule_epoch_;
     }
 
     service_start_time_ = current_time;
@@ -112,6 +114,16 @@ Result SuperframeService::StartSuperframe() {
 
     // Notify update task that superframe has started
     // NotifyUpdateTask(SuperframeNotificationType::STARTED);
+
+    // A superframe on this node's own time base begins now, in slot 0. The
+    // update task reports slots from the next boundary on, so slot 0 is
+    // reported here.
+    if (starts_at_slot_zero) {
+        SuperframeCallback callback = GetSuperframeCallback();
+        if (callback) {
+            callback(0, true);
+        }
+    }
 
     return Result::Success();
 }
@@ -292,6 +304,8 @@ Result SuperframeService::UpdateSuperframeConfig(uint16_t total_slots,
     NotifyUpdateTask(SuperframeNotificationType::CONFIG_CHANGED);
 
     if (update_superframe) {
+        // The superframe restarts at slot 0 with the new configuration
+        ++schedule_epoch_;
         Result result = HandleNewSuperframe();
         if (!result.IsSuccess()) {
             LOG_ERROR("Failed to handle new superframe: %s",
