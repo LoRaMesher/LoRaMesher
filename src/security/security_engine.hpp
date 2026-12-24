@@ -381,6 +381,8 @@ class SecurityEngine {
 
     uint32_t SeenNetTime() const { return 0; }
 
+    uint32_t ClockAt(uint32_t) const { return 0; }
+
     void CountMalformed(uint32_t /*frames*/) {}
 
    private:

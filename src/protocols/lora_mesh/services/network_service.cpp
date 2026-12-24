@@ -4024,11 +4024,13 @@ bool NetworkService::IsBeaconOutOfStep(const SyncBeaconMessage& sync_beacon,
         }
     }
     // The beacon of the time the node follows already: only a copy that
-    // travelled fewer hops is worth its timing
+    // travelled fewer hops is worth its timing, and only while the node's
+    // clock still reads that time
+    const uint32_t seen = security_engine_->SeenNetTime();
     return sync_beacon_hop_used_ != 0xFF &&
-           sync_beacon.GetHeader().GetNetTime() ==
-               security_engine_->SeenNetTime() &&
-           sync_beacon.GetHopCount() >= sync_beacon_hop_used_;
+           sync_beacon.GetHeader().GetNetTime() == seen &&
+           (sync_beacon.GetHopCount() >= sync_beacon_hop_used_ ||
+            security_engine_->ClockAt(reception_timestamp) != seen);
 }
 
 void NetworkService::AnchorSecurityToBeacon(

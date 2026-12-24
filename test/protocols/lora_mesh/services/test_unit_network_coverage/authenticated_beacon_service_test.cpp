@@ -207,9 +207,10 @@ TEST_F(AuthenticatedBeaconServiceTest,
 }
 
 /**
- * Rule B3. A beacon of the network time the member follows already gives no
- * timing and does not count as a beacon received, unless it travelled fewer
- * hops than the one the member used.
+ * Rule B3. A beacon of the network time the member follows already, heard
+ * a superframe later, gives no timing and does not count as a beacon
+ * received, also when it travelled fewer hops than the one the member used:
+ * the member's clock has moved on, and it does not go back.
  */
 TEST_F(AuthenticatedBeaconServiceTest,
        BeaconOfTheTimeAlreadyFollowedGivesNoTiming) {
@@ -228,9 +229,11 @@ TEST_F(AuthenticatedBeaconServiceTest,
     EXPECT_EQ(SuperframeStart(), start);
     EXPECT_EQ(service_->GetState(), ProtocolState::NORMAL_OPERATION);
 
-    // A copy that travelled fewer hops is handled
+    // A copy that travelled fewer hops and comes a superframe late is not
+    // handled either: the node's clock has moved on
     ASSERT_TRUE(Receive(Beacon(followed, kManager, 1)));
-    EXPECT_TRUE(service_->ReceivedSyncBeaconWithin(0));
+    EXPECT_FALSE(service_->ReceivedSyncBeaconWithin(0));
+    EXPECT_EQ(SuperframeStart(), start);
 }
 
 /**
