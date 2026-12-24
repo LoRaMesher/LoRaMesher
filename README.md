@@ -41,6 +41,7 @@ You can join LoRaMesher's and LoRaChat's developers and users on **[Discord](htt
   - [Diagnostics & Advanced](#diagnostics--advanced)
   - [Deployment Tips](#deployment-tips)
 - [Configuration](#configuration)
+  - [Building without C++ exceptions](#building-without-c-exceptions)
   - [Network presets](#network-presets)
 - [Testing & Analysis](#testing--analysis)
   - [PlatformIO (recommended)](#platformio-recommended)
@@ -140,6 +141,10 @@ std::unique_ptr<LoraMesher> mesher = LoraMesher::Builder()
     .withRadioConfig(radio)
     .withLoRaMeshProtocol(protocol)
     .Build();
+if (!mesher) {
+    // Invalid configuration: the log names each value out of range,
+    // and Builder::Validate() returns the same text as a Result
+}
 
 Result r = mesher->Start();
 if (!r) {
@@ -147,7 +152,7 @@ if (!r) {
 }
 ```
 
-`Start()` is `[[nodiscard]] Result`; always check it. `Stop()` parks the library's tasks, puts the radio to sleep and discards the network state, queued messages and pending reliable deliveries. Calling `Start()` again restarts the node, which then rediscovers and rejoins a network from scratch — unless `SaveState()` stored a snapshot before `Stop()`, which `Start()` restores (see [Restarts](#restarts-ota-updates-and-deep-sleep)). Both calls are idempotent.
+`Build()` returns `nullptr` for an invalid configuration and `Start()` is `[[nodiscard]] Result`; always check both. The library does not throw. `Stop()` parks the library's tasks, puts the radio to sleep and discards the network state, queued messages and pending reliable deliveries. Calling `Start()` again restarts the node, which then rediscovers and rejoins a network from scratch — unless `SaveState()` stored a snapshot before `Stop()`, which `Start()` restores (see [Restarts](#restarts-ota-updates-and-deep-sleep)). Both calls are idempotent.
 
 **Common board presets:**
 
@@ -618,6 +623,25 @@ The library logs WARNING and ERROR lines by default. Lines below `LORAMESHER_LOG
 At run time `loramesher::LOG.SetLogLevel(loramesher::LogLevel::kError)` raises the level further. It cannot bring back lines that were not compiled in. A line below the run-time level returns before its text is formatted.
 
 A log line holds up to 127 characters. Every `LOG_*` call is checked by the compiler as a `printf` format, so a mismatch between a format and its arguments is a build warning.
+
+### Building without C++ exceptions
+
+The library contains no `throw`, `try` or `catch` of its own, with one guarded exception: the logger shields itself from a log handler of the application that throws, and that block is compiled only when exceptions are enabled. Every error is a return value: a `Result`, an empty `std::optional` or a null pointer. So the library compiles with `-fno-exceptions`, which is the default of ESP-IDF (`CONFIG_COMPILER_CXX_EXCEPTIONS` off), and with `-fno-rtti`, which the Arduino core for ESP32 already uses.
+
+Arduino and PlatformIO enable exceptions by default. To turn them off for a project:
+
+```ini
+build_flags = -fno-exceptions
+```
+
+The Arduino framework still passes `-fexceptions` before it, and the compiler follows the flag that comes last.
+
+The repository builds both ways: `pio run -e esp32_no_exceptions` compiles the library and `examples/simple_example` for ESP32 without exceptions, and `LM_ENV=test_native_no_exceptions scripts/lmtest.sh full` runs the host suites built without them (the library, the test doubles, the tests and GoogleTest).
+
+What does not change with the flag: the protocol, the frames and the public API. What you must know:
+
+- The standard library can still fail where the library uses it, mainly when memory runs out. The library allocates after `Start()`: a `BaseMessage` for each frame received, queued or sent, the payload vectors of data messages, the vectors of a routing broadcast, and a few `std::function` closures. With exceptions disabled a failed allocation ends in `abort()` and a restart. With exceptions enabled it is a `std::bad_alloc` that nothing in the library catches, which ends the same way. Keep free heap for the configured network size, and see [Restarts](#restarts-ota-updates-and-deep-sleep) for what a node keeps across a restart.
+- A callback of the application that throws must catch its own exceptions. With exceptions disabled it cannot throw at all.
 
 ### Network presets
 
