@@ -809,7 +809,7 @@ pio test -e test_native -v"
 
 ## Protocol Design
 
-LoRaMesher is a distance-vector mesh protocol layered over a TDMA superframe. Each node holds a slot allocation table and only transmits during its assigned slots; outside of those, it either listens for control traffic or sleeps. A single elected *Network Manager* distributes routing updates and slot allocations; election, joining, and recovery from manager loss are all driven by the protocol's six-state machine (Initialization → Discovery → Joining → Normal Operation → Network Manager → Fault Recovery).
+LoRaMesher is a distance-vector mesh protocol layered over a TDMA superframe. Each node holds a slot allocation table and only transmits during its assigned slots; outside of those, it either listens for control traffic or sleeps. A single elected *Network Manager* distributes routing updates and slot allocations; election, joining, and recovery from manager loss are all driven by the protocol's seven-state machine (Initialization, Discovery, Joining, Normal Operation, Network Manager, Fault Recovery, NM Election; see [PROTOCOL_SPEC.md](PROTOCOL_SPEC.md) section 2).
 
 For the full specification — state-machine transitions, message wire formats, routing algorithm, synchronization timing, discovery/joining flow, error handling, and performance characteristics — see [**PROTOCOL_SPEC.md**](PROTOCOL_SPEC.md). Sequence and superframe diagrams live under [`docs/`](docs/).
 
