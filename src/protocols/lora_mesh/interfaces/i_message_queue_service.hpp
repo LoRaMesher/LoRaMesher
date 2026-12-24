@@ -92,6 +92,12 @@ class IMessageQueueService {
      * @return true if a message was removed, false if none found
      */
     virtual bool RemoveMessage(MessageType type) = 0;
+
+    /**
+     * @brief Largest number of messages each queue holds
+     * @return size_t The limit, or 0 when a queue has no limit
+     */
+    virtual size_t GetMaxQueueSize() const { return 0; }
 };
 
 }  // namespace protocols

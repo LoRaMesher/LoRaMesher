@@ -137,11 +137,13 @@ struct DeliveryStream {
  * @brief Message recently received, kept to discard its duplicates
  */
 struct SeenMessage {
-    AddressType source = 0;  ///< Sender of the message
-    uint8_t sequence = 0;    ///< Sequence number of the message
+    AddressType source = 0;    ///< Sender of the message
+    uint8_t sequence = 0;      ///< Sequence number of the message
+    uint32_t recorded_ms = 0;  ///< When the message was recorded (tick)
 
     bool operator==(const SeenMessage& other) const {
-        return source == other.source && sequence == other.sequence;
+        return source == other.source && sequence == other.sequence &&
+               recorded_ms == other.recorded_ms;
     }
 };
 

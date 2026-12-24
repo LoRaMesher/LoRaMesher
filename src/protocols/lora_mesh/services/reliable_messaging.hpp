@@ -273,6 +273,8 @@ class ReliableMessaging {
     void ReportEnded(const storage::PendingReliable& pending);
     void CloseExpiredGroupWindows();
     reliability::Host BuildReliableHost();
+    /// Host clock in milliseconds (0 without a clock).
+    uint32_t NowMs() const;
 
     static constexpr uint8_t kDefaultTTL = 10;
     static constexpr uint32_t kTimeoutFloorMs = 500;

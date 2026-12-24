@@ -555,6 +555,7 @@ std::optional<std::vector<uint8_t>> ResumeSnapshotCodec::Encode(
     for (const auto& message : snapshot.seen_messages) {
         out.WriteUint16(message.source);
         out.WriteUint8(message.sequence);
+        out.WriteUint32(message.recorded_ms);
     }
     out.WriteUint8(static_cast<uint8_t>(snapshot.pending_reliable.size()));
     for (const auto& pending : snapshot.pending_reliable) {
@@ -694,6 +695,7 @@ std::optional<ResumeSnapshot> ResumeSnapshotCodec::Decode(
         SeenMessage message;
         message.source = in.U16();
         message.sequence = in.U8();
+        message.recorded_ms = in.U32();
         snapshot.seen_messages.push_back(message);
     }
 

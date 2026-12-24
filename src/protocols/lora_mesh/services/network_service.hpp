@@ -1760,6 +1760,23 @@ class NetworkService : public INetworkService {
 
     static constexpr uint8_t kDefaultTTL = 10;
 
+    /// Longest duplicate lifetime the wrapping tick count can measure.
+    static constexpr uint32_t kMaxDuplicateLifetimeMs = INT32_MAX;
+
+    /**
+     * @brief Longest time a copy of a packet can still arrive at this node
+     *
+     * A packet is transmitted at most as often as its initial TTL. Before
+     * each transmission it waits in a queue of at most the queue depth, and
+     * a node sends at least one queued packet per superframe. The last copy
+     * therefore arrives within initial TTL x queue depth x superframe after
+     * the first one. The duplicate cache ignores older entries.
+     *
+     * @return The time in milliseconds, or 0 (no limit) while the superframe
+     *         duration is unknown or the queues have no limit
+     */
+    uint32_t DuplicateLifetimeMs() const;
+
     /// Per-node sequence counter and de-duplication cache, shared by every
     /// send and receive path.
     MessageCache message_cache_;

@@ -156,7 +156,8 @@ ResumeSnapshot MakeSnapshot() {
     snapshot.delivery_streams = {{kManager, false, 9, 0x80000001u, 0xDEAD, 3},
                                  {kManager, true, 250, 0x3u, 7, 255},
                                  {0x3003, false, 0, 0x1u, 0}};
-    snapshot.seen_messages = {{0x3003, 5}, {kManager, 255}, {0x3003, 6}};
+    snapshot.seen_messages = {
+        {0x3003, 5, 0x00000700u}, {kManager, 255, 0xFFFFFFF0u}, {0x3003, 6}};
     snapshot.pending_reliable = {MakePendingUnicast(), MakePendingGroup()};
     return snapshot;
 }
@@ -286,7 +287,7 @@ TEST(ResumeSnapshotCodecTest, OnlyRoutesWithHistoryCarryStatistics) {
     // Own entry and multi-hop route: plain records; the neighbour carries its
     // link statistics and round-trip time
     const size_t expected = kFixedSize + kScheduleSlots * 5 + 3 * 22 + 33 + 8 +
-                            2 * 3 + 3 * 13 + 3 * 3 + kPendingSize;
+                            2 * 3 + 3 * 13 + 3 * 7 + kPendingSize;
     EXPECT_EQ(blob.size(), expected);
     EXPECT_EQ(ResumeSnapshotCodec::EncodedSize(snapshot), expected);
 }
@@ -462,10 +463,10 @@ TEST(ResumeSnapshotCodecTest, InvalidContentIsNotEncoded) {
 TEST(ResumeSnapshotCodecTest, DeliveryStreamEpochIsItsLastByte) {
     const ResumeSnapshot snapshot = MakeSnapshot();
     const auto blob = EncodeOrFail(snapshot);
-    // The delivery stream records end before the seen messages (1 + 3 * 3),
+    // The delivery stream records end before the seen messages (1 + 3 * 7),
     // the open messages and the CRC
     const size_t first_delivery =
-        blob.size() - 4 - (1 + kPendingSize) - 1 - 3 * 3 - 3 * 13;
+        blob.size() - 4 - (1 + kPendingSize) - 1 - 3 * 7 - 3 * 13;
     EXPECT_EQ(blob[first_delivery + 12], 3u);
     EXPECT_EQ(blob[first_delivery + 13 + 12], 255u);
     EXPECT_EQ(blob[first_delivery + 2 * 13 + 12], 0u);
@@ -486,12 +487,35 @@ TEST(ResumeSnapshotCodecTest, SenderStreamEpochRoundTrips) {
     EXPECT_EQ(decoded->network.stream_epoch, 0xC3);
 }
 
+TEST(ResumeSnapshotCodecTest, SeenMessageKeepsTheTimeItWasRecorded) {
+    const ResumeSnapshot snapshot = MakeSnapshot();
+    const auto blob = EncodeOrFail(snapshot);
+    // The seen messages end before the open messages and the CRC
+    const size_t first_seen = blob.size() - 4 - (1 + kPendingSize) - 3 * 7;
+    ASSERT_EQ(blob[first_seen - 1], 3u);
+    // Source 0x3003, sequence 5, recorded at tick 0x00000700
+    EXPECT_EQ(blob[first_seen], 0x03);
+    EXPECT_EQ(blob[first_seen + 1], 0x30);
+    EXPECT_EQ(blob[first_seen + 2], 5u);
+    EXPECT_EQ(blob[first_seen + 3], 0x00);
+    EXPECT_EQ(blob[first_seen + 4], 0x07);
+    EXPECT_EQ(blob[first_seen + 5], 0x00);
+    EXPECT_EQ(blob[first_seen + 6], 0x00);
+
+    auto decoded = ResumeSnapshotCodec::Decode(blob);
+    ASSERT_TRUE(decoded.has_value());
+    ASSERT_EQ(decoded->seen_messages.size(), 3u);
+    EXPECT_EQ(decoded->seen_messages[0].recorded_ms, 0x00000700u);
+    EXPECT_EQ(decoded->seen_messages[1].recorded_ms, 0xFFFFFFF0u);
+    EXPECT_EQ(decoded->seen_messages[2].recorded_ms, 0u);
+}
+
 TEST(ResumeSnapshotCodecTest, UnknownDeliveryStreamKindIsRejected) {
     auto blob = EncodeOrFail(MakeSnapshot());
     // Kind byte of the first delivery stream: its records end before the
-    // seen messages (1 + 3 * 3), the open messages and the CRC
+    // seen messages (1 + 3 * 7), the open messages and the CRC
     const size_t first_delivery =
-        blob.size() - 4 - (1 + kPendingSize) - 1 - 3 * 3 - 3 * 13;
+        blob.size() - 4 - (1 + kPendingSize) - 1 - 3 * 7 - 3 * 13;
     ASSERT_EQ(blob[first_delivery + 2], 0u);
     blob[first_delivery + 2] = 2;
     FixCrc(blob);

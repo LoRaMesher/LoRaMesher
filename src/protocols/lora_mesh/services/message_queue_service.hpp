@@ -84,7 +84,7 @@ class MessageQueueService : public IMessageQueueService {
      *
      * @return size_t Maximum queue size
      */
-    size_t GetMaxQueueSize() const;
+    size_t GetMaxQueueSize() const override;
 
     /**
      * @brief Clear a specific message queue

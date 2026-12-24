@@ -50,7 +50,8 @@ namespace storage {
  * | 13 x D  | Delivery streams: source (2), group (1), highest (1),  |
  * |         | bitmap (4), last send timestamp (4), stream epoch (1)  |
  * | 1       | Seen message count M                                   |
- * | 3 x M   | Seen messages: source (2), sequence (1)                |
+ * | 7 x M   | Seen messages: source (2), sequence (1), time recorded |
+ * |         | (4, tick)                                              |
  * | 1       | Open reliable message count P                          |
  * | P x var | Open reliable messages, see below                      |
  * | 4       | CRC-32 of all previous bytes                           |
@@ -85,7 +86,7 @@ class ResumeSnapshotCodec {
     static constexpr size_t kMaxSequenceStreams = 254;
     static constexpr size_t kDeliveryStreamSize = 13;
     static constexpr size_t kMaxDeliveryStreams = 32;
-    static constexpr size_t kSeenMessageSize = 3;
+    static constexpr size_t kSeenMessageSize = 7;
     static constexpr size_t kMaxSeenMessages = 32;
     static constexpr size_t kSlotSize = 5;
     static constexpr size_t kMaxSlots = kMaxSuperframeSlots;
