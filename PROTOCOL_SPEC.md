@@ -1738,6 +1738,12 @@ Subslot 3: TX at [610, 800) ms
 Subslot 4: TX at [810, 1000) ms
 ```
 
+**Message-Sized Subslots:**
+
+When the time-on-air of the message is known, the node uses the largest subslot count `n ≤ num_subslots` whose `tx_window` is at least that time-on-air, and takes its subslot as `identifier % n`. A transmission then ends before the guard of the next subslot. If no count gives a large enough window, a single subslot is used and the message is sent after one guard time.
+
+All senders of a slot must divide it the same way, so the count is taken from one reference frame per slot type and not from each sender's own message: the sync beacon in `SYNC_BEACON_TX` slots, and the JOIN_REQUEST, the frame that contends for the slot, in `DISCOVERY_TX` and `DISCOVERY_RX` slots. A sender whose message is longer than the `tx_window` (a JOIN_RESPONSE at some radio settings) uses only the leading subslots in which the message still ends, with the receiver's processing margin, inside the slot.
+
 **Assignment Strategies:**
 
 | Strategy | Formula | When Used |
