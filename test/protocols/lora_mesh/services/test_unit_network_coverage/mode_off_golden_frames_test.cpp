@@ -3,11 +3,11 @@
  * @brief Frames of a short scenario with the authenticated mode off, byte for
  * byte as release 3.0.0 produces them
  *
- * A manager creates a network and a node joins it. The frames each service
- * queues for transmission are compared with the bytes the same scenario gives
- * on release 3.0.0. The scenario uses no call that is newer than that
- * release, so the expected bytes can be produced again by running this file
- * there.
+ * A manager creates a network, a node joins it and sends data. The frames
+ * each service queues for transmission are compared with the bytes the same
+ * scenario gives on release 3.0.0. The scenario uses no call that is newer
+ * than that release, so the expected bytes can be produced again by running
+ * this file there.
  */
 
 #include <gtest/gtest.h>
@@ -166,6 +166,20 @@ class ModeOffGoldenFramesTest : public ::testing::Test {
         Take(joiner, SlotType::CONTROL_TX, "member routing table");
         ASSERT_TRUE(joiner.service->SendNMClaim());
         Take(joiner, SlotType::DISCOVERY_TX, "election claim");
+
+        // Data from the new member to the manager: best effort, broadcast
+        // and reliable, and the manager's acknowledgement
+        const std::vector<uint8_t> payload = {0xC0, 0xFF, 0xEE};
+        ASSERT_TRUE(joiner.service->SendData(kManager, payload));
+        Take(joiner, SlotType::TX, "data");
+        ASSERT_TRUE(joiner.service->SendBroadcast(payload));
+        Take(joiner, SlotType::TX, "broadcast");
+        ASSERT_NE(joiner.service->SendReliable(kManager, payload, 3).source,
+                  0u);
+        auto reliable = Take(joiner, SlotType::TX, "reliable data");
+        ASSERT_NE(reliable, nullptr);
+        ASSERT_TRUE(manager.service->ProcessReceivedMessage(*reliable, 0));
+        Take(manager, SlotType::TX, "acknowledgement");
     }
 
     os::RTOSMock* mock_ = nullptr;
@@ -176,7 +190,9 @@ class ModeOffGoldenFramesTest : public ::testing::Test {
 /**
  * Section 13 test 21. With the mode off every frame of the scenario has the
  * bytes of release 3.0.0. The expected bytes were produced by running this
- * scenario on release 3.0.0 (commit 9b48642).
+ * scenario on release 3.0.0 (commit 88cf965). The file is also built into
+ * the suite test_build_options, which runs with the code of the mode left
+ * out of the build as well.
  */
 TEST_F(ModeOffGoldenFramesTest, FramesEqualRelease300) {
     RunScenario();
@@ -191,6 +207,10 @@ TEST_F(ModeOffGoldenFramesTest, FramesEqualRelease300) {
         {"member routing table",
          "FFFF012032110010010100020100100140020000000010"},
         {"election claim", "FFFF01204704FF023B21"},
+        {"data", "00100120110700100AD7C0FFEE"},
+        {"broadcast", "FFFF01201207FFFF0AD8C0FFEE"},
+        {"reliable data", "00100120130D00100AD9BF5114C01700C0FFEE"},
+        {"acknowledgement", "01200010210A01200A00BF0014C01700"},
     };
     ASSERT_EQ(frames_.size(), expected.size());
     for (size_t i = 0; i < expected.size(); ++i) {
