@@ -117,6 +117,8 @@ struct PoolStats {
         0;  ///< Requests refused because every block was in use
     uint32_t invalid_release_count =
         0;  ///< Releases of a pointer that was not a live object of the pool
+    uint32_t oversize_count =
+        0;  ///< Requests refused because the object does not fit a block
 };
 
 /**
@@ -137,22 +139,32 @@ class FixedPool {
      * @brief Construct a pool
      *
      * @param capacity Number of objects the pool can hold
+     * @param block_bytes Bytes of one block. sizeof(T) by default. A smaller
+     *        block holds only objects that MakeWith() builds to fit it.
      */
-    explicit FixedPool(size_t capacity)
+    explicit FixedPool(size_t capacity, size_t block_bytes = sizeof(T))
         : capacity_(capacity),
-          slots_(capacity > 0 ? new Slot[capacity] : nullptr),
+          block_bytes_(block_bytes < sizeof(T) ? block_bytes : sizeof(T)),
+          stride_(RoundUp(block_bytes_ + kRedZoneBytes)),
+          storage_(capacity > 0
+                       ? new unsigned char[capacity * stride_ + alignof(T)]
+                       : nullptr),
           states_(capacity > 0 ? new std::atomic<uint8_t>[capacity] : nullptr) {
+        if (capacity_ > 0) {
+            const auto address = reinterpret_cast<uintptr_t>(storage_.get());
+            const uintptr_t misalignment = address % alignof(T);
+            first_ = storage_.get() +
+                     (misalignment == 0 ? 0 : alignof(T) - misalignment);
+            LORAMESHER_POOL_POISON(first_, capacity_ * stride_);
+        }
         for (size_t i = 0; i < capacity_; i++) {
             states_[i].store(kFree, std::memory_order_relaxed);
-        }
-        if (capacity_ > 0) {
-            LORAMESHER_POOL_POISON(slots_.get(), capacity_ * sizeof(Slot));
         }
     }
 
     ~FixedPool() {
         if (capacity_ > 0) {
-            LORAMESHER_POOL_UNPOISON(slots_.get(), capacity_ * sizeof(Slot));
+            LORAMESHER_POOL_UNPOISON(first_, capacity_ * stride_);
         }
     }
 
@@ -163,10 +175,34 @@ class FixedPool {
      * @brief Construct an object in a free block
      *
      * @param args Constructor arguments of the object
-     * @return PoolPtr<T> Owner of the object, empty when no block is free
+     * @return PoolPtr<T> Owner of the object, empty when no block is free or
+     *         when the blocks of the pool are smaller than the object
      */
     template <typename... Args>
     PoolPtr<T> Make(Args&&... args) {
+        if (block_bytes_ < sizeof(T)) {
+            oversize_count_.fetch_add(1, std::memory_order_relaxed);
+            return PoolPtr<T>();
+        }
+        return MakeWith([&](void* block, size_t /*block_bytes*/) {
+            return new (block) T(std::forward<Args>(args)...);
+        });
+    }
+
+    /**
+     * @brief Let a function construct an object in a free block
+     *
+     * For a pool whose blocks are smaller than sizeof(T): the function
+     * builds an object that uses no more than the block.
+     *
+     * @param build Called as build(void* block, size_t block_bytes). It
+     *        returns the object it constructed at @p block, or nullptr when
+     *        the object does not fit. A refused object is counted.
+     * @return PoolPtr<T> Owner of the object, empty when no block is free or
+     *         when the function refused
+     */
+    template <typename Builder>
+    PoolPtr<T> MakeWith(Builder&& build) {
         const size_t start =
             next_hint_.load(std::memory_order_relaxed) % (capacity_ + 1);
         for (size_t step = 0; step < capacity_; step++) {
@@ -177,9 +213,15 @@ class FixedPool {
                 continue;
             }
             next_hint_.store(index + 1, std::memory_order_relaxed);
-            void* block = &slots_[index];
-            LORAMESHER_POOL_UNPOISON(block, sizeof(Slot));
-            T* object = new (block) T(std::forward<Args>(args)...);
+            void* block = BlockAt(index);
+            LORAMESHER_POOL_UNPOISON(block, block_bytes_);
+            T* object = build(block, block_bytes_);
+            if (object == nullptr) {
+                LORAMESHER_POOL_POISON(block, block_bytes_);
+                states_[index].store(kFree, std::memory_order_release);
+                oversize_count_.fetch_add(1, std::memory_order_relaxed);
+                return PoolPtr<T>();
+            }
             const size_t in_use =
                 in_use_.fetch_add(1, std::memory_order_relaxed) + 1;
             size_t high = high_water_mark_.load(std::memory_order_relaxed);
@@ -193,10 +235,7 @@ class FixedPool {
     }
 
     /**
-     * @brief Whether the pointer is a block of this pool
-     *
-     * @param object Pointer to check
-     * @return bool True for the address of a block, live or free
+     * @brief Whether a pointer is the start of a block of this pool
      */
     bool Owns(const T* object) const noexcept {
         return IndexOf(object) < capacity_;
@@ -204,8 +243,6 @@ class FixedPool {
 
     /**
      * @brief Counters of the pool
-     *
-     * @return PoolStats Capacity, use and refused requests
      */
     PoolStats GetStats() const noexcept {
         PoolStats stats;
@@ -217,6 +254,7 @@ class FixedPool {
             exhausted_count_.load(std::memory_order_relaxed);
         stats.invalid_release_count =
             invalid_release_count_.load(std::memory_order_relaxed);
+        stats.oversize_count = oversize_count_.load(std::memory_order_relaxed);
         return stats;
     }
 
@@ -226,8 +264,13 @@ class FixedPool {
      * @return size_t Bytes of the blocks and of their state
      */
     size_t GetStorageBytes() const noexcept {
-        return capacity_ * (sizeof(Slot) + sizeof(std::atomic<uint8_t>));
+        return capacity_ * (stride_ + sizeof(std::atomic<uint8_t>));
     }
+
+    /**
+     * @brief Bytes of one block
+     */
+    size_t GetBlockBytes() const noexcept { return block_bytes_; }
 
    private:
     friend class PoolDeleter<T>;
@@ -236,25 +279,35 @@ class FixedPool {
     static constexpr uint8_t kLive = 1;
     static constexpr uint8_t kReleasing = 2;
 
-    struct Slot {
-        alignas(T) unsigned char bytes[sizeof(T)];
-    };
+#ifdef LORAMESHER_POOL_ASAN
+    /// Bytes after each block that stay poisoned, so that a read or write
+    /// past the end of a block stops the program
+    static constexpr size_t kRedZoneBytes = 16;
+#else
+    static constexpr size_t kRedZoneBytes = 0;
+#endif
 
-    /// Index of the block at this address, capacity_ when it is not a block
+    static constexpr size_t RoundUp(size_t bytes) noexcept {
+        return (bytes + alignof(T) - 1) / alignof(T) * alignof(T);
+    }
+
+    void* BlockAt(size_t index) const noexcept {
+        return first_ + index * stride_;
+    }
+
     size_t IndexOf(const T* object) const noexcept {
         const auto address = reinterpret_cast<uintptr_t>(object);
-        const auto first = reinterpret_cast<uintptr_t>(slots_.get());
+        const auto first = reinterpret_cast<uintptr_t>(first_);
         if (capacity_ == 0 || address < first) {
             return capacity_;
         }
         const uintptr_t offset = address - first;
-        if (offset % sizeof(Slot) != 0 || offset / sizeof(Slot) >= capacity_) {
+        if (offset % stride_ != 0 || offset / stride_ >= capacity_) {
             return capacity_;
         }
-        return static_cast<size_t>(offset / sizeof(Slot));
+        return static_cast<size_t>(offset / stride_);
     }
 
-    /// Destroys a live object of the pool and frees its block
     void Release(T* object) noexcept {
         if (object == nullptr) {
             return;
@@ -268,19 +321,23 @@ class FixedPool {
             return;
         }
         object->~T();
-        LORAMESHER_POOL_POISON(&slots_[index], sizeof(Slot));
+        LORAMESHER_POOL_POISON(BlockAt(index), block_bytes_);
         in_use_.fetch_sub(1, std::memory_order_relaxed);
         states_[index].store(kFree, std::memory_order_release);
     }
 
     const size_t capacity_;
-    std::unique_ptr<Slot[]> slots_;
+    const size_t block_bytes_;
+    const size_t stride_;
+    std::unique_ptr<unsigned char[]> storage_;
+    unsigned char* first_ = nullptr;
     std::unique_ptr<std::atomic<uint8_t>[]> states_;
     std::atomic<size_t> next_hint_{0};
     std::atomic<size_t> in_use_{0};
     std::atomic<size_t> high_water_mark_{0};
     std::atomic<uint32_t> exhausted_count_{0};
     std::atomic<uint32_t> invalid_release_count_{0};
+    std::atomic<uint32_t> oversize_count_{0};
 };
 
 }  // namespace utils

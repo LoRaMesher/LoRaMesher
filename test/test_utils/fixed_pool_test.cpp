@@ -208,6 +208,60 @@ TEST_F(FixedPoolTest, TasksShareThePoolWithoutLosingABlock) {
     EXPECT_EQ(Tracked::live, 0);
 }
 
+/// A header and a tail of which a short block holds only the first bytes
+struct Trailing {
+    uint32_t used = 0;
+    unsigned char tail[64];
+};
+
+TEST_F(FixedPoolTest, AShortBlockHoldsWhatItsBuilderFits) {
+    const size_t block_bytes = sizeof(uint32_t) + 8;
+    FixedPool<Trailing> pool(3, block_bytes);
+    EXPECT_EQ(pool.GetBlockBytes(), block_bytes);
+    EXPECT_LT(pool.GetStorageBytes(), 3 * sizeof(Trailing));
+
+    auto fit = [](void* block, size_t bytes) -> Trailing* {
+        EXPECT_EQ(bytes, sizeof(uint32_t) + 8);
+        auto* object = new (block) Trailing;
+        object->used = 8;
+        for (size_t i = 0; i < 8; i++) {
+            object->tail[i] = static_cast<unsigned char>(i);
+        }
+        return object;
+    };
+    PoolPtr<Trailing> first = pool.MakeWith(fit);
+    PoolPtr<Trailing> second = pool.MakeWith(fit);
+    PoolPtr<Trailing> third = pool.MakeWith(fit);
+    ASSERT_TRUE(first);
+    ASSERT_TRUE(second);
+    ASSERT_TRUE(third);
+    // Neighbours do not overlap: each keeps its own bytes
+    second->tail[7] = 0xEE;
+    EXPECT_EQ(first->tail[7], 7);
+    EXPECT_EQ(third->tail[0], 0);
+    EXPECT_EQ(pool.GetStats().in_use, 3u);
+
+    // A whole object does not fit a short block
+    EXPECT_FALSE(pool.Make());
+    EXPECT_EQ(pool.GetStats().oversize_count, 1u);
+}
+
+TEST_F(FixedPoolTest, ABuilderThatRefusesLeavesTheBlockFree) {
+    FixedPool<Trailing> pool(1, sizeof(uint32_t) + 8);
+    PoolPtr<Trailing> refused =
+        pool.MakeWith([](void*, size_t) -> Trailing* { return nullptr; });
+    EXPECT_FALSE(refused);
+    PoolStats stats = pool.GetStats();
+    EXPECT_EQ(stats.oversize_count, 1u);
+    EXPECT_EQ(stats.exhausted_count, 0u);
+    EXPECT_EQ(stats.in_use, 0u);
+
+    PoolPtr<Trailing> made =
+        pool.MakeWith([](void* block, size_t) { return new (block) Trailing; });
+    EXPECT_TRUE(made);
+    EXPECT_EQ(pool.GetStats().in_use, 1u);
+}
+
 }  // namespace
 }  // namespace utils
 }  // namespace loramesher

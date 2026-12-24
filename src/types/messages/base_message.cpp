@@ -5,6 +5,9 @@
 
 #include "base_message.hpp"
 
+#include <algorithm>
+#include <new>
+
 #include "utils/logger.hpp"
 
 namespace loramesher {
@@ -27,8 +30,46 @@ BaseMessage::BaseMessage(const BaseMessage& other)
     }
 }
 
+bool BaseMessage::FitsOrEmpty(const BaseMessage& other) {
+    if (other.payload_size_ <= payload_capacity_) {
+        return true;
+    }
+    header_.SetHeader(other.GetDestination(), other.GetSource(),
+                      other.GetType(), 0);
+    payload_size_ = 0;
+    pre_send_callback_ = nullptr;
+    return false;
+}
+
+size_t BaseMessage::BlockBytes(size_t payload_capacity) {
+    if (payload_capacity >= kMaxPayloadSize) {
+        return sizeof(BaseMessage);
+    }
+    // The payload storage is the last member, so a block may end where the
+    // capacity ends
+    return sizeof(BaseMessage) - (kMaxPayloadSize - payload_capacity);
+}
+
+BaseMessage* BaseMessage::ConstructInBlock(void* block, size_t block_bytes,
+                                           BaseMessage&& source) {
+    const size_t fixed_bytes = sizeof(BaseMessage) - kMaxPayloadSize;
+    if (block == nullptr || block_bytes < fixed_bytes) {
+        return nullptr;
+    }
+    const size_t capacity =
+        std::min(block_bytes - fixed_bytes, kMaxPayloadSize);
+    if (source.payload_size_ > capacity) {
+        return nullptr;
+    }
+    // The move constructor writes the members and payload_size_ bytes of
+    // payload, all inside the block
+    BaseMessage* message = new (block) BaseMessage(std::move(source));
+    message->payload_capacity_ = static_cast<uint8_t>(capacity);
+    return message;
+}
+
 BaseMessage& BaseMessage::operator=(const BaseMessage& other) {
-    if (this != &other) {
+    if (this != &other && FitsOrEmpty(other)) {
         header_ = other.header_;
         payload_size_ = other.payload_size_;
         if (payload_size_ > 0) {
@@ -50,7 +91,7 @@ BaseMessage::BaseMessage(BaseMessage&& other) noexcept
 }
 
 BaseMessage& BaseMessage::operator=(BaseMessage&& other) noexcept {
-    if (this != &other) {
+    if (this != &other && FitsOrEmpty(other)) {
         header_ = other.header_;
         payload_size_ = other.payload_size_;
         if (payload_size_ > 0) {
@@ -75,6 +116,9 @@ Result BaseMessage::SetMessage(AddressType dest, AddressType src,
         return result;
     }
 
+    if (data.size() > payload_capacity_) {
+        return Result::Error(LoraMesherErrorCode::kBufferOverflow);
+    }
     header_.SetHeader(dest, src, type, static_cast<uint8_t>(data.size()));
     payload_size_ = static_cast<uint8_t>(data.size());
     if (payload_size_ > 0) {

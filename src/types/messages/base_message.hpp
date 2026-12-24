@@ -225,6 +225,40 @@ class BaseMessage {
      */
     bool InvokePreSendCallback();
 
+    /**
+     * @brief Payload bytes this message has room for
+     *
+     * @return size_t kMaxPayloadSize, or less for a message made in a block
+     *         of a message pool
+     */
+    size_t GetPayloadCapacity() const { return payload_capacity_; }
+
+    /**
+     * @brief Bytes of a block that holds a message with a limited payload
+     *
+     * @param payload_capacity Largest payload of the message, at most
+     *        kMaxPayloadSize
+     * @return size_t Bytes to give to ConstructInBlock()
+     */
+    static size_t BlockBytes(size_t payload_capacity);
+
+    /**
+     * @brief Move a message into a block that may be shorter than the class
+     *
+     * The block leaves out the unused end of the payload storage. The
+     * message made in it behaves as any other one, with a payload capacity
+     * of what the block holds: a larger payload assigned to it later is
+     * refused.
+     *
+     * @param block Storage of @p block_bytes bytes, aligned for BaseMessage
+     * @param block_bytes Size of the block, from BlockBytes()
+     * @param source Message to move into the block
+     * @return BaseMessage* The message at @p block, or nullptr when the
+     *         payload of @p source does not fit the block
+     */
+    static BaseMessage* ConstructInBlock(void* block, size_t block_bytes,
+                                         BaseMessage&& source);
+
    private:
     /**
      * @brief Validates all input parameters
@@ -239,14 +273,27 @@ class BaseMessage {
                                  MessageType type,
                                  std::span<const uint8_t> data);
 
-    BaseHeader header_;  ///< Message header
+    /**
+     * @brief Keeps a payload that does not fit this object out of it
+     *
+     * @param other Message being assigned
+     * @return true if the payload of @p other fits, false if this message
+     *         was made empty in its place
+     */
+    bool FitsOrEmpty(const BaseMessage& other);
 
-    /// Fixed-size payload array — avoids heap fragmentation on ESP32
-    uint8_t payload_data_[kMaxPayloadSize] = {};
+    BaseHeader header_;         ///< Message header
     uint8_t payload_size_ = 0;  ///< Actual number of bytes in payload_data_
-
-    ///< Optional callback to invoke before transmission
+    /// Payload bytes this object has room for. Less than kMaxPayloadSize
+    /// only for a message that ConstructInBlock() made in a shorter block.
+    uint8_t payload_capacity_ = kMaxPayloadSize;
+    /// Optional callback to invoke before transmission
     std::function<void(BaseMessage&)> pre_send_callback_;
+    /// Payload bytes, in the object so that a message needs no heap. This
+    /// is the last member: a message made in a block has only the first
+    /// payload_capacity_ bytes of it. Only the first payload_size_ bytes
+    /// are ever read or written.
+    uint8_t payload_data_[kMaxPayloadSize];
 };
 
 /**

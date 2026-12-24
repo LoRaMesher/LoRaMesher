@@ -40,9 +40,14 @@ class MessagePool {
      *
      * @param message_blocks Number of messages the pool can hold
      * @param event_blocks Number of radio events the pool can hold
+     * @param max_payload_size Largest payload a message of the pool can
+     *        hold. A block has room for no more, and a larger message is
+     *        refused and counted.
      */
-    MessagePool(size_t message_blocks, size_t event_blocks)
-        : messages_(message_blocks), events_(event_blocks) {}
+    MessagePool(size_t message_blocks, size_t event_blocks,
+                size_t max_payload_size = BaseMessage::kMaxPayloadSize)
+        : messages_(message_blocks, BaseMessage::BlockBytes(max_payload_size)),
+          events_(event_blocks) {}
 
     /**
      * @brief Copy a message into a free block
@@ -51,7 +56,7 @@ class MessagePool {
      * @return MessagePtr Owner of the copy, empty when no block is free
      */
     MessagePtr MakeMessage(const BaseMessage& message) {
-        return messages_.Make(message);
+        return MakeMessage(BaseMessage(message));
     }
 
     /**
@@ -61,7 +66,20 @@ class MessagePool {
      * @return MessagePtr Owner of the message, empty when no block is free
      */
     MessagePtr MakeMessage(BaseMessage&& message) {
-        return messages_.Make(std::move(message));
+        return messages_.MakeWith([&message](void* block, size_t block_bytes) {
+            return BaseMessage::ConstructInBlock(block, block_bytes,
+                                                 std::move(message));
+        });
+    }
+
+    /**
+     * @brief Largest payload a message of the pool can hold
+     *
+     * @return size_t Payload bytes of one message block
+     */
+    size_t GetMaxPayloadSize() const {
+        return messages_.GetBlockBytes() -
+               (sizeof(BaseMessage) - BaseMessage::kMaxPayloadSize);
     }
 
     /**

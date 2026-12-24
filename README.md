@@ -564,13 +564,16 @@ MessagePoolStats pool = mesher->GetLoRaMeshProtocol()->GetMessagePoolStats();
 // pool.messages.in_use           blocks in use now
 // pool.messages.high_water_mark  most blocks in use at once since start
 // pool.messages.exhausted_count  frames refused because no block was free
+// pool.messages.oversize_count   frames refused because they are longer
+//                                than the node's packet limit
 // pool.events.*                  the same for radio events
 // pool.storage_bytes             bytes the pool took from the heap at start
 ```
 
 What it does and does not do:
 - The frames on the air are the same with and without the pool.
-- A block holds a frame of any size up to 255 bytes, so the pool takes 285 bytes per message block on ESP32: about 16 KB with the default 56 blocks. The `Message pool: ...` line at INFO level gives the size at start.
+- A block holds one frame of the largest packet the node allows: `max_packet_size`, after the cap of the spreading factor. On ESP32 that is about 15.6 KB for the default 56 blocks at SF7 and SF8 (242 byte packets), 8.5 KB at SF9 (115 bytes) and 4.9 KB at SF10 to SF12 or with `setMaxPacketSize(51)`. The `Message pool: ...` line at INFO level gives the size at start.
+- A received frame longer than the node's own packet limit does not fit a block. It is dropped and counted in `oversize_count`. Nodes of one network should use the same `max_packet_size`.
 - When no block is free the frame is dropped and counted in `exhausted_count`. `Send()` then returns `kMemoryError`. The node never waits for a block and never takes one from the heap in its place.
 - A `high_water_mark` well under `capacity` after a long run means `setMessagePoolBlocks()` can be lowered.
 - It covers the frames and radio events of a running node. Joining, leaving, a change of the slot table and a change of the routing table still use the heap, and so does the application's own code.

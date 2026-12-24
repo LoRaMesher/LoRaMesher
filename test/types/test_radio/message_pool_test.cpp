@@ -5,6 +5,7 @@
 
 #include <gtest/gtest.h>
 
+#include <algorithm>
 #include <vector>
 
 #include "types/messages/base_message.hpp"
@@ -74,6 +75,115 @@ TEST(MessagePoolTest, WithoutAPoolTheHeapIsUsed) {
     ASSERT_TRUE(message);
     EXPECT_EQ(message.get_deleter().GetPool(), nullptr);
     EXPECT_EQ(allocations.Count(), 1u);
+}
+
+TEST(MessagePoolTest, BlocksAreSizedForTheLargestPayload) {
+    const size_t max_payload = 45;  // a 51 byte frame
+    MessagePool full(8, 2);
+    MessagePool small(8, 2, max_payload);
+    EXPECT_EQ(full.GetMaxPayloadSize(), BaseMessage::kMaxPayloadSize);
+    EXPECT_EQ(small.GetMaxPayloadSize(), max_payload);
+    // Each block is shorter by the payload bytes it leaves out
+    EXPECT_LE(small.GetStats().storage_bytes + 8 * 200,
+              full.GetStats().storage_bytes);
+
+    std::vector<uint8_t> payload(max_payload);
+    for (size_t i = 0; i < payload.size(); i++) {
+        payload[i] = static_cast<uint8_t>(0x80 + i);
+    }
+    // Every block full to its last byte: no message reaches into another
+    std::vector<MessagePtr> held;
+    for (uint16_t i = 0; i < 8; i++) {
+        payload[0] = static_cast<uint8_t>(i);
+        BaseMessage frame(0x0002, static_cast<AddressType>(0x0100 + i),
+                          MessageType::DATA, payload);
+        AllocationCounter allocations;
+        MessagePtr message = NewMessage(&small, std::move(frame));
+        EXPECT_EQ(allocations.Count(), 0u);
+        ASSERT_TRUE(message);
+        EXPECT_EQ(message->GetPayloadCapacity(), max_payload);
+        held.push_back(std::move(message));
+    }
+    for (uint16_t i = 0; i < 8; i++) {
+        payload[0] = static_cast<uint8_t>(i);
+        EXPECT_EQ(held[i]->GetSource(), 0x0100 + i);
+        const auto stored = held[i]->GetPayload();
+        ASSERT_EQ(stored.size(), payload.size());
+        EXPECT_TRUE(std::equal(stored.begin(), stored.end(), payload.begin()));
+        // The frame on the air is the frame that was put in
+        BaseMessage reference(0x0002, static_cast<AddressType>(0x0100 + i),
+                              MessageType::DATA, payload);
+        EXPECT_EQ(*held[i]->Serialize(), *reference.Serialize());
+    }
+}
+
+TEST(MessagePoolTest, AMessageLargerThanABlockIsRefusedAndCounted) {
+    MessagePool pool(2, 1, 45);
+    const std::vector<uint8_t> large(46, 0x11);
+    BaseMessage frame(0x0002, 0x0001, MessageType::DATA, large);
+
+    AllocationCounter allocations;
+    MessagePtr refused = NewMessage(&pool, frame);
+    EXPECT_FALSE(refused);
+    EXPECT_EQ(allocations.Count(), 0u);
+    MessagePoolStats stats = pool.GetStats();
+    EXPECT_EQ(stats.messages.oversize_count, 1u);
+    EXPECT_EQ(stats.messages.exhausted_count, 0u);
+    EXPECT_EQ(stats.messages.in_use, 0u);
+
+    // The pool still serves messages that fit
+    const std::vector<uint8_t> fits(45, 0x22);
+    BaseMessage ok(0x0002, 0x0001, MessageType::DATA, fits);
+    EXPECT_TRUE(NewMessage(&pool, ok));
+}
+
+TEST(MessagePoolTest, AMessageInABlockRefusesALargerPayloadLater) {
+    MessagePool pool(1, 1, 10);
+    const std::vector<uint8_t> small(4, 0x01);
+    MessagePtr message = NewMessage(
+        &pool, BaseMessage(0x0002, 0x0001, MessageType::DATA, small));
+    ASSERT_TRUE(message);
+
+    const std::vector<uint8_t> large(11, 0x02);
+    Result set = message->SetMessage(0x0003, 0x0001, MessageType::DATA, large);
+    EXPECT_EQ(set.getErrorCode(), LoraMesherErrorCode::kBufferOverflow);
+    EXPECT_EQ(message->GetPayload().size(), 4u);
+
+    // An assignment that does not fit leaves an empty message, not a
+    // write past the block
+    BaseMessage other(0x0004, 0x0005, MessageType::DATA, large);
+    *message = other;
+    EXPECT_EQ(message->GetPayload().size(), 0u);
+    EXPECT_EQ(message->GetTotalSize(), BaseHeader::Size());
+    EXPECT_EQ(message->GetDestination(), 0x0004);
+
+    const std::vector<uint8_t> exact(10, 0x03);
+    *message = BaseMessage(0x0006, 0x0007, MessageType::DATA, exact);
+    EXPECT_EQ(message->GetPayload().size(), 10u);
+    EXPECT_EQ(message->GetPayloadCapacity(), 10u);
+
+    // A copy made outside the pool is a whole message again
+    BaseMessage copy(*message);
+    EXPECT_EQ(copy.GetPayloadCapacity(), BaseMessage::kMaxPayloadSize);
+    EXPECT_TRUE(copy.SetMessage(0x0003, 0x0001, MessageType::DATA, large));
+}
+
+TEST(MessagePoolTest, ThePayloadStorageIsTheEndOfAMessage) {
+    // A block is cut where the payload capacity ends, so nothing of a
+    // message may lie behind its payload storage
+    const std::vector<uint8_t> payload(1, 0x01);
+    BaseMessage message(0x0002, 0x0001, MessageType::DATA, payload);
+    const auto* start = reinterpret_cast<const uint8_t*>(&message);
+    const size_t payload_offset =
+        static_cast<size_t>(message.GetPayload().data() - start);
+    EXPECT_LE(payload_offset + BaseMessage::kMaxPayloadSize,
+              sizeof(BaseMessage));
+    EXPECT_GT(
+        payload_offset + BaseMessage::kMaxPayloadSize + alignof(BaseMessage),
+        sizeof(BaseMessage));
+    EXPECT_EQ(BaseMessage::BlockBytes(BaseMessage::kMaxPayloadSize),
+              sizeof(BaseMessage));
+    EXPECT_EQ(BaseMessage::BlockBytes(45), sizeof(BaseMessage) - 210);
 }
 
 }  // namespace

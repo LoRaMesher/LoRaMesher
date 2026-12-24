@@ -3517,9 +3517,10 @@ Recovery flow when sync is lost:
 With `setMessagePoolEnabled(true)` the node allocates one pool at start and takes every received, queued and forwarded frame and every radio event from it. The frames on the air do not change.
 
 - **Message blocks**: `setMessagePoolBlocks()`, or by default `RADIO_QUEUE_SIZE (10) + 4 × (queue limit (10) + 1) + 2 = 56`: the receive queue, the four transmit queues with one frame put back each, one frame with the radio task and one being sent.
-- **Block size**: one `BaseMessage`, which holds a frame of up to 255 bytes: 285 bytes on ESP32.
+- **Block size**: one `BaseMessage` with room for the largest payload the node allows, `max_packet_size` (after the cap of the spreading factor) minus the 6 byte header. On ESP32 a block is 33 bytes plus that payload, rounded up to 4, plus one byte of state: 273 bytes for 242 byte packets, 145 for 115, 81 for 51.
 - **Event blocks**: `RADIO_QUEUE_SIZE + 2 = 12`.
-- **Total**: about 16 KB on ESP32 with the default 56 blocks.
+- **Total** on ESP32 with the default 56 blocks: about 15.6 KB for 242 byte packets (SF7, SF8), 8.5 KB for 115 (SF9), 4.9 KB for 51 (SF10 to SF12).
+- **Frames longer than a block**: a received frame longer than the node's `max_packet_size` is dropped and counted in `oversize_count`. No frame the node builds is longer than its own limit.
 - **Exhaustion**: a request that finds no free block returns an error and is counted. The frame is dropped. The node does not wait and does not use the heap in its place.
 
 #### 9.4.4 Total Memory Footprint

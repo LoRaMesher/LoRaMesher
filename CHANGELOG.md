@@ -209,9 +209,13 @@ Other changes:
   node never waits and never takes a block from the heap in its place.
   `setMessagePoolBlocks()` sets the number of blocks (default 56, enough for
   full queues) and `LoRaMeshProtocol::GetMessagePoolStats()` reports use,
-  high-water mark and refused frames. The pool takes 285 bytes per
-  message block on ESP32, about 16 KB by default. The frames on
-  the air do not change. Not measured on hardware yet.
+  high-water mark and refused frames. A block is as large as the largest
+  packet the node allows (`max_packet_size` after the cap of the spreading
+  factor), so on ESP32 the pool takes about 15.6 KB at SF7 and SF8, 8.5 KB
+  at SF9 and 4.9 KB at SF10 to SF12 or with a 51 byte limit. A received
+  frame longer than the node's own limit is dropped and counted
+  (`oversize_count`). The frames on the air do not change. Not measured on
+  hardware yet.
 - `DataMessage`, `BroadcastMessage` and `GroupMessage` have `Parse()`,
   `Build()` and `BuildForwarded()`, which read and write a frame in a
   `BaseMessage` without a heap allocation. `BaseMessage::SerializeInto()`

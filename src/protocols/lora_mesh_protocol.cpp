@@ -457,7 +457,29 @@ size_t LoRaMeshProtocol::RequiredMessagePoolBlocks(size_t message_queue_size) {
 }
 
 void LoRaMeshProtocol::SetUpMessagePool() {
-    // The pool is made once: blocks of it may be in use across a restart
+    // A block has room for the largest frame of the configuration. The limit
+    // was capped to what the radio settings can carry before.
+    const size_t max_packet_size = config_.getMaxPacketSize();
+    const size_t max_payload_size = max_packet_size > BaseHeader::Size()
+                                        ? max_packet_size - BaseHeader::Size()
+                                        : BaseMessage::kMaxPayloadSize;
+
+    // The pool is kept across a restart: blocks of it may be in use. A pool
+    // with no block in use is made again when the new configuration needs
+    // larger blocks.
+    if (message_pool_ && config_.getMessagePoolEnabled() &&
+        message_pool_->GetMaxPayloadSize() < max_payload_size) {
+        if (message_pool_->GetStats().messages.in_use == 0 &&
+            message_pool_->GetStats().events.in_use == 0) {
+            message_pool_.reset();
+        } else {
+            LOG_WARNING(
+                "Message pool keeps blocks for %zu byte payloads, the "
+                "configuration allows %zu",
+                message_pool_->GetMaxPayloadSize(), max_payload_size);
+        }
+    }
+
     if (config_.getMessagePoolEnabled() && !message_pool_) {
         size_t blocks = config_.getMessagePoolBlocks();
         if (blocks == 0) {
@@ -465,10 +487,12 @@ void LoRaMeshProtocol::SetUpMessagePool() {
                 RequiredMessagePoolBlocks(service_config_.message_queue_size);
         }
         // One event per queued event, one being made, one being handled
-        message_pool_ =
-            std::make_shared<MessagePool>(blocks, RADIO_QUEUE_SIZE + 2);
-        LOG_INFO("Message pool: %zu message blocks, %zu bytes", blocks,
-                 message_pool_->GetStats().storage_bytes);
+        message_pool_ = std::make_shared<MessagePool>(
+            blocks, RADIO_QUEUE_SIZE + 2, max_payload_size);
+        LOG_INFO(
+            "Message pool: %zu message blocks for %zu byte packets, %zu bytes",
+            blocks, max_payload_size + BaseHeader::Size(),
+            message_pool_->GetStats().storage_bytes);
     }
     message_queue_service_->SetMessagePool(message_pool_);
     hardware_->SetMessagePool(message_pool_);
