@@ -2194,8 +2194,6 @@ Where:
 
 **Non-subslotted TX** (CONTROL_TX, TX, SYNC_BEACON_TX for NM): the guard time is passed as `pre_tx_delay`. If the check fails, the message is not transmitted and is re-queued for the next slot attempt.
 
-**Late dequeue (optional, off by default).** By default a non-subslotted TX slot takes its message from the queue at the slot start, checks the fit and then waits the guard time. With `LoRaMeshProtocolConfig::setLateTxDequeue(true)` the node first waits the guard time, then handles the frames received meanwhile, and only then takes a message from the queue and checks the fit with `pre_tx_delay = 0`. A frame whose reception ends inside the guard time of the relay's own TX slot is then forwarded in that slot. The node stays awake for the guard time in every such TX slot, also when its queue is empty.
-
 **Subslotted TX** (DISCOVERY_TX, SYNC_BEACON_TX for non-NM): if the check fails with the subslot offset, the node retries with `pre_tx_delay = 0` (immediate TX, bypassing the subslot). If it still does not fit, the message is re-queued for the next slot attempt.
 
 **Messages that fit no slot:** in non-subslotted TX, a queued message longer than 255 bytes, or one for which the check fails even with `time_in_slot = 0`, is discarded with a warning instead of being re-queued. This covers a received frame that has to be forwarded and is too long for the slot of this network.

@@ -1,7 +1,7 @@
 /**
  * @file data_band_bench_fixture.hpp
  * @brief Fixture that measures end-to-end delay and slot safety for the
- *        data band order, the beacon rule for data TX and the late dequeue
+ *        data band order and the beacon rule for data TX
  */
 #pragma once
 
@@ -24,12 +24,11 @@
 namespace loramesher {
 namespace test {
 
-/// One combination of the three switches under measurement
+/// One combination of the two switches under measurement
 struct BenchVariant {
     const char* name;
     bool interleaved;
     bool beacon_rule;
-    bool late_dequeue;
 };
 
 struct BenchParam {
@@ -45,9 +44,10 @@ inline std::string BenchParamName(
 
 inline std::vector<BenchParam> AllBenchParams() {
     static const BenchVariant kVariants[] = {
-        {"off", false, false, false},       {"interleaved", true, false, false},
-        {"beaconrule", false, true, false}, {"latedequeue", false, false, true},
-        {"all", true, true, true},
+        {"off", false, false},
+        {"interleaved", true, false},
+        {"beaconrule", false, true},
+        {"all", true, true},
     };
     static const uint32_t kSeeds[] = {42, 7, 2024};
     std::vector<BenchParam> params;
@@ -172,7 +172,6 @@ class DataBandBenchFixture : public RoutingTestFixture,
                                         ? DataBandOrder::INTERLEAVED
                                         : DataBandOrder::ASCENDING);
             config.setDataTxRequiresSyncBeacon(variant.beacon_rule);
-            config.setLateTxDequeue(variant.late_dequeue);
         };
         for (int i = 0; i < n; i++) {
             const AddressType address =

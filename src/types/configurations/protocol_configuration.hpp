@@ -393,25 +393,6 @@ class LoRaMeshProtocolConfig : public BaseProtocolConfig {
     }
 
     /**
-     * @brief Whether a guarded TX slot picks its message after the guard time
-     *
-     * @return bool True if the message is taken from the queue after the wait
-     */
-    bool getLateTxDequeue() const { return late_tx_dequeue_; }
-
-    /**
-     * @brief Pick the message of a guarded TX slot after the guard time
-     *
-     * The node waits the guard time, handles the frames received meanwhile
-     * and only then takes a message from the queue, so a frame whose
-     * reception ends inside the guard time can be forwarded in this slot.
-     * Off by default: the message is taken at the slot start.
-     *
-     * @param enable True to take the message after the guard time
-     */
-    void setLateTxDequeue(bool enable) { late_tx_dequeue_ = enable; }
-
-    /**
      * @brief Get the TX guard time for RX readiness
      * 
      * @return uint32_t Guard time in milliseconds
@@ -789,8 +770,6 @@ class LoRaMeshProtocolConfig : public BaseProtocolConfig {
     bool log_routing_capabilities_ = false;
     /// A member gives up its data slots without this superframe's beacon
     bool data_tx_requires_sync_beacon_ = false;
-    /// A guarded TX slot takes its message after the guard time
-    bool late_tx_dequeue_ = false;
     float link_quality_ewma_alpha_ =
         0.30f;  ///< EWMA smoothing factor for link quality
     uint8_t consecutive_missed_for_inactivation_ =

@@ -637,9 +637,6 @@ class LoRaMeshProtocol : public Protocol {
      */
     void ProcessRadioEvents();
 
-    /// Process every radio event that is queued right now.
-    void DrainRadioEvents();
-
     /**
      * @brief Handle slot transition callback from superframe service
      *

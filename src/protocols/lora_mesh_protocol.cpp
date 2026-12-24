@@ -1291,14 +1291,6 @@ void LoRaMeshProtocol::ProtocolTaskFunction(void* parameters) {
     gate.WaitForDeletion();
 }
 
-void LoRaMeshProtocol::DrainRadioEvents() {
-    const size_t pending =
-        GetRTOS().getQueueMessagesWaiting(radio_event_queue_);
-    for (size_t i = 0; i < pending; ++i) {
-        ProcessRadioEvents();
-    }
-}
-
 void LoRaMeshProtocol::ProcessRadioEvents() {
     radio::RadioEvent* raw_event_ptr = nullptr;
 
@@ -1489,16 +1481,6 @@ bool LoRaMeshProtocol::CanEverFitInSlot(size_t message_size,
 Result LoRaMeshProtocol::TrySendGuardedMessage(
     SlotAllocation::SlotType slot_type) {
     uint32_t guard_time_ms = config_.getGuardTime();
-
-    if (config_.getLateTxDequeue()) {
-        if (guard_time_ms > 0) {
-            GetRTOS().delay(guard_time_ms);
-        }
-        // Frames whose reception ended during the wait reach the TX queue
-        // before the message of this slot is chosen
-        DrainRadioEvents();
-        guard_time_ms = 0;
-    }
 
     auto message = message_queue_service_->ExtractMessageOfType(slot_type);
     if (!message)
