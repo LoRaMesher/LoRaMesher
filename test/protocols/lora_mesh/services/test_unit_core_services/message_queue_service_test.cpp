@@ -360,6 +360,46 @@ TEST_F(MessageQueueServiceTest, SyncBeaconTXSlotType) {
     EXPECT_EQ(service_.GetQueueSize(SlotType::SYNC_BEACON_TX), 1u);
 }
 
+/**
+ * @brief A message taken for sending and put back, as the slot handler does
+ *        when it does not fit the slot, stays queued even when another
+ *        message was added in between.
+ */
+TEST_F(MessageQueueServiceTest, PutBackAfterAnotherAddKeepsTheMessage) {
+    for (int i = 0; i < 5; ++i) {
+        ASSERT_TRUE(service_.AddMessageToQueue(SlotType::TX, MakeMessage()));
+    }
+
+    auto head = service_.ExtractMessageOfType(SlotType::TX);
+    ASSERT_NE(head, nullptr);
+    ASSERT_TRUE(service_.AddMessageToQueue(SlotType::TX,
+                                           MakeMessage(MessageType::DATA)));
+
+    Result put_back = service_.RequeueMessage(SlotType::TX, std::move(head));
+    EXPECT_TRUE(put_back.IsSuccess()) << put_back.GetErrorMessage();
+    EXPECT_EQ(service_.GetQueueSize(SlotType::TX), 6u);
+}
+
+TEST_F(MessageQueueServiceTest, PutBackMessageGoesToTheEndOfTheQueue) {
+    service_.AddMessageToQueue(SlotType::TX, MakeMessage(MessageType::PING));
+    service_.AddMessageToQueue(SlotType::TX, MakeMessage(MessageType::DATA));
+
+    auto head = service_.ExtractMessageOfType(SlotType::TX);
+    ASSERT_NE(head, nullptr);
+    ASSERT_TRUE(service_.RequeueMessage(SlotType::TX, std::move(head)));
+
+    auto next = service_.ExtractMessageOfType(SlotType::TX);
+    ASSERT_NE(next, nullptr);
+    EXPECT_EQ(next->GetType(), MessageType::DATA);
+}
+
+TEST_F(MessageQueueServiceTest, PutBackRejectsInvalidSlotType) {
+    Result result =
+        service_.RequeueMessage(static_cast<SlotType>(0), MakeMessage());
+    EXPECT_EQ(result.getErrorCode(), LoraMesherErrorCode::kInvalidArgument);
+    EXPECT_EQ(service_.GetTotalMessageCount(), 0u);
+}
+
 }  // namespace test
 }  // namespace lora_mesh
 }  // namespace protocols
