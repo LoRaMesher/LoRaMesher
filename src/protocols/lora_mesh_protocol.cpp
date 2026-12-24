@@ -1254,6 +1254,9 @@ void LoRaMeshProtocol::ProtocolTaskFunction(void* parameters) {
             }
         }
 
+        // Radio events whose notification was dropped are handled here
+        protocol->ProcessRadioEvents();
+
         // Advance reliable-delivery retransmission timers (≤100 ms cadence).
         protocol->network_service_->ProcessReliableTimers();
 
@@ -1270,10 +1273,11 @@ void LoRaMeshProtocol::ProtocolTaskFunction(void* parameters) {
 void LoRaMeshProtocol::ProcessRadioEvents() {
     radio::RadioEvent* raw_event_ptr = nullptr;
 
-    // Check for any queued radio events (with zero timeout)
-    if (GetRTOS().ReceiveFromQueue(radio_event_queue_, &raw_event_ptr, 0) ==
-            os::QueueResult::kOk &&
-        raw_event_ptr != nullptr) {
+    // Handle every queued radio event (with zero timeout): an event can be
+    // queued without a notification of its own
+    while (GetRTOS().ReceiveFromQueue(radio_event_queue_, &raw_event_ptr, 0) ==
+               os::QueueResult::kOk &&
+           raw_event_ptr != nullptr) {
 
         // Immediately wrap in unique_ptr for automatic cleanup
         std::unique_ptr<radio::RadioEvent> event(raw_event_ptr);
