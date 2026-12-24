@@ -2043,6 +2043,27 @@ TEST_F(NetworkServiceCoverageTest, ExtendedCallbackReportsGroupDestination) {
     EXPECT_EQ(payload, data);
 }
 
+TEST_F(NetworkServiceCoverageTest, GroupFrameToNonGroupAddressIsNotRelayed) {
+    using SlotType = types::protocols::lora_mesh::SlotAllocation::SlotType;
+    service_->SetState(INetworkService::ProtocolState::NORMAL_OPERATION);
+    int deliveries = 0;
+    service_->SetDataReceivedExCallback(
+        [&](const ReceivedData&) { deliveries++; });
+
+    // DATA_GROUP frame from 0x0002 addressed to the unicast node 0x0005,
+    // TTL 10
+    const std::vector<uint8_t> frame = {0x05, 0x00, 0x02, 0x00, 0x14, 0x05,
+                                        0xFF, 0xFF, 0x0A, 0x00, 0x07};
+    auto message = BaseMessage::CreateFromSerialized(frame);
+    ASSERT_TRUE(message.has_value());
+    const size_t queued_before = message_queue_->GetQueueSize(SlotType::TX);
+
+    EXPECT_FALSE(service_->ProcessReceivedMessage(*message, 0).IsSuccess());
+
+    EXPECT_EQ(message_queue_->GetQueueSize(SlotType::TX), queued_before);
+    EXPECT_EQ(deliveries, 0);
+}
+
 TEST_F(NetworkServiceCoverageTest, ReliableSeqReusedAfterAFullWindowIsNew) {
     service_->SetState(INetworkService::ProtocolState::NORMAL_OPERATION);
     std::vector<std::vector<uint8_t>> delivered;

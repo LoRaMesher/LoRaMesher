@@ -131,6 +131,31 @@ TEST(GroupMessageTest, RejectsNonGroupDestination) {
         GroupMessage::Create(0x0001, 0x0001, 4, 0, 1, payload).has_value());
 }
 
+TEST(GroupMessageTest, ParserRejectsNonGroupDestination) {
+    // DATA_GROUP frame addressed to the unicast node 0x0005
+    const std::vector<uint8_t> frame = {0x05, 0x00, 0x02, 0x00, 0x14, 0x05,
+                                        0xFF, 0xFF, 0x0A, 0x00, 0x07};
+    auto base = BaseMessage::CreateFromSerialized(frame);
+    ASSERT_TRUE(base.has_value());
+    EXPECT_FALSE(GroupMessage::CreateFromBaseMessage(*base).has_value());
+
+    // The same frame addressed to the broadcast address
+    std::vector<uint8_t> broadcast_frame = frame;
+    broadcast_frame[0] = 0xFF;
+    broadcast_frame[1] = 0xFF;
+    base = BaseMessage::CreateFromSerialized(broadcast_frame);
+    ASSERT_TRUE(base.has_value());
+    EXPECT_FALSE(GroupMessage::CreateFromBaseMessage(*base).has_value());
+
+    // The same frame addressed to a group is accepted
+    std::vector<uint8_t> group_frame = frame;
+    group_frame[0] = 0x01;
+    group_frame[1] = 0x80;
+    base = BaseMessage::CreateFromSerialized(group_frame);
+    ASSERT_TRUE(base.has_value());
+    EXPECT_TRUE(GroupMessage::CreateFromBaseMessage(*base).has_value());
+}
+
 TEST(GroupMessageTest, ForwardDecrementsTtl) {
     std::vector<uint8_t> payload{1};
     auto msg = GroupMessage::Create(0x8001, 0x0001, /*ttl=*/3, 0, 1, payload);

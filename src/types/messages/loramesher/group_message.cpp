@@ -50,6 +50,12 @@ std::optional<GroupMessage> GroupMessage::CreateFromBaseMessage(
         return std::nullopt;
     }
 
+    if (!IsGroupAddress(message.GetDestination())) {
+        LOG_ERROR("Group message destination 0x%04X is not a group address",
+                  message.GetDestination());
+        return std::nullopt;
+    }
+
     auto payload = message.GetPayload();
     if (payload.size() < kGroupFieldsSize) {
         LOG_ERROR("Payload too small for group fields: %zu < %zu",
