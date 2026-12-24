@@ -197,6 +197,13 @@ class LoRaMeshProtocolConfig : public BaseProtocolConfig {
     /// a sync beacon may announce.
     static constexpr uint8_t kMaxHopsLimit = 16;
 
+    /// Smallest max_packet_size: a routing table frame with one entry, the
+    /// largest frame a node must be able to send
+    static constexpr uint8_t kMinPacketSize = 23;
+
+    /// Largest superframe, in slots, the sync beacon can announce
+    static constexpr uint16_t kMaxSuperframeSlots = 255;
+
     /**
      * @brief Constructor with LoRaMesh-specific parameters
      * 
@@ -690,10 +697,42 @@ class LoRaMeshProtocolConfig : public BaseProtocolConfig {
         if (wake_up_guard_ms_ > 500) {
             return "Wake-up guard time too long (maximum 500ms)";
         }
+        if (max_packet_size_ < kMinPacketSize) {
+            return "Max packet size too small (minimum 23 bytes)";
+        }
+        const std::string slot_error = ValidateSlotParameters();
+        if (!slot_error.empty()) {
+            return slot_error;
+        }
         return ValidateDeepSleepPolicy();
     }
 
    private:
+    std::string ValidateSlotParameters() const {
+        const uint32_t nodes = getMaxNetworkNodes();
+        const uint32_t node_data_slots = getDefaultDataSlots();
+        const uint32_t max_data_slots = getMaxDataSlots();
+        if (node_data_slots == 0) {
+            return "Default data slots must be at least 1";
+        }
+        if (nodes < 2) {
+            return "Max network nodes must be at least 2";
+        }
+        if (max_data_slots < node_data_slots) {
+            return "Max data slots must hold the data slots of one node";
+        }
+        // A full network at the hop limit: one sync beacon and two discovery
+        // slots per hop layer, one control slot per node and the data band
+        const uint32_t hop_layers = static_cast<uint32_t>(max_hops_) + 1;
+        const uint32_t active_slots =
+            3 * hop_layers + nodes +
+            std::min(nodes * node_data_slots, max_data_slots);
+        if (active_slots > kMaxSuperframeSlots) {
+            return "Slot parameters need more than 255 slots per superframe";
+        }
+        return "";
+    }
+
     std::string ValidateDeepSleepPolicy() const {
         if (!deep_sleep_policy_.enabled) {
             return "";
