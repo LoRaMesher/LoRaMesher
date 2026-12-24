@@ -122,8 +122,8 @@ class ComprehensiveSlotAllocationTest : public ::testing::Test {
 
         // Configure basic network settings
         config.node_address = test_node_address_;
-        config.max_network_nodes = 10;
-        config.default_data_slots = 1;
+        config.slots.max_network_nodes = 10;
+        config.slots.default_data_slots = 1;
         network_service_->Configure(config);
     }
 
@@ -156,8 +156,8 @@ class ComprehensiveSlotAllocationTest : public ::testing::Test {
         if (state == ProtocolState::NORMAL_OPERATION ||
             state == ProtocolState::NETWORK_MANAGER) {
             routing_table->UpdateRoute(test_node_address_, test_node_address_,
-                                       0, 100, config.default_data_slots, 0,
-                                       current_time);
+                                       0, 100, config.slots.default_data_slots,
+                                       0, current_time);
             LOG_INFO("Added local service node 0x%04X to network",
                      test_node_address_);
         }
@@ -166,7 +166,7 @@ class ComprehensiveSlotAllocationTest : public ::testing::Test {
         for (const auto& [addr, hop_distance] : other_nodes) {
             // TODO:
             routing_table->UpdateRoute(network_manager, addr, hop_distance, 100,
-                                       config.default_data_slots, 0,
+                                       config.slots.default_data_slots, 0,
                                        current_time);
             LOG_INFO("Added node 0x%04X at hop distance %d", addr,
                      hop_distance);
@@ -617,8 +617,8 @@ TEST_F(ComprehensiveSlotAllocationTest, DataSlots_MultipleDataSlots) {
     // Configure more data slots per node
     NetworkConfig config;
     config.node_address = node_address;
-    config.max_network_nodes = 10;
-    config.default_data_slots = 3;  // More data slots
+    config.slots.max_network_nodes = 10;
+    config.slots.default_data_slots = 3;  // More data slots
     network_service_->Configure(config);
 
     SetupNetworkTopology(node_address, ProtocolState::NORMAL_OPERATION,
@@ -1234,8 +1234,8 @@ TEST_F(ComprehensiveSlotAllocationTest,
 
     NetworkConfig cfg;
     cfg.node_address = test_node_address_;
-    cfg.max_network_nodes = 10;
-    cfg.default_data_slots = 1;
+    cfg.slots.max_network_nodes = 10;
+    cfg.slots.default_data_slots = 1;
     service->Configure(cfg);
 
     Result result = service->SendRoutingTableUpdate();
@@ -1307,7 +1307,7 @@ TEST_F(ComprehensiveSlotAllocationTest, ConfigureWithValidParamsSucceeds) {
     NetworkConfig valid_config;
     valid_config.node_address = 0xABCD;
     valid_config.max_hops = 4;
-    valid_config.max_network_nodes = 8;
+    valid_config.slots.max_network_nodes = 8;
 
     Result result = network_service_->Configure(valid_config);
     EXPECT_TRUE(result.IsSuccess());
@@ -1458,9 +1458,9 @@ TEST_F(ComprehensiveSlotAllocationTest, DataSlotBudgetIndependentOfNodeCap) {
     // admitted regardless of how many nodes the node cap alone would permit.
     NetworkConfig cfg;
     cfg.node_address = test_node_address_;
-    cfg.max_network_nodes = 50;  // node cap is not the limiter here
-    cfg.max_data_slots = 6;      // budget allows 3 nodes * 2 slots
-    cfg.default_data_slots = 2;
+    cfg.slots.max_network_nodes = 50;  // node cap is not the limiter here
+    cfg.slots.max_data_slots = 6;      // budget allows 3 nodes * 2 slots
+    cfg.slots.default_data_slots = 2;
     ASSERT_TRUE(network_service_->Configure(cfg).IsSuccess());
 
     network_service_->SetState(ProtocolState::NETWORK_MANAGER);
@@ -1670,8 +1670,8 @@ TEST_F(ComprehensiveSlotAllocationTest,
 
     NetworkConfig cfg;
     cfg.node_address = test_node_address_;
-    cfg.max_network_nodes = 10;
-    cfg.default_data_slots = 1;
+    cfg.slots.max_network_nodes = 10;
+    cfg.slots.default_data_slots = 1;
     service->Configure(cfg);
 
     Result result = service->NotifySuperframeOfNetworkChanges();

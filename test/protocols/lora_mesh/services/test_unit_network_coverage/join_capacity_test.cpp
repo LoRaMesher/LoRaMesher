@@ -88,9 +88,9 @@ class JoinCapacityTest : public ::testing::Test {
         cfg.node_address = address;
         cfg.max_hops = kMaxHops;
         cfg.max_packet_size = 255;
-        cfg.default_data_slots = kDataSlots;
-        cfg.max_network_nodes = max_network_nodes;
-        cfg.max_data_slots = max_data_slots;
+        cfg.slots.default_data_slots = kDataSlots;
+        cfg.slots.max_network_nodes = max_network_nodes;
+        cfg.slots.max_data_slots = max_data_slots;
         EXPECT_TRUE(node->service->Configure(cfg));
         EXPECT_TRUE(node->superframe->StartSuperframe());
         nodes_.push_back(std::move(node));

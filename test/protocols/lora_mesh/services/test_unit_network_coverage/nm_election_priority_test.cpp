@@ -88,8 +88,8 @@ class NMElectionPriorityTest : public ::testing::Test {
         cfg.node_role = role;
         cfg.max_hops = 5;
         cfg.max_packet_size = 255;
-        cfg.default_data_slots = 2;
-        cfg.max_network_nodes = 20;
+        cfg.slots.default_data_slots = 2;
+        cfg.slots.max_network_nodes = 20;
         EXPECT_TRUE(node->service->Configure(cfg));
         return node;
     }
