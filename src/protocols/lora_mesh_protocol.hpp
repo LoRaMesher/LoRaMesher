@@ -9,6 +9,7 @@
 #include <functional>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <vector>
 
 #include "config/task_config.hpp"
@@ -19,6 +20,7 @@
 #include "lora_mesh/services/superframe_service.hpp"
 #include "os/rtos.hpp"
 #include "os/task_run_gate.hpp"
+#include "types/application/application_types.hpp"
 #include "types/configurations/protocol_configuration.hpp"
 #include "types/protocols/protocol.hpp"
 #include "utils/compat/span.hpp"
@@ -498,6 +500,77 @@ class LoRaMeshProtocol : public Protocol {
     uint32_t GetSuperframeDuration() const;
 
     /**
+     * @brief Default margin kept clear at both ends of a silent window (ms)
+     *
+     * Covers the clock offset between neighbours and the wake-up of the
+     * radio before the next active slot.
+     */
+    static constexpr uint32_t kDefaultSilentWindowGuardMs = 100;
+
+    /**
+     * @brief Next stretch of the schedule in which this node is silent
+     *
+     * Looks through the slot table for the next run of SLEEP slots, the
+     * sleep band included, that holds @p airtime_ms plus @p guard_ms at each
+     * end. A run that is under way is reported with time_until_start_ms 0
+     * when enough of it is left.
+     *
+     * @param airtime_ms Longest transmission the caller wants to place in
+     *        the window (0: any window)
+     * @param guard_ms Margin kept clear after the last active slot and
+     *        before the next one
+     * @param network_wide_only Only report windows inside the sleep band,
+     *        where no node of the network has an active slot
+     * @return The window, or nullopt when the node is not a synchronized
+     *         member of a network or no run of SLEEP slots is long enough
+     */
+    std::optional<SilentWindow> GetNextSilentWindow(
+        uint32_t airtime_ms = 0,
+        uint32_t guard_ms = kDefaultSilentWindowGuardMs,
+        bool network_wide_only = false) const;
+
+    /**
+     * @brief Counter of the changes to this node's SLEEP slots
+     *
+     * Grows whenever a rebuild or reshaping of the slot table changes which
+     * slots are SLEEP, the number of slots or the sleep band. A window
+     * reported under another value was read from a table that no longer
+     * holds.
+     *
+     * @return uint32_t Current generation
+     */
+    uint32_t GetSilentWindowGeneration() const;
+
+    /**
+     * @brief Whether a reported silent window can still be used
+     *
+     * @param window Window returned by GetNextSilentWindow()
+     * @return true while the node is a synchronized member, the SLEEP slots
+     *         are the ones the window was read from, the schedule has not
+     *         moved by more than the window's guard, and the window has not
+     *         ended
+     */
+    bool IsSilentWindowValid(const SilentWindow& window) const;
+
+    /**
+     * @brief Place a run of SLEEP slots in time
+     *
+     * @param run Run found from the slot in progress
+     * @param slot_start_ms Start of the slot in progress (tick ms)
+     * @param now_ms Current tick time, inside the slot in progress
+     * @param slot_duration_ms Duration of a slot
+     * @param airtime_ms Transmission the window must hold
+     * @param guard_ms Margin kept clear at both ends of the run
+     * @return The window, or nullopt if what is left of the run does not
+     *         hold @p airtime_ms between the guards. The schedule fields
+     *         (generation, superframe_ms, schedule_origin_ms) are left 0
+     */
+    static std::optional<SilentWindow> PlaceSilentWindow(
+        const lora_mesh::SlotScheduler::SilentRun& run, uint32_t slot_start_ms,
+        uint32_t now_ms, uint32_t slot_duration_ms, uint32_t airtime_ms,
+        uint32_t guard_ms);
+
+    /**
      * @brief Get number of messages pending in the TX queue
      *
      * @return size_t Number of messages waiting to be transmitted
@@ -544,6 +617,12 @@ class LoRaMeshProtocol : public Protocol {
      * @param new_state New protocol state
      */
     void OnStateChange(lora_mesh::INetworkService::ProtocolState new_state);
+
+    /**
+     * @brief True while the slot table describes a network this node is a
+     *        synchronized member of
+     */
+    bool HasMemberSchedule() const;
 
     /**
      * @brief Next slot after the current one that is not SLEEP

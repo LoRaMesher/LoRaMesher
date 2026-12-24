@@ -1139,6 +1139,23 @@ class NetworkService : public INetworkService {
         return slot_scheduler_->LookUpSlot(slot);
     }
 
+    /**
+     * @brief Next run of SLEEP slots, see SlotScheduler::FindSilentRun()
+     */
+    std::optional<SlotScheduler::SilentRun> FindSilentRun(
+        uint16_t from_slot, uint16_t total_slots, uint16_t min_slot_count,
+        bool sleep_band_only) const {
+        return slot_scheduler_->FindSilentRun(from_slot, total_slots,
+                                              min_slot_count, sleep_band_only);
+    }
+
+    /**
+     * @brief Counter of the changes to the SLEEP slots of the slot table
+     */
+    uint32_t GetSilentGeneration() const {
+        return slot_scheduler_->GetSilentGeneration();
+    }
+
     // Discovery methods
 
     /**
