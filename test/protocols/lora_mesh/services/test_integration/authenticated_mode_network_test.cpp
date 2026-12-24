@@ -135,6 +135,18 @@ class AuthenticatedModeNetworkTests : public LoRaMeshTestFixture {
         return {tagged, plain};
     }
 
+    /// Frames @p node sent whose type byte is @p type
+    size_t CountSentOfType(const TestNode& node, uint8_t type) {
+        size_t count = 0;
+        for (const auto& frame :
+             virtual_network_.GetSentMessages(node.address)) {
+            if (frame.size() > 4 && frame[4] == type) {
+                ++count;
+            }
+        }
+        return count;
+    }
+
     std::map<AddressType, std::shared_ptr<security::MemorySecurityStore>>
         stores_;
     std::mutex events_mutex_;
@@ -462,6 +474,71 @@ TEST_F(AuthenticatedModeNetworkTests, ManagerRestartStartsANewTerm) {
     for (size_t i = 1; i < times.size(); ++i) {
         EXPECT_GT(times[i], times[i - 1]) << "beacon " << i;
     }
+}
+
+/**
+ * @brief Section 13 tests 10 and 17 at the level of the protocol. Three
+ * nodes that choose their role themselves form a network. The manager goes
+ * away, one of the others wins the election with a sealed NM_CLAIM and
+ * starts a new term, the third node follows it, and data crosses again.
+ * Lean: tradeoff_window_one_blocks_election, safe_manager_time_unique.
+ */
+TEST_F(AuthenticatedModeNetworkTests, ElectionGivesANewManagerAndANewTerm) {
+    auto& first = CreateAuthenticatedNode("First", 0x1001, NodeRole::AUTO);
+    auto& second = CreateAuthenticatedNode("Second", 0x1002, NodeRole::AUTO);
+    auto& third = CreateAuthenticatedNode("Third", 0x1003, NodeRole::AUTO);
+    SetLinkStatus(first, second, true);
+    SetLinkStatus(first, third, true);
+    SetLinkStatus(second, third, true);
+
+    StartUntilManager(first);
+    ASSERT_TRUE(StartNode(second));
+    ASSERT_TRUE(WaitUntilJoined(second, first));
+    ASSERT_TRUE(StartNode(third));
+    ASSERT_TRUE(WaitUntilJoined(third, first));
+    ExpectDelivery(second, third);
+    EXPECT_EQ(second.protocol->GetSecurityStats().terms_used, 1u);
+
+    // A node takes part in an election from the 17th superframe after its
+    // join
+    const uint32_t age = GetSuperframeDuration(first) * 20;
+    AdvanceTime(age, age, 15, 0, []() { return false; });
+    const size_t claims_before =
+        CountSentOfType(second, 0xC7) + CountSentOfType(third, 0xC7);
+
+    ShutdownNode(first);
+    const uint32_t timeout = GetSuperframeDuration(second) * 60;
+    ASSERT_TRUE(AdvanceTime(timeout, timeout, 15, 0, [&]() {
+        const auto second_state = second.protocol->GetState();
+        const auto third_state = third.protocol->GetState();
+        return (second_state == ProtocolState::NETWORK_MANAGER &&
+                third_state == ProtocolState::NORMAL_OPERATION &&
+                third.protocol->GetNetworkManager() == second.address) ||
+               (third_state == ProtocolState::NETWORK_MANAGER &&
+                second_state == ProtocolState::NORMAL_OPERATION &&
+                second.protocol->GetNetworkManager() == third.address);
+    })) << "no new manager with the other node as its member";
+
+    TestNode& winner =
+        second.protocol->GetState() == ProtocolState::NETWORK_MANAGER ? second
+                                                                      : third;
+    TestNode& member = &winner == &second ? third : second;
+
+    // The claim went out sealed, and the winner runs a new term
+    EXPECT_GT(CountSentOfType(second, 0xC7) + CountSentOfType(third, 0xC7),
+              claims_before);
+    EXPECT_EQ(CountSentOfType(second, 0x47) + CountSentOfType(third, 0x47), 0u);
+    EXPECT_EQ(winner.protocol->GetSecurityStats().terms_used, 2u);
+
+    const uint32_t settle = GetSuperframeDuration(winner) * 4;
+    AdvanceTime(settle, settle, 15, 0, []() { return false; });
+    ExpectDelivery(member, winner);
+    ExpectDelivery(winner, member);
+    EXPECT_EQ(member.protocol->GetSecurityStats().terms_used, 2u);
+
+    // Every frame the two heard from each other verified
+    EXPECT_EQ(winner.protocol->GetSecurityStats().rx_auth_failed, 0u);
+    EXPECT_EQ(member.protocol->GetSecurityStats().rx_auth_failed, 0u);
 }
 
 /**
