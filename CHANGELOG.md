@@ -95,8 +95,8 @@ Changes that need no matching update of the other nodes: #162, #171, #174,
 node of another implementation that addressed the first hop of a sponsored
 join request to the sponsor is answered only through the sponsor's forward.
 For #216, give every node of a network the same route timeout.
-Of the third round, #186, #197, #218, #221, #230, #231, #232, #238 and #242
-act on the node that runs them. #237 is the reliable prefix change above.
+Of the third round, #186, #197, #218, #219, #221, #230, #231, #232, #238 and
+#242 act on the node that runs them. #237 is the reliable prefix change above.
 
 ### Changed
 Behaviour changes a user can notice:
@@ -306,6 +306,10 @@ Other changes:
 - A repeated join request, a re-join and a pending join are each counted once
   against the node and slot limits, so joins near the limits are no longer
   rejected by mistake (#175).
+- A manager stores for a joining node the number of data slots its join
+  response granted. When the request asked for more than was left, the
+  manager kept the requested number and its slot table differed from the
+  one of the member (#219).
 - The subslot count follows the TX window, so a transmission ends before the
   guard of the next subslot. A message longer than the window uses only the
   subslots in which it still ends inside the slot (#169).
@@ -396,6 +400,11 @@ Other changes:
   right after another one ended could find the record of the ended task.
 - The workflows build `examples/gateway_uplink` and `examples/preset_example`
   with the other examples.
+- The library compiles with GCC 8.4, the compiler of PlatformIO platform
+  `espressif32@6.5.0` (Arduino core 2.0.14). `SlotConfig::operator==`
+  compares its members one by one, because that compiler has no defaulted
+  comparison operators. `examples/simple_example` is built with that
+  platform and with the pinned `espressif32@8.0.0`.
 
 ## [2.0.0] - 2026-12-10
 
