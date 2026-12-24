@@ -2035,11 +2035,12 @@ Result NetworkService::ProcessJoinRequest(const BaseMessage& message,
                                 sponsor_address);
     }
 
-    // Buffer the join request for next superframe boundary
+    // Buffer the join request for next superframe boundary. The buffered
+    // copy carries the granted slot count, which the boundary stores
     Result setReqSlotsResult =
-        (*join_request_opt).SetRequestedSlots(requested_slots);
+        (*join_request_opt).SetRequestedSlots(allocated_slots);
     if (!setReqSlotsResult) {
-        LOG_ERROR("Failed to set requested slots for join request");
+        LOG_ERROR("Failed to set granted slots for join request");
         return setReqSlotsResult;
     }
 

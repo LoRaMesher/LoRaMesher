@@ -1692,8 +1692,9 @@ class NetworkService : public INetworkService {
 
     // Join request buffering for superframe coordination
     static constexpr size_t kMaxPendingJoins = 3;
-    std::vector<JoinRequestMessage>
-        pending_joins_;  ///< Buffered join requests (up to kMaxPendingJoins)
+    /// Buffered join requests (up to kMaxPendingJoins); each copy holds the
+    /// granted data slot count in place of the requested one
+    std::vector<JoinRequestMessage> pending_joins_;
 
     bool pending_slot_table_rebuild_ =
         false;  ///< Flag indicating slot table rebuild is deferred to next superframe boundary
