@@ -5,6 +5,7 @@
 #include <gtest/gtest.h>
 
 #include <algorithm>
+#include <cmath>
 #include <stdexcept>
 #include <string>
 
@@ -19,7 +20,7 @@ namespace {
 constexpr NetworkPreset kAllPresets[] = {
     NetworkPreset::BALANCED,    NetworkPreset::BATTERY_SENSOR,
     NetworkPreset::LOW_LATENCY, NetworkPreset::HIGH_THROUGHPUT,
-    NetworkPreset::LONG_RANGE,
+    NetworkPreset::LONG_RANGE,  NetworkPreset::LARGE_NETWORK,
 };
 
 /// Figures written in the documentation of a preset: network_preset.hpp,
@@ -27,9 +28,7 @@ constexpr NetworkPreset kAllPresets[] = {
 /// that hears 2 neighbours.
 struct DocumentedPreset {
     NetworkPreset preset;
-    float frequency_mhz;
     uint8_t spreading_factor;
-    float bandwidth_khz;
     uint8_t data_slots;
     uint8_t max_payload_bytes;
     uint32_t slot_duration_ms;
@@ -44,20 +43,39 @@ struct DocumentedPreset {
 };
 
 constexpr DocumentedPreset kDocumented[] = {
-    {NetworkPreset::BALANCED, 869.9F, 7, 125.0F, 2, 232, 500, 198, 99000, 72,
-     13.6F, 1.00F, 50, 121500},
-    {NetworkPreset::BATTERY_SENSOR, 869.9F, 7, 125.0F, 1, 90, 300, 300, 90000,
-     40, 8.0F, 0.45F, 50, 90000},
-    {NetworkPreset::LOW_LATENCY, 868.3F, 7, 500.0F, 1, 118, 200, 56, 11200, 321,
-     42.9F, 1.00F, 16, 13600},
-    {NetworkPreset::HIGH_THROUGHPUT, 868.3F, 7, 250.0F, 4, 245, 300, 305, 91500,
-     157, 10.8F, 1.00F, 25, 102600},
-    {NetworkPreset::LONG_RANGE, 869.9F, 12, 125.0F, 1, 41, 2600, 310, 806000, 4,
-     7.7F, 1.00F, 20, 1133600},
+    {NetworkPreset::BALANCED, 7, 3, 75, 250, 272, 68000, 159, 11.0F, 1.00F, 33,
+     90500},
+    {NetworkPreset::BATTERY_SENSOR, 7, 1, 44, 250, 288, 72000, 50, 8.3F, 0.46F,
+     50, 72000},
+    {NetworkPreset::LOW_LATENCY, 7, 1, 44, 250, 134, 33500, 107, 17.9F, 1.00F,
+     16, 42750},
+    {NetworkPreset::HIGH_THROUGHPUT, 7, 6, 232, 500, 501, 250500, 86, 7.8F,
+     1.00F, 12, 254000},
+    {NetworkPreset::LONG_RANGE, 12, 1, 20, 1750, 414, 724500, 5, 5.8F, 1.00F,
+     15, 889000},
+    {NetworkPreset::LARGE_NETWORK, 7, 3, 96, 300, 256, 76800, 141, 11.7F, 1.00F,
+     50, 99600},
+};
+
+/// Largest packet of LONG_RANGE at each spreading factor, with the slot it
+/// gives
+struct LongRangeStep {
+    uint8_t spreading_factor;
+    uint8_t max_packet_size;
+    uint32_t slot_duration_ms;
+    /// Superframe of 5 nodes, 2 hops deep
+    uint32_t superframe_ms;
+};
+
+constexpr LongRangeStep kLongRangeSteps[] = {
+    {9, 39, 400, 78400},
+    {10, 34, 600, 144000},
+    {11, 31, 1050, 296100},
+    {12, 30, 1750, 560000},
 };
 
 /// Preset and spreading factor that cannot keep the 1 % duty cycle, with the
-/// largest node count that can
+/// largest node count that can (0: no node count can)
 struct RefusedCombination {
     NetworkPreset preset;
     uint8_t spreading_factor;
@@ -65,12 +83,17 @@ struct RefusedCombination {
 };
 
 constexpr RefusedCombination kRefused[] = {
-    {NetworkPreset::BALANCED, 10, 24},
-    {NetworkPreset::BALANCED, 11, 19},
-    {NetworkPreset::BALANCED, 12, 18},
-    {NetworkPreset::HIGH_THROUGHPUT, 10, 24},
-    {NetworkPreset::HIGH_THROUGHPUT, 11, 14},
-    {NetworkPreset::HIGH_THROUGHPUT, 12, 11},
+    {NetworkPreset::BALANCED, 10, 17},
+    {NetworkPreset::BALANCED, 11, 12},
+    {NetworkPreset::BALANCED, 12, 11},
+    {NetworkPreset::HIGH_THROUGHPUT, 8, 0},
+    {NetworkPreset::HIGH_THROUGHPUT, 9, 0},
+    {NetworkPreset::HIGH_THROUGHPUT, 10, 0},
+    {NetworkPreset::HIGH_THROUGHPUT, 11, 0},
+    {NetworkPreset::HIGH_THROUGHPUT, 12, 0},
+    {NetworkPreset::LARGE_NETWORK, 10, 17},
+    {NetworkPreset::LARGE_NETWORK, 11, 12},
+    {NetworkPreset::LARGE_NETWORK, 12, 11},
 };
 
 const RefusedCombination* FindRefused(NetworkPreset preset, uint8_t sf) {
@@ -96,11 +119,10 @@ TEST(NetworkPresetTest, DocumentedFiguresMatchTheSizingCode) {
         const NetworkPresetConfig config =
             NetworkPresetConfig::Create(doc.preset);
 
-        EXPECT_FLOAT_EQ(NetworkPresetFrequencyMhz(doc.preset),
-                        doc.frequency_mhz);
-        EXPECT_FLOAT_EQ(config.radio.getFrequency(), doc.frequency_mhz);
+        EXPECT_FLOAT_EQ(config.radio.getFrequency(), 869.9F);
+        EXPECT_EQ(config.radio.getPower(), 14);
         EXPECT_EQ(config.radio.getSpreadingFactor(), doc.spreading_factor);
-        EXPECT_FLOAT_EQ(config.radio.getBandwidth(), doc.bandwidth_khz);
+        EXPECT_FLOAT_EQ(config.radio.getBandwidth(), 125.0F);
         EXPECT_EQ(config.protocol.getDefaultDataSlots(), doc.data_slots);
         EXPECT_EQ(config.protocol.getMaxNetworkNodes(), doc.max_nodes);
         EXPECT_FLOAT_EQ(config.protocol.getTargetDutyCycle(), 0.01F);
@@ -111,8 +133,8 @@ TEST(NetworkPresetTest, DocumentedFiguresMatchTheSizingCode) {
         EXPECT_EQ(figures.superframe_slots, doc.superframe_slots);
         EXPECT_EQ(figures.superframe_ms, doc.superframe_ms);
         EXPECT_EQ(figures.max_delay_per_hop_ms, doc.superframe_ms);
-        EXPECT_EQ(static_cast<uint32_t>(figures.messages_per_hour),
-                  doc.messages_per_hour);
+        EXPECT_EQ(std::lround(figures.messages_per_hour),
+                  static_cast<long>(doc.messages_per_hour));
         EXPECT_NEAR(figures.radio_on_fraction * 100.0F, doc.radio_on_percent,
                     0.05F);
         EXPECT_NEAR(figures.manager_duty_cycle * 100.0F,
@@ -125,6 +147,20 @@ TEST(NetworkPresetTest, DocumentedFiguresMatchTheSizingCode) {
         EXPECT_EQ(full.superframe_ms, doc.max_nodes_superframe_ms);
         EXPECT_TRUE(full.duty_cycle_target_met);
         EXPECT_TRUE(full.active_band_fits);
+    }
+}
+
+TEST(NetworkPresetTest, LongRangeShortensThePacketWithTheSpreadingFactor) {
+    for (const auto& step : kLongRangeSteps) {
+        SCOPED_TRACE("SF" + std::to_string(step.spreading_factor));
+        const NetworkPresetConfig config = NetworkPresetConfig::Create(
+            NetworkPreset::LONG_RANGE, step.spreading_factor);
+        EXPECT_EQ(config.protocol.getMaxPacketSize(), step.max_packet_size);
+
+        const NetworkFigures figures = config.Estimate(5, 2, 2);
+        EXPECT_EQ(figures.slot_duration_ms, step.slot_duration_ms);
+        EXPECT_EQ(figures.superframe_ms, step.superframe_ms);
+        EXPECT_EQ(config.Validate(), "");
     }
 }
 
@@ -198,6 +234,11 @@ TEST(NetworkPresetTest, EveryPresetIsValidOrRefusedAtEverySpreadingFactor) {
             EXPECT_NE(error.find("1.0 % duty cycle at SF" + std::to_string(sf)),
                       std::string::npos)
                 << error;
+            if (refused->fitting_nodes == 0) {
+                EXPECT_NE(error.find("fewer data slots"), std::string::npos)
+                    << error;
+                continue;
+            }
             EXPECT_NE(
                 error.find("at most " + std::to_string(refused->fitting_nodes) +
                            " nodes"),
@@ -265,74 +306,72 @@ TEST(NetworkPresetTest, AHigherDutyCycleNeedsASubBandThatAllowsIt) {
 }
 
 TEST(NetworkPresetTest, ChannelMustFitASubBandOfThe863To870Band) {
-    const RadioConfig library_default;
-    ASSERT_FLOAT_EQ(library_default.getFrequency(), 869.9F);
-
     // 125 kHz at 869.9 MHz stays under 870.0 MHz
-    for (NetworkPreset preset :
-         {NetworkPreset::BALANCED, NetworkPreset::BATTERY_SENSOR,
-          NetworkPreset::LONG_RANGE}) {
-        EXPECT_EQ(
-            NetworkPresetConfig::Create(preset, library_default).Validate(), "")
-            << NetworkPresetName(preset);
+    for (NetworkPreset preset : kAllPresets) {
+        const NetworkPresetConfig config = NetworkPresetConfig::Create(preset);
+        EXPECT_FLOAT_EQ(config.radio.getFrequency(), kPresetFrequencyMhz);
+        EXPECT_FLOAT_EQ(config.radio.getBandwidth(), kPresetBandwidthKhz);
+        EXPECT_EQ(config.Validate(), "") << NetworkPresetName(preset);
     }
 
     // 250 kHz and 500 kHz at 869.9 MHz cross 870.0 MHz
-    EXPECT_EQ(NetworkPresetConfig::Create(NetworkPreset::HIGH_THROUGHPUT,
-                                          library_default)
-                  .Validate(),
+    NetworkPresetConfig wide =
+        NetworkPresetConfig::Create(NetworkPreset::HIGH_THROUGHPUT);
+    wide.radio.setBandwidth(250.0F);
+    EXPECT_EQ(wide.Validate(),
               "A 250 kHz channel centred at 869.900 MHz does not fit inside "
               "one sub-band of the 863 to 870 MHz band");
-    EXPECT_EQ(
-        NetworkPresetConfig::Create(NetworkPreset::LOW_LATENCY, library_default)
-            .Validate(),
-        "A 500 kHz channel centred at 869.900 MHz does not fit inside "
-        "one sub-band of the 863 to 870 MHz band");
+    wide.radio.setBandwidth(500.0F);
+    EXPECT_EQ(wide.Validate(),
+              "A 500 kHz channel centred at 869.900 MHz does not fit inside "
+              "one sub-band of the 863 to 870 MHz band");
 
     struct Case {
-        NetworkPreset preset;
+        float bandwidth_khz;
         float frequency_mhz;
         bool fits;
     };
 
     const Case cases[] = {
         // 500 kHz fits 868.0 to 868.6 MHz only around 868.3 MHz
-        {NetworkPreset::LOW_LATENCY, 868.3F, true},
-        {NetworkPreset::LOW_LATENCY, 868.35F, true},
-        {NetworkPreset::LOW_LATENCY, 868.1F, false},
-        {NetworkPreset::LOW_LATENCY, 868.5F, false},
-        {NetworkPreset::LOW_LATENCY, 866.5F, true},
+        {500.0F, 868.3F, true},
+        {500.0F, 868.35F, true},
+        {500.0F, 868.1F, false},
+        {500.0F, 868.5F, false},
+        {500.0F, 866.5F, true},
         // 500 kHz never fits the 250 kHz wide 10 % sub-band
-        {NetworkPreset::LOW_LATENCY, 869.525F, false},
+        {500.0F, 869.525F, false},
         // 250 kHz fits it at its centre only
-        {NetworkPreset::HIGH_THROUGHPUT, 869.525F, true},
-        {NetworkPreset::HIGH_THROUGHPUT, 869.5F, false},
-        {NetworkPreset::HIGH_THROUGHPUT, 868.3F, true},
-        {NetworkPreset::HIGH_THROUGHPUT, 869.85F, true},
+        {250.0F, 869.525F, true},
+        {250.0F, 869.5F, false},
+        {250.0F, 868.3F, true},
+        {250.0F, 869.85F, true},
         // A channel between two sub-bands
-        {NetworkPreset::BALANCED, 868.65F, false},
-        {NetworkPreset::BALANCED, 869.3F, false},
+        {125.0F, 868.65F, false},
+        {125.0F, 869.3F, false},
     };
     for (const Case& c : cases) {
-        RadioConfig radio;
-        radio.setFrequency(c.frequency_mhz);
-        const std::string error =
-            NetworkPresetConfig::Create(c.preset, radio).Validate();
+        NetworkPresetConfig config =
+            NetworkPresetConfig::Create(NetworkPreset::HIGH_THROUGHPUT);
+        config.radio.setBandwidth(c.bandwidth_khz);
+        config.radio.setFrequency(c.frequency_mhz);
+        const std::string error = config.Validate();
         EXPECT_EQ(error.empty(), c.fits)
-            << NetworkPresetName(c.preset) << " at " << c.frequency_mhz
+            << c.bandwidth_khz << " kHz at " << c.frequency_mhz
             << " MHz: " << error;
     }
 
     // The presets plan for 1 %: a 0.1 % sub-band refuses them
-    RadioConfig radio;
-    radio.setFrequency(868.95F);
-    EXPECT_EQ(
-        NetworkPresetConfig::Create(NetworkPreset::BALANCED, radio).Validate(),
-        "A 1.0 % target duty cycle exceeds the 0.1 % of the 868.70 to "
-        "869.20 MHz sub-band");
+    NetworkPresetConfig config =
+        NetworkPresetConfig::Create(NetworkPreset::BALANCED);
+    config.radio.setFrequency(868.95F);
+    EXPECT_EQ(config.Validate(),
+              "A 1.0 % target duty cycle exceeds the 0.1 % of the 868.70 to "
+              "869.20 MHz sub-band");
 
     // Frequencies outside 863 to 870 MHz are not checked
     for (float frequency_mhz : {433.0F, 915.0F}) {
+        RadioConfig radio;
         radio.setFrequency(frequency_mhz);
         for (NetworkPreset preset : kAllPresets) {
             EXPECT_EQ(NetworkPresetConfig::Create(preset, radio).Validate(), "")
@@ -341,16 +380,74 @@ TEST(NetworkPresetTest, ChannelMustFitASubBandOfThe863To870Band) {
     }
 }
 
+TEST(NetworkPresetTest, PowerMustSuitTheSubBand) {
+    // RadioConfig starts at 869.9 MHz and 17 dBm
+    const RadioConfig library_default;
+    ASSERT_FLOAT_EQ(library_default.getFrequency(), 869.9F);
+    ASSERT_EQ(library_default.getPower(), 17);
+
+    NetworkPresetConfig config =
+        NetworkPresetConfig::Create(NetworkPreset::BALANCED, library_default);
+    EXPECT_EQ(config.Validate(),
+              "A power of 17 dBm exceeds the 14 dBm of the 869.70 to 870.00 "
+              "MHz sub-band");
+
+    config.radio.setPower(14);
+    EXPECT_EQ(config.Validate(), "");
+
+    // 869.4 to 869.65 MHz allows 27 dBm
+    config.radio.setFrequency(869.525F);
+    config.radio.setPower(20);
+    EXPECT_EQ(config.Validate(), "");
+}
+
+TEST(NetworkPresetTest, DocumentedVariantsOfLowLatency) {
+    // 500 kHz channel between 865 and 868 MHz with a 124 byte packet
+    NetworkPresetConfig wide =
+        NetworkPresetConfig::Create(NetworkPreset::LOW_LATENCY);
+    wide.radio.setBandwidth(500.0F);
+    wide.radio.setFrequency(866.5F);
+    wide.protocol.setMaxPacketSize(124);
+    EXPECT_EQ(wide.Validate(), "");
+    NetworkFigures figures = wide.Estimate(5, 2);
+    EXPECT_EQ(figures.slot_duration_ms, 200U);
+    EXPECT_EQ(figures.superframe_slots, 46U);
+    EXPECT_EQ(figures.superframe_ms, 9200U);
+
+    // 10 % sub-band, no sleep floor
+    NetworkPresetConfig busy =
+        NetworkPresetConfig::Create(NetworkPreset::LOW_LATENCY);
+    busy.radio.setFrequency(869.525F);
+    busy.protocol.setTargetDutyCycle(0.1F);
+    SlotConfig slots = busy.protocol.getSlotConfig();
+    slots.min_sleep_fraction = 0.0F;
+    busy.protocol.setSlotConfig(slots);
+    EXPECT_EQ(busy.Validate(), "");
+    figures = busy.Estimate(5, 2);
+    EXPECT_EQ(figures.slot_duration_ms, 250U);
+    EXPECT_EQ(figures.superframe_slots, 21U);
+    EXPECT_EQ(figures.superframe_ms, 5250U);
+}
+
 TEST(NetworkPresetTest, ValidateReportsAdjustmentsThatCannotWork) {
     NetworkPresetConfig config =
         NetworkPresetConfig::Create(NetworkPreset::BATTERY_SENSOR);
     config.protocol.setDefaultDataSlots(0);
     EXPECT_EQ(config.Validate(), "Every node needs at least 1 data slot");
 
-    // 4 data slots for each of 50 nodes exceed the 100 slots of the data band
+    // 4 data slots for each of 33 nodes exceed the 100 slots of the data band
     config = NetworkPresetConfig::Create(NetworkPreset::BALANCED);
     config.protocol.setDefaultDataSlots(4);
     EXPECT_NE(config.Validate().find("could never send"), std::string::npos);
+
+    // A data band of 10 slots cannot give 1 slot to each of 50 nodes
+    config = NetworkPresetConfig::Create(NetworkPreset::BATTERY_SENSOR);
+    SlotConfig slots = config.protocol.getSlotConfig();
+    slots.max_data_slots = 10;
+    config.protocol.setSlotConfig(slots);
+    EXPECT_NE(config.Validate().find("could never send"), std::string::npos);
+    config.protocol.setMaxNetworkNodes(10);
+    EXPECT_EQ(config.Validate(), "");
 
     config = NetworkPresetConfig::Create(NetworkPreset::BATTERY_SENSOR);
     config.protocol.setMaxPacketSize(22);
@@ -359,6 +456,8 @@ TEST(NetworkPresetTest, ValidateReportsAdjustmentsThatCannotWork) {
     // A 64 byte packet at 500 kHz gives a 150 ms slot: a routing table frame
     // sent 100 ms into the slot does not end inside it
     config = NetworkPresetConfig::Create(NetworkPreset::LOW_LATENCY);
+    config.radio.setBandwidth(500.0F);
+    config.radio.setFrequency(866.5F);
     config.protocol.setMaxPacketSize(64);
     EXPECT_EQ(config.Estimate(5, 2).slot_duration_ms, 150U);
     EXPECT_NE(config.Validate().find("Slot too short"), std::string::npos);
@@ -376,6 +475,8 @@ TEST(NetworkPresetTest, PresetNames) {
     EXPECT_STREQ(NetworkPresetName(NetworkPreset::HIGH_THROUGHPUT),
                  "HIGH_THROUGHPUT");
     EXPECT_STREQ(NetworkPresetName(NetworkPreset::LONG_RANGE), "LONG_RANGE");
+    EXPECT_STREQ(NetworkPresetName(NetworkPreset::LARGE_NETWORK),
+                 "LARGE_NETWORK");
 }
 
 }  // namespace

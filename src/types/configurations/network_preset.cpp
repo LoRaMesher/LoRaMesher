@@ -41,30 +41,28 @@ constexpr size_t kDataHeaderSize =
 /// Values a preset sets on top of the library defaults
 struct PresetValues {
     const char* name;
-    /// Centre frequency in the 863 to 870 MHz band the values are chosen for
-    float frequency_mhz;
     uint8_t spreading_factor;
-    float bandwidth_khz;
-    /// Largest packet in bytes (0: the largest the radio settings allow)
+    /// Largest packet in bytes at spreading factors 7 and 8
     uint8_t max_packet_size;
     uint8_t default_data_slots;
+    uint8_t max_data_slots;
     uint8_t max_network_nodes;
     SlotCount min_superframe_slots;
-    float min_sleep_fraction;
 };
 
 const PresetValues& ValuesOf(NetworkPreset preset) {
     static constexpr PresetValues kBalanced{
-        "BALANCED", 869.9F, 7, 125.0F, 0, 2, 50, kMinSuperframeSlots, 0.30F};
+        "BALANCED", 7, 85, 3, 100, 33, kMinSuperframeSlots};
     static constexpr PresetValues kBatterySensor{
-        "BATTERY_SENSOR", 869.9F, 7, 125.0F, 100, 1, 50, 300, 0.30F};
+        "BATTERY_SENSOR", 7, 54, 1, 100, 50, 288};
     static constexpr PresetValues kLowLatency{
-        "LOW_LATENCY", 868.3F, 7, 500.0F, 128, 1, 16, 1, 0.0F};
+        "LOW_LATENCY", 7, 54, 1, 100, 16, kMinSuperframeSlots};
     static constexpr PresetValues kHighThroughput{
-        "HIGH_THROUGHPUT",   868.3F, 7, 250.0F, 0, 4, 25,
-        kMinSuperframeSlots, 0.30F};
+        "HIGH_THROUGHPUT", 7, 242, 6, 100, 12, kMinSuperframeSlots};
     static constexpr PresetValues kLongRange{
-        "LONG_RANGE", 869.9F, 12, 125.0F, 0, 1, 20, kMinSuperframeSlots, 0.30F};
+        "LONG_RANGE", 12, 54, 1, 100, 15, kMinSuperframeSlots};
+    static constexpr PresetValues kLargeNetwork{
+        "LARGE_NETWORK", 7, 106, 3, 255, 50, kMinSuperframeSlots};
 
     switch (preset) {
         case NetworkPreset::BATTERY_SENSOR:
@@ -75,26 +73,51 @@ const PresetValues& ValuesOf(NetworkPreset preset) {
             return kHighThroughput;
         case NetworkPreset::LONG_RANGE:
             return kLongRange;
+        case NetworkPreset::LARGE_NETWORK:
+            return kLargeNetwork;
         case NetworkPreset::BALANCED:
         default:
             return kBalanced;
     }
 }
 
-/// Sub-band of the 863 to 870 MHz band and its TX duty cycle limit
+/// Largest packet of a preset at a spreading factor. LONG_RANGE shortens the
+/// packet with every step, which shortens the slot and the superframe.
+uint8_t PresetPacketSize(NetworkPreset preset, uint8_t spreading_factor) {
+    if (preset != NetworkPreset::LONG_RANGE) {
+        return ValuesOf(preset).max_packet_size;
+    }
+    switch (spreading_factor) {
+        case 9:
+            return 39;
+        case 10:
+            return 34;
+        case 11:
+            return 31;
+        case 12:
+            return 30;
+        default:
+            return ValuesOf(preset).max_packet_size;
+    }
+}
+
+/// Sub-band of the 863 to 870 MHz band with its TX duty cycle and power
+/// limits
 struct SubBand {
     double low_mhz;
     double high_mhz;
     float max_duty_cycle;
+    int8_t max_power_dbm;
 };
 
 constexpr SubBand kSubBands863To870[] = {
-    {863.0, 865.0, 0.001F}, {865.0, 868.0, 0.01F}, {868.0, 868.6, 0.01F},
-    {868.7, 869.2, 0.001F}, {869.4, 869.65, 0.1F}, {869.7, 870.0, 0.01F},
+    {863.0, 865.0, 0.001F, 14}, {865.0, 868.0, 0.01F, 14},
+    {868.0, 868.6, 0.01F, 14},  {868.7, 869.2, 0.001F, 14},
+    {869.4, 869.65, 0.1F, 27},  {869.7, 870.0, 0.01F, 14},
 };
 
-/// Check the channel against the sub-bands of the 863 to 870 MHz band. A
-/// frequency outside that band is not checked.
+/// Check the channel, the power and the duty cycle against the sub-bands of
+/// the 863 to 870 MHz band. A frequency outside that band is not checked.
 std::string ValidateChannel(const RadioConfig& radio, float target_duty_cycle) {
     const double centre_mhz = radio.getFrequency();
     if (centre_mhz < 863.0 || centre_mhz > 870.0) {
@@ -108,6 +131,15 @@ std::string ValidateChannel(const RadioConfig& radio, float target_duty_cycle) {
         if (centre_mhz - half_width_mhz < band.low_mhz - kToleranceMhz ||
             centre_mhz + half_width_mhz > band.high_mhz + kToleranceMhz) {
             continue;
+        }
+        if (radio.getPower() > band.max_power_dbm) {
+            snprintf(message, sizeof(message),
+                     "A power of %d dBm exceeds the %d dBm of the %.2f to "
+                     "%.2f MHz sub-band",
+                     static_cast<int>(radio.getPower()),
+                     static_cast<int>(band.max_power_dbm), band.low_mhz,
+                     band.high_mhz);
+            return message;
         }
         if (target_duty_cycle <= band.max_duty_cycle * 1.0001F) {
             return "";
@@ -173,14 +205,11 @@ const char* NetworkPresetName(NetworkPreset preset) {
     return ValuesOf(preset).name;
 }
 
-float NetworkPresetFrequencyMhz(NetworkPreset preset) {
-    return ValuesOf(preset).frequency_mhz;
-}
-
 NetworkPresetConfig NetworkPresetConfig::Create(NetworkPreset preset,
                                                 uint8_t spreading_factor) {
     RadioConfig radio;
-    radio.setFrequency(ValuesOf(preset).frequency_mhz);
+    radio.setFrequency(kPresetFrequencyMhz);
+    radio.setPower(kPresetPowerDbm);
     return Create(preset, radio, spreading_factor);
 }
 
@@ -194,16 +223,18 @@ NetworkPresetConfig NetworkPresetConfig::Create(NetworkPreset preset,
     config.radio.setSpreadingFactor(spreading_factor == kPresetSpreadingFactor
                                         ? values.spreading_factor
                                         : spreading_factor);
-    config.radio.setBandwidth(values.bandwidth_khz);
+    config.radio.setBandwidth(kPresetBandwidthKhz);
 
-    if (values.max_packet_size != 0) {
-        config.protocol.setMaxPacketSize(values.max_packet_size);
-    }
+    const uint8_t spreading_factor_set = config.radio.getSpreadingFactor();
+    config.protocol.setMaxPacketSize(
+        std::min(PresetPacketSize(preset, spreading_factor_set),
+                 RadioConfig::GetMaxPacketSizeForSf(spreading_factor_set,
+                                                    kPresetBandwidthKhz)));
     SlotConfig slots;
     slots.default_data_slots = values.default_data_slots;
+    slots.max_data_slots = values.max_data_slots;
     slots.max_network_nodes = values.max_network_nodes;
     slots.min_superframe_slots = values.min_superframe_slots;
-    slots.min_sleep_fraction = values.min_sleep_fraction;
     config.protocol.setSlotConfig(slots);
     return config;
 }

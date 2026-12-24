@@ -16,9 +16,12 @@ namespace loramesher {
 /**
  * @brief What a network is for
  *
- * A preset sets the spreading factor, the bandwidth, the largest packet and
- * the layout of the superframe. All nodes of a network must use the same
- * preset and the same spreading factor.
+ * A preset sets the spreading factor, the bandwidth (125 kHz), the largest
+ * packet and the layout of the superframe. All nodes of a network must use
+ * the same preset and the same spreading factor.
+ *
+ * The slot is as long as the largest packet, so most presets use a small
+ * packet: a shorter slot turns listening time into sleep.
  *
  * The figures of each preset are for a network of 10 nodes, 3 hops deep, at
  * the preset's own spreading factor, with coding rate 4/5 and an 8 symbol
@@ -29,83 +32,97 @@ namespace loramesher {
  * hears 2 neighbours is not asleep. The duty cycle is the time on air the
  * Network Manager plans for itself. Every preset plans for a 1 % duty cycle.
  *
- * Each preset names the centre frequency in the 863 to 870 MHz band its
- * bandwidth and duty cycle were chosen for. This is no statement of legal
- * compliance: the rules of the place of use, the transmit power included,
- * are the responsibility of the user.
+ * The values were chosen for a 125 kHz channel centred at 869.9 MHz, in the
+ * 869.7 to 870.0 MHz sub-band of the European 863 to 870 MHz band (1 % duty
+ * cycle, 14 dBm). This is no statement of legal compliance: the rules of the
+ * place of use are the responsibility of the user.
  */
 enum class NetworkPreset : uint8_t {
     /**
-     * The library defaults: SF7, 125 kHz, 2 data slots per node. Chosen for
-     * 869.9 MHz, in the 869.7 to 870.0 MHz sub-band (1 %).
+     * Mains relays with battery leaves: SF7, packets of 85 bytes, 3 data
+     * slots per node.
      *
-     * Superframe 99.0 s (198 slots of 500 ms), up to 99 s per hop, 72 messages
-     * of 232 bytes per node and hour, radio on 13.6 %, duty cycle 1.00 %, up
-     * to 50 nodes (superframe 121.5 s).
+     * Superframe 68.0 s (272 slots of 250 ms), up to 68 s per hop, 159
+     * messages of 75 bytes per node and hour, radio on 11.0 %, duty cycle
+     * 1.00 %, up to 33 nodes (superframe 90.5 s).
      *
-     * For a mixed network on mains or large batteries. Wrong for a coin
-     * cell, for control loops and for spreading factors above 9 (too many
-     * nodes for the largest superframe: use LONG_RANGE).
+     * For a mixed network whose relays have power. Wrong for relays on small
+     * batteries, for payloads above 75 bytes and for spreading factors above
+     * 9 with more than 11 nodes.
      */
     BALANCED,
 
     /**
-     * A few small readings per hour on battery: SF7, 125 kHz, packets of
-     * 100 bytes, 1 data slot per node, superframe never under 300 slots.
-     * Chosen for 869.9 MHz, in the 869.7 to 870.0 MHz sub-band (1 %).
+     * A few small readings per hour on battery: SF7, packets of 54 bytes,
+     * 1 data slot per node, superframe never under 288 slots.
      *
-     * Superframe 90.0 s (300 slots of 300 ms), up to 90 s per hop, 40 messages
-     * of 90 bytes per node and hour, radio on 8.0 %, duty cycle 0.45 %, up to
-     * 50 nodes (superframe 90.0 s).
+     * Superframe 72.0 s (288 slots of 250 ms), up to 72 s per hop, 50 messages
+     * of 44 bytes per node and hour, radio on 8.3 %, duty cycle 0.46 %, up to
+     * 50 nodes (superframe 72.0 s).
      *
      * For sensors that report every few minutes or less often. Wrong for
-     * commands that must arrive in seconds and for payloads above 90 bytes.
+     * commands that must arrive in seconds and for payloads above 44 bytes.
      */
     BATTERY_SENSOR,
 
     /**
-     * Commands and alarms in seconds: SF7, 500 kHz, packets of 128 bytes,
-     * 1 data slot per node, no sleep floor. Chosen for 868.3 MHz, the only
-     * centre at which 500 kHz fits the 868.0 to 868.6 MHz sub-band (1 %). It
-     * does not fit at the library default of 869.9 MHz.
+     * Commands and alarms at the default range: SF7, packets of 54 bytes,
+     * 1 data slot per node, the shortest superframe the duty cycle allows.
      *
-     * Superframe 11.2 s (56 slots of 200 ms), up to 11 s per hop, 321 messages
-     * of 118 bytes per node and hour, radio on 42.9 %, duty cycle 1.00 %, up
-     * to 16 nodes (superframe 13.6 s).
+     * Superframe 33.5 s (134 slots of 250 ms), up to 34 s per hop, 107
+     * messages of 44 bytes per node and hour, radio on 17.9 %, duty cycle
+     * 1.00 %, up to 16 nodes (superframe 42.8 s). With 5 nodes, 2 hops deep:
+     * superframe 26.5 s.
      *
-     * For small networks on mains power with short links. Wrong on battery
-     * and for long links: 500 kHz loses about 6 dB of link budget.
+     * For small networks that must react within a minute. Wrong for battery
+     * leaves, for payloads above 44 bytes and for anything that needs an
+     * answer within seconds: at a 1 % duty cycle the superframe cannot be
+     * shorter.
      */
     LOW_LATENCY,
 
     /**
-     * Images and logs: SF7, 250 kHz, the largest packet, 4 data slots per
-     * node. Chosen for 868.3 MHz, in the 868.0 to 868.6 MHz sub-band (1 %).
-     * A 250 kHz channel at the library default of 869.9 MHz crosses the band
-     * edge at 870.0 MHz.
+     * Images and files: SF7, the largest packet (242 bytes), 6 data slots
+     * per node.
      *
-     * Superframe 91.5 s (305 slots of 300 ms), up to 92 s per hop, 157 messages
-     * of 245 bytes per node and hour, radio on 10.8 %, duty cycle 1.00 %, up
-     * to 25 nodes (superframe 102.6 s).
+     * Superframe 250.5 s (501 slots of 500 ms), up to 4.2 min per hop, 86
+     * messages of 232 bytes per node and hour (480 kB per day), radio on
+     * 7.8 %, duty cycle 1.00 %, up to 12 nodes (superframe 254.0 s).
      *
-     * For camera traps and data loggers. Wrong for long links (250 kHz loses
-     * about 3 dB), for more than 25 nodes and for spreading factors above 9.
+     * For camera traps and data loggers. Wrong for commands, for more than
+     * 12 nodes and for any other spreading factor: only SF7 keeps the duty
+     * cycle with 6 data slots.
      */
     HIGH_THROUGHPUT,
 
     /**
-     * Few nodes far apart: SF12, 125 kHz, 1 data slot per node. Chosen for
-     * 869.9 MHz, in the 869.7 to 870.0 MHz sub-band (1 %).
+     * Few nodes far apart: SF12, packets of 30 bytes, 1 data slot per node.
+     * At SF11, SF10 and SF9 the packet is 31, 34 and 39 bytes.
      *
-     * Superframe 806 s (310 slots of 2600 ms), up to 13.4 min per hop, 4
-     * messages of 41 bytes per node and hour, radio on 7.7 %, duty cycle
-     * 1.00 %, up to 20 nodes (superframe 18.9 min).
+     * Superframe 724.5 s (414 slots of 1750 ms), up to 12.1 min per hop, 5
+     * messages of 20 bytes per node and hour, radio on 5.8 %, duty cycle
+     * 1.00 %, up to 15 nodes (superframe 14.8 min). With 5 nodes, 2 hops
+     * deep: superframe 9.3 min.
      *
      * For sparse networks where range matters more than time. Wrong for
-     * anything that must arrive within minutes: joining takes one to two
-     * superframes.
+     * payloads above 20 bytes and for anything that must arrive within
+     * minutes: joining takes one to two superframes.
      */
     LONG_RANGE,
+
+    /**
+     * Up to 50 nodes: SF7, packets of 106 bytes, 3 data slots per node, a
+     * data band of up to 255 slots.
+     *
+     * Superframe 76.8 s (256 slots of 300 ms), up to 77 s per hop, 141
+     * messages of 96 bytes per node and hour, radio on 11.7 %, duty cycle
+     * 1.00 %, up to 50 nodes (superframe 99.6 s, radio on 21 %).
+     *
+     * For large networks on mains power or large batteries. Wrong for small
+     * batteries (every node listens to the control slot of every other
+     * node) and for spreading factors above 9 with more than 11 nodes.
+     */
+    LARGE_NETWORK,
 };
 
 /// Spreading factor argument that keeps the one the preset is designed for
@@ -119,13 +136,14 @@ inline constexpr uint8_t kPresetSpreadingFactor = 0;
  */
 const char* NetworkPresetName(NetworkPreset preset);
 
-/**
- * @brief Centre frequency a preset was chosen for
- *
- * @param preset The preset
- * @return float Frequency in MHz, inside the 863 to 870 MHz band
- */
-float NetworkPresetFrequencyMhz(NetworkPreset preset);
+/// Centre frequency the presets were chosen for (MHz)
+inline constexpr float kPresetFrequencyMhz = 869.9F;
+
+/// Bandwidth every preset sets (kHz)
+inline constexpr float kPresetBandwidthKhz = 125.0F;
+
+/// Transmit power the presets were chosen for (dBm)
+inline constexpr int8_t kPresetPowerDbm = 14;
 
 /**
  * @brief What a configuration gives a network of a given size
@@ -173,13 +191,14 @@ struct NetworkPresetConfig {
     LoRaMeshProtocolConfig protocol;
 
     /**
-     * @brief Configuration of a preset at the frequency it was chosen for
+     * @brief Configuration of a preset at the frequency and power it was
+     *        chosen for
      *
      * @param preset What the network is for
      * @param spreading_factor Spreading factor (7 to 12), or
      *        kPresetSpreadingFactor for the one the preset is designed for
      * @return NetworkPresetConfig The configuration, with the default radio
-     *         type and NetworkPresetFrequencyMhz() as frequency
+     *         type, kPresetFrequencyMhz and kPresetPowerDbm
      */
     static NetworkPresetConfig Create(
         NetworkPreset preset,
@@ -191,12 +210,13 @@ struct NetworkPresetConfig {
      * @param preset What the network is for
      * @param radio Radio settings of the board: type, frequency, power,
      *        coding rate. The preset replaces its spreading factor and
-     *        bandwidth and keeps the frequency
+     *        bandwidth and keeps the rest
      * @param spreading_factor Spreading factor (7 to 12), or
      *        kPresetSpreadingFactor for the one the preset is designed for
      * @return NetworkPresetConfig The configuration. Check it with Validate():
      *         some presets cannot keep their duty cycle at a high spreading
-     *         factor, and a wide channel does not fit every frequency
+     *         factor, and the frequency and the power of the board must suit
+     *         the sub-band
      * @throws std::invalid_argument If RadioConfig rejects the spreading
      *         factor
      */
@@ -233,9 +253,10 @@ struct NetworkPresetConfig {
      * owns its data slots, a routing table frame fits in a slot, and the
      * largest superframe keeps the Network Manager within the target duty
      * cycle with the maximum number of nodes. Between 863 and 870 MHz the
-     * channel must also lie inside one sub-band whose duty cycle limit is not
-     * under the target. Other frequencies and the transmit power are not
-     * checked.
+     * channel must also lie inside one sub-band, and the configured power
+     * and the target duty cycle must not exceed the limits of that sub-band.
+     * The power is compared as configured: antenna gain and cable loss are
+     * not known here. Other frequencies are not checked.
      *
      * @return std::string Empty string if valid, otherwise what to change
      */
