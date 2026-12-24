@@ -115,6 +115,19 @@ class SuperframeService : public ISuperframeService {
     os::TaskProgress& GetTaskProgress() { return update_progress_; }
 
     /**
+     * @brief Time since the service last handled the start of a slot
+     *
+     * A running schedule handles a slot start once per slot, so the value
+     * stays below one slot. It grows when the schedule stops firing, for
+     * example when the superframe start lies far ahead of the clock. The
+     * value comes from the 32-bit millisecond clock and wraps with it.
+     *
+     * @return Milliseconds since the last handled slot start, 0 when the
+     *         service is not running
+     */
+    uint32_t GetTimeSinceLastSlotMs() const;
+
+    /**
      * @brief Make the update task run a loop pass now
      *
      * The task leaves its wait for the next slot boundary, comes round its
@@ -510,6 +523,8 @@ class SuperframeService : public ISuperframeService {
     std::atomic<SuperframeNotificationType> last_notification_{
         SuperframeNotificationType::STARTED};  ///< Last notification sent
     std::atomic<uint16_t> last_slot_;
+    /// Clock value when the start of a slot was last handled
+    std::atomic<uint32_t> last_slot_handled_ms_{0};
     std::atomic<uint32_t> schedule_epoch_{0};  ///< See GetScheduleEpoch()
     uint32_t service_start_time_;
     SuperframeCallback superframe_callback_;

@@ -1019,8 +1019,12 @@ Result LoRaMeshProtocol::StartTaskWatchdog() {
                 " ms is too short, this configuration needs at least " +
                 std::to_string(required_ms) + " ms (slot of " +
                 std::to_string(slot_ms) +
-                " ms). Give the platform's task watchdog that timeout and "
-                "pass it to withTaskWatchdog()");
+                " ms). Give the platform's task watchdog that timeout "
+                "(esp_task_wdt_reconfigure() with timeout_ms = " +
+                std::to_string(required_ms) +
+                ", or esp_task_wdt_init() before ESP-IDF 5) and then call "
+                "withTaskWatchdog(" +
+                std::to_string(required_ms) + ")");
     }
     SetTaskWatchdogActive(true);
     LOG_INFO("Task watchdog: tasks subscribe, timeout %" PRIu32
@@ -1062,6 +1066,14 @@ TaskHealth LoRaMeshProtocol::GetTaskHealth() const {
             superframe_service_->GetTaskProgress();
         health.superframe_task_loops = progress.GetLoopCount();
         health.superframe_task_watched = progress.IsWatched();
+        health.time_since_last_slot_ms =
+            superframe_service_->GetTimeSinceLastSlotMs();
+        const uint32_t superframe_ms =
+            superframe_service_->GetSuperframeDuration();
+        if (superframe_ms != 0) {
+            health.superframes_since_last_slot =
+                health.time_since_last_slot_ms / superframe_ms;
+        }
     }
     if (hardware_) {
         health.radio_task_loops = hardware_->GetRadioTaskLoopCount();

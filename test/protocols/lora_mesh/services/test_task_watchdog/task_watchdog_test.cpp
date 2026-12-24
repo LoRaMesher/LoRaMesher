@@ -245,6 +245,35 @@ TEST_F(TaskWatchdogTest, StartFailsWhenThePlatformTimeoutIsNotKnown) {
     EXPECT_TRUE(WatchedTasksOf(*nodes.front()).empty());
 }
 
+TEST_F(TaskWatchdogTest, AutomaticFormFailsWhenThePlatformValueIsTooShort) {
+    auto nodes = BuildNetwork(WatchedSpec(1, 0));
+    Mock()->SetWatchdogTimeoutMs(500);
+    Result result = StartNode(*nodes.front());
+    ASSERT_FALSE(result);
+    EXPECT_EQ(result.getErrorCode(), LoraMesherErrorCode::kInvalidParameter);
+    const std::string message = result.GetErrorMessage();
+    EXPECT_NE(message.find("500 ms is too short"), std::string::npos)
+        << message;
+    // The message names the call the application must add
+    const TaskHealth health = nodes.front()->protocol->GetTaskHealth();
+    EXPECT_FALSE(health.watchdog_active);
+    EXPECT_EQ(health.watchdog_platform_timeout_ms, 500u);
+    EXPECT_NE(message.find("withTaskWatchdog("), std::string::npos) << message;
+    EXPECT_NE(message.find("esp_task_wdt_reconfigure"), std::string::npos)
+        << message;
+    EXPECT_TRUE(WatchedTasksOf(*nodes.front()).empty());
+}
+
+TEST_F(TaskWatchdogTest, StatedTimeoutWinsOverThePlatformValue) {
+    // The platform value alone would refuse the start
+    auto nodes = BuildNetwork(WatchedSpec(1));
+    Mock()->SetWatchdogTimeoutMs(500);
+    ASSERT_TRUE(StartNode(*nodes.front()));
+    const TaskHealth health = nodes.front()->protocol->GetTaskHealth();
+    EXPECT_TRUE(health.watchdog_active);
+    EXPECT_EQ(health.watchdog_platform_timeout_ms, kStatedTimeoutMs);
+}
+
 TEST_F(TaskWatchdogTest, StatedTimeoutOfZeroTakesThePlatformValue) {
     auto nodes = BuildNetwork(WatchedSpec(1, 0));
     ASSERT_TRUE(StartNode(*nodes.front()));
@@ -301,6 +330,56 @@ TEST_F(TaskWatchdogTest, TaskThatStopsLoopingIsDetected) {
 
     // A power cut ends the blocked task
     ShutdownNode(member);
+}
+
+TEST_F(TaskWatchdogTest, ScheduleThatNeverFiresShowsInTheSlotFigure) {
+    auto nodes = BuildNetwork(WatchedSpec(1));
+    Mock()->SetWatchdogTimeoutMs(kStatedTimeoutMs);
+    TestNode& node = *nodes.front();
+    ASSERT_TRUE(StartNode(node));
+    const uint32_t superframe_ms = node.protocol->GetSuperframeDuration();
+    ASSERT_TRUE(WaitUntilAllThreeWatched(node, superframe_ms * 3));
+    AdvanceTime(superframe_ms * 2);
+
+    auto* superframe = node.protocol->GetSuperframeServiceForTest();
+    const TaskHealth healthy = node.protocol->GetTaskHealth();
+    EXPECT_EQ(healthy.superframes_since_last_slot, 0u);
+    EXPECT_LE(healthy.time_since_last_slot_ms,
+              superframe->GetSlotDuration() + kStepMs);
+    const auto state_before = node.protocol->GetState();
+
+    // The superframe start now lies about 12 days ahead of the clock, as
+    // after a schedule that was not carried across the tick wrap
+    superframe->TestSetSuperframeStartTime(GetRTOS().getTickCount() +
+                                           0x40000000u);
+    AdvanceTime(superframe_ms * 10);
+
+    const TaskHealth stuck = node.protocol->GetTaskHealth();
+    // The node reports the same state and its tasks keep looping and
+    // feeding, so the task watchdog stays quiet
+    EXPECT_EQ(node.protocol->GetState(), state_before);
+    EXPECT_GT(stuck.superframe_task_loops, healthy.superframe_task_loops);
+    EXPECT_GT(stuck.protocol_task_loops, healthy.protocol_task_loops);
+    EXPECT_TRUE(stuck.superframe_task_watched);
+    EXPECT_TRUE(stuck.watchdog_active);
+    EXPECT_TRUE(Mock()->GetWatchdogTrips().empty()) << DescribeTrips();
+    // The slot figure shows it
+    EXPECT_GE(stuck.superframes_since_last_slot, 9u);
+    EXPECT_GE(stuck.time_since_last_slot_ms, superframe_ms * 9);
+    std::cout << "stuck schedule: " << stuck.superframes_since_last_slot
+              << " superframes since the last slot, superframe task loops "
+              << healthy.superframe_task_loops << " -> "
+              << stuck.superframe_task_loops << ", required timeout "
+              << stuck.watchdog_required_timeout_ms << " ms" << std::endl;
+
+    // The superframe task waits at most 5 s for a slot start that lies far
+    // ahead. Only a watchdog timeout shorter than that wait reports it
+    const uint32_t required_ms = TightenWatchdog(nodes);
+    ASSERT_LT(required_ms, 5000u);
+    AdvanceTime(superframe_ms * 2);
+    const auto trips = Mock()->GetWatchdogTrips();
+    ASSERT_FALSE(trips.empty());
+    EXPECT_EQ(trips[0].task_name, "SuperframeUpdate");
 }
 
 TEST_F(TaskWatchdogTest, PausedNodeLeavesTheWatchdogAndComesBack) {

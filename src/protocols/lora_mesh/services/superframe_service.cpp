@@ -85,6 +85,7 @@ Result SuperframeService::StartSuperframe() {
 
     service_start_time_ = current_time;
     last_sync_time_ = current_time;
+    last_slot_handled_ms_ = current_time;
 
     is_running_ = true;
 
@@ -690,6 +691,7 @@ Result SuperframeService::UpdateSuperframeState() {
         }
 
         last_slot_ = current_slot;
+        last_slot_handled_ms_ = GetRTOS().getTickCount();
     }
 
     // Update synchronization status
@@ -951,6 +953,13 @@ uint32_t SuperframeService::CalculateNextEventTimeout() const {
     const uint32_t MAX_TIMEOUT_MS = 5000;  // 5 seconds maximum sleep
     const uint32_t MIN_TIMEOUT_MS = 1;
     return std::max(std::min(timeout, MAX_TIMEOUT_MS), MIN_TIMEOUT_MS);
+}
+
+uint32_t SuperframeService::GetTimeSinceLastSlotMs() const {
+    if (!is_running_) {
+        return 0;
+    }
+    return GetRTOS().getTickCount() - last_slot_handled_ms_.load();
 }
 
 void SuperframeService::WakeUpdateTask() {

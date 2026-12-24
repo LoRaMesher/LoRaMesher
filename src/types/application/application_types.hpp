@@ -80,6 +80,15 @@ struct TaskHealth {
     /// Timeout the platform's task watchdog runs with, as stated to the
     /// builder or as the SDK was built, in ms. 0 when not known
     uint32_t watchdog_platform_timeout_ms = 0;
+
+    /// Time since the superframe schedule last started a slot, in ms. Stays
+    /// below one slot while the schedule runs. 0 while the node is stopped
+    uint32_t time_since_last_slot_ms = 0;
+    /// The same time in whole superframes: 0 while the schedule runs. The
+    /// task watchdog does not see a schedule that stopped firing, because
+    /// the superframe task keeps looping. An application can check this
+    /// figure instead
+    uint32_t superframes_since_last_slot = 0;
 };
 
 /**

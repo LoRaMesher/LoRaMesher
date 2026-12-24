@@ -875,8 +875,11 @@ class LoraMesher::Builder {
      * value too. Must follow withLoRaMeshProtocol().
      *
      * @param platform_timeout_ms Timeout the application gave the task
-     *        watchdog, in milliseconds. 0 takes the value the SDK was built
-     *        with (5 s in the Arduino core)
+     *        watchdog, in milliseconds. 0, the default, takes the value the
+     *        SDK was built with (CONFIG_ESP_TASK_WDT_TIMEOUT_S, 5 s in the
+     *        Arduino core). That is a compile-time value: pass the real one
+     *        when the application changed the timeout at run time with
+     *        esp_task_wdt_reconfigure() or esp_task_wdt_init()
      * @return Builder& Reference to this builder for method chaining
      */
     Builder& withTaskWatchdog(uint32_t platform_timeout_ms = 0) {

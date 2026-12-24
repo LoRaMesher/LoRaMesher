@@ -234,6 +234,14 @@ Other changes:
   fails when the stated timeout is shorter than `max(slot, 1 s) + 2 × time on
   air of the largest frame + 1 s`, and `GetTaskHealth()` reports that value.
   With the switch off nothing subscribes and frames on the air are unchanged.
+  `withTaskWatchdog()` without a value takes the timeout the SDK was built
+  with (`CONFIG_ESP_TASK_WDT_TIMEOUT_S`, 5 s in the Arduino core) and
+  `Start()` fails with the needed value when that is too short.
+  `TaskHealth::time_since_last_slot_ms` and `superframes_since_last_slot`
+  report the time since the slot schedule last started a slot. They show a
+  schedule that stopped firing while the tasks keep looping, which the loop
+  counters and the task watchdog do not see. The library takes no action on
+  it.
   Run in the host simulation only so far. See the README section "Task health
   and the task watchdog".
 - Silent window accessor: `LoraMesher::GetNextSilentWindow(airtime_ms,

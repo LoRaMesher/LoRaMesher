@@ -555,11 +555,36 @@ The library runs three long-lived tasks: the protocol task, the superframe task 
 TaskHealth health = mesher->GetTaskHealth();
 // health.protocol_task_loops, superframe_task_loops, radio_task_loops
 // health.watchdog_required_timeout_ms: the timeout this configuration needs
+// health.superframes_since_last_slot: 0 while the slot schedule runs
 ```
 
-A counter that stands still between two readings means that task no longer runs its loop. The protocol task passes at least every 100 ms and the superframe task at least once per slot while the protocol runs. The radio event task passes once per radio interrupt, so on a quiet channel its counter can stand still. No counter advances while the protocol is stopped or paused, or while the MCU sleeps.
+A counter that stands still between two readings means that task no longer runs its loop. The protocol task passes at least every 100 ms and the superframe task at least once per slot, and never less than once every 5 s, while the protocol runs. The radio event task passes once per radio interrupt, so on a quiet channel its counter can stand still. No counter advances while the protocol is stopped or paused, or while the MCU sleeps.
 
-The tasks can also be put under the ESP-IDF task watchdog. The switch is off by default:
+A task can keep looping while the protocol makes no progress. The case seen on hardware is a slot schedule whose next slot start lies weeks ahead of the clock: the superframe task wakes every 5 s, finds no slot to start and waits again, and the node still reports that it is joined. The loop counters advance and the task watchdog is fed, so neither shows it. `time_since_last_slot_ms` and `superframes_since_last_slot` do: they give the time since the schedule last started a slot, which stays below one slot on a running node.
+
+```cpp
+TaskHealth health = mesher->GetTaskHealth();
+if (health.superframes_since_last_slot >= 3) {
+    // No slot for three superframes: the schedule stopped. The library
+    // takes no action. Restarting the protocol or the node is the
+    // application's decision.
+}
+```
+
+The figure is 0 while the protocol is stopped. It is read from the 32-bit millisecond clock, so it wraps with that clock after 49.7 days. A light sleep longer than a superframe shows in it until the first slot after the wake up, so read it while the node is awake.
+
+The tasks can also be put under the ESP-IDF task watchdog. The switch is off by default. The short form takes the timeout the SDK was built with:
+
+```cpp
+auto mesher = LoraMesher::Builder()
+    .withRadioConfig(radio)
+    .withPinConfig(pins)
+    .withLoRaMeshProtocol(mesh_config)
+    .withTaskWatchdog()                    // 5 s in the Arduino core
+    .Build();
+```
+
+`Start()` compares that timeout with the one the radio settings and the slot duration need. When it is enough the tasks subscribe. When it is not, `Start()` fails and its message names the needed value and the two calls to add. The second form is for an application that sets the watchdog's timeout itself:
 
 ```cpp
 #include <esp_task_wdt.h>
@@ -588,6 +613,8 @@ What it does:
 
 The timeout:
 - The library never changes the watchdog's timeout or its other settings, because the application and other components share that watchdog. `withTaskWatchdog(timeout_ms)` states the timeout the application configured. `withTaskWatchdog()` without a value takes the one the SDK was built with (5 s in the Arduino core).
+- The value without an argument is `CONFIG_ESP_TASK_WDT_TIMEOUT_S` from the SDK's `sdkconfig.h`, read when the library is compiled. ESP-IDF has no call that returns the timeout the watchdog runs with, so the library cannot read it back. The two differ when the application, or another library, called `esp_task_wdt_reconfigure()` or `esp_task_wdt_init()` at run time, and when the watchdog was never started (`CONFIG_ESP_TASK_WDT_INIT` off in an ESP-IDF project). In those cases pass the real value. A watchdog that runs with a shorter timeout than the one the library assumes can restart a healthy node.
+- On a build with no such value (the host build, or an SDK with the task watchdog off) `withTaskWatchdog()` without a value makes `Start()` fail with a message that says the timeout is not known.
 - The timeout must cover the longest time a healthy task stays away from the top of its loop: `max(slot duration, 1 s) + 2 × time on air of the largest frame + 1 s`. A transmission blocks the sending task for the whole time on air. `Start()` fails with a message that names the value when the stated timeout is shorter, and `GetTaskHealth().watchdog_required_timeout_ms` reports it with the switch on or off.
 - Two examples from the host simulation: SF7 at 125 kHz with 500 ms slots needs 2760 ms, so the 5 s of the Arduino core are enough. SF12 at 125 kHz (51-byte frames, 2600 ms slots) needs 8532 ms, so the 5 s are too short and the timeout has to be raised.
 - A node that joins a network whose slots are longer than its timeout covers takes its tasks out of the watchdog, logs a warning and reports `watchdog_active == false`. It does not restart a healthy node.
