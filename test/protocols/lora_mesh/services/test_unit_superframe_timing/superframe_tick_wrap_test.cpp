@@ -115,7 +115,12 @@ TEST_F(SuperframeTickWrapTest, ScheduleContinuesWhenTheTickWrapsInSlotZero) {
 
     mock_->advanceTime(2400);
     EXPECT_EQ(service_->GetCurrentSlot(), 5u);
-    EXPECT_EQ(Transitions(), ScheduleFrom(start, 25));
+
+    // A superframe on the node's own time base reports slot 0 when it starts
+    std::vector<Transition> expected = {{0, true, start}};
+    const std::vector<Transition> later = ScheduleFrom(start, 25);
+    expected.insert(expected.end(), later.begin(), later.end());
+    EXPECT_EQ(Transitions(), expected);
 }
 
 TEST_F(SuperframeTickWrapTest, NoSlotIsSkippedWhenTheTickWrapsInALaterSlot) {
