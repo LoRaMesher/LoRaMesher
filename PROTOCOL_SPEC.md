@@ -2176,7 +2176,7 @@ embedding the warm-restart snapshot (Section 6.5.1):
 | Timing: protocol clock, persistent clock (8), wake deadline, superframe start, superframes completed, slot duration (4 each), slot count (2) | 30 |
 | Membership: manager (2), beacon slot count (2), beacon node count, control slot, data slots, routing-table version (1 each), last sync, last sync beacon, last route cleanup (4 each), light-sleep and deep-sleep clock errors (4, signed ppm) each followed by its sample count (1), schedule offset at the last beacon (2, signed ms) | 32 |
 | Reliable group stream: started, next sequence | 2 |
-| Slot table: count (2); number (2), type (1), target (2) per slot; control slots (1), discovery slots (2), rebuild pending (1) | 6 + 5 per slot |
+| Slot table: count (2); number (2), type (1), target (2) per slot, in slot order from slot 0; control slots (1), discovery slots (2), rebuild pending (1) | 6 + 5 per slot |
 | Routes: count (1); 22 per route, plus 33 of link statistics and 8 of round-trip time when they hold data | 1 + 22 to 63 per route |
 | Reliable unicast sequence streams: count (1); destination (2), next sequence (1) | 1 + 3 per stream |
 | Delivered reliable messages: count (1); source (2), kind (1), highest sequence (1), bitmap (4), last send timestamp (4) | 1 + 12 per stream |

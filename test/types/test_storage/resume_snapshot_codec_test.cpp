@@ -437,6 +437,11 @@ TEST(ResumeSnapshotCodecTest, InvalidContentIsNotEncoded) {
             static_cast<types::protocols::lora_mesh::SlotAllocation::SlotType>(
                 0);
     }));
+    EXPECT_TRUE(rejects(
+        [](ResumeSnapshot& s) { s.schedule.slots.back().slot_number = 1; }));
+    EXPECT_TRUE(rejects([](ResumeSnapshot& s) {
+        s.schedule.slots.erase(s.schedule.slots.begin());
+    }));
     EXPECT_TRUE(rejects([](ResumeSnapshot& s) {
         s.schedule.slots.resize(ResumeSnapshotCodec::kMaxSlots + 1,
                                 s.schedule.slots.front());

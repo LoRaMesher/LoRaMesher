@@ -131,12 +131,12 @@ class ResumeSnapshotCodec {
      * sequence streams and delivery streams name distinct unicast nodes
      * (delivery streams: per kind) and fit their counts; every delivery
      * stream has delivered its highest sequence; seen messages come from
-     * unicast nodes and fit their count; the slot table fits kMaxSlots and
-     * holds known slot types. Open reliable messages fit their count, go to
-     * another unicast node or to a group, differ in destination or sequence
-     * (group messages: in sequence) and carry at most kMaxPendingPayload
-     * bytes. Only group messages have a window deadline and responders, which
-     * are distinct unicast nodes.
+     * unicast nodes and fit their count; the slot table fits kMaxSlots, is in
+     * slot order and holds known slot types. Open reliable messages fit their
+     * count, go to another unicast node or to a group, differ in destination
+     * or sequence (group messages: in sequence) and carry at most
+     * kMaxPendingPayload bytes. Only group messages have a window deadline
+     * and responders, which are distinct unicast nodes.
      */
     static bool IsValid(const ResumeSnapshot& snapshot);
 };
