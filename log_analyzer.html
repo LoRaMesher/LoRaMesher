@@ -1522,6 +1522,44 @@
             [MessageType.NM_CLAIM]: 'NM_CLAIM'
         };
 
+        // Data message types added to the two maps above
+        Object.assign(MessageType, { DATA_BROADCAST: 0x12, DATA_RELIABLE: 0x13, DATA_GROUP: 0x14 });
+        Object.assign(MessageTypeName, {
+            [MessageType.DATA_BROADCAST]: 'DATA_BROADCAST',
+            [MessageType.DATA_RELIABLE]: 'DATA_RELIABLE',
+            [MessageType.DATA_GROUP]: 'DATA_GROUP'
+        });
+
+        // Reads the fields that follow size= (PKT_TX) or snr= (PKT_RX) in a
+        // packet line: next hop, sequence, slot, superframe, node clock and
+        // result (see docs/LOG_FORMAT.md). Returns null for a line of an
+        // earlier capture, which ends at size= or snr=.
+        function parsePktExtras(line) {
+            const m = line.match(/ via=(-|0x[0-9A-Fa-f]+) seq=(-|\d+) slot=(\d+) sf=(\d+) t=(\d+) res=(\w+)/);
+            if (!m) return null;
+            return {
+                via: m[1] === '-' ? null : m[1].slice(2).toUpperCase(),
+                seq: m[2] === '-' ? null : parseInt(m[2]),
+                slot: parseInt(m[3]),
+                superframe: parseInt(m[4]),
+                nodeTime: parseInt(m[5]),
+                result: m[6]
+            };
+        }
+
+        // A capture with PKT_TX lines has every transmission in them, so the
+        // messages read from the "Sending message" and "Transmitting message"
+        // lines of the same capture are left out. The same holds for PKT_RX
+        // and the "RECEIVED MESSAGE" and "PROCESSING" lines. Only messages
+        // from PKT lines have a size.
+        function dropFallbackMessages(messages) {
+            const hasPktTx = messages.some(m => m.direction === 'transmitted' && m.size !== undefined);
+            const hasPktRx = messages.some(m => m.direction === 'received' && m.size !== undefined);
+            if (!hasPktTx && !hasPktRx) return messages;
+            return messages.filter(m => m.size !== undefined ||
+                !((m.direction === 'transmitted' && hasPktTx) || (m.direction === 'received' && hasPktRx)));
+        }
+
         // Helper functions for message type categorization
         function getMainType(type) {
             return type & 0xF0;
@@ -1610,6 +1648,21 @@
         const MessageTypeName={0:'ANY',17:'DATA',33:'ACK',49:'HELLO',
             50:'ROUTE_TABLE',65:'SYNC',66:'JOIN_REQUEST',67:'JOIN_RESPONSE',68:'SLOT_REQUEST',
             69:'SLOT_ALLOCATION',70:'SYNC_BEACON',71:'NM_CLAIM'};
+        Object.assign(MessageType,{DATA_BROADCAST:18,DATA_RELIABLE:19,DATA_GROUP:20});
+        Object.assign(MessageTypeName,{18:'DATA_BROADCAST',19:'DATA_RELIABLE',20:'DATA_GROUP'});
+        function parsePktExtras(line){
+            const m=line.match(/ via=(-|0x[0-9A-Fa-f]+) seq=(-|\\d+) slot=(\\d+) sf=(\\d+) t=(\\d+) res=(\\w+)/);
+            if(!m)return null;
+            return{via:m[1]==='-'?null:m[1].slice(2).toUpperCase(),seq:m[2]==='-'?null:parseInt(m[2]),
+                slot:parseInt(m[3]),superframe:parseInt(m[4]),nodeTime:parseInt(m[5]),result:m[6]};
+        }
+        function dropFallbackMessages(messages){
+            const hasPktTx=messages.some(m=>m.direction==='transmitted'&&m.size!==undefined);
+            const hasPktRx=messages.some(m=>m.direction==='received'&&m.size!==undefined);
+            if(!hasPktTx&&!hasPktRx)return messages;
+            return messages.filter(m=>m.size!==undefined||
+                !((m.direction==='transmitted'&&hasPktTx)||(m.direction==='received'&&hasPktRx)));
+        }
         function getMainType(t){return t&0xF0;}
         function getMessageTypeInfo(typeValue,direction){
             direction=direction||'transmitted';
@@ -1644,6 +1697,8 @@
             let prevTimeOfDayMs=-1, dayOffset=0;
             const MS_PER_DAY=86400000;
             let tsMin=Infinity,tsMax=-Infinity;
+            let lnMin=Infinity,lnMax=-Infinity;
+            let lastStampedTs=null,lastStampedNode='unknown';
 
             for(let i=0;i<lines.length;i++){
                 const line=lines[i].trim().replace(/\\x1b\\[[0-9;]*m/g,'');
@@ -1685,13 +1740,22 @@
                     timestamp=new Date(yr,mo,dy,h,m,s,ms).getTime();hasEpochTimestamps=true;
                     const nm=line.match(/\\[0x([0-9A-Fa-f]+)\\]/);nodeId=nm?nm[1]:'unknown';
                     hasValidTimestamps=true;
+                }else if(lastStampedTs!==null){
+                    timestamp=lastStampedTs;
+                    const nm=line.match(/\\[0x([0-9A-Fa-f]+)\\]/);nodeId=nm?nm[1]:lastStampedNode;
                 }else{
                     timestamp=i+1;
                     const nm=line.match(/\\[0x([0-9A-Fa-f]+)\\]/);nodeId=nm?nm[1]:'unknown';
                 }
 
-                if(timestamp<tsMin)tsMin=timestamp;
-                if(timestamp>tsMax)tsMax=timestamp;
+                if(msMatch||timeMatch||dtMatch||bdtMatch){
+                    lastStampedTs=timestamp;lastStampedNode=nodeId;
+                    if(timestamp<tsMin)tsMin=timestamp;
+                    if(timestamp>tsMax)tsMax=timestamp;
+                }else{
+                    if(timestamp<lnMin)lnMin=timestamp;
+                    if(timestamp>lnMax)lnMax=timestamp;
+                }
 
                 // Track nodes
                 if(nodeId!=='unknown'){
@@ -1710,7 +1774,7 @@
                     const pm=line.match(/PKT_TX dst=0x([0-9A-Fa-f]+) src=0x([0-9A-Fa-f]+) type=0x([0-9A-Fa-f]+) size=(\\d+)/);
                     if(pm){
                         const mti=getMessageTypeInfo('0x'+pm[3],'transmitted');
-                        messages.push({timestamp,from:pm[2].toUpperCase(),to:pm[1].toUpperCase(),type:mti.cssClass,typeName:mti.name,category:mti.category,nodeId,direction:'transmitted',size:parseInt(pm[4]),fileId});
+                        messages.push(Object.assign({timestamp,from:pm[2].toUpperCase(),to:pm[1].toUpperCase(),type:mti.cssClass,typeName:mti.name,category:mti.category,nodeId,direction:'transmitted',size:parseInt(pm[4]),fileId},parsePktExtras(line)));
                         pendingTransmission={timestamp,nodeId,to:pm[1].toUpperCase(),messageTypeInfo:mti};
                     }
                 }
@@ -1719,7 +1783,7 @@
                     const pm=line.match(/PKT_RX src=0x([0-9A-Fa-f]+) dst=0x([0-9A-Fa-f]+) type=0x([0-9A-Fa-f]+) size=(\\d+) rssi=(-?\\d+\\.?\\d*) snr=(-?\\d+\\.?\\d*)/);
                     if(pm){
                         const mti=getMessageTypeInfo('0x'+pm[3],'received');
-                        messages.push({timestamp,from:pm[1].toUpperCase(),to:pm[2].toUpperCase(),type:mti.cssClass,typeName:mti.name,category:mti.category,nodeId,direction:'received',size:parseInt(pm[4]),rssi:parseFloat(pm[5]),snr:parseFloat(pm[6]),fileId});
+                        messages.push(Object.assign({timestamp,from:pm[1].toUpperCase(),to:pm[2].toUpperCase(),type:mti.cssClass,typeName:mti.name,category:mti.category,nodeId,direction:'received',size:parseInt(pm[4]),rssi:parseFloat(pm[5]),snr:parseFloat(pm[6]),fileId},parsePktExtras(line)));
                     }
                 }
 
@@ -1812,7 +1876,10 @@
             const nodesArr=[];
             nodes.forEach((v,k)=>nodesArr.push({id:k,firstSeen:v.firstSeen,lastSeen:v.lastSeen}));
 
-            self.postMessage({type:'done',fileId,events,messages,routingEntries,dataEvents,linkStatsEntries,
+            // A file without any timestamp keeps its line numbers as range
+            if(!hasValidTimestamps){tsMin=lnMin;tsMax=lnMax;}
+
+            self.postMessage({type:'done',fileId,events,messages:dropFallbackMessages(messages),routingEntries,dataEvents,linkStatsEntries,
                 nodes:nodesArr,hasValidTimestamps,hasEpochTimestamps,
                 timeRange:{start:tsMin===Infinity?0:tsMin,end:tsMax===-Infinity?0:tsMax}});
         };
@@ -2272,6 +2339,8 @@
                 let prevTimeOfDayMs = -1;
                 let dayOffset = 0;
                 const MS_PER_DAY = 86400000;
+                let lastStampedTs = null;
+                let lastStampedNode = 'unknown';
 
                 const lines = logContent.split('\n');
                 for (let i = 0; i < lines.length; i++) {
@@ -2344,6 +2413,12 @@
                         const nodeMatch = line.match(/\[0x([0-9A-Fa-f]+)\]/);
                         nodeId = nodeMatch ? nodeMatch[1] : 'unknown';
                         hasValidTimestamps = true;
+                    } else if (lastStampedTs !== null) {
+                        // A line without a timestamp after a stamped line is
+                        // its continuation: same time, same node
+                        timestamp = lastStampedTs;
+                        const nodeMatch = line.match(/\[0x([0-9A-Fa-f]+)\]/);
+                        nodeId = nodeMatch ? nodeMatch[1] : lastStampedNode;
                     } else {
                         // No timestamp found - use line number as pseudo-timestamp
                         lineNumber++;
@@ -2351,10 +2426,16 @@
                         const nodeMatch = line.match(/\[0x([0-9A-Fa-f]+)\]/);
                         nodeId = nodeMatch ? nodeMatch[1] : 'unknown';
                     }
+                    if (msTimestampMatch || timeTimestampMatch || dateTimeTimestampMatch || bracketDateTimeMatch) {
+                        lastStampedTs = timestamp;
+                        lastStampedNode = nodeId;
+                    }
 
                     // Use existing parsing logic
                     pendingTransmission = this.parseLineForFile(line, timestamp, nodeId, fileData, pendingTransmission);
                 }
+
+                fileData.messages = dropFallbackMessages(fileData.messages);
 
                 // Only mark as using line numbers if NO valid timestamps were found
                 if (!hasValidTimestamps) {
@@ -2402,12 +2483,12 @@
                     const src  = pktTxMatch[2].toUpperCase();
                     const size = parseInt(pktTxMatch[4]);
                     const messageTypeInfo = getMessageTypeInfo('0x' + pktTxMatch[3], 'transmitted');
-                    fileData.messages.push({
+                    fileData.messages.push(Object.assign({
                         timestamp, from: src, to: dst,
                         type: messageTypeInfo.cssClass, typeName: messageTypeInfo.name,
                         category: messageTypeInfo.category,
                         nodeId, direction: 'transmitted', size, fileId: fileData.id
-                    });
+                    }, parsePktExtras(line)));
                     return { timestamp, nodeId, to: dst, messageTypeInfo };
                 }
 
@@ -2480,12 +2561,12 @@
                     const rssi = parseFloat(pktRxMatch[5]);
                     const snr  = parseFloat(pktRxMatch[6]);
                     const messageTypeInfo = getMessageTypeInfo('0x' + pktRxMatch[3], 'received');
-                    fileData.messages.push({
+                    fileData.messages.push(Object.assign({
                         timestamp, from: src, to: dst,
                         type: messageTypeInfo.cssClass, typeName: messageTypeInfo.name,
                         category: messageTypeInfo.category,
                         nodeId, direction: 'received', size, rssi, snr, fileId: fileData.id
-                    });
+                    }, parsePktExtras(line)));
                 }
 
                 // Parse message reception - "*** RECEIVED MESSAGE:" pattern
@@ -3431,6 +3512,9 @@
                     case 'JOIN_RESPONSE':                 return 'J';
                     case 'ROUTE_TABLE':                   return 'R';
                     case 'DATA':                          return 'D';
+                    case 'DATA_BROADCAST':
+                    case 'DATA_RELIABLE':
+                    case 'DATA_GROUP':                    return 'D';
                     case 'ACK':                           return 'A';
                     case 'HELLO': case 'SYNC':            return 'H';
                     case 'NM_CLAIM':                          return 'N';
@@ -3614,6 +3698,9 @@
                                 `From: 0x${m.from}  →  To: 0x${m.to}`;
                     if (m.size  !== undefined) lines += `\nSize: ${m.size} B`;
                     if (m.rssi  !== undefined) lines += `\nRSSI: ${m.rssi} dBm  SNR: ${m.snr} dB`;
+                    if (m.via) lines += `\nNext hop: 0x${m.via}  Seq: ${m.seq}`;
+                    if (m.slot !== undefined) lines += `\nSlot: ${m.slot}  Superframe: ${m.superframe}  Node clock: ${m.nodeTime} ms`;
+                    if (m.result !== undefined) lines += `\nResult: ${m.result}`;
                     lines += '\n<i>Click to copy timestamp</i>';
                     return lines;
                 }
@@ -3873,7 +3960,7 @@
                         const typeName = msg.typeName || msg.type.toUpperCase();
                         const category = msg.category || 'unknown';
                         const catIcon = CATEGORY_ICONS[category] || '\u2753';
-                        div.innerHTML = `<div class="message-time">${this.formatTimestamp(msg.timestamp)}</div><div class="message-content"><span class="message-from">0x${msg.from}</span> \u2192 <span class="message-to">0x${msg.to}</span> <span style="margin-left:10px;color:#2c3e50;font-weight:bold;">${typeName}</span> <span style="margin-left:5px;color:#7f8c8d;">${catIcon} ${category}</span> <span style="margin-left:5px;color:#7f8c8d;">${dirIcon} ${direction}</span>${msg.size !== undefined ? ` <span style="margin-left:8px;color:#7f8c8d;font-size:11px;">${msg.size}B</span>` : ''}${msg.rssi !== undefined ? ` <span style="margin-left:5px;color:#7f8c8d;font-size:11px;">RSSI:${msg.rssi}dBm SNR:${msg.snr}dB</span>` : ''}</div>`;
+                        div.innerHTML = `<div class="message-time">${this.formatTimestamp(msg.timestamp)}</div><div class="message-content"><span class="message-from">0x${msg.from}</span> \u2192 <span class="message-to">0x${msg.to}</span> <span style="margin-left:10px;color:#2c3e50;font-weight:bold;">${typeName}</span> <span style="margin-left:5px;color:#7f8c8d;">${catIcon} ${category}</span> <span style="margin-left:5px;color:#7f8c8d;">${dirIcon} ${direction}</span>${msg.size !== undefined ? ` <span style="margin-left:8px;color:#7f8c8d;font-size:11px;">${msg.size}B</span>` : ''}${msg.rssi !== undefined ? ` <span style="margin-left:5px;color:#7f8c8d;font-size:11px;">RSSI:${msg.rssi}dBm SNR:${msg.snr}dB</span>` : ''}${msg.slot !== undefined ? ` <span style="margin-left:5px;color:${msg.result === 'ok' ? '#7f8c8d' : '#c0392b'};font-size:11px;">${msg.via ? `via 0x${msg.via} seq ${msg.seq} ` : ''}slot ${msg.slot} sf ${msg.superframe} ${msg.result}</span>` : ''}</div>`;
                         spacer.appendChild(div);
                     }
                 };
