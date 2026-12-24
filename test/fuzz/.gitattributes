@@ -1,0 +1,6 @@
+# Stored inputs are byte-exact: no end-of-line conversion.
+corpus/** binary
+saved-inputs/** binary
+*.sh text eol=lf
+*.dict text eol=lf
+*.txt text eol=lf

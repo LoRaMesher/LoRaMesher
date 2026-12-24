@@ -1,0 +1,30 @@
+# Saved inputs that still make a harness stop.
+#
+# replay.sh runs each of them and reports "still fails" or "NOW PASSES". A
+# line here never changes the result of the CI job. When a change makes an
+# input pass, remove its line and leave the file in saved-inputs/: from then
+# on the input must pass.
+#
+# Format: <harness>/<file>  # what the harness reports
+#
+# Stack buffer overflow in ToBaseMessage(): a frame parsed from a byte vector
+# with more payload than a BaseMessage holds is serialised again.
+fuzz_codec_broadcast/crash-fc9c8e1009662fcc85af68c8424c48ff701c8b6e          # AddressSanitizer: stack-buffer-overflow, BroadcastMessage::ToBaseMessage
+fuzz_codec_data_msg/crash-994b6e46b810a04ecbf0872459e1fb4755836b1e           # AddressSanitizer: stack-buffer-overflow, DataMessage::ToBaseMessage
+fuzz_codec_join_request/crash-e93558d02f9ff31ea6694c70ed564107949991e4       # AddressSanitizer: stack-buffer-overflow, JoinRequestMessage::ToBaseMessage
+fuzz_codec_join_response/crash-5a4487c74a87b97d5da356826700202770d46ab1      # AddressSanitizer: stack-buffer-overflow, JoinResponseMessage::ToBaseMessage
+#
+# A sync beacon announces fewer slots than the layout the node computes from
+# the same beacon: the slot table holds slots outside the superframe.
+fuzz_rx_single/crash-9311c8ca732752d9bb0bb2786c3d133b631c49c1                # I2 slot number outside the superframe, after a frame
+fuzz_rx_single/crash-f943742cadbf0620b1b41c47eb41214f0826f5a4                # I2 slot number outside the superframe, after a frame
+fuzz_rx_seq/crash-df338c8ba9783764ab486c89e2b2034d29052e08                   # I2 slot number outside the superframe, after a frame
+fuzz_rx_seq/crash-8d2e16f608ea82227898099bf556171460be29fb                   # I2 slot number outside the superframe, after a frame
+#
+# A join response assigns a control slot index at or above max_network_nodes.
+fuzz_rx_single/crash-16b7ce4630669a80531dfbcc7951d471c834dc86                # I6 own control slot index, after a frame
+fuzz_rx_seq/crash-50d78b41a3fded8248ef1e763f61254cf76046b7                   # I6 own control slot index, after a frame
+#
+# A resume blob with a control slot index at or above max_network_nodes is
+# applied.
+fuzz_restore/crash-9c982f4edb1278ce50c248e3c202db41ff6b1ed0                  # I6 own control slot index, after restore
