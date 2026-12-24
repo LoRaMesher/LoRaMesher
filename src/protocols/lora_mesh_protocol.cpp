@@ -1311,9 +1311,26 @@ void LoRaMeshProtocol::ProcessRadioEvents() {
                 if (event->getType() == radio::RadioEventType::kReceived) {
                     // Extract the reception timestamp from the RadioEvent
                     uint32_t reception_timestamp = event->getTimestamp();
-                    network_service_->ProcessReceivedMessage(
+                    // The schedule position is read before the frame is
+                    // processed: a sync beacon moves the schedule
+                    utils::PacketLogRecord record;
+                    const bool log_packet = PacketLogEnabled();
+                    if (log_packet) {
+                        record.received = true;
+                        record.time_ms = reception_timestamp;
+                        record.rssi_dbm = event->getRssi();
+                        record.snr_db = event->getSnr();
+                        utils::DescribePacket(*message, record);
+                        FillSchedulePosition(record);
+                    }
+                    Result processed = network_service_->ProcessReceivedMessage(
                         *message, reception_timestamp, event->getRssi(),
                         event->getSnr());
+                    if (log_packet) {
+                        record.result =
+                            static_cast<int>(processed.getErrorCode());
+                        utils::LogPacket(record);
+                    }
                     // Stay in RX for the rest of any listening window (a
                     // subslotted slot or an RX/CONTROL_RX/SYNC_BEACON_RX slot)
                     // so a later transmission in the same slot is still caught.
@@ -1515,7 +1532,61 @@ Result LoRaMeshProtocol::TrySendGuardedMessage(
     }
 
     message->InvokePreSendCallback();
-    return hardware_->SendMessage(*message);
+    return SendToRadio(*message);
+}
+
+bool LoRaMeshProtocol::PacketLogEnabled() const {
+#if LORAMESHER_LOG_LEVEL > 1
+    return false;
+#else
+    return LOG.IsEnabled(LogLevel::kInfo);
+#endif
+}
+
+void LoRaMeshProtocol::FillSchedulePosition(
+    utils::PacketLogRecord& record) const {
+    const auto stats = superframe_service_->GetSuperframeStats();
+    const uint32_t slot_duration = superframe_service_->GetSlotDuration();
+    const uint32_t total_slots = superframe_service_->GetTotalSlots();
+    uint32_t slot = stats.current_slot;
+    uint32_t superframe = stats.superframes_completed;
+
+    // A frame older than the time spent in the current slot belongs to an
+    // earlier slot: step back one slot per slot duration of extra age
+    const uint32_t age = GetRTOS().getTickCount() - record.time_ms;
+    if (age > stats.time_in_current_slot_ms && slot_duration > 0 &&
+        total_slots > 0) {
+        uint32_t slots_back =
+            (age - stats.time_in_current_slot_ms + slot_duration - 1) /
+            slot_duration;
+        slots_back = std::min(slots_back, total_slots);
+        for (; slots_back > 0; slots_back--) {
+            if (slot > 0) {
+                slot--;
+            } else {
+                slot = total_slots - 1;
+                superframe = superframe > 0 ? superframe - 1 : 0;
+            }
+        }
+    }
+    record.slot = static_cast<uint16_t>(slot);
+    record.superframe = superframe;
+}
+
+Result LoRaMeshProtocol::SendToRadio(const BaseMessage& message) {
+    if (!PacketLogEnabled()) {
+        return hardware_->SendMessage(message);
+    }
+    utils::PacketLogRecord record;
+    record.time_ms = GetRTOS().getTickCount();
+    FillSchedulePosition(record);
+    Result result = hardware_->SendMessage(message);
+    // The line is written after the radio call, so it adds no delay before
+    // the transmission
+    utils::DescribePacket(message, record);
+    record.result = static_cast<int>(result.getErrorCode());
+    utils::LogPacket(record);
+    return result;
 }
 
 uint16_t LoRaMeshProtocol::ComputeSubslotIdentifier(
@@ -1591,7 +1662,7 @@ Result LoRaMeshProtocol::TrySendSubslottedMessage(
     }
 
     message->InvokePreSendCallback();
-    return hardware_->SendMessage(*message);
+    return SendToRadio(*message);
 }
 
 void LoRaMeshProtocol::ProcessSlotMessages(SlotAllocation::SlotType slot_type) {
