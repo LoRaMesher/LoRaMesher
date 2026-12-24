@@ -30,14 +30,17 @@ namespace storage {
  */
 class RtcStateStore : public IStateStore {
    public:
-    /// Largest blob the store holds: a manager snapshot with every member, or
-    /// a member's resume snapshot with about 60 direct neighbours (half of
-    /// the 8 KB RTC slow memory)
+    /// Largest blob the store holds (half of the 8 KB RTC slow memory): a
+    /// manager snapshot with every member, or a member's resume snapshot as
+    /// long as ResumeSnapshotCodec::WorstCaseSize() of its network stays
+    /// below it
     static constexpr size_t kCapacity = 4096;
 
     Result Save(std::span<const uint8_t> data) override;
     std::optional<std::vector<uint8_t>> Load() override;
     void Clear() override;
+
+    size_t Capacity() const override { return kCapacity; }
 };
 
 }  // namespace storage

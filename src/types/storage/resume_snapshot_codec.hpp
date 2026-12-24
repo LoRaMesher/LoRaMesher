@@ -101,6 +101,21 @@ class ResumeSnapshotCodec {
     static size_t EncodedSize(const ResumeSnapshot& snapshot);
 
     /**
+     * @brief Largest blob of a member with no reliable message open
+     *
+     * Counts a route with link statistics and round-trip time and a sequence
+     * stream for each of @p network_nodes nodes, one slot table entry for
+     * each of @p superframe_slots slots, and full delivery-stream and
+     * duplicate caches. Each open reliable message adds
+     * kPendingReliableSize bytes and its payload on top.
+     *
+     * @param network_nodes Nodes the routing table can hold
+     * @param superframe_slots Slots of the superframe the member follows
+     * @return Size in bytes
+     */
+    static size_t WorstCaseSize(size_t network_nodes, size_t superframe_slots);
+
+    /**
      * @brief Encode a snapshot
      *
      * @param snapshot Snapshot to encode

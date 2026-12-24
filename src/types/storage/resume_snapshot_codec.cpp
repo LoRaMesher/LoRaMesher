@@ -5,6 +5,7 @@
 
 #include "types/storage/resume_snapshot_codec.hpp"
 
+#include <algorithm>
 #include <array>
 #include <cstring>
 #include <set>
@@ -378,6 +379,21 @@ size_t ResumeSnapshotCodec::EncodedSize(const ResumeSnapshot& snapshot) {
            snapshot.sequence_streams.size() * kSequenceStreamSize +
            snapshot.delivery_streams.size() * kDeliveryStreamSize +
            snapshot.seen_messages.size() * kSeenMessageSize;
+}
+
+size_t ResumeSnapshotCodec::WorstCaseSize(size_t network_nodes,
+                                          size_t superframe_slots) {
+    const size_t routes = std::min(network_nodes, kMaxRoutes);
+    const size_t streams = std::min(network_nodes, kMaxSequenceStreams);
+    const size_t slots = std::min(superframe_slots, kMaxSlots);
+    // A member holds no control slot reservations
+    const size_t network_blob =
+        SnapshotCodec::kHeaderSize + SnapshotCodec::kCrcSize;
+    return kPrefixSize + network_blob + kStateSize + slots * kSlotSize + 1 +
+           routes * (kRouteSize + kLinkStatsSize + kPathRttSize) + 1 +
+           streams * kSequenceStreamSize + 1 +
+           kMaxDeliveryStreams * kDeliveryStreamSize + 1 +
+           kMaxSeenMessages * kSeenMessageSize + 1 + kCrcSize;
 }
 
 bool ResumeSnapshotCodec::HasMagic(std::span<const uint8_t> data) {
