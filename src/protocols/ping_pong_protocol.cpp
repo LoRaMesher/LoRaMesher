@@ -155,7 +155,8 @@ Result PingPongProtocol::Init(
 
             // If queue is full or error, clean up to avoid memory leak
             if (queue_result != os::QueueResult::kOk) {
-                LOG_ERROR("Error sending to queue %d", queue_result);
+                LOG_ERROR("Error sending to queue %d",
+                          static_cast<int>(queue_result));
                 delete event_ptr;
             }
         });
@@ -201,7 +202,7 @@ void PingPongProtocol::MessageProcessTaskFunction(void* parameters) {
                 protocol->ProcessReceivedRadioEvent(std::move(*event_ptr));
 
             if (!result) {
-                LOG_ERROR(result.GetErrorMessage().c_str());
+                LOG_ERROR("%s", result.GetErrorMessage().c_str());
             }
 
             // Clean up the pointer wrapper

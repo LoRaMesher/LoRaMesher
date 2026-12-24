@@ -108,7 +108,7 @@ Result SuperframeService::StartSuperframe() {
         }
     }
 
-    LOG_INFO("Superframe service started - %d slots, %dms per slot",
+    LOG_INFO("Superframe service started - %d slots, %ums per slot",
              total_slots_.load(), slot_duration_ms_.load());
 
     // Notify update task that superframe has started
@@ -186,7 +186,7 @@ Result SuperframeService::StopSuperframe() {
                     kUpdateTaskStopTimeoutMs);
     }
 
-    LOG_INFO("Superframe service stopped after %d completed superframes",
+    LOG_INFO("Superframe service stopped after %u completed superframes",
              superframes_completed_.load());
 
     return Result::Success();
@@ -223,7 +223,7 @@ Result SuperframeService::HandleNewSuperframe() {
     // Update timing statistics
     UpdateTimingStats();
 
-    LOG_DEBUG("Started superframe #%d", superframes_completed_.load());
+    LOG_DEBUG("Started superframe #%u", superframes_completed_.load());
 
     // Notify callback if set
     SuperframeCallback callback = GetSuperframeCallback();
@@ -570,9 +570,9 @@ Result SuperframeService::SynchronizeWith(uint32_t external_slot_start_time,
     LOG_INFO("[TIMING_SYNC]   calculated_superframe_start: %u ms",
              external_slot_start_time);
     LOG_INFO(
-        "[TIMING_SYNC] Previous superframe start time: %dms, new start "
+        "[TIMING_SYNC] Previous superframe start time: %ums, new start "
         "time: "
-        "%dms",
+        "%ums",
         old_start, external_slot_start_time);
 
     // TODO: Old_start should be stored and used here. This won't work now because

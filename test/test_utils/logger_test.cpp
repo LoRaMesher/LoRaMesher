@@ -195,3 +195,44 @@ TEST_F(LoggerTest, IsEnabledFollowsTheRunTimeLevel) {
     EXPECT_TRUE(LOG.IsEnabled(LogLevel::kDebug));
 }
 
+TEST_F(LoggerTest, MacrosFormatAndFilterByRunTimeLevel) {
+    auto handler = std::make_unique<CountingLogHandler>();
+    auto* raw = handler.get();
+    std::unique_ptr<LogHandler> previous = LOG.SetHandler(std::move(handler));
+
+    LOG.SetLogLevel(LogLevel::kWarning);
+    LOG_INFO("info %d", 1);
+    LOG_DEBUG("debug %d", 2);
+    EXPECT_EQ(raw->writes_, 0);
+
+    LOG_WARNING("warning %s %u", "text", 3u);
+    EXPECT_EQ(raw->writes_, 1);
+    EXPECT_EQ(raw->last_message_, "warning text 3");
+    EXPECT_EQ(raw->last_level_, LogLevel::kWarning);
+
+    LOG_ERROR("no arguments");
+    EXPECT_EQ(raw->writes_, 2);
+    EXPECT_EQ(raw->last_message_, "no arguments");
+
+    LOG.SetLogLevel(LogLevel::kDebug);
+    LOG.SetHandler(std::move(previous));
+}
+
+/**
+ * @brief A macro above the compile-time level writes nothing and does not
+ * evaluate its arguments.
+ */
+TEST_F(LoggerTest, CompiledOutMacroWritesNothing) {
+    auto handler = std::make_unique<CountingLogHandler>();
+    auto* raw = handler.get();
+    std::unique_ptr<LogHandler> previous = LOG.SetHandler(std::move(handler));
+    LOG.SetLogLevel(LogLevel::kDebug);
+
+    int evaluations = 0;
+    LORAMESHER_LOG_CHECK_ONLY(LogLevel::kError, "value %d", ++evaluations);
+
+    EXPECT_EQ(raw->writes_, 0);
+    EXPECT_EQ(evaluations, 0);
+
+    LOG.SetHandler(std::move(previous));
+}

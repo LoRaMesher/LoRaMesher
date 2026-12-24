@@ -101,7 +101,7 @@ void ReliableDelivery::Attempt(PendingEntry& entry, uint32_t now,
         if (entry.consecutive_requeues >=
             entry.policy.max_consecutive_requeues) {
             LOG_WARNING(
-                "Reliable seq=%u could not be queued after %u tries (%s)",
+                "Reliable seq=%u could not be queued after %d tries (%s)",
                 entry.id.seq, entry.consecutive_requeues + 1,
                 sent.GetErrorMessage().c_str());
             Finish(entry, Outcome::Failed);

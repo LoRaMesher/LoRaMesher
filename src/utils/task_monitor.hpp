@@ -151,11 +151,8 @@ class TaskMonitor {
    private:
     // Separate function to handle logging to avoid stack pressure in main function
     static void log_stack_warning(const char* task_name, uint32_t watermark) {
-        static char buffer[50];  // Static buffer to avoid stack allocation
-        snprintf(buffer, sizeof(buffer), "Stack warning %s: %u\n", task_name,
-                 static_cast<unsigned>(watermark));
-
-        LOG_WARNING(buffer);
+        LOG_WARNING("Stack warning %s: %u", task_name,
+                    static_cast<unsigned>(watermark));
     }
 
     struct Registry {

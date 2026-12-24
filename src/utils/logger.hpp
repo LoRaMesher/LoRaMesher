@@ -13,6 +13,15 @@
 #include <iostream>
 #endif
 
+// Marks a member function as printf-like so the compiler checks each format
+// string against its arguments. Indices count the implicit object as 1.
+#if defined(__GNUC__) || defined(__clang__)
+#define LORAMESHER_PRINTF_FORMAT(format_index, first_arg_index) \
+    __attribute__((format(printf, format_index, first_arg_index)))
+#else
+#define LORAMESHER_PRINTF_FORMAT(format_index, first_arg_index)
+#endif
+
 namespace loramesher {
 
 #ifndef LOGGER_DISABLE_COLORS
@@ -258,7 +267,8 @@ class Logger {
      * @param ... Variable arguments for formatting.
      * @thread_safety Thread-safe
      */
-    void Log(LogLevel level, const char* format, ...);
+    void Log(LogLevel level, const char* format, ...)
+        LORAMESHER_PRINTF_FORMAT(3, 4);
 
     /**
      * @brief Log a formatted message from an argument list.
@@ -267,7 +277,8 @@ class Logger {
      * @param args Arguments for formatting.
      * @thread_safety Thread-safe
      */
-    void LogV(LogLevel level, const char* format, va_list args);
+    void LogV(LogLevel level, const char* format, va_list args)
+        LORAMESHER_PRINTF_FORMAT(3, 0);
 
     /**
      * @brief Flushes all pending log messages.
@@ -281,10 +292,10 @@ class Logger {
     void Flush();
 
     // Convenience methods for different log levels with formatting
-    void Debug(const char* format, ...);
-    void Info(const char* format, ...);
-    void Warning(const char* format, ...);
-    void Error(const char* format, ...);
+    void Debug(const char* format, ...) LORAMESHER_PRINTF_FORMAT(2, 3);
+    void Info(const char* format, ...) LORAMESHER_PRINTF_FORMAT(2, 3);
+    void Warning(const char* format, ...) LORAMESHER_PRINTF_FORMAT(2, 3);
+    void Error(const char* format, ...) LORAMESHER_PRINTF_FORMAT(2, 3);
 
     Logger(const Logger&) = delete;
     Logger& operator=(const Logger&) = delete;
@@ -315,36 +326,51 @@ extern Logger LOG;
 // The resulting -Wgnu-zero-variadic-macro-arguments warning is suppressed in
 // CMakeLists.txt when building with Clang.
 // See: https://github.com/danmar/simplecpp/issues/191
+//
+// Every macro goes straight to Logger::Log, which carries the printf format
+// attribute, so the compiler checks the format string of each call. A macro
+// above the compile-time level keeps that check in a branch that is never
+// taken: the call and its format string are not part of the binary.
+#define LORAMESHER_LOG_CALL(level, fmt, ...) \
+    loramesher::LOG.Log(level, fmt, ##__VA_ARGS__)
+#define LORAMESHER_LOG_CHECK_ONLY(level, fmt, ...)          \
+    do {                                                    \
+        if (false) {                                        \
+            LORAMESHER_LOG_CALL(level, fmt, ##__VA_ARGS__); \
+        }                                                   \
+    } while (0)
+
 #if LORAMESHER_LOG_LEVEL <= 0
-#define LOG_DEBUG(fmt, ...) loramesher::LOG.Debug(fmt, ##__VA_ARGS__)
+#define LOG_DEBUG(fmt, ...) \
+    LORAMESHER_LOG_CALL(loramesher::LogLevel::kDebug, fmt, ##__VA_ARGS__)
 #else
 #define LOG_DEBUG(fmt, ...) \
-    do {                    \
-    } while (0)  // Compiles to nothing
+    LORAMESHER_LOG_CHECK_ONLY(loramesher::LogLevel::kDebug, fmt, ##__VA_ARGS__)
 #endif
 
 #if LORAMESHER_LOG_LEVEL <= 1
-#define LOG_INFO(fmt, ...) loramesher::LOG.Info(fmt, ##__VA_ARGS__)
+#define LOG_INFO(fmt, ...) \
+    LORAMESHER_LOG_CALL(loramesher::LogLevel::kInfo, fmt, ##__VA_ARGS__)
 #else
 #define LOG_INFO(fmt, ...) \
-    do {                   \
-    } while (0)
+    LORAMESHER_LOG_CHECK_ONLY(loramesher::LogLevel::kInfo, fmt, ##__VA_ARGS__)
 #endif
 
 #if LORAMESHER_LOG_LEVEL <= 2
-#define LOG_WARNING(fmt, ...) loramesher::LOG.Warning(fmt, ##__VA_ARGS__)
-#else
 #define LOG_WARNING(fmt, ...) \
-    do {                      \
-    } while (0)
+    LORAMESHER_LOG_CALL(loramesher::LogLevel::kWarning, fmt, ##__VA_ARGS__)
+#else
+#define LOG_WARNING(fmt, ...)                                      \
+    LORAMESHER_LOG_CHECK_ONLY(loramesher::LogLevel::kWarning, fmt, \
+                              ##__VA_ARGS__)
 #endif
 
 #if LORAMESHER_LOG_LEVEL <= 3
-#define LOG_ERROR(fmt, ...) loramesher::LOG.Error(fmt, ##__VA_ARGS__)
+#define LOG_ERROR(fmt, ...) \
+    LORAMESHER_LOG_CALL(loramesher::LogLevel::kError, fmt, ##__VA_ARGS__)
 #else
 #define LOG_ERROR(fmt, ...) \
-    do {                    \
-    } while (0)
+    LORAMESHER_LOG_CHECK_ONLY(loramesher::LogLevel::kError, fmt, ##__VA_ARGS__)
 #endif
 
 #define LOG_FLUSH() loramesher::LOG.Flush()

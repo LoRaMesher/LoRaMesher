@@ -718,7 +718,7 @@ Result NetworkService::StartDiscovery(uint32_t discovery_timeout_ms) {
             manager_resume_listen_ms_, network_id_.load());
     }
 
-    LOG_INFO("Starting network discovery, timeout: %d ms, current time: %d ms",
+    LOG_INFO("Starting network discovery, timeout: %u ms, current time: %u ms",
              discovery_timeout_ms, discovery_start_time_);
 
     // Start discovery process
@@ -1135,7 +1135,7 @@ Result NetworkService::StartJoining(AddressType /* manager_address */,
     // Record discovery start time
     joining_start_time_ = GetRTOS().getTickCount();
 
-    LOG_INFO("Starting network joining, timeout: %d ms, current time: %d ms",
+    LOG_INFO("Starting network joining, timeout: %u ms, current time: %u ms",
              join_timeout_ms, joining_start_time_);
 
     // Set power-efficient slot allocation for joining
@@ -1195,7 +1195,7 @@ Result NetworkService::ProcessReceivedMessage(const BaseMessage& message,
         "*** RECEIVED MESSAGE: type 0x%02X from 0x%04X to 0x%04X (my state: "
         "%d, "
         "timestamp: %u) ***",
-        static_cast<int>(message.GetType()), message.GetSource(),
+        static_cast<unsigned>(message.GetType()), message.GetSource(),
         message.GetDestination(), static_cast<int>(state_.load()),
         reception_timestamp);
 
@@ -1203,7 +1203,8 @@ Result NetworkService::ProcessReceivedMessage(const BaseMessage& message,
     // source leaves no trace in the routing, delivery or duplicate state
     if (!IsUnicastAddress(message.GetSource())) {
         LOG_WARNING("Dropping frame type 0x%02X from non-unicast source 0x%04X",
-                    static_cast<int>(message.GetType()), message.GetSource());
+                    static_cast<unsigned>(message.GetType()),
+                    message.GetSource());
         return Result(LoraMesherErrorCode::kInvalidParameter,
                       "Frame source is not a unicast address");
     }
@@ -1608,7 +1609,7 @@ Result NetworkService::PerformTimingSynchronization(
     uint16_t slot_duration = sync_beacon.GetSlotDuration();
 
     LOG_DEBUG(
-        "%s sync beacon timing: duration %d ms, slots %d, slot_duration %d ms",
+        "%s sync beacon timing: duration %u ms, slots %d, slot_duration %d ms",
         context_name.c_str(), superframe_duration, total_slots, slot_duration);
 
     // Skip the disruptive stop/sync/start cycle when drift is small and the

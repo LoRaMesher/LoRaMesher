@@ -537,7 +537,7 @@ void RadioLibRadio::HandleInterrupt() {
 
     Result result = current_module_->readData(rx_buffer_, length);
     if (!result) {
-        LOG_WARNING(result.GetErrorMessage().c_str());
+        LOG_WARNING("%s", result.GetErrorMessage().c_str());
         current_module_->StartReceive();
         lock.unlock();
         return;
@@ -575,7 +575,7 @@ void RadioLibRadio::HandleInterrupt() {
         "PKT_RX src=0x%04X dst=0x%04X type=0x%02X size=%u rssi=%.1f snr=%.1f",
         static_cast<unsigned>(message_optional->GetHeader().GetSource()),
         static_cast<unsigned>(message_optional->GetHeader().GetDestination()),
-        static_cast<int>(message_optional->GetHeader().GetType()),
+        static_cast<unsigned>(message_optional->GetHeader().GetType()),
         static_cast<unsigned>(length), static_cast<double>(last_packet_rssi_),
         static_cast<double>(last_packet_snr_));
 

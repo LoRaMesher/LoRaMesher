@@ -623,13 +623,13 @@ class RTOSMock : public RTOS {
 
         if (!task_info) {
             LOG_WARNING(
-                "MOCK: Failed to find task with thread ID %p for suspension",
-                thread_id);
+                "MOCK: Failed to find task with thread ID %zu for suspension",
+                std::hash<std::thread::id>{}(thread_id));
             return false;
         }
 
-        LOG_DEBUG("MOCK: Suspending task '%s' (thread ID: %p)",
-                  task_name.c_str(), thread_id);
+        LOG_DEBUG("MOCK: Suspending task '%s' (thread ID: %zu)",
+                  task_name.c_str(), std::hash<std::thread::id>{}(thread_id));
 
         // Set up confirmation mechanism
         bool already_suspended = false;
@@ -767,8 +767,8 @@ class RTOSMock : public RTOS {
 
         if (!task_info) {
             LOG_WARNING(
-                "MOCK: Failed to find task with thread ID %p for resume",
-                thread_id);
+                "MOCK: Failed to find task with thread ID %zu for resume",
+                std::hash<std::thread::id>{}(thread_id));
             return false;
         }
 
