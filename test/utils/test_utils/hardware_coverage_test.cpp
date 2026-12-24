@@ -401,7 +401,11 @@ TEST_F(HardwareManagerTest, InterruptDrivenSendStartsTheSameBytes) {
 
     // Both frames are in the duty cycle ledger
     EXPECT_EQ(hardware_manager_->GetDutyCycleStatus().frames, 2u);
-    ::testing::Mock::VerifyAndClearExpectations(&mock);
+
+    // The second frame is still in the air and the radio task asks the
+    // module about it whenever it runs. The task ends here, while the
+    // objects the expectations refer to exist.
+    hardware_manager_.reset();
 }
 
 INSTANTIATE_TEST_SUITE_P(MessagePool, HardwareManagerSendTest,

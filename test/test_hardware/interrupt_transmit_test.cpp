@@ -393,7 +393,10 @@ TEST_F(InterruptTransmitTest, AFrameIsReceivedRightAfterATransmit) {
     ASSERT_EQ(received_frames_.size(), 1u);
     EXPECT_EQ(received_frames_[0], incoming_bytes);
     EXPECT_EQ(radio_->getState(), RadioState::kReceive);
-    ::testing::Mock::VerifyAndClearExpectations(&mock);
+
+    // The radio task ends here, while the objects the expectations refer to
+    // exist
+    radio_.reset();
 }
 
 TEST_F(InterruptTransmitTest, ALateWakeOfAnEndedFrameChangesNothing) {
