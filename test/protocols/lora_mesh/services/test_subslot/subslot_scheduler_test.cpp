@@ -352,7 +352,8 @@ TEST(SubslotSchedulerTest, DefaultRadioSyncBeaconFitsEverySubslot) {
     }
 }
 
-TEST(SubslotSchedulerTest, SyncBeaconFrameFitsItsSubslotAtEverySpreadingFactor) {
+TEST(SubslotSchedulerTest,
+     SyncBeaconFrameFitsItsSubslotAtEverySpreadingFactor) {
     // 125 kHz, CR 4/5, 8-symbol preamble. The slot is sized for a 255-byte
     // packet and the sync beacon slot is laid out for the beacon frame, so
     // every beacon ends inside its own subslot window and leaves the

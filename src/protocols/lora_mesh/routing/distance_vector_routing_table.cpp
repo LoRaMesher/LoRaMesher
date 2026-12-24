@@ -168,8 +168,8 @@ bool DistanceVectorRoutingTable::CountAdvertisementForInactiveRoute(
     auto old_hop_it = GetNode(node.next_hop);
     bool old_hop_alive = old_hop_it != nodes_.end() && old_hop_it->is_active;
     const bool from_next_hop = advertisement.via == node.next_hop;
-    const bool adopt_advertised_path =
-        advertisement.from_routing_message ? !old_hop_alive || from_next_hop
+    const bool adopt_advertised_path = advertisement.from_routing_message
+                                           ? !old_hop_alive || from_next_hop
                                            : !old_hop_alive && !from_next_hop;
     if (adopt_advertised_path) {
         if (advertisement.from_routing_message) {
