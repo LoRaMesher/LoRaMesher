@@ -695,5 +695,67 @@ TEST_F(LoRaMeshConfigTest, NetworkManagerNeverDeepSleeps) {
     EXPECT_NE(config.Validate(), "");
 }
 
+/**
+ * @brief Two slot configurations that differ in any one member are not equal.
+ *
+ * The structured binding names every member of SlotConfig, so this test stops
+ * compiling when a member is added. The new member then gets its name here,
+ * its line below and its comparison in SlotConfig::operator==.
+ */
+TEST(SlotConfigTest, EqualityComparesEveryMember) {
+    const SlotConfig base;
+    SlotConfig probe;
+    auto& [default_data_slots, max_data_slots, max_network_nodes,
+           discovery_slots_per_hop, churn_margin_slots, target_duty_cycle,
+           min_sleep_fraction, min_superframe_slots, max_superframe_slots,
+           data_band_order] = probe;
+    EXPECT_TRUE(probe == base);
+
+    default_data_slots = static_cast<uint8_t>(base.default_data_slots + 1);
+    EXPECT_FALSE(probe == base) << "default_data_slots";
+    probe = base;
+
+    max_data_slots = static_cast<uint8_t>(base.max_data_slots + 1);
+    EXPECT_FALSE(probe == base) << "max_data_slots";
+    probe = base;
+
+    max_network_nodes = static_cast<uint8_t>(base.max_network_nodes + 1);
+    EXPECT_FALSE(probe == base) << "max_network_nodes";
+    probe = base;
+
+    discovery_slots_per_hop =
+        static_cast<uint8_t>(base.discovery_slots_per_hop + 1);
+    EXPECT_FALSE(probe == base) << "discovery_slots_per_hop";
+    probe = base;
+
+    churn_margin_slots = static_cast<uint8_t>(base.churn_margin_slots + 1);
+    EXPECT_FALSE(probe == base) << "churn_margin_slots";
+    probe = base;
+
+    target_duty_cycle = base.target_duty_cycle * 2.0F;
+    EXPECT_FALSE(probe == base) << "target_duty_cycle";
+    probe = base;
+
+    min_sleep_fraction = base.min_sleep_fraction / 2.0F;
+    EXPECT_FALSE(probe == base) << "min_sleep_fraction";
+    probe = base;
+
+    min_superframe_slots =
+        static_cast<SlotCount>(base.min_superframe_slots + 1);
+    EXPECT_FALSE(probe == base) << "min_superframe_slots";
+    probe = base;
+
+    max_superframe_slots =
+        static_cast<SlotCount>(base.max_superframe_slots - 1);
+    EXPECT_FALSE(probe == base) << "max_superframe_slots";
+    probe = base;
+
+    data_band_order = DataBandOrder::INTERLEAVED;
+    EXPECT_FALSE(probe == base) << "data_band_order";
+    probe = base;
+
+    EXPECT_TRUE(probe == base);
+}
+
 }  // namespace test
 }  // namespace loramesher

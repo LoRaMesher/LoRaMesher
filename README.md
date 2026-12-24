@@ -83,6 +83,7 @@ You can join LoRaMesher's and LoRaChat's developers and users on **[Discord](htt
 2. Clone this repository.
 3. Open PlatformIO Home → **Projects** → **Add Existing** → pick the example below that matches your use case.
 4. Build with PlatformIO (⌘/Ctrl+Alt+B). The examples pin `platform = espressif32@8.0.0` and are tested with RadioLib 7.8.1.
+   The library is also compiled with `platform = espressif32@6.5.0` (GCC 8.4, Arduino core 2.0.14): `examples/simple_example` builds there for `ttgo-lora32-v1`. Other platform versions are not built.
 5. Upload to your LoRa board (tested on TTGO T-Beam v1.1).
 
 | Example | Use when |

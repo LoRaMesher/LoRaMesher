@@ -94,7 +94,24 @@ struct SlotConfig {
         return result;
     }
 
-    bool operator==(const SlotConfig& other) const = default;
+    /**
+     * @brief Compares every member
+     *
+     * Written out member by member so that compilers without defaulted
+     * comparison operators build it. A new member must be added here.
+     */
+    bool operator==(const SlotConfig& other) const {
+        return default_data_slots == other.default_data_slots &&
+               max_data_slots == other.max_data_slots &&
+               max_network_nodes == other.max_network_nodes &&
+               discovery_slots_per_hop == other.discovery_slots_per_hop &&
+               churn_margin_slots == other.churn_margin_slots &&
+               target_duty_cycle == other.target_duty_cycle &&
+               min_sleep_fraction == other.min_sleep_fraction &&
+               min_superframe_slots == other.min_superframe_slots &&
+               max_superframe_slots == other.max_superframe_slots &&
+               data_band_order == other.data_band_order;
+    }
 };
 
 /**
