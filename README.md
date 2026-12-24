@@ -359,7 +359,7 @@ mesher->Start();  // after a deep sleep: resumes the membership
 - Deep sleep needs `RtcStateStore`: it is written before every sleep, so with `NvsStateStore`
   (flash) the node logs a warning and only light-sleeps.
 - The saved state has to fit the store (4096 bytes for `RtcStateStore`). Its largest size is
-  `586 + 5 × superframe slots + 66 × nodes` bytes: 36 nodes at 223 slots, 14 nodes at 512 slots.
+  `747 + 5 × superframe slots + 66 × nodes` bytes: 33 nodes at 223 slots, 11 nodes at 512 slots.
   At start the node logs a warning when `max_network_nodes` and `max_superframe_slots` allow a
   state that does not fit, and `LoRaMeshProtocol::CheckResumeStateCapacity(config)` returns the
   same answer to your code. A node whose state does not fit stays awake and loses nothing. Set

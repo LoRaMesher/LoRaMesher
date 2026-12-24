@@ -65,9 +65,9 @@ For #216, give every node of a network the same route timeout.
 - Build flag `LORAMESHER_MAX_SLOTS` (default 512) sets the largest superframe
   a node can schedule.
 - `Configure` warns when the state a deep-sleeping member saves can outgrow
-  the state store. The largest size is `586 + 5 × superframe slots + 66 ×
-  nodes` bytes, so the 4096 bytes of an `RtcStateStore` hold 36 nodes at 223
-  slots and 14 nodes at 512 slots, fewer than documented before. The warning
+  the state store. The largest size is `747 + 5 × superframe slots + 66 ×
+  nodes` bytes, so the 4096 bytes of an `RtcStateStore` hold 33 nodes at 223
+  slots and 11 nodes at 512 slots, fewer than documented before. The warning
   gives both sizes and the number of nodes that always fits.
   `LoRaMeshProtocol::CheckResumeStateCapacity()`,
   `ResumeSnapshotCodec::WorstCaseSize()` and `IStateStore::Capacity()` give

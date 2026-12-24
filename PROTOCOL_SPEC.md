@@ -2301,12 +2301,12 @@ Flag bit 0 of an open reliable message is exponential backoff, bit 1 an attempt 
 queued and waits to be repeated, bit 2 that this attempt is a retransmission.
 
 A member with a few neighbours saves about 300 bytes. With no reliable message open, the largest
-snapshot of a member is `586 + 5 × S + 66 × N` bytes (`ResumeSnapshotCodec::WorstCaseSize`), for a
+snapshot of a member is `747 + 5 × S + 66 × N` bytes (`ResumeSnapshotCodec::WorstCaseSize`), for a
 superframe of `S` slots and `N` nodes that each have a route with link statistics and round-trip
 time and a sequence stream, with the delivery-stream and duplicate caches full. The slot table is
-saved whole, SLEEP slots included. In the 4 096 bytes of an `RtcStateStore` that is 45 nodes at 100
-slots, 36 at 223 slots and 14 at 512 slots. 50 nodes with the 156 active slots of their one-hop
-network already take 4 666 bytes. `Configure` computes the size for `max_network_nodes` and
+saved whole, SLEEP slots included. In the 4 096 bytes of an `RtcStateStore` that is 43 nodes at 100
+slots, 33 at 223 slots and 11 at 512 slots. 50 nodes with the 156 active slots of their one-hop
+network already take 4 827 bytes. `Configure` computes the size for `max_network_nodes` and
 `max_superframe_slots` when deep sleep is enabled, compares it with `IStateStore::Capacity()` and
 logs a warning with both sizes and the number of nodes that always fits
 (`LoRaMeshProtocol::CheckResumeStateCapacity`). The check does not refuse the configuration: a
