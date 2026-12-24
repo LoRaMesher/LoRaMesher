@@ -70,6 +70,15 @@ std::optional<DataMessage> DataMessage::CreateFromSerialized(
         return std::nullopt;
     }
 
+    // The frame holds the payload its base header announces, no more than a
+    // BaseMessage carries
+    auto announced =
+        BaseMessage::AnnouncedPayloadSize(data, DataHeader::DataFieldsSize());
+    if (!announced) {
+        LOG_ERROR("Invalid length for data message: %zu bytes", data.size());
+        return std::nullopt;
+    }
+
     utils::ByteDeserializer deserializer(data);
 
     // Deserialize the header
@@ -79,15 +88,10 @@ std::optional<DataMessage> DataMessage::CreateFromSerialized(
         return std::nullopt;
     }
 
-    // Read any payload that might be present
-    std::vector<uint8_t> payload;
-    if (data.size() > kMinHeaderSize) {
-        size_t payload_size = data.size() - kMinHeaderSize;
-        payload.resize(payload_size);
-
-        // Copy the remaining data as payload
-        std::copy(data.begin() + kMinHeaderSize, data.end(), payload.begin());
-    }
+    // The user payload follows the data fields, up to the announced length
+    std::vector<uint8_t> payload(
+        data.begin() + kMinHeaderSize,
+        data.begin() + BaseHeader::Size() + *announced);
 
     return DataMessage(*header, payload);
 }
@@ -175,7 +179,13 @@ BaseMessage DataMessage::ToBaseMessage() const {
     size_t total_payload_size = DataHeader::DataFieldsSize() + payload_.size();
 
     std::array<uint8_t, BaseMessage::kMaxPayloadSize> payload_buf{};
-    utils::ByteSerializer serializer(payload_buf.data(), total_payload_size);
+    if (total_payload_size > payload_buf.size()) {
+        LOG_ERROR("Data message payload too large: %zu > %zu",
+                  total_payload_size, payload_buf.size());
+        return BaseMessage(header_.GetDestination(), header_.GetSource(),
+                           header_.GetType(), {});
+    }
+    utils::ByteSerializer serializer(payload_buf.data(), payload_buf.size());
 
     // Serialize only the DATA specific fields (not the BaseHeader part)
     serializer.WriteUint16(header_.GetNextHop());
@@ -194,6 +204,12 @@ BaseMessage DataMessage::ToBaseMessage() const {
 }
 
 std::optional<std::vector<uint8_t>> DataMessage::Serialize() const {
+    if (GetTotalSize() > BaseMessage::kMaxSerializedSize) {
+        LOG_ERROR("Data message too large: %zu > %zu", GetTotalSize(),
+                  BaseMessage::kMaxSerializedSize);
+        return std::nullopt;
+    }
+
     // Create a buffer for the serialized message
     std::vector<uint8_t> serialized(GetTotalSize());
     utils::ByteSerializer serializer(serialized);
