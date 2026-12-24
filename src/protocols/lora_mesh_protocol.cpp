@@ -250,7 +250,8 @@ Result LoRaMeshProtocol::WireCallbacks() {
     superframe_service_->SetSuperframeCallback(
         [this](uint16_t slot, bool new_superframe) {
             SlotTransitionData data{slot, new_superframe,
-                                    superframe_service_->GetTimeInSlot()};
+                                    superframe_service_->GetTimeInSlot(),
+                                    superframe_service_->GetScheduleEpoch()};
             GetRTOS().SendToQueue(slot_transition_queue_, &data, 0);
             NotifyProtocolTask(ProtocolNotificationType::SLOT_TRANSITION);
         });
@@ -1171,6 +1172,12 @@ void LoRaMeshProtocol::ProtocolTaskFunction(void* parameters) {
                     while (rtos.ReceiveFromQueue(
                                protocol->slot_transition_queue_, &data, 0) ==
                            os::QueueResult::kOk) {
+                        // The superframe was restarted at slot 0 after this
+                        // slot was reported
+                        if (data.schedule_epoch !=
+                            protocol->superframe_service_->GetScheduleEpoch()) {
+                            continue;
+                        }
                         protocol->current_slot_arrival_time_ms_ =
                             data.arrival_time_ms;
                         protocol->OnSlotTransition(data.slot,

@@ -65,6 +65,8 @@ class LoRaMeshProtocol : public Protocol {
         bool new_superframe;
         uint32_t
             arrival_time_ms;  ///< GetTimeInSlot() captured when the superframe callback fired
+        uint32_t
+            schedule_epoch;  ///< GetScheduleEpoch() captured when the superframe callback fired
     };
 
     /**
