@@ -350,6 +350,141 @@ TEST_F(InterruptTransmitRecoveryTests,
     EXPECT_EQ(GetHopCount(*line_.front(), line_.back()->address), 2);
 }
 
+TEST_F(InterruptTransmitRecoveryTests,
+       ASubslottedFrameGoesWhenTheFrameInTheAirEndsBeforeItsSubslot) {
+    CreateLine(/*interrupt_driven=*/true);
+    RecordFrames();
+    ASSERT_NO_FATAL_FAILURE(FormNetwork());
+    TestNode& relay = *line_[1];
+    auto* superframe = relay.protocol->GetSuperframeServiceForTest();
+    ASSERT_NE(superframe, nullptr);
+    const uint32_t slot_ms = GetSlotDuration(relay);
+
+    // The slot in which the relay forwards the sync beacon, in a subslot
+    const auto slot_table = relay.protocol->GetSlotTable();
+    const size_t slot_count = slot_table.size();
+    size_t beacon_slot = 0;
+    for (size_t i = 1; i < slot_count && beacon_slot == 0; i++) {
+        if (slot_table[i].type == types::protocols::lora_mesh::SlotAllocation::
+                                      SlotType::SYNC_BEACON_TX) {
+            beacon_slot = i;
+        }
+    }
+    ASSERT_GT(beacon_slot, 0u) << "The relay has no sync beacon slot";
+
+    // A short frame that leaves the relay's radio at a time of no slot's
+    // choosing: it starts late in the slot before and ends a few
+    // milliseconds into the beacon slot
+    auto foreign = BaseMessage::Create(0x7777, relay.address, MessageType::DATA,
+                                       std::vector<uint8_t>(4, 0x11));
+    ASSERT_TRUE(foreign.has_value());
+    const std::vector<uint8_t> foreign_bytes = *foreign->Serialize();
+    radio::IRadio* relay_radio = relay.hardware_manager->getRadio();
+    ASSERT_NE(relay_radio, nullptr);
+    const uint32_t foreign_toa_ms = relay.hardware_manager->getTimeOnAir(
+        static_cast<uint8_t>(foreign_bytes.size()));
+    constexpr uint32_t kTailMs = 10;
+    ASSERT_GT(foreign_toa_ms, 2 * kTailMs);
+    ASSERT_GT(slot_ms, 2 * foreign_toa_ms);
+
+    int in_air_at_slot_start = 0;
+    int sent_in_its_subslot = 0;
+    int kept_queued = 0;
+    for (int round = 0; round < 12; round++) {
+        // To the moment the foreign frame has to start
+        const uint32_t start_in_slot = slot_ms - (foreign_toa_ms - kTailMs);
+        const size_t current = superframe->GetCurrentSlot();
+        uint32_t wait_ms =
+            static_cast<uint32_t>((beacon_slot - 1 + slot_count - current) %
+                                  slot_count) *
+            slot_ms;
+        const uint32_t in_slot = superframe->GetTimeInSlot();
+        if (wait_ms == 0 && in_slot > start_in_slot) {
+            wait_ms = static_cast<uint32_t>(slot_count) * slot_ms;
+        }
+        wait_ms = wait_ms + start_in_slot - in_slot;
+        if (wait_ms > 40) {
+            AdvanceTime(wait_ms - 40, 0, kStepMs);
+        }
+        for (int i = 0; i < 200; i++) {
+            if (superframe->GetCurrentSlot() == beacon_slot - 1 &&
+                superframe->GetTimeInSlot() >= start_in_slot) {
+                break;
+            }
+            AdvanceTime(1, 0, 1);
+        }
+        ASSERT_EQ(superframe->GetCurrentSlot(), beacon_slot - 1);
+
+        const auto before = relay.protocol->GetInterruptTransmitStats();
+        size_t frames_before = 0;
+        {
+            std::lock_guard<std::mutex> lock(frames_mutex_);
+            frames_before = frames_.size();
+        }
+        if (!relay_radio->StartSend(foreign_bytes.data(),
+                                    foreign_bytes.size())) {
+            // A frame of the relay itself is in the air: next superframe
+            AdvanceTime(slot_ms, 0, kStepMs);
+            continue;
+        }
+        const uint32_t foreign_end_ms =
+            GetRTOS().getTickCount() + foreign_toa_ms;
+
+        // Into the beacon slot, the foreign frame still in the air
+        for (int i = 0; i < 200; i++) {
+            if (superframe->GetCurrentSlot() == beacon_slot) {
+                break;
+            }
+            AdvanceTime(1, 0, 1);
+        }
+        ASSERT_EQ(superframe->GetCurrentSlot(), beacon_slot);
+        if (!relay.hardware_manager->IsTransmitting()) {
+            continue;
+        }
+        in_air_at_slot_start++;
+
+        // The rest of the beacon slot
+        AdvanceTime(slot_ms - superframe->GetTimeInSlot(), 0, 5);
+        const auto after = relay.protocol->GetInterruptTransmitStats();
+        bool sent = false;
+        {
+            std::lock_guard<std::mutex> lock(frames_mutex_);
+            for (size_t i = frames_before; i < frames_.size(); i++) {
+                const AirFrame& frame = frames_[i];
+                if (frame.source != relay.address ||
+                    frame.bytes == foreign_bytes) {
+                    continue;
+                }
+                sent = true;
+                // Its own frame started after the foreign one had left
+                EXPECT_GE(frame.start_ms, foreign_end_ms);
+            }
+        }
+        if (sent) {
+            sent_in_its_subslot++;
+            EXPECT_EQ(after.deferred, before.deferred);
+        } else if (after.deferred > before.deferred) {
+            kept_queued++;
+        }
+        EXPECT_EQ(after.timed_out, 0u);
+    }
+    std::printf(
+        "TXIRQ subslot rounds_in_air=%d sent_in_subslot=%d kept_queued=%d "
+        "foreign_toa_ms=%u slot_ms=%u\n",
+        in_air_at_slot_start, sent_in_its_subslot, kept_queued,
+        static_cast<unsigned>(foreign_toa_ms), static_cast<unsigned>(slot_ms));
+
+    // The slot started with a frame in the air, and the relay still sent
+    // its beacon in its subslot when that came after the end of the frame
+    EXPECT_GE(in_air_at_slot_start, 6);
+    EXPECT_GE(sent_in_its_subslot, 1);
+    EXPECT_EQ(sent_in_its_subslot + kept_queued, in_air_at_slot_start);
+
+    const auto stats = relay.protocol->GetInterruptTransmitStats();
+    EXPECT_EQ(stats.timed_out, 0u);
+    EXPECT_EQ(GetHopCount(*line_.front(), line_.back()->address), 2);
+}
+
 /**
  * The transmit mode a node ends up with: what the configuration asks for
  * and what its radio can do.

@@ -108,6 +108,8 @@ class RadioLibRadio : public IRadio {
      */
     bool SupportsStartSend() override;
 
+    uint32_t GetTransmitRemainingMs() override;
+
     TransmitStats GetTransmitStats() const override;
 
     /// Time allowed after the time on air of a frame for the interrupt of

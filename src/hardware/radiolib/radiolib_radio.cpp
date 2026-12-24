@@ -268,6 +268,18 @@ bool RadioLibRadio::SupportsStartSend() {
     return current_module_ && current_module_->SupportsStartSend();
 }
 
+uint32_t RadioLibRadio::GetTransmitRemainingMs() {
+    if (!transmit_in_air_.load(std::memory_order_acquire)) {
+        return 0;
+    }
+    // The deadline is the end of the frame plus the margin for the
+    // interrupt
+    const int32_t remaining = static_cast<int32_t>(
+        transmit_deadline_ms_.load(std::memory_order_acquire) -
+        kTransmitDoneMarginMs - GetRTOS().getTickCount());
+    return remaining > 0 ? static_cast<uint32_t>(remaining) : 0;
+}
+
 TransmitStats RadioLibRadio::GetTransmitStats() const {
     TransmitStats stats;
     stats.started = transmits_started_.load(std::memory_order_relaxed);

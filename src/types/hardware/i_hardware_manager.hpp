@@ -303,6 +303,14 @@ class IHardwareManager {
     virtual bool IsTransmitting() { return false; }
 
     /**
+     * @brief Time until the frame in the air has left it
+     *
+     * @return uint32_t Milliseconds left by the time on air of the frame, 0
+     *         with no frame in the air
+     */
+    virtual uint32_t GetTransmitRemainingMs() { return 0; }
+
+    /**
      * @brief Counters of the transmissions that returned while the frame was
      *        in the air
      *

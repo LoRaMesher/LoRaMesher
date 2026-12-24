@@ -214,6 +214,10 @@ class HardwareManager : public IHardwareManager {
         return radio_ && radio_->IsTransmitting();
     }
 
+    uint32_t GetTransmitRemainingMs() override {
+        return radio_ ? radio_->GetTransmitRemainingMs() : 0;
+    }
+
     radio::TransmitStats GetTransmitStats() const override {
         return radio_ ? radio_->GetTransmitStats() : radio::TransmitStats{};
     }

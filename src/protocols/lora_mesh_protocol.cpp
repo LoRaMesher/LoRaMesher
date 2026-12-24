@@ -1640,9 +1640,12 @@ uint16_t LoRaMeshProtocol::ComputeSubslotIdentifier(
 Result LoRaMeshProtocol::TrySendSubslottedMessage(
     SlotAllocation::SlotType slot_type, const lora_mesh::SubslotConfig& config,
     uint16_t identifier) {
-    if (TransmitStillInTheAir()) {
-        return Result::Success();
-    }
+    // A frame of an earlier slot may still be in the air. This slot's frame
+    // can go when that one ends before the subslot starts.
+    const bool frame_in_air =
+        interrupt_driven_transmit_ && hardware_->IsTransmitting();
+    const uint32_t air_remaining_ms =
+        frame_in_air ? hardware_->GetTransmitRemainingMs() : 0;
 
     auto message = message_queue_service_->ExtractMessageOfType(slot_type);
     if (!message)
@@ -1671,6 +1674,13 @@ Result LoRaMeshProtocol::TrySendSubslottedMessage(
             (time_in_slot < subslot_timing.tx_start_offset_ms)
                 ? (subslot_timing.tx_start_offset_ms - time_in_slot)
                 : 0;
+
+        if (frame_in_air && air_remaining_ms >= subslot_delay) {
+            // The frame in the air ends at the subslot start or later
+            transmits_deferred_.fetch_add(1, std::memory_order_relaxed);
+            return message_queue_service_->RequeueMessage(slot_type,
+                                                          std::move(message));
+        }
 
         if (CanFitInSlot(msg_size, subslot_delay)) {
             use_subslot = true;

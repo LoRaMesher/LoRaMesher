@@ -251,6 +251,16 @@ class IRadio {
     virtual Result ClearActionSent() { return Result::Success(); }
 
     /**
+     * @brief Time until the frame started with StartSend() has left the air
+     *
+     * From the time on air of the frame, not from the radio.
+     *
+     * @return uint32_t Milliseconds left, 0 with no frame in the air or
+     *         with one that should have ended
+     */
+    virtual uint32_t GetTransmitRemainingMs() { return 0; }
+
+    /**
      * @brief Counters of the transmissions started with StartSend()
      *
      * @return TransmitStats Started, completed and timed out transmissions
