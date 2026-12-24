@@ -443,6 +443,42 @@ size_t pending_tx = mesher->GetTxQueueSize();
 size_t pending_rx = mesher->GetRxQueueSize();
 ```
 
+**Duty cycle ledger**
+
+Every node adds up the time on air of all the frames it sends (its own and the ones it forwards) over a sliding window and compares the sum with a limit. The defaults are one hour and 1 %, which is 36 s of airtime per hour.
+
+```cpp
+DutyCycleStatus duty = mesher->GetDutyCycleStatus();
+// duty.airtime_ms  time on air inside the window
+// duty.budget_ms   what the limit allows in one window (36000 by default)
+// duty.duty_cycle  airtime / window (0.01 is 1 %)
+// duty.usage       airtime / budget (1.0 means the limit is reached)
+
+uint32_t used_ms = mesher->GetAirtimeUsedMs();
+
+// Time until a frame of 60 bytes on the air fits the limit:
+// 0 = now, UINT32_MAX = the frame alone exceeds the budget
+uint32_t wait_ms = mesher->GetTimeUntilFrameAllowed(60);
+```
+
+Another limit or window is set on the builder, for example 10 % for a network in the 869.40 to 869.65 MHz sub-band:
+
+```cpp
+auto mesher = LoraMesher::Builder()
+    .withLoRaMeshProtocol(mesh_config)
+    .withDutyCycleLimit(0.10f)            // window stays one hour
+    .Build();
+```
+
+What it does and does not do:
+- It **measures and reports only**. LoRaMesher does not delay or drop a frame when the limit is reached. Enforcement is a later step. Staying inside the limit is still up to the configuration (`target_duty_cycle`) and to how much the application sends.
+- The airtime is computed from the radio configuration and the frame length, not read from the radio.
+- The account is kept in RAM and starts empty after a reset or a wake-up from deep sleep, so a node that deep-sleeps under-reports.
+- It keeps one account for the node and does not know about sub-bands.
+- The old edge of the window moves in steps of one sixtieth of the window (one minute by default), so the value can include up to that much extra history. It is never below the airtime of the window.
+
+See `PROTOCOL_SPEC.md` §9.5.
+
 ---
 
 ### Deployment Tips

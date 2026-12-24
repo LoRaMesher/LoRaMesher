@@ -57,6 +57,7 @@ This document provides the complete technical specification for the LoRaMesher p
    - 9.2 [Scalability Limits](#92-scalability-limits)
    - 9.3 [LoRa Air Time Calculations](#93-lora-air-time-calculations)
    - 9.4 [Memory Usage](#94-memory-usage)
+   - 9.5 [Duty Cycle Ledger](#95-duty-cycle-ledger)
 10. [Future Work and Research Directions](#10-future-work-and-research-directions)
     - 10.1 [Open Research Questions](#101-open-research-questions)
     - 10.2 [Implementation and Testing Requirements](#102-implementation-and-testing-requirements)
@@ -3215,6 +3216,44 @@ Recovery flow when sync is lost:
 - **ESP32 Usage**: Fits comfortably within ESP32's 520KB SRAM
 - **Acceptable for**: ESP32 with >100KB RAM available
 
+### 9.5 Duty Cycle Ledger
+
+Every node keeps an account of its own time on air. It is local to the node:
+nothing about it is sent, and it does not change the schedule.
+
+- **What is counted.** Every frame the hardware layer hands to the radio
+  successfully: sync beacons, routing tables, join frames, data,
+  acknowledgements and forwarded frames. The time on air is computed with
+  `airtime::CalculateTimeOnAirUs` (`utils/lora_airtime.hpp`) from the radio
+  configuration and the frame length, rounded up to a microsecond. The radio
+  is not read.
+- **Window.** A sliding window, one hour by default (the reference period of
+  the European sub-band rules), configurable from 1 s to 24 h.
+- **Limit.** A share of the window, 1 % by default. `window × limit` is the
+  budget: 36 s per hour with the defaults.
+- **Resolution.** The window is kept in 60 buckets plus the bucket in
+  progress, in fixed memory (about 300 bytes). The account spans between one
+  window and one window plus one bucket (one minute with the default window),
+  so the reported airtime is never below the airtime of the last window.
+- **Clock.** The 32-bit millisecond tick counter, compared through signed
+  differences, so the account stays right across the wrap of the counter
+  (every 49.7 days).
+- **Reported values.** Airtime in the window, the budget, the airtime as a
+  share of the window and as a share of the budget, and the time until a
+  frame of a given length fits the budget (0 when it fits now, no finite
+  value when the frame alone exceeds the budget).
+- **No enforcement.** The ledger measures and reports. A node that reaches
+  its limit keeps transmitting on schedule. Holding transmissions back is
+  future work (Section 10.2.2).
+- **Limits of the account.** It lives in RAM: it starts empty after a reset
+  and after a wake-up from deep sleep. It counts one limit for the whole
+  node and does not separate sub-bands. A frame that the radio reports as
+  failed is not counted.
+
+`target_duty_cycle` (Section 5.8) is a different thing: it sizes the superframe
+so that the planned airtime of the Network Manager stays under a target. The
+ledger shows what a node really sent.
+
 ---
 
 ## 10. Future Work and Research Directions
@@ -3246,6 +3285,7 @@ Recovery flow when sync is lost:
 
 #### 10.2.2 Regulatory Compliance
 - **Duty Cycle Configuration**: Ensure regulations compliance with configurable duty cycle limits
+- **Duty Cycle Enforcement**: the ledger of Section 9.5 only reports. A limiter that delays or refuses a frame when the budget is used up, with one account per sub-band, is not implemented
 - **Power Output Control**: Adaptive power control to meet regional regulations
 - **Frequency Management**: Dynamic frequency selection within ISM bands
 

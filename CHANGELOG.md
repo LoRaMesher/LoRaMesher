@@ -57,6 +57,14 @@ For #216, give every node of a network the same route timeout.
   See `PROTOCOL_SPEC.md` §5.1.
 - Build flag `LORAMESHER_MAX_SLOTS` (default 512) sets the largest superframe
   a node can schedule.
+- Duty cycle ledger. Every node adds up the time on air of the frames it
+  sends over a sliding window (one hour by default) and compares it with a
+  limit (1 % by default). `LoraMesher::GetDutyCycleStatus()`,
+  `GetAirtimeUsedMs()` and `GetTimeUntilFrameAllowed()` read it, and
+  `Builder::withDutyCycleLimit()` sets the limit and the window. The ledger
+  reports only: no transmission is delayed or refused. It uses about 300 bytes
+  of RAM and no heap. `airtime::CalculateTimeOnAirUs()` gives the time on air
+  in microseconds. See `PROTOCOL_SPEC.md` §9.5.
 
 ### Changed
 - The sync beacon announces the superframe size in 16 bits: the beacon grows
