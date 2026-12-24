@@ -1895,8 +1895,13 @@ LoRaMeshProtocol::ServiceConfiguration LoRaMeshProtocol::CreateServiceConfig(
     // Network configuration
     service_config.network_config.node_address = config.getNodeAddress();
     service_config.network_config.hello_interval_ms = 60000;
-    service_config.network_config.route_timeout_ms = 180000;
-    service_config.network_config.node_timeout_ms = 300000;
+    // A node is erased a fixed time after its route expired
+    const uint32_t route_timeout_ms = config.getRouteTimeout();
+    service_config.network_config.route_timeout_ms = route_timeout_ms;
+    service_config.network_config.node_timeout_ms =
+        route_timeout_ms > UINT32_MAX - kNodeRemovalGraceMs
+            ? UINT32_MAX
+            : route_timeout_ms + kNodeRemovalGraceMs;
     service_config.network_config.max_hops = config.getMaxHops();
     service_config.network_config.max_packet_size = config.getMaxPacketSize();
     service_config.network_config.default_data_slots =
@@ -1927,10 +1932,8 @@ LoRaMeshProtocol::CreateServiceConfigForTest(
     // Network configuration
     service_config.network_config.node_address = config.getNodeAddress();
     service_config.network_config.hello_interval_ms = DEFAULT_HELLO_INTERVAL_MS;
-    service_config.network_config.route_timeout_ms =
-        service_config.network_config.hello_interval_ms * 3;
-    service_config.network_config.node_timeout_ms =
-        service_config.network_config.hello_interval_ms * 3;
+    service_config.network_config.route_timeout_ms = config.getRouteTimeout();
+    service_config.network_config.node_timeout_ms = config.getRouteTimeout();
     service_config.network_config.guard_time_ms = config.getGuardTime();
     service_config.network_config.max_hops = config.getMaxHops();
     service_config.network_config.max_packet_size = config.getMaxPacketSize();
