@@ -1926,8 +1926,8 @@ uint32_t NetworkService::CalculateNMTxTimeMs(uint8_t rt_node_count,
             : 0;
     return ComputeManagerTxTimeMs(
         rt_node_count, nm_data_slots, config_.max_packet_size,
-        [this](uint8_t size) { return CalculateTimeOnAir(size); },
-        beacon_extra, config_.frame_overhead);
+        [this](uint8_t size) { return CalculateTimeOnAir(size); }, beacon_extra,
+        config_.frame_overhead);
 }
 
 uint32_t NetworkService::CalculateMinSlotDuration() const {
@@ -3568,7 +3568,11 @@ Result NetworkService::ProcessSyncBeacon(const BaseMessage& message,
             }
             return Result::Success();
         }
-        if (!YieldsToManagerOfSameNetwork(sb)) {
+        // In authenticated mode the network time of the beacon is part of
+        // the decision
+        const bool yields = security_engine_ ? YieldsToManagerByNetworkTime(sb)
+                                             : YieldsToManagerOfSameNetwork(sb);
+        if (!yields) {
             return Result::Success();
         }
         // The beacon that made this node yield is processed below like any
@@ -4774,6 +4778,37 @@ bool NetworkService::YieldsToManagerOfSameNetwork(
     // A beacon carries no election priority, so two managers of one network
     // are ordered by address alone: both compute the same winner
     return other_manager < node_address_;
+}
+
+bool NetworkService::YieldsToManagerByNetworkTime(
+    const SyncBeaconMessage& beacon) {
+    const AddressType other_manager = beacon.GetNetworkManager();
+    if (!beacon.GetHeader().HasNetTime() || network_id_ == 0 ||
+        beacon.GetNetworkId() != network_id_ ||
+        !IsUnicastAddress(other_manager) || other_manager == node_address_ ||
+        network_manager_ != node_address_ || !IsPlausibleSyncBeacon(beacon)) {
+        return false;
+    }
+    const uint32_t now = GetRTOS().getTickCount();
+    const uint64_t beacon_time = beacon.GetHeader().GetNetTime();
+    const uint64_t own_time = security_engine_->ClockAt(now);
+    switch (security_engine_->OnBeacon(beacon.GetNetworkId(), other_manager,
+                                       beacon.GetHeader().GetNetTime(), now)) {
+        case security::BeaconVerdict::kConfirm:
+        case security::BeaconVerdict::kChallenge:
+            // The other manager is ahead in network time: its beacons are
+            // the ones the members follow
+            return true;
+        case security::BeaconVerdict::kRefuse:
+            // Two managers at the same network time are ordered by address.
+            // A beacon behind this node's time orders nothing: it may have
+            // been sent long ago.
+            return other_manager < node_address_ &&
+                   beacon_time + security::kTimeWindow >= own_time;
+        case security::BeaconVerdict::kHold:
+        default:
+            return false;
+    }
 }
 
 void NetworkService::YieldNetworkToManager(AddressType other_manager) {

@@ -1670,6 +1670,24 @@ class NetworkService : public INetworkService {
     bool YieldsToManagerOfSameNetwork(const SyncBeaconMessage& beacon) const;
 
     /**
+     * @brief The same decision in authenticated mode
+     *
+     * The network time orders two managers of one network before the
+     * address does. The manager judges the beacon as a member would:
+     *  - a beacon ahead of this node's time makes it yield once the next
+     *    beacon of that manager confirms it, or at once when it is too far
+     *    ahead to follow, whatever the two addresses are;
+     *  - a beacon at this node's time, or one superframe behind it, makes
+     *    it yield when the other manager's address is lower;
+     *  - an older beacon changes nothing.
+     *
+     * @param beacon Sync beacon heard in NETWORK_MANAGER state, already
+     *        checked by the security engine
+     * @return true if this node must yield to the beacon's manager
+     */
+    bool YieldsToManagerByNetworkTime(const SyncBeaconMessage& beacon);
+
+    /**
      * @brief Stop managing the network and look for the given manager
      *
      * Enters DISCOVERY without creating a network: the node stops sending
