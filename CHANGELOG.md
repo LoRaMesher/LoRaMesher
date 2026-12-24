@@ -192,7 +192,7 @@ Other changes:
   hop is taken up only after that timeout. See `PROTOCOL_SPEC.md` §4.
 - The examples print with `Serial.printf` and no longer include `<iostream>`.
   Together with the other changes of this release, `simple_example` for
-  `ttgo-lora32-v1` uses 570,775 bytes of flash (was 794,200) and 24,368
+  `ttgo-lora32-v1` uses 571,183 bytes of flash (was 794,200) and 24,368
   bytes of static RAM (was 31,504).
   The printed text is the same, and counts are always printed in decimal.
 - The slot table dump (`SlotTable[...]`, DEBUG) is written as one log line
@@ -398,7 +398,8 @@ Other changes:
   the contributor guide say which tier to run when.
 - The mock RTOS hands every task thread its own task record. A task created
   right after another one ended could find the record of the ended task.
-- The workflows build `examples/gateway_uplink` with the other examples.
+- The workflows build `examples/gateway_uplink` and `examples/preset_example`
+  with the other examples.
 
 ## [2.0.0] - 2026-12-10
 
