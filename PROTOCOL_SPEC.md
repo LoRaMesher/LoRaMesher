@@ -867,15 +867,15 @@ A node with the mode off refuses every frame whose type has bit 7 set, before an
 
 The network time is one 32-bit number: a 20-bit term in the upper bits and a 12-bit superframe counter in the lower bits. Only the network manager advances it, by one per superframe. A manager that starts (first start, restart, won election) takes a term above every term it has stored or followed, and writes it to flash before it sends anything. When the superframe counter reaches 4095 the manager moves to the next term. A node that would pass the last term (1,048,575) refuses the manager role and raises `kTermSpaceExhausted`.
 
-A node in authenticated mode sends the versioned sync beacon (Section 3.2.4.1) with layout flag `PROTECTED` (bit 1, value 0x02) and 4 more bytes:
+A node in authenticated mode sends the sync beacon (Section 3.2.4) with layout flag `PROTECTED` (bit 1, value 0x02) and 4 more bytes:
 
 | Offset | Size | Field | Notes |
 |--------|------|-------|-------|
-| 0 | 21 | versioned beacon | Type 0xC1, `payload_size` 23, `layout_flags` 0x02 |
+| 0 | 21 | sync beacon | Type 0xC1, `payload_size` 23, `layout_flags` 0x02 |
 | 21 | 4 | net_time | Network time of the superframe that this beacon opens |
 | 25 | 4 | tag | Context domain 0x02, slot 0 |
 
-The beacon is 29 bytes on the air. The tag covers the `hop_count` and the `propagation_delay_ms` that the transmitter wrote, so each forwarding node makes a new tag. A relay copies `net_time` unchanged and forwards one beacon per network time.
+The beacon is 29 bytes on the air. The tag covers the `hop_count` and the `propagation_delay_ms` that the transmitter wrote, so each forwarding node makes a new tag. A relay copies `net_time` unchanged and forwards one beacon per network time and manager. It keeps the mark of the manager it follows apart from the mark of one other manager, so a second manager with a higher time does not stop the forwarding for the first.
 
 Layout flag bit 2 (0x04) is reserved for a later beacon with a longer tag. This firmware refuses a beacon that sets it.
 
@@ -883,12 +883,13 @@ A receiver handles a beacon that verified as follows:
 
 | Beacon | Result |
 |--------|--------|
-| `net_time` below the last beacon the node followed | Refused |
+| `net_time` not above the last beacon the node followed | Refused. A beacon of a time the node followed already gives nothing, whoever sends it and whenever. |
 | `net_time` more than 1 superframe below the node's own clock | Refused |
-| Same manager, `net_time` at most 1 superframe above the node's own clock | Followed: the node sets its time and its timing to it |
+| Same manager, `net_time` at most 1 superframe above the node's own clock | Followed if its timing is inside the timing budget (Section 3.4.3.1): the node sets its time and its timing to it. Refused when it is too late. |
 | Same manager, 65,536 or more ahead | The node raises `kTimeJumpNeedsRejoin`, leaves and joins again |
 | Another manager or another term of the same network, first beacon | Held: nothing changes, the node waits |
-| The same candidate again with a higher `net_time` | Followed |
+| The same candidate again with the same or a lower `net_time` | Held as before: a copy of the first beacon does not stand in for the second |
+| The same candidate again with a higher `net_time` | Followed if its timing is inside the timing budget. Outside it, a node that lost its manager joins the new one with a new challenge, and any other node refuses the beacon. |
 | Another `network_id` | Ignored |
 | Heard by a node that is in no network | Followed as a candidate. The node sends only its JOIN_REQUEST until the join answer verifies. |
 
@@ -906,9 +907,48 @@ A manager judges the beacon of another manager of its own network (Section 5.9) 
 
 A manager that yields joins the other manager with a new challenge (Section 3.4.6).
 
-A member that heard the beacon of the current superframe handles no further beacon outside the sync slots of its own schedule. A beacon of the network time it follows already gives it no timing and does not count as a beacon received. The one exception is a copy that travelled fewer hops than the one the member used and that arrives while the member's clock still reads that time. A member that missed the beacon of the superframe, and a member that has followed no beacon since it resumed from deep sleep, listen for one in any slot in which their radio receives.
+A member that heard the beacon of the current superframe handles no further beacon outside the sync slots of its own schedule. That band starts earlier by the lateness bound B of Section 3.4.3.1, so the true beacon reaches a member whose schedule was made late. A beacon of the network time it follows already gives it no timing and does not count as a beacon received, also when the copy travelled fewer hops. A member that missed the beacon of the superframe, and a member that has followed no beacon since it resumed from deep sleep, listen for one in any slot in which their radio receives.
 
-The clock of a node runs on while it sleeps or misses beacons. A node never goes back in time: after 8 superframes of sleep it follows the beacon of the superframe its clock expects, and refuses a beacon that was recorded before or during the sleep. A beacon of the superframe just before the clock is still followed, so that a clock that is one superframe ahead finds its network again.
+The clock of a node runs on while it sleeps or misses beacons. A node never goes back in time: after 8 superframes of sleep it follows the beacon of the superframe its clock expects, and refuses a beacon that was recorded before or during the sleep.
+
+##### 3.4.3.1 Timing budget and replay limit
+
+A beacon with a valid tag and a new network time can still be a recorded copy that arrives late. A copy can only arrive later than the original. A joined node therefore follows a beacon that puts the superframe **earlier** than its own clock at any distance, and limits how much **later** beacons may put it, in total, since it last proved its timing.
+
+The node keeps two numbers from its last join answer under a new challenge on:
+
+- `shift`: the sum of all corrections its schedule took from beacons (positive: later).
+- `drift`: the largest honest error of its clock. 40 ppm of the time awake (two crystals of 20 ppm), and for time asleep the error of the sleep clock from the deep sleep policy plus 20 ppm.
+
+The offset of a beacon is the start of the superframe by the beacon less the start by the node's own clock, counted in whole superframes from the last beacon it followed. A copy of a beacon the node missed is late by whole superframes.
+
+| Beacon of a new network time | Result |
+|--------|--------|
+| Offset zero or negative | Followed |
+| Offset positive and `shift + offset <= E0 + drift` | Followed |
+| Offset positive and larger | Refused, counted in `beacon_late` |
+
+`E0 = slot duration - guard time` is the timing error a join leaves: a `JOIN_REQUEST` is accepted only while it starts in the slot of its stamp, and the joiner sends it one guard time after its slot start.
+
+**Replay limit.** The schedule of a node is never later than
+
+`B = E0 + 2 × drift`
+
+behind the network. A recorded frame is accepted only in the slot of its stamp as the receiver counts slots, so B is how late a recorded frame can be accepted. With a 1 s slot and a 50 ms guard time E0 is 950 ms, and B stays below `Bmax = E0 + one slot` = 1,950 ms. With the 250 ms slots of `BALANCED` E0 is 200 ms and Bmax 450 ms. A limit below one slot needs the sponsor to report at what offset in the slot it heard the join request. This version does not have that field.
+
+**Renewal.** Twice the drift reaches one slot after 12,500 slot times at 40 ppm. From three quarters of that time on a member sends a `JOIN_REQUEST` with a new challenge towards the manager, through its next hop, and stays a member. The final answer under that challenge (Section 3.4.6) sets `shift` and `drift` to zero. The member keeps its floor, its control slot, its data slots and its routes. It repeats the request every 4 superframes until it is answered. If twice the drift would pass one slot with no answer, the node raises `kTimingBudgetRenewal`, leaves and joins again.
+
+| Network | Slot | Time between renewals | Airtime of one renewal per hop |
+|--------|------|------|------|
+| `BALANCED`, SF7 | 250 ms | 39 minutes (34 superframes of 272 slots) | 0.11 s |
+| SF10, 44 slots | 900 ms | 2.3 hours (213 superframes) | 0.70 s |
+| `LONG_RANGE`, SF12 | 1,750 ms | 4.6 hours (22 superframes of 414 slots) | 2.6 s |
+
+**Sleeping nodes.** A sleep clock of 3,000 ppm uses the budget up in 165 slot times. `Validate()` refuses a network key on a node that sleeps (deep sleep policy on, or a prepare-sleep callback) when the sleep clock uses the budget up in fewer than 16 of the largest superframes: `500,000 / ((sleep clock ppm + 20) × max_superframe_slots) < 16`. With 512 slots the sleep clock must be within 41 ppm, which a 32 kHz crystal is. The larger of `clock_drift_ppm` and `calibrated_drift_ppm` counts.
+
+**Listening.** The bound holds whatever the node hears, so a member needs no wider receive window than its sync band. A sleeping node wakes with its usual margin. It follows the first beacon of a new network time that passes the table, and the beacon it followed before the sleep gives it nothing.
+
+**Over several hops.** E0 is measured against the node that heard the join request first, and that node can be late by its own B. In the worst case the bounds add up along the hops. An earlier true beacon takes the lateness back at once.
 
 #### 3.4.4 What a node sends and accepts
 
@@ -916,12 +956,12 @@ The clock of a node runs on while it sleeps or misses beacons. A node never goes
 - A member sends and accepts ordinary frames only while its time is at most 1 superframe past the last beacon it followed. After two missed beacons it is silent until it hears a beacon again. Election frames (`NM_CLAIM`) use a window of 16 superframes.
 - A node accepts a frame only if the frame's slot is not below the last slot it accepted in. A frame that it already accepted in the current slot is recognised by its tag and dropped. Relayed copies of a group message in the same slot are still accepted.
 - A node that joined accepts and sends ordinary frames from the second superframe after its join, and election frames from the 17th. `IsReadyToSend()` reports a new member ready from its second sync beacon as a member (Section 6.3.2), which is that superframe.
-- `max_packet_size` must be at least 29 bytes, the size of the sync beacon in this mode.
+- `max_packet_size` must be at least 29 bytes, the size of the sync beacon in this mode. The slot that follows from it must also hold a routing table frame with one entry and its tag. Where it does not, the library uses the smallest larger size that is enough and logs it. `LONG_RANGE` at SF12 goes from 30 to 31 bytes.
 - A node checks at most a fixed number of tags per slot: the number of subslots of the slot plus one in a sync or discovery slot, 2 in any other slot. Further frames are dropped without an AES operation and counted.
 
 #### 3.4.5 Deep sleep
 
-The state of the mode (31 bytes) is part of the resume snapshot. A resume snapshot with it uses format version 7. A snapshot of a node with the mode off is unchanged (version 6). A node reads no snapshot of an earlier version. `Configure` counts the 31 bytes when it checks the state store against the largest snapshot (Section 5.8.4).
+The state of the mode (39 bytes, 8 of them the timing budget) is part of the resume snapshot. A resume snapshot with it uses format version 7. A snapshot of a node with the mode off is unchanged (version 6). A node reads no snapshot of an earlier version. `Configure` counts the 39 bytes when it checks the state store against the largest snapshot (Section 5.8.4).
 
 A node seals nothing between the capture of its resume snapshot and the first beacon it follows after the resume. Until then it accepts only beacons. After that it accepts only frames above the stamps it stored. The discovery slots at the end of a superframe lie between the resume and the beacon, so a member that deep-sleeps every superframe does not hear a JOIN_REQUEST and does not sponsor a join. A snapshot that belongs to the other mode is discarded with `kSnapshotSecurityMismatch` and the node joins again.
 
@@ -945,7 +985,7 @@ Each side reports the other once: `kPlainNetworkOnChannel` after plain frames in
 
 `GetSecurityStats()` returns counters of sealed, accepted, failed, refused and dropped frames. Failed tag checks are also counted in flash per key. The node raises `kAuthFailuresNotice` at 1,024, `kAuthFailuresWarning` at 65,536 and `kKeyChangeRecommended` at 1,048,576. No count makes the node stop accepting frames. `kTermsConsumedFast` is raised when 16 or more terms are used within 24 hours.
 
-A stored record that cannot be decoded (wrong size, magic, version or CRC) stops the node: the configuration fails with `kSecurityRecordCorrupt` and nothing is written. When the application sets `setSecurityRecordRecovery(true)`, the node writes a record with the last term (1,048,575) as its reserved term, boot number 0 and no failed checks, and raises `kSecurityRecordReplaced` when it starts. Such a node joins and works as a member. It refuses the manager role with `kTermSpaceExhausted`, because the terms it used before are not known. A resume snapshot is not applied in that start. A store that cannot be read at all fails the configuration in both cases and is never written.
+A stored record that cannot be decoded (wrong size, magic, version or CRC) stops the node: the configuration fails with `kSecurityRecordCorrupt` and nothing is written. When the application sets `setSecurityRecordRecovery(true)`, the node writes a record with the last term (1,048,575) as its reserved term, a boot number from the random source of the platform (24 bits) and no failed checks, and raises `kSecurityRecordReplaced` when it starts. Such a node joins and works as a member. It refuses the manager role with `kTermSpaceExhausted`, because the terms it used before are not known: it sends no `NM_CLAIM`, starts no election and creates no network, and joins the network of another node. A resume snapshot is not applied in that start. A store that cannot be read at all fails the configuration in both cases and is never written.
 
 #### 3.4.9 Limits
 
@@ -954,11 +994,12 @@ A stored record that cannot be decoded (wrong size, magic, version or CRC) stops
 - One device cannot be removed. To exclude a device, a new key must be installed on all the others. There is no key change over the air.
 - The tag has 4 bytes. One forged frame is accepted with a chance of 1 in 4 billion per attempt. A node only counts the failed checks that it hears itself.
 - Jamming, traffic analysis (who sends, when, how much) and a relay that repeats a frame inside its own slot are outside the protection.
-- A node that missed the last beacon, or that just woke from deep sleep, can be made to follow the recorded beacon of the superframe before the one its clock expects. It then accepts the frames that were recorded in that superframe, less than two superframes late. Whoever keeps the true beacons away from a node can go on feeding it the recorded network with that delay. Each frame is still accepted only once, and a beacon that is older is refused: a node does not go back in time by more than one superframe.
+- A recorded frame can be accepted up to `B = E0 + 2 × drift` late (Section 3.4.3.1): almost one slot after a join, and less than two slots at any time. Whoever keeps the true beacons away from a node can feed it recorded ones a little later each time inside that limit. Each frame is still accepted only once.
+- Over several hops the limit can add up, because each node proves its timing against its neighbour.
 - A node that powers up waits two superframes after joining before it exchanges data.
 - The key lives in the flash of the device. Protecting the flash is the job of the platform.
 - A key must not be installed a second time. The record of a node keeps the terms of one key only, so under an earlier key the terms start again at 1 and frames recorded under it carry valid times again.
-- A beacon that is repeated inside its own sync slot can shift a node's timing by less than the sync band.
+- A node that sleeps on a clock worse than the condition of Section 3.4.3.1 cannot use the mode. A renewal between neighbours in the control slot would allow it and is not in this version.
 
 ---
 
