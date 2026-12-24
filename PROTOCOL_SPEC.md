@@ -2398,6 +2398,16 @@ receive slot open, so the repair time depends on the offset between the two supe
 table message names the sender's manager but carries no `network_id`, so it does not trigger this
 rule: a manager of another network in range must not be taken for a second manager of ours.
 
+**Limit**: two nodes that take over the same lost network keep its superframe phase, so both send
+their beacon in slot 0 at the same instant. Neither is listening then, and a node in range of both
+receives two overlapping frames. As long as the two schedules stay aligned no beacon of one manager
+reaches the other, directly or forwarded, and this rule has nothing to act on. The two managers that
+do get separated by it are those whose beacons travel different paths or start at different times:
+a node that claimed the network before its relay had rejoined, and a node that created a network of
+its own after a link outage. The first of these takes a join timeout longer when the relay is
+still joining as the second manager appears: in the simulated case that join ran into the join
+timeout before the relay became a member.
+
 **Election priority** (lower = wins):
 ```
 NETWORK_MANAGER role: base 0–63   (always beats AUTO)
