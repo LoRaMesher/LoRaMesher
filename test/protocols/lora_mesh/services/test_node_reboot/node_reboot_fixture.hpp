@@ -49,6 +49,18 @@ class LimitedStateStore : public storage::MemoryStateStore {
         return MemoryStateStore::Save(data);
     }
 
+    std::optional<std::vector<uint8_t>> Load() override {
+        if (loads_refused_) {
+            return std::nullopt;
+        }
+        return MemoryStateStore::Load();
+    }
+
+    /// Make Load() return nothing while the blob stays in the store, as RTC
+    /// memory does after a reset that is neither a software reset nor a
+    /// deep-sleep wake-up
+    void RefuseLoads(bool refuse) { loads_refused_ = refuse; }
+
     /// Refuse every blob larger than @p capacity bytes from now on
     void SetCapacity(size_t capacity) { capacity_ = capacity; }
 
@@ -68,6 +80,7 @@ class LimitedStateStore : public storage::MemoryStateStore {
     std::atomic<size_t> last_saved_size_{0};
     std::atomic<size_t> last_rejected_size_{0};
     std::atomic<size_t> rejected_saves_{0};
+    std::atomic<bool> loads_refused_{false};
 };
 
 class NodeRebootFixture : public RoutingTestFixture {
@@ -497,10 +510,10 @@ class NodeRebootFixture : public RoutingTestFixture {
                 return node->name + " is in another network";
             }
             // Members must follow the manager's current superframe: the
-            // counter is 1 from each superframe start until its beacon arrives
+            // counter is 0 unless a superframe ended without its beacon
             const uint8_t missed = node->protocol->GetNetworkServiceForTest()
                                        ->GetMissedSyncBeaconCount();
-            if (node != manager_node && missed > 1) {
+            if (node != manager_node && missed > 0) {
                 return node->name + " missed " + std::to_string(missed) +
                        " sync beacons";
             }

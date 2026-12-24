@@ -45,58 +45,6 @@ TEST_F(ProtocolConfigTest, DefaultConstructorCreatesValidConfig) {
 //                 std::string::npos);
 // }
 
-// ---- PingPongProtocolConfig tests ----
-
-class PingPongConfigTest : public ::testing::Test {
-   protected:
-    PingPongProtocolConfig config_{0x1234, 2000, 3};
-};
-
-TEST_F(PingPongConfigTest, DefaultValues) {
-    PingPongProtocolConfig cfg;
-    EXPECT_EQ(cfg.getNodeAddress(), 0u);
-    EXPECT_EQ(cfg.getDefaultTimeout(), 2000u);
-    EXPECT_EQ(cfg.getRetryCount(), 3u);
-}
-
-TEST_F(PingPongConfigTest, GettersSetters) {
-    config_.setDefaultTimeout(5000);
-    EXPECT_EQ(config_.getDefaultTimeout(), 5000u);
-
-    config_.setRetryCount(7);
-    EXPECT_EQ(config_.getRetryCount(), 7u);
-
-    config_.setNodeAddress(0xABCD);
-    EXPECT_EQ(config_.getNodeAddress(), 0xABCD);
-}
-
-TEST_F(PingPongConfigTest, IsValidTrue) {
-    EXPECT_TRUE(config_.IsValid());
-    EXPECT_EQ(config_.Validate(), "");
-}
-
-TEST_F(PingPongConfigTest, IsValidTooShortTimeout) {
-    config_.setDefaultTimeout(50);  // < 100ms
-    EXPECT_FALSE(config_.IsValid());
-    EXPECT_NE(config_.Validate(), "");
-}
-
-TEST_F(PingPongConfigTest, IsValidTooLongTimeout) {
-    config_.setDefaultTimeout(60000);  // > 30000ms
-    EXPECT_FALSE(config_.IsValid());
-    EXPECT_NE(config_.Validate(), "");
-}
-
-TEST_F(PingPongConfigTest, IsValidTooManyRetries) {
-    config_.setRetryCount(11);  // > 10
-    EXPECT_FALSE(config_.IsValid());
-    EXPECT_NE(config_.Validate(), "");
-}
-
-TEST_F(PingPongConfigTest, ProtocolType) {
-    EXPECT_EQ(config_.getProtocolType(), protocols::ProtocolType::kPingPong);
-}
-
 // ---- LoRaMeshProtocolConfig tests ----
 
 class LoRaMeshConfigTest : public ::testing::Test {
@@ -109,6 +57,16 @@ TEST_F(LoRaMeshConfigTest, DefaultValues) {
     LoRaMeshProtocolConfig cfg;
     EXPECT_EQ(cfg.getNodeAddress(), 0u);
     EXPECT_EQ(cfg.getMaxHops(), 5u);
+}
+
+TEST_F(LoRaMeshConfigTest, DefaultMaxHopsIsFiveEverywhere) {
+    EXPECT_EQ(LoRaMeshProtocolConfig::kDefaultMaxHops, 5u);
+    EXPECT_EQ(LoRaMeshProtocolConfig().getMaxHops(),
+              LoRaMeshProtocolConfig::kDefaultMaxHops);
+    EXPECT_EQ(LoRaMeshProtocolConfig(0x1001).getMaxHops(),
+              LoRaMeshProtocolConfig::kDefaultMaxHops);
+    EXPECT_LE(LoRaMeshProtocolConfig::kDefaultMaxHops,
+              LoRaMeshProtocolConfig::kMaxHopsLimit);
 }
 
 TEST_F(LoRaMeshConfigTest, GettersSetters) {
@@ -205,6 +163,20 @@ TEST_F(LoRaMeshConfigTest, NodeCapabilities) {
 
 class ProtocolConfigWrapperTest : public ::testing::Test {};
 
+// Protocol configuration of a type other than LoRaMesh
+class CustomProtocolConfig : public BaseProtocolConfig {
+   public:
+    protocols::ProtocolType getProtocolType() const override {
+        return protocols::ProtocolType::kCustomProtocol;
+    }
+};
+
+TEST_F(ProtocolConfigWrapperTest, DefaultIsLoRaMesh) {
+    ProtocolConfig cfg;
+    EXPECT_EQ(cfg.getProtocolType(), protocols::ProtocolType::kLoraMesh);
+    EXPECT_NO_THROW(cfg.getLoRaMeshConfig());
+}
+
 TEST_F(ProtocolConfigWrapperTest, CreateDefaultIsValid) {
     ProtocolConfig cfg = ProtocolConfig::CreateDefault();
     EXPECT_TRUE(cfg.IsValid());
@@ -216,15 +188,6 @@ TEST_F(ProtocolConfigWrapperTest, NodeAddressPassthrough) {
     EXPECT_EQ(cfg.getNodeAddress(), 0x5678u);
 }
 
-TEST_F(ProtocolConfigWrapperTest, PingPongConfigAccess) {
-    PingPongProtocolConfig pp_cfg(0x1234, 3000, 2);
-    ProtocolConfig cfg;
-    cfg.setPingPongConfig(pp_cfg);
-
-    EXPECT_EQ(cfg.getProtocolType(), protocols::ProtocolType::kPingPong);
-    EXPECT_EQ(cfg.getPingPongConfig().getDefaultTimeout(), 3000u);
-}
-
 TEST_F(ProtocolConfigWrapperTest, LoRaMeshConfigAccess) {
     LoRaMeshProtocolConfig lora_cfg(0x1001);
     lora_cfg.setMaxHops(8);
@@ -233,47 +196,6 @@ TEST_F(ProtocolConfigWrapperTest, LoRaMeshConfigAccess) {
 
     EXPECT_EQ(cfg.getProtocolType(), protocols::ProtocolType::kLoraMesh);
     EXPECT_EQ(cfg.getLoRaMeshConfig().getMaxHops(), 8u);
-}
-
-// ---- PingPongProtocolConfig additional coverage ----
-
-TEST_F(PingPongConfigTest, ValidateMessageTooShortTimeout) {
-    config_.setDefaultTimeout(50);
-    EXPECT_EQ(config_.Validate(), "Default timeout too short (minimum 100ms)");
-}
-
-TEST_F(PingPongConfigTest, ValidateMessageTooLongTimeout) {
-    config_.setDefaultTimeout(31000);
-    EXPECT_EQ(config_.Validate(), "Default timeout too long (maximum 30s)");
-}
-
-TEST_F(PingPongConfigTest, ValidateMessageTooManyRetries) {
-    config_.setRetryCount(11);
-    EXPECT_EQ(config_.Validate(), "Too many retries (maximum 10)");
-}
-
-TEST_F(PingPongConfigTest, BoundaryTimeoutMin) {
-    config_.setDefaultTimeout(100);
-    EXPECT_TRUE(config_.IsValid());
-    EXPECT_EQ(config_.Validate(), "");
-}
-
-TEST_F(PingPongConfigTest, BoundaryTimeoutMax) {
-    config_.setDefaultTimeout(30000);
-    EXPECT_TRUE(config_.IsValid());
-    EXPECT_EQ(config_.Validate(), "");
-}
-
-TEST_F(PingPongConfigTest, BoundaryRetryCountMax) {
-    config_.setRetryCount(10);
-    EXPECT_TRUE(config_.IsValid());
-    EXPECT_EQ(config_.Validate(), "");
-}
-
-TEST_F(PingPongConfigTest, BoundaryRetryCountZero) {
-    config_.setRetryCount(0);
-    EXPECT_TRUE(config_.IsValid());
-    EXPECT_EQ(config_.Validate(), "");
 }
 
 // ---- LoRaMeshProtocolConfig Validate() error conditions ----
@@ -405,6 +327,132 @@ TEST_F(LoRaMeshConfigTest, ValidateBoundaryGuardTimeMax) {
     EXPECT_EQ(config_.Validate(), "");
 }
 
+TEST_F(LoRaMeshConfigTest, ValidateDefaultDataSlotsZero) {
+    config_.setDefaultDataSlots(0);
+    EXPECT_FALSE(config_.IsValid());
+    EXPECT_EQ(config_.Validate(), "Default data slots must be at least 1");
+}
+
+TEST_F(LoRaMeshConfigTest, ValidateMaxNetworkNodesTooSmall) {
+    for (uint8_t nodes : {uint8_t{0}, uint8_t{1}}) {
+        config_.setMaxNetworkNodes(nodes);
+        EXPECT_FALSE(config_.IsValid()) << static_cast<int>(nodes);
+        EXPECT_EQ(config_.Validate(), "Max network nodes must be at least 2")
+            << static_cast<int>(nodes);
+    }
+}
+
+TEST_F(LoRaMeshConfigTest, ValidateMaxDataSlotsBelowOneNode) {
+    config_.setDefaultDataSlots(2);
+    for (uint8_t slots : {uint8_t{0}, uint8_t{1}}) {
+        config_.setMaxDataSlots(slots);
+        EXPECT_FALSE(config_.IsValid()) << static_cast<int>(slots);
+        EXPECT_EQ(config_.Validate(),
+                  "Max data slots must hold the data slots of one node")
+            << static_cast<int>(slots);
+    }
+}
+
+TEST_F(LoRaMeshConfigTest, ValidateMaxPacketSizeTooSmall) {
+    for (uint8_t size : {uint8_t{0}, uint8_t{22}}) {
+        config_.setMaxPacketSize(size);
+        EXPECT_FALSE(config_.IsValid()) << static_cast<int>(size);
+        EXPECT_EQ(config_.Validate(),
+                  "Max packet size too small (minimum 23 bytes)")
+            << static_cast<int>(size);
+    }
+}
+
+TEST_F(LoRaMeshConfigTest, ValidateBoundarySlotParametersMin) {
+    config_.setDefaultDataSlots(1);
+    config_.setMaxDataSlots(1);
+    config_.setMaxNetworkNodes(2);
+    config_.setMaxPacketSize(23);
+    EXPECT_TRUE(config_.IsValid());
+    EXPECT_EQ(config_.Validate(), "");
+}
+
+TEST_F(LoRaMeshConfigTest, ValidateSlotBandsLargerThanSuperframe) {
+    // One hop: 3 * 2 sync and discovery slots, 120 control slots and 240
+    // data slots need 366 slots
+    config_.setMaxHops(1);
+    config_.setMaxNetworkNodes(120);
+    config_.setDefaultDataSlots(2);
+    config_.setMaxDataSlots(240);
+    EXPECT_EQ(config_.Validate(), "");
+
+    SlotConfig slots = config_.getSlotConfig();
+    slots.max_superframe_slots = 255;
+    config_.setSlotConfig(slots);
+    EXPECT_FALSE(config_.IsValid());
+    EXPECT_EQ(config_.Validate(),
+              "Slot parameters need more slots than the largest superframe");
+}
+
+TEST_F(LoRaMeshConfigTest, ValidateSlotBandsLargerThanDefaultSuperframe) {
+    // One hop: 3 * 2 sync and discovery slots, 255 control slots and 255
+    // data slots need 516 slots
+    config_.setMaxHops(1);
+    config_.setMaxNetworkNodes(255);
+    config_.setDefaultDataSlots(2);
+    config_.setMaxDataSlots(255);
+    EXPECT_FALSE(config_.IsValid());
+    EXPECT_EQ(config_.Validate(),
+              "Slot parameters need more slots than the largest superframe");
+}
+
+TEST_F(LoRaMeshConfigTest, ValidateBoundarySlotBandsFillSuperframe) {
+    // 3 * (16 + 1) sync and discovery slots, 68 control and 136 data slots
+    // fill a superframe of 255 slots
+    SlotConfig slots = config_.getSlotConfig();
+    slots.max_superframe_slots = 255;
+    config_.setSlotConfig(slots);
+    config_.setMaxHops(16);
+    config_.setMaxNetworkNodes(68);
+    config_.setDefaultDataSlots(2);
+    config_.setMaxDataSlots(136);
+    EXPECT_EQ(config_.Validate(), "");
+
+    config_.setMaxDataSlots(137);
+    config_.setMaxNetworkNodes(69);
+    EXPECT_EQ(config_.Validate(),
+              "Slot parameters need more slots than the largest superframe");
+}
+
+TEST_F(LoRaMeshConfigTest, ValidateBoundarySlotBandsFillDefaultSuperframe) {
+    // 3 * (16 + 1) sync and discovery slots, 206 control and 255 data slots
+    // fill the default superframe limit of 512 slots
+    config_.setMaxHops(16);
+    config_.setMaxNetworkNodes(206);
+    config_.setDefaultDataSlots(2);
+    config_.setMaxDataSlots(255);
+    EXPECT_EQ(config_.Validate(), "");
+
+    config_.setMaxNetworkNodes(207);
+    EXPECT_EQ(config_.Validate(),
+              "Slot parameters need more slots than the largest superframe");
+}
+
+TEST_F(LoRaMeshConfigTest, ValidateSlotBandsCountDiscoverySlotsPerHop) {
+    // 16 hops, 206 control and 255 data slots fill 512 slots with two
+    // discovery slots per hop layer; a third one per layer does not fit
+    config_.setMaxHops(16);
+    config_.setMaxNetworkNodes(206);
+    config_.setDefaultDataSlots(2);
+    config_.setMaxDataSlots(255);
+    SlotConfig slots = config_.getSlotConfig();
+    slots.discovery_slots_per_hop = 3;
+    config_.setSlotConfig(slots);
+    EXPECT_EQ(config_.Validate(),
+              "Slot parameters need more slots than the largest superframe");
+}
+
+TEST_F(LoRaMeshConfigTest, ValidateDefaultSlotParametersFitAtAnyHopLimit) {
+    LoRaMeshProtocolConfig config;
+    config.setMaxHops(LoRaMeshProtocolConfig::kMaxHopsLimit);
+    EXPECT_EQ(config.Validate(), "");
+}
+
 // ---- LoRaMeshProtocolConfig power callbacks ----
 
 TEST_F(LoRaMeshConfigTest, PrepareSleepCallbackNullByDefault) {
@@ -499,15 +547,22 @@ TEST_F(LoRaMeshConfigTest, SetDiscoverySubslotConfig) {
 
 // ---- ProtocolConfig wrapper additional coverage ----
 
-TEST_F(ProtocolConfigWrapperTest, CopyConstructorPingPong) {
-    PingPongProtocolConfig pp_cfg(0x1234, 5000, 5);
-    ProtocolConfig original;
-    original.setPingPongConfig(pp_cfg);
+TEST_F(ProtocolConfigWrapperTest, CopyConstructorOtherTypeKeepsTheType) {
+    ProtocolConfig original(std::make_unique<CustomProtocolConfig>());
 
     ProtocolConfig copy(original);
-    EXPECT_EQ(copy.getProtocolType(), protocols::ProtocolType::kPingPong);
-    EXPECT_EQ(copy.getPingPongConfig().getDefaultTimeout(), 5000u);
-    EXPECT_EQ(copy.getPingPongConfig().getRetryCount(), 5u);
+    EXPECT_EQ(copy.getProtocolType(), protocols::ProtocolType::kCustomProtocol);
+    EXPECT_THROW(copy.getLoRaMeshConfig(), std::bad_cast);
+}
+
+TEST_F(ProtocolConfigWrapperTest, CopyAssignmentOtherTypeKeepsTheType) {
+    ProtocolConfig original(std::make_unique<CustomProtocolConfig>());
+
+    ProtocolConfig assigned;
+    assigned = original;
+    EXPECT_EQ(assigned.getProtocolType(),
+              protocols::ProtocolType::kCustomProtocol);
+    EXPECT_THROW(assigned.getLoRaMeshConfig(), std::bad_cast);
 }
 
 TEST_F(ProtocolConfigWrapperTest, CopyConstructorLoRaMesh) {
@@ -519,17 +574,6 @@ TEST_F(ProtocolConfigWrapperTest, CopyConstructorLoRaMesh) {
     ProtocolConfig copy(original);
     EXPECT_EQ(copy.getProtocolType(), protocols::ProtocolType::kLoraMesh);
     EXPECT_EQ(copy.getLoRaMeshConfig().getMaxHops(), 12u);
-}
-
-TEST_F(ProtocolConfigWrapperTest, CopyAssignmentPingPong) {
-    PingPongProtocolConfig pp_cfg(0x5678, 4000, 2);
-    ProtocolConfig original;
-    original.setPingPongConfig(pp_cfg);
-
-    ProtocolConfig assigned;
-    assigned = original;
-    EXPECT_EQ(assigned.getProtocolType(), protocols::ProtocolType::kPingPong);
-    EXPECT_EQ(assigned.getPingPongConfig().getDefaultTimeout(), 4000u);
 }
 
 TEST_F(ProtocolConfigWrapperTest, CopyAssignmentLoRaMesh) {
@@ -553,13 +597,14 @@ TEST_F(ProtocolConfigWrapperTest, CopyAssignmentSelf) {
 }
 
 TEST_F(ProtocolConfigWrapperTest, MoveConstructor) {
-    PingPongProtocolConfig pp_cfg(0x9999, 6000, 4);
+    LoRaMeshProtocolConfig lora_cfg(0x9999);
+    lora_cfg.setMaxHops(6);
     ProtocolConfig original;
-    original.setPingPongConfig(pp_cfg);
+    original.setLoRaMeshConfig(lora_cfg);
 
     ProtocolConfig moved(std::move(original));
-    EXPECT_EQ(moved.getProtocolType(), protocols::ProtocolType::kPingPong);
-    EXPECT_EQ(moved.getPingPongConfig().getDefaultTimeout(), 6000u);
+    EXPECT_EQ(moved.getProtocolType(), protocols::ProtocolType::kLoraMesh);
+    EXPECT_EQ(moved.getLoRaMeshConfig().getMaxHops(), 6u);
 }
 
 TEST_F(ProtocolConfigWrapperTest, MoveAssignment) {
@@ -583,13 +628,6 @@ TEST_F(ProtocolConfigWrapperTest, MoveAssignmentSelf) {
     // but the object should remain in a valid (if unspecified) state.
 }
 
-TEST_F(ProtocolConfigWrapperTest, ConstructFromUniquePtr) {
-    auto pp_cfg = std::make_unique<PingPongProtocolConfig>(0xAAAA, 7000, 6);
-    ProtocolConfig cfg(std::move(pp_cfg));
-    EXPECT_EQ(cfg.getProtocolType(), protocols::ProtocolType::kPingPong);
-    EXPECT_EQ(cfg.getPingPongConfig().getDefaultTimeout(), 7000u);
-}
-
 TEST_F(ProtocolConfigWrapperTest, ConstructFromUniquePtrLoRaMesh) {
     auto lora_cfg = std::make_unique<LoRaMeshProtocolConfig>(0xBBBB);
     lora_cfg->setMaxHops(11);
@@ -598,20 +636,12 @@ TEST_F(ProtocolConfigWrapperTest, ConstructFromUniquePtrLoRaMesh) {
     EXPECT_EQ(cfg.getLoRaMeshConfig().getMaxHops(), 11u);
 }
 
-TEST_F(ProtocolConfigWrapperTest, GetPingPongConfigThrowsWhenLoRaMesh) {
-    LoRaMeshProtocolConfig lora_cfg;
-    ProtocolConfig cfg;
-    cfg.setLoRaMeshConfig(lora_cfg);
-    EXPECT_THROW(cfg.getPingPongConfig(), std::bad_cast);
-}
-
-TEST_F(ProtocolConfigWrapperTest, GetLoRaMeshConfigThrowsWhenPingPong) {
-    ProtocolConfig cfg = ProtocolConfig::CreateDefault();
-    // Default is PingPong
+TEST_F(ProtocolConfigWrapperTest, GetLoRaMeshConfigThrowsForAnotherType) {
+    ProtocolConfig cfg(std::make_unique<CustomProtocolConfig>());
     EXPECT_THROW(cfg.getLoRaMeshConfig(), std::bad_cast);
 }
 
-TEST_F(ProtocolConfigWrapperTest, ValidateReturnsEmptyForValidPingPong) {
+TEST_F(ProtocolConfigWrapperTest, ValidateReturnsEmptyForDefault) {
     ProtocolConfig cfg = ProtocolConfig::CreateDefault();
     EXPECT_EQ(cfg.Validate(), "");
 }
@@ -665,12 +695,66 @@ TEST_F(LoRaMeshConfigTest, NetworkManagerNeverDeepSleeps) {
     EXPECT_NE(config.Validate(), "");
 }
 
-TEST_F(ProtocolConfigWrapperTest, IsValidReturnsFalseForInvalidPingPong) {
-    PingPongProtocolConfig pp_cfg;
-    pp_cfg.setDefaultTimeout(50);  // < 100ms, invalid
-    ProtocolConfig cfg;
-    cfg.setPingPongConfig(pp_cfg);
-    EXPECT_FALSE(cfg.IsValid());
+/**
+ * @brief Two slot configurations that differ in any one member are not equal.
+ *
+ * The structured binding names every member of SlotConfig, so this test stops
+ * compiling when a member is added. The new member then gets its name here,
+ * its line below and its comparison in SlotConfig::operator==.
+ */
+TEST(SlotConfigTest, EqualityComparesEveryMember) {
+    const SlotConfig base;
+    SlotConfig probe;
+    auto& [default_data_slots, max_data_slots, max_network_nodes,
+           discovery_slots_per_hop, churn_margin_slots, target_duty_cycle,
+           min_sleep_fraction, min_superframe_slots, max_superframe_slots,
+           data_band_order] = probe;
+    EXPECT_TRUE(probe == base);
+
+    default_data_slots = static_cast<uint8_t>(base.default_data_slots + 1);
+    EXPECT_FALSE(probe == base) << "default_data_slots";
+    probe = base;
+
+    max_data_slots = static_cast<uint8_t>(base.max_data_slots + 1);
+    EXPECT_FALSE(probe == base) << "max_data_slots";
+    probe = base;
+
+    max_network_nodes = static_cast<uint8_t>(base.max_network_nodes + 1);
+    EXPECT_FALSE(probe == base) << "max_network_nodes";
+    probe = base;
+
+    discovery_slots_per_hop =
+        static_cast<uint8_t>(base.discovery_slots_per_hop + 1);
+    EXPECT_FALSE(probe == base) << "discovery_slots_per_hop";
+    probe = base;
+
+    churn_margin_slots = static_cast<uint8_t>(base.churn_margin_slots + 1);
+    EXPECT_FALSE(probe == base) << "churn_margin_slots";
+    probe = base;
+
+    target_duty_cycle = base.target_duty_cycle * 2.0F;
+    EXPECT_FALSE(probe == base) << "target_duty_cycle";
+    probe = base;
+
+    min_sleep_fraction = base.min_sleep_fraction / 2.0F;
+    EXPECT_FALSE(probe == base) << "min_sleep_fraction";
+    probe = base;
+
+    min_superframe_slots =
+        static_cast<SlotCount>(base.min_superframe_slots + 1);
+    EXPECT_FALSE(probe == base) << "min_superframe_slots";
+    probe = base;
+
+    max_superframe_slots =
+        static_cast<SlotCount>(base.max_superframe_slots - 1);
+    EXPECT_FALSE(probe == base) << "max_superframe_slots";
+    probe = base;
+
+    data_band_order = DataBandOrder::INTERLEAVED;
+    EXPECT_FALSE(probe == base) << "data_band_order";
+    probe = base;
+
+    EXPECT_TRUE(probe == base);
 }
 
 }  // namespace test

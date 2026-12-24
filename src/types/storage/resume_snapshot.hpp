@@ -60,7 +60,7 @@ struct ResumeTiming {
  */
 struct MemberState {
     AddressType network_manager = 0;     ///< Network manager of the network
-    uint8_t slots_per_superframe = 0;    ///< Slot count from the sync beacon
+    uint16_t slots_per_superframe = 0;   ///< Slot count from the sync beacon
     uint8_t beacon_node_count = 1;       ///< Node count from the sync beacon
     uint8_t control_slot_index = 0xFF;   ///< Control slot of the node
     uint8_t allocated_data_slots = 0;    ///< Data slots of the node
@@ -124,11 +124,12 @@ struct DeliveryStream {
     uint8_t highest = 0;     ///< Highest sequence delivered
     uint32_t bitmap = 0;     ///< Bit b set: sequence highest - b delivered
     uint32_t last_send_ts = 0;  ///< Newest sender timestamp seen
+    uint8_t epoch = 0;          ///< Stream epoch of the sender
 
     bool operator==(const DeliveryStream& other) const {
         return source == other.source && group == other.group &&
                highest == other.highest && bitmap == other.bitmap &&
-               last_send_ts == other.last_send_ts;
+               last_send_ts == other.last_send_ts && epoch == other.epoch;
     }
 };
 
@@ -136,11 +137,13 @@ struct DeliveryStream {
  * @brief Message recently received, kept to discard its duplicates
  */
 struct SeenMessage {
-    AddressType source = 0;  ///< Sender of the message
-    uint8_t sequence = 0;    ///< Sequence number of the message
+    AddressType source = 0;    ///< Sender of the message
+    uint8_t sequence = 0;      ///< Sequence number of the message
+    uint32_t recorded_ms = 0;  ///< When the message was recorded (tick)
 
     bool operator==(const SeenMessage& other) const {
-        return source == other.source && sequence == other.sequence;
+        return source == other.source && sequence == other.sequence &&
+               recorded_ms == other.recorded_ms;
     }
 };
 

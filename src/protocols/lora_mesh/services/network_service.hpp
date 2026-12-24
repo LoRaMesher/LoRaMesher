@@ -47,8 +47,9 @@ namespace loramesher {
 namespace protocols {
 namespace lora_mesh {
 
-static const uint8_t kMaxNoReceivedSyncBeacons =
-    5;  ///< Max number of superframes without receiving sync beacons
+/// Consecutive superframes that end without a sync beacon before a member
+/// enters FAULT_RECOVERY
+static const uint8_t kMaxNoReceivedSyncBeacons = 5;
 
 /// Cross-network NM merge (Path A) is disabled: its detection depends on the
 /// TDMA phase of the two networks and can converge to the wrong NM. See
@@ -328,7 +329,8 @@ class NetworkService : public INetworkService {
      * @brief Restore state captured by CaptureSnapshot() before a reset
      *
      * Call after Configure() and before StartDiscovery(). The sequence counter
-     * continues past every number the node may have used. A network manager
+     * continues past every number the node may have used, and the reliable
+     * streams take the stream epoch after the stored one. A network manager
      * snapshot (ignored for NODE_ONLY nodes) makes StartDiscovery() listen
      * briefly for its network and then resume it with the same network id,
      * holding the members' control slots until they are heard again. A member
@@ -431,6 +433,38 @@ class NetworkService : public INetworkService {
     }
 
     /**
+     * @brief True from a join until the nodes around the new member listen
+     *        to its data slots
+     *
+     * A new member announces its control slot in its first routing table
+     * message, and the nodes that hear it add its data slots to their
+     * schedule at their next sync beacon. Until the second sync beacon after
+     * the join, a frame the member sends in its data slots is heard by
+     * nobody but its sponsor.
+     */
+    bool IsAnnouncingJoin() const {
+        return state_ == ProtocolState::NORMAL_OPERATION &&
+               beacons_since_join_ < kJoinAnnounceBeacons;
+    }
+
+    /**
+     * @brief True once the node has given up the network it heard
+     *
+     * Set after kMaxJoinRounds join rounds in a row ended with a rejection
+     * or without an answer, and cleared when the node is admitted or creates
+     * a network. A NODE_ONLY node stays in DISCOVERY meanwhile and asks again
+     * once every kJoinSuspendedSuperframes superframes.
+     */
+    bool IsJoinSuspended() const {
+        return failed_join_rounds_ >= kMaxJoinRounds;
+    }
+
+    /**
+     * @brief Consecutive join rounds that ended without admission
+     */
+    uint8_t GetFailedJoinRounds() const { return failed_join_rounds_; }
+
+    /**
      * @brief Learned error of the sleep clock in @p kind sleep
      */
     power::SleepClockCalibration GetSleepClockCalibration(
@@ -467,7 +501,11 @@ class NetworkService : public INetworkService {
     uint8_t GetMyControlSlotIndex() const { return my_control_slot_index_; }
 
     /**
-     * @brief Consecutive superframes without a sync beacon (members only)
+     * @brief Consecutive superframes that ended without a sync beacon
+     *        (members only)
+     *
+     * A superframe is counted when it ends, so the value never includes the
+     * superframe whose beacon can still arrive.
      */
     uint8_t GetMissedSyncBeaconCount() const {
         return no_received_sync_beacon_count_;
@@ -1129,6 +1167,33 @@ class NetworkService : public INetworkService {
         slot_scheduler_->ForEachSlot(visitor);
     }
 
+    /**
+     * @brief Type of @p slot and its position among the discovery slots
+     *
+     * @param slot Slot number in the superframe
+     * @return SLEEP for a slot past the end of the slot table
+     */
+    SlotScheduler::SlotLookup LookUpSlot(uint16_t slot) const {
+        return slot_scheduler_->LookUpSlot(slot);
+    }
+
+    /**
+     * @brief Next run of SLEEP slots, see SlotScheduler::FindSilentRun()
+     */
+    std::optional<SlotScheduler::SilentRun> FindSilentRun(
+        uint16_t from_slot, uint16_t total_slots, uint16_t min_slot_count,
+        bool sleep_band_only) const {
+        return slot_scheduler_->FindSilentRun(from_slot, total_slots,
+                                              min_slot_count, sleep_band_only);
+    }
+
+    /**
+     * @brief Counter of the changes to the SLEEP slots of the slot table
+     */
+    uint32_t GetSilentGeneration() const {
+        return slot_scheduler_->GetSilentGeneration();
+    }
+
     // Discovery methods
 
     /**
@@ -1168,7 +1233,7 @@ class NetworkService : public INetworkService {
     /**
      * @brief Set the number of slots per superframe
      */
-    void SetNumberOfSlotsPerSuperframe(uint8_t slots) override;
+    void SetNumberOfSlotsPerSuperframe(SlotCount slots) override;
 
     /**
      * @brief Set the max number of hops of the actual network
@@ -1459,6 +1524,9 @@ class NetworkService : public INetworkService {
      *        service (queue, routing, delivery, configuration and clock).
      */
     ReliableMessaging::Host MakeReliableMessagingHost();
+    /// Stream epoch of a start without stored state, from @p random_draw and
+    /// the persistent clock.
+    static uint8_t ColdStartStreamEpoch(uint32_t random_draw);
 
     /**
      * @brief Build the callbacks through which the slot scheduler reads
@@ -1494,11 +1562,51 @@ class NetworkService : public INetworkService {
     void HandleForeignBeacon(const SyncBeaconMessage& beacon);
 
     /**
+     * @brief Whether this manager gives its network up to another manager
+     *
+     * True when the beacon announces this node's own network id under another
+     * manager whose address is lower than this node's. A beacon carries no
+     * election priority, so the address alone orders two managers of one
+     * network: both sides reach the same result from each other's beacon. A
+     * forwarded copy of this node's own beacon names this node and never
+     * matches.
+     *
+     * @param beacon Sync beacon heard in NETWORK_MANAGER state
+     * @return true if this node must yield to the beacon's manager
+     */
+    bool YieldsToManagerOfSameNetwork(const SyncBeaconMessage& beacon) const;
+
+    /**
+     * @brief Stop managing the network and look for the given manager
+     *
+     * Enters DISCOVERY without creating a network: the node stops sending
+     * sync beacons, keeps listening for the other manager across the
+     * surrender discovery windows and joins it.
+     *
+     * @param other_manager Manager this node yields to
+     */
+    void YieldNetworkToManager(AddressType other_manager);
+
+    /**
      * @brief Get max hops from routing table
      *
      * @return uint8_t Maximum hops from routing table
      */
     uint8_t GetMaxHopsFromRoutingTable() const;
+
+    /**
+     * @brief Whether a routing table comes from a node of another network
+     *
+     * A node that is joining, has joined or manages a network compares the
+     * manager named in the routing table header with its own. The answer is
+     * false for a node without a network and for a header that names no
+     * manager.
+     *
+     * @param sender_network_manager Manager address of the routing table header
+     * @return true if the sender follows a different network manager
+     */
+    bool IsRoutingTableOfAnotherNetwork(
+        AddressType sender_network_manager) const;
 
     /**
      * @brief Compute election priority for this node
@@ -1575,15 +1683,18 @@ class NetworkService : public INetworkService {
     // Superframe parameters
     uint8_t current_network_depth_ =
         0;  ///< Current network depth from sync beacons/routing table
-    uint8_t number_of_slots_per_superframe_ =
+    SlotCount number_of_slots_per_superframe_ =
         0;  ///< Number of allocated slots x superframe, received from sync beacon
     uint8_t no_received_sync_beacon_count_ =
-        0;  ///< Count of nº superframes without receiving sync beacons
+        0;  ///< Consecutive superframes that ended without a sync beacon
+    /// The running superframe has brought no sync beacon so far
+    bool sync_beacon_outstanding_ = false;
 
     // Join request buffering for superframe coordination
     static constexpr size_t kMaxPendingJoins = 3;
-    std::vector<JoinRequestMessage>
-        pending_joins_;  ///< Buffered join requests (up to kMaxPendingJoins)
+    /// Buffered join requests (up to kMaxPendingJoins); each copy holds the
+    /// granted data slot count in place of the requested one
+    std::vector<JoinRequestMessage> pending_joins_;
 
     bool pending_slot_table_rebuild_ =
         false;  ///< Flag indicating slot table rebuild is deferred to next superframe boundary
@@ -1606,12 +1717,6 @@ class NetworkService : public INetworkService {
     /// by application threads through GetNodeRole()
     std::atomic<NodeRole> node_role_{NodeRole::AUTO};
 
-    // Duty cycle regulation
-    float target_duty_cycle_ = 0.01f;  ///< Target TX duty cycle
-    float min_sleep_fraction_ =
-        0.30f;  ///< Minimum fraction of superframe as sleep
-    uint8_t churn_margin_slots_ =
-        2;  ///< Absolute extra slots reserved by NM to absorb routing churn
     uint8_t ewma_alpha_fixed_ = 77;  ///< EWMA alpha in fixed-point (0.30 * 256)
     uint8_t consecutive_missed_for_inactivation_ =
         10;  ///< Consecutive misses before hard inactivation
@@ -1630,6 +1735,45 @@ class NetworkService : public INetworkService {
     static constexpr uint32_t kJoinTimeoutSuperframes =
         13;  ///< First superframe plus three attempts at the full window
     uint8_t join_retry_count_ = 0;  ///< Consecutive unanswered join attempts
+
+    /// Join rounds a network may refuse or leave unanswered before the node
+    /// gives it up. With the pauses of 2 and 4 superframes between them, a
+    /// node that is rejected at once gives up after about 9 superframes, and
+    /// a node whose requests are never answered after 3 join timeouts plus 6
+    /// superframes (45 superframes).
+    static constexpr uint8_t kMaxJoinRounds = 3;
+    /// Superframes between two join rounds of a NODE_ONLY node that gave a
+    /// network up: one round about every half hour at an 8 s superframe
+    static constexpr uint32_t kJoinSuspendedSuperframes = 256;
+    /// Superframes after a pause in which the next beacon of the network is
+    /// awaited before the node decides the network is gone
+    static constexpr uint32_t kJoinResumeGraceSuperframes = 2;
+    /// Consecutive join rounds that ended with a rejection or without an
+    /// answer (saturating)
+    std::atomic<uint8_t> failed_join_rounds_{0};
+    /// Network whose join round failed last (0 = none)
+    uint16_t join_refused_network_id_ = 0;
+    /// Superframe length of that network (ms)
+    uint32_t join_refused_superframe_ms_ = 0;
+    /// Tick count until which beacons of that network start no join round
+    std::optional<uint32_t> join_holdoff_until_ms_;
+
+    /**
+     * @brief Record a join round that ended without admission
+     *
+     * Starts the pause before the next round with the same network: 2^n
+     * superframes after the n-th failed round. From kMaxJoinRounds on the
+     * network is given up: a NODE_ONLY node asks again once every
+     * kJoinSuspendedSuperframes, any other node creates a network of its own
+     * at its next discovery timeout.
+     */
+    void NoteJoinRoundFailed();
+
+    /// True while a beacon of @p network_id must not start a join round
+    bool IsJoinHeldOff(uint16_t network_id) const;
+
+    /// Forget the failed join rounds
+    void ResetJoinRounds();
     uint8_t join_backoff_remaining_ =
         0;  ///< Superframes to skip before next retry
     JoinAttempt join_attempt_ = JoinAttempt::kIdle;
@@ -1676,6 +1820,13 @@ class NetworkService : public INetworkService {
     static constexpr uint8_t kSettleSuperframes = 3;
     /// Consecutive superframes with a sync beacon since joining (saturating)
     uint8_t settled_superframes_ = 0;
+    /// Sync beacons after a join before the nodes around a new member have
+    /// its data slots in their schedule: the first carries its routing table
+    /// message, the second is where they rebuild
+    static constexpr uint8_t kJoinAnnounceBeacons = 2;
+    /// Sync beacons received as a member since joining (saturating at
+    /// kJoinAnnounceBeacons)
+    std::atomic<uint8_t> beacons_since_join_{kJoinAnnounceBeacons};
     /// Joiner whose join this node relays (0 = none)
     AddressType relayed_joiner_ = 0;
     /// Tick count when the hold for a relayed join ends
@@ -1737,6 +1888,23 @@ class NetworkService : public INetworkService {
     StateChangeCallback state_change_callback_;
 
     static constexpr uint8_t kDefaultTTL = 10;
+
+    /// Longest duplicate lifetime the wrapping tick count can measure.
+    static constexpr uint32_t kMaxDuplicateLifetimeMs = INT32_MAX;
+
+    /**
+     * @brief Longest time a copy of a packet can still arrive at this node
+     *
+     * A packet is transmitted at most as often as its initial TTL. Before
+     * each transmission it waits in a queue of at most the queue depth, and
+     * a node sends at least one queued packet per superframe. The last copy
+     * therefore arrives within initial TTL x queue depth x superframe after
+     * the first one. The duplicate cache ignores older entries.
+     *
+     * @return The time in milliseconds, or 0 (no limit) while the superframe
+     *         duration is unknown or the queues have no limit
+     */
+    uint32_t DuplicateLifetimeMs() const;
 
     /// Per-node sequence counter and de-duplication cache, shared by every
     /// send and receive path.

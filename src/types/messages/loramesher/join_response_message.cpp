@@ -22,6 +22,17 @@ std::optional<JoinResponseMessage> JoinResponseMessage::Create(
     const std::vector<uint8_t>& superframe_info, AddressType next_hop,
     AddressType target_address, uint8_t control_slot_index) {
 
+    if (superframe_info.size() >
+        BaseMessage::kMaxPayloadSize -
+            JoinResponseHeader::JoinResponseFieldsSize()) {
+        LOG_ERROR(
+            "Join response superframe info too large: %zu bytes (max %zu)",
+            superframe_info.size(),
+            BaseMessage::kMaxPayloadSize -
+                JoinResponseHeader::JoinResponseFieldsSize());
+        return std::nullopt;
+    }
+
     // Create the header with the join response information
     JoinResponseHeader header(dest, src, network_id, allocated_slots, status,
                               next_hop, superframe_info.size(), target_address,
@@ -182,7 +193,7 @@ std::optional<std::vector<uint8_t>> JoinResponseMessage::Serialize() const {
     BaseMessage base_message = ToBaseMessage();
     auto serialized = base_message.Serialize();
     if (!serialized) {
-        LOG_ERROR("Failed to serialize PingPong message");
+        LOG_ERROR("Failed to serialize join response message");
         return std::nullopt;
     }
 

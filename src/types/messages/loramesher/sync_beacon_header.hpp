@@ -34,7 +34,7 @@ class SyncBeaconHeader : public BaseHeader {
      * @param network_manager Address of the network manager
      */
     SyncBeaconHeader(AddressType dest, AddressType src, uint16_t network_id,
-                     uint8_t total_slots, uint16_t slot_duration_ms,
+                     uint16_t total_slots, uint16_t slot_duration_ms,
                      AddressType network_manager);
 
     /**
@@ -52,7 +52,7 @@ class SyncBeaconHeader : public BaseHeader {
      * @param node_count Number of active nodes in network
      */
     SyncBeaconHeader(AddressType dest, AddressType src, uint16_t network_id,
-                     uint8_t total_slots, uint16_t slot_duration_ms,
+                     uint16_t total_slots, uint16_t slot_duration_ms,
                      AddressType network_manager, uint8_t hop_count,
                      uint32_t propagation_delay_ms, uint8_t max_hops,
                      uint8_t node_count = 1);
@@ -60,7 +60,7 @@ class SyncBeaconHeader : public BaseHeader {
     // Core synchronization field getters (optimized)
     uint16_t GetNetworkId() const { return network_id_; }
 
-    uint8_t GetTotalSlots() const { return total_slots_; }
+    uint16_t GetTotalSlots() const { return total_slots_; }
 
     uint16_t GetSlotDuration() const { return slot_duration_ms_; }
 
@@ -76,8 +76,8 @@ class SyncBeaconHeader : public BaseHeader {
     uint8_t GetNodeCount() const { return node_count_; }
 
     // Calculated/derived field getters
-    uint16_t GetSuperframeDuration() const {
-        return total_slots_ * slot_duration_ms_;
+    uint32_t GetSuperframeDuration() const {
+        return static_cast<uint32_t>(total_slots_) * slot_duration_ms_;
     }
 
     /**
@@ -88,7 +88,7 @@ class SyncBeaconHeader : public BaseHeader {
      * @param slot_duration_ms Individual slot duration
      * @return Result Success if setting succeeded, error otherwise
      */
-    Result SetSyncInfo(uint16_t network_id, uint8_t total_slots,
+    Result SetSyncInfo(uint16_t network_id, uint16_t total_slots,
                        uint16_t slot_duration_ms);
 
     /**
@@ -165,7 +165,7 @@ class SyncBeaconHeader : public BaseHeader {
      */
     static constexpr size_t SyncBeaconFieldsSize() {
         return sizeof(uint16_t) +     // network_id
-               sizeof(uint8_t) +      // total_slots
+               sizeof(uint16_t) +     // total_slots
                sizeof(uint16_t) +     // slot_duration_ms
                sizeof(AddressType) +  // network_manager
                sizeof(uint8_t) +      // hop_count
@@ -177,13 +177,13 @@ class SyncBeaconHeader : public BaseHeader {
     /// Byte offset of propagation_delay_ms within the serialized payload
     static constexpr size_t kPropagationDelayPayloadOffset =
         sizeof(uint16_t) +     // network_id
-        sizeof(uint8_t) +      // total_slots
+        sizeof(uint16_t) +     // total_slots
         sizeof(uint16_t) +     // slot_duration_ms
         sizeof(AddressType) +  // network_manager
         sizeof(uint8_t);       // hop_count
-    // = 8
+    // = 9
 
-    static_assert(kPropagationDelayPayloadOffset == 8,
+    static_assert(kPropagationDelayPayloadOffset == 9,
                   "Offset must match serialization order in Serialize()");
 
     /**
@@ -197,8 +197,8 @@ class SyncBeaconHeader : public BaseHeader {
 
    private:
     // Core synchronization fields
-    uint16_t network_id_ = 0;   ///< Network identifier
-    uint8_t total_slots_ = 10;  ///< Number of slots in superframe
+    uint16_t network_id_ = 0;    ///< Network identifier
+    uint16_t total_slots_ = 10;  ///< Number of slots in superframe
     uint16_t slot_duration_ms_ =
         1000;  ///< Individual slot duration (optimized from uint32_t)
     AddressType network_manager_ = 0;  ///< Address of the network manager

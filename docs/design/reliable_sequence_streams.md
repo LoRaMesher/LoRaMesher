@@ -122,6 +122,74 @@ Streams and windows are not reset in `ResetNetworkState` (which holds
 via `FindNextHop`), and keeping the counters across a network reset is the safe
 direction anyway.
 
+## Stream epoch (added in 3.0.0, wire change)
+
+The design above detects a sender restart only through `send_ts`: the sender
+uptime must go back by more than `MaxReliableTimeout()`. A sender that cold
+starts and sends again when its uptime is not that far below the last
+timestamp is not detected. Its new streams start at random values. When a new
+sequence falls in the remembered window, up to 32 messages in a row are
+acknowledged and dropped, and the sender reports `Delivered`. The chance is up
+to 32 in 256 per undetected restart of a busy stream.
+
+- The reliable prefix becomes `[msg_seq:1][stream_epoch:1][send_ts:4]`. One
+  epoch per sender and run, shared by its unicast streams and its group
+  stream, because all of them are lost and redrawn together.
+- `DeliveryWindows::Accept` compares the epoch first, for equality only. A
+  different epoch starts the stream at this message, which is delivered. No
+  ordering is assumed, so a wrap from 255 to 0 needs no special case.
+- Epoch at the sender: stored epoch plus one after a warm restart
+  (`NetworkSnapshot::stream_epoch`), unchanged after a deep-sleep resume
+  (the streams continue, and a retransmission of an open message must still
+  be a duplicate), drawn on a cold start. `Reset()` and
+  `ResetNetworkState()` keep the streams, so they keep the epoch.
+- Why a counter where state is stored, and a draw elsewhere: a counter makes
+  two starts in a row differ for certain, but the library has stored state
+  only after `SaveState()` or a deep sleep. The state store holds one blob
+  that `Start()` consumes. Counting every boot would mean one store write per
+  boot, also on flash, and a blob that stays in the store after a start, which
+  the rule "a snapshot is never applied twice" forbids. The cold-start draw is
+  the second byte of the draw that starts the link sequence, combined by XOR
+  with the bytes of the persistent clock. The clock adds variation after a
+  reset that keeps it running, should the random source repeat itself.
+- The `send_ts` rule stays. It is free on the wire (`send_ts` is needed for
+  the round-trip sample), its only effect is a stream restart (the safe
+  direction), and it still catches a restart when the drawn epoch equals the
+  stored one.
+- The rules of the window are untouched: the span guard, the far-behind
+  restart and the LRU eviction work inside one epoch as before.
+
+Residual risks, all in addition to the one stated above (224+ consecutive
+losses):
+- A cold start draws the stored epoch (1 in 256). The old behaviour then
+  applies: timestamp rule, then up to 32 in 256.
+- A destination keeps a stream while the sender warm-restarts a multiple of
+  256 times without the destination hearing any of the runs in between.
+- A copy of the previous run that arrives after the first message of the new
+  run restarts the stream twice, so a later retransmission can be delivered
+  twice. This is the duplicate direction, as with an evicted window.
+- The ACK payload has no epoch. An ACK for a message of the previous run
+  matches an open message of the new run with the same sequence and
+  destination. This needs a copy of the old message still in flight and a new
+  stream that drew that sequence, and it existed before this change.
+
+Snapshot formats: `NetworkSnapshot` version 2 stores the sender's epoch,
+`ResumeSnapshot` version 6 stores the epoch of each delivery stream (13 bytes
+per stream).
+## Age of link-level cache entries (added in 3.0.0)
+
+The link-level `MessageCache` now ignores an entry older than
+`initial TTL x queue depth x superframe`, the longest time a copy of a packet
+can still arrive (PROTOCOL_SPEC 3.2.6, duplicate lifetime). This removes the
+drop of a best-effort packet whose sender came back to a cached number after
+256 packets the node did not record.
+
+The argument against an age bound above is about the delivery windows of
+reliable messages and still holds for them: a retransmission can be later
+than any bound that expires before the stream wraps. The windows stay
+without an age. A link-level entry only has to outlive the copies of one
+transmission, which the TTL and the queues bound, so an age works there.
+
 ## Commits
 1. `MessageId` carries the destination.
 2. Receiver `DeliveryWindows` (standalone, unit-tested).

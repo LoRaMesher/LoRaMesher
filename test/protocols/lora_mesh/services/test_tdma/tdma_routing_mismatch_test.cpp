@@ -12,7 +12,20 @@
 namespace loramesher {
 namespace test {
 
-class TDMARoutingMismatchTests : public RoutingTestFixture {};
+class TDMARoutingMismatchTests : public RoutingTestFixture {
+   protected:
+    /**
+     * @brief Form the key scenario, cut Edge1→GW and expect Edge1 to reach
+     *        GW through a relay
+     *
+     * @param settle_superframes Superframes the formed network runs before
+     *        the cut
+     * @param convergence_superframes Superframes allowed for the indirect
+     *        route to appear after the cut
+     */
+    void ExpectIndirectRouteAfterUnidirectionalCut(
+        uint32_t settle_superframes, uint32_t convergence_superframes);
+};
 
 // ─────────────────────────────────────────────────────────────────────────────
 // Key scenario:
@@ -42,7 +55,8 @@ class TDMARoutingMismatchTests : public RoutingTestFixture {};
  * overwrites the direct route with a 2-hop path via NM. Data is then
  * delivered normally through the indirect route.
  */
-TEST_F(TDMARoutingMismatchTests, UnidirectionalLinkConvergesToIndirectRoute) {
+void TDMARoutingMismatchTests::ExpectIndirectRouteAfterUnidirectionalCut(
+    uint32_t settle_superframes, uint32_t convergence_superframes) {
     // ── Create nodes ─────────────────────────────────────────────────────
     auto& nm = CreateNode("NM", 0x1000, NodeRole::NETWORK_MANAGER);
     auto& gw = CreateNode("GW", 0x2000, NodeRole::NODE_ONLY);
@@ -74,7 +88,8 @@ TEST_F(TDMARoutingMismatchTests, UnidirectionalLinkConvergesToIndirectRoute) {
     auto step_ms = 15u;
 
     // Converge distance-vector so both GW↔Edge1 are confirmed hop=1
-    AdvanceTime(superframe_ms * 3, superframe_ms * 3, step_ms, 0,
+    AdvanceTime(superframe_ms * settle_superframes,
+                superframe_ms * settle_superframes, step_ms, 0,
                 [&]() { return false; });
 
     // ── Verify Edge1 has GW as hop=1 ─────────────────────────────────────
@@ -92,7 +107,8 @@ TEST_F(TDMARoutingMismatchTests, UnidirectionalLinkConvergesToIndirectRoute) {
     // unidirectional (quality=0, cost=65535). Then the entries loop from
     // NM's routing table provides a 2-hop route to GW via NM.
     bool route_converged =
-        AdvanceTime(superframe_ms * 12, superframe_ms * 12, step_ms, 0,
+        AdvanceTime(superframe_ms * convergence_superframes,
+                    superframe_ms * convergence_superframes, step_ms, 0,
                     [&]() { return GetHopCount(edge1, gw.address) > 1; });
 
     std::cout << "=== After unidirectional detection ===" << std::endl;
@@ -130,6 +146,20 @@ TEST_F(TDMARoutingMismatchTests, UnidirectionalLinkConvergesToIndirectRoute) {
         << "Indirect route via NM should deliver DATA to GW";
     EXPECT_GE(delivered, 1u)
         << "At least 1 of " << kNumMessages << " should reach GW via NM";
+}
+
+TEST_F(TDMARoutingMismatchTests, UnidirectionalLinkConvergesToIndirectRoute) {
+    ExpectIndirectRouteAfterUnidirectionalCut(3, 12);
+}
+
+/**
+ * @brief The same convergence in a network old enough for every link's
+ *        sliding window to be full, where GW first drops its direct entry
+ *        for Edge1 and then learns Edge1 again through NM.
+ */
+TEST_F(TDMARoutingMismatchTests,
+       UnidirectionalLinkConvergesInEstablishedNetwork) {
+    ExpectIndirectRouteAfterUnidirectionalCut(20, 24);
 }
 
 /**

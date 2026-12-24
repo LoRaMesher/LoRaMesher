@@ -5,6 +5,7 @@
 
 #include "types/storage/resume_snapshot_codec.hpp"
 
+#include <algorithm>
 #include <array>
 #include <cstring>
 #include <set>
@@ -32,7 +33,7 @@ constexpr uint8_t kKnownRouteFlags =
 /// Magic, version and embedded snapshot length
 constexpr size_t kPrefixSize = 6;
 /// Timing, member state, group stream, slot count and slot band sizes
-constexpr size_t kStateSize = 30 + 31 + 2 + 2 + 4;
+constexpr size_t kStateSize = 30 + 32 + 2 + 2 + 4;
 constexpr uint8_t kFlagRebuildPending = 0x01;
 
 constexpr uint8_t kFlagBackoff = 0x01;
@@ -380,6 +381,21 @@ size_t ResumeSnapshotCodec::EncodedSize(const ResumeSnapshot& snapshot) {
            snapshot.seen_messages.size() * kSeenMessageSize;
 }
 
+size_t ResumeSnapshotCodec::WorstCaseSize(size_t network_nodes,
+                                          size_t superframe_slots) {
+    const size_t routes = std::min(network_nodes, kMaxRoutes);
+    const size_t streams = std::min(network_nodes, kMaxSequenceStreams);
+    const size_t slots = std::min(superframe_slots, kMaxSlots);
+    // A member holds no control slot reservations
+    const size_t network_blob =
+        SnapshotCodec::kHeaderSize + SnapshotCodec::kCrcSize;
+    return kPrefixSize + network_blob + kStateSize + slots * kSlotSize + 1 +
+           routes * (kRouteSize + kLinkStatsSize + kPathRttSize) + 1 +
+           streams * kSequenceStreamSize + 1 +
+           kMaxDeliveryStreams * kDeliveryStreamSize + 1 +
+           kMaxSeenMessages * kSeenMessageSize + 1 + kCrcSize;
+}
+
 bool ResumeSnapshotCodec::HasMagic(std::span<const uint8_t> data) {
     if (data.size() < sizeof(kMagic)) {
         return false;
@@ -403,12 +419,18 @@ bool ResumeSnapshotCodec::IsValid(const ResumeSnapshot& snapshot) {
             network.superframe_duration_ms) {
         return false;
     }
+    if (timing.total_slots > kMaxSlots ||
+        snapshot.member.slots_per_superframe > kMaxSlots) {
+        return false;
+    }
 
     if (snapshot.schedule.slots.size() > kMaxSlots) {
         return false;
     }
-    for (const auto& slot : snapshot.schedule.slots) {
-        if (!IsKnownSlotType(slot.type)) {
+    // The slot table is saved in slot order
+    for (size_t i = 0; i < snapshot.schedule.slots.size(); ++i) {
+        const auto& slot = snapshot.schedule.slots[i];
+        if (slot.slot_number != i || !IsKnownSlotType(slot.type)) {
             return false;
         }
     }
@@ -501,7 +523,7 @@ std::optional<std::vector<uint8_t>> ResumeSnapshotCodec::Encode(
 
     const MemberState& member = snapshot.member;
     out.WriteUint16(member.network_manager);
-    out.WriteUint8(member.slots_per_superframe);
+    out.WriteUint16(member.slots_per_superframe);
     out.WriteUint8(member.beacon_node_count);
     out.WriteUint8(member.control_slot_index);
     out.WriteUint8(member.allocated_data_slots);
@@ -543,11 +565,13 @@ std::optional<std::vector<uint8_t>> ResumeSnapshotCodec::Encode(
         out.WriteUint8(stream.highest);
         out.WriteUint32(stream.bitmap);
         out.WriteUint32(stream.last_send_ts);
+        out.WriteUint8(stream.epoch);
     }
     out.WriteUint8(static_cast<uint8_t>(snapshot.seen_messages.size()));
     for (const auto& message : snapshot.seen_messages) {
         out.WriteUint16(message.source);
         out.WriteUint8(message.sequence);
+        out.WriteUint32(message.recorded_ms);
     }
     out.WriteUint8(static_cast<uint8_t>(snapshot.pending_reliable.size()));
     for (const auto& pending : snapshot.pending_reliable) {
@@ -598,7 +622,7 @@ std::optional<ResumeSnapshot> ResumeSnapshotCodec::Decode(
 
     MemberState& member = snapshot.member;
     member.network_manager = in.U16();
-    member.slots_per_superframe = in.U8();
+    member.slots_per_superframe = in.U16();
     member.beacon_node_count = in.U8();
     member.control_slot_index = in.U8();
     member.allocated_data_slots = in.U8();
@@ -674,6 +698,7 @@ std::optional<ResumeSnapshot> ResumeSnapshotCodec::Decode(
         stream.highest = in.U8();
         stream.bitmap = in.U32();
         stream.last_send_ts = in.U32();
+        stream.epoch = in.U8();
         if (group > 1) {
             return std::nullopt;
         }
@@ -686,6 +711,7 @@ std::optional<ResumeSnapshot> ResumeSnapshotCodec::Decode(
         SeenMessage message;
         message.source = in.U16();
         message.sequence = in.U8();
+        message.recorded_ms = in.U32();
         snapshot.seen_messages.push_back(message);
     }
 

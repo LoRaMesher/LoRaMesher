@@ -22,7 +22,7 @@ A C++20 mesh networking library for LoRa nodes, built on a TDMA-based distance-v
 
 You can join LoRaMesher's and LoRaChat's developers and users on **[Discord](https://discord.gg/c45FbC6qg8)**.
 
-> **Upgrading?** 2.0.0 changes the wire format (flash every node together) and 1.0.0 was a full rewrite of 0.0.x — see [MIGRATION.md](MIGRATION.md) for both upgrade paths. Per-version changes live in [CHANGELOG.md](CHANGELOG.md); the wire protocol is documented in [PROTOCOL_SPEC.md](PROTOCOL_SPEC.md).
+> **Upgrading?** 3.0.0 changes the sync beacon and 2.0.0 changes the wire format (flash every node together) and 1.0.0 was a full rewrite of 0.0.x — see [MIGRATION.md](MIGRATION.md) for the upgrade paths. Per-version changes live in [CHANGELOG.md](CHANGELOG.md); the wire protocol is documented in [PROTOCOL_SPEC.md](PROTOCOL_SPEC.md).
 
 ---
 
@@ -36,10 +36,12 @@ You can join LoRaMesher's and LoRaChat's developers and users on **[Discord](htt
   - [Sending Packets](#sending-packets)
   - [Reliable and Group Messaging](#reliable-and-group-messaging)
   - [Timing-Aware Sending (TDMA)](#timing-aware-sending-tdma)
+  - [Silent Windows (Second Radio)](#silent-windows-second-radio)
   - [Restarts: OTA Updates and Deep Sleep](#restarts-ota-updates-and-deep-sleep)
   - [Diagnostics & Advanced](#diagnostics--advanced)
   - [Deployment Tips](#deployment-tips)
 - [Configuration](#configuration)
+  - [Network presets](#network-presets)
 - [Testing & Analysis](#testing--analysis)
   - [PlatformIO (recommended)](#platformio-recommended)
   - [CMake](#cmake)
@@ -81,6 +83,7 @@ You can join LoRaMesher's and LoRaChat's developers and users on **[Discord](htt
 2. Clone this repository.
 3. Open PlatformIO Home → **Projects** → **Add Existing** → pick the example below that matches your use case.
 4. Build with PlatformIO (⌘/Ctrl+Alt+B). The examples pin `platform = espressif32@8.0.0` and are tested with RadioLib 7.8.1.
+   The library is also compiled with `platform = espressif32@6.5.0` (GCC 8.4, Arduino core 2.0.14): `examples/simple_example` builds there for `ttgo-lora32-v1`. Other platform versions are not built.
 5. Upload to your LoRa board (tested on TTGO T-Beam v1.1).
 
 | Example | Use when |
@@ -90,6 +93,7 @@ You can join LoRaMesher's and LoRaChat's developers and users on **[Discord](htt
 | `examples/battery_optimized_example` | Battery-powered nodes that sleep between TDMA slots |
 | `examples/reliable_example` | Messages must be acknowledged — `SendReliable()` with delivery outcomes |
 | `examples/group_example` | One message to many nodes — `JoinGroup()` / `SendGroup()` with member acknowledgements |
+| `examples/gateway_uplink` | A gateway with a second radio — forwards mesh data in the node's silent windows (`GetNextSilentWindow()`), second link stubbed |
 
 ### Arduino IDE
 
@@ -203,6 +207,8 @@ if (!rb) { /* ... */ }
 
 Both `Send` and `SendBroadcast` are `[[nodiscard]]` — always check the returned `Result`. Common failure modes (node not yet synchronized, no TX slot allocated, unknown destination) come back as distinct error codes; use [`IsReadyToSend()`](#diagnostics--advanced) to probe before sending.
 
+`Send` to a destination the routing table has no route to returns `kNoRoute` and transmits nothing. This is the case for a node that has not been announced yet (right after it or this node joined), for a node that left, and for an address outside the network. Check `IsReadyToSend(destination)` or retry after the next routing update. `SendReliable` to such a destination returns a `MessageId` with `source == 0`.
+
 ---
 
 ### Reliable and Group Messaging
@@ -226,6 +232,8 @@ LoraMesher::MessageId gid = mesher->SendGroup(0x8001, payload, group_options);
 ```
 
 Acknowledgements for a group send are collected for `GroupSendOptions::window_ms`. Left at `0`, the window is derived from the network: `(max_retries + 2 × network depth + 1)` superframes.
+
+A reliable message reaches the application once, however many attempts arrive. Every reliable message carries a stream epoch of its sender, so the messages a node sends after a restart are not taken for retransmissions of its previous run. A node that restarts with `SaveState()` always takes a new epoch. A node that restarts without stored state draws one and repeats the previous one about once in 256 restarts. The largest reliable payload is 239 bytes (238 for an acknowledged group message), less when `max_packet_size` is lower.
 
 The three callbacks report different things:
 
@@ -275,6 +283,53 @@ Both functions return `0` when the node has not yet joined a network — pair th
 > **Light sleep:** the FreeRTOS tick count stops while the MCU light-sleeps, so `vTaskDelay()` and
 > `delay()` end late. Time your waits with `millis()` or `esp_timer_get_time()` instead (see
 > `examples/battery_optimized_example`).
+
+---
+
+### Silent Windows (Second Radio)
+
+A node that carries a second radio (a satellite or cellular modem, another LoRa link) can use it
+while the mesh schedule leaves the node silent. `GetNextSilentWindow()` reports the next run of
+SLEEP slots of this node: the node neither transmits nor listens on the mesh in it.
+
+```cpp
+// Next window that holds a 900 ms transmission, 100 ms clear at each end
+auto window = mesher->GetNextSilentWindow(/*airtime_ms=*/900, /*guard_ms=*/100);
+if (window && window->time_until_start_ms == 0 &&
+    mesher->IsSilentWindowValid(*window)) {
+    second_radio.Send(frame);  // must be over within window->duration_ms
+}
+```
+
+| Field of `SilentWindow` | Meaning |
+|---|---|
+| `time_until_start_ms` | Time until the window starts; `0` means it is open now |
+| `duration_ms` | Length of the window, guards removed |
+| `start_slack_ms` | A transmission of `airtime_ms` may start this long after the start and still ends inside the window |
+| `start_ms` | Start on the library clock (`GetRTOS().getTickCount()`, not `millis()`) |
+| `network_wide` | `true` inside the sleep band, where no node of the network has an active slot |
+| `generation` | `GetSilentWindowGeneration()` at the time of the call |
+
+- **Two kinds of window.** The sleep band of the superframe is SLEEP for every node; pass
+  `network_wide_only = true` to get only that one (for a second link on the same band as the
+  mesh). Without it the answer also uses SLEEP slots that only this node has, such as the data
+  slots of nodes it does not hear, in which other nodes may transmit.
+- **Validity.** The slot table is rebuilt when nodes join or leave. `IsSilentWindowValid(window)`
+  returns `false` once the SLEEP slots changed, the schedule moved by more than the guard, the
+  node lost synchronization, or the window ended. `GetSilentWindowGeneration()` is the counter
+  behind it. Check right before using a window, or simply ask again.
+- **Returns no window** while the node is not a synchronized member of a network, and when no
+  run of SLEEP slots holds `airtime_ms` plus the guards.
+
+What is **not** provided: no driver for a satellite modem or any other second radio, no change to
+the mesh schedule (no slot is reserved, moved or extended for the second link), and no supervision
+of the second radio. The application owns it and must be finished when the window ends: at its
+next active slot the node uses the mesh whatever the second radio is doing. The sleep band is
+silent only for nodes that follow this network's schedule. With `withPrepareSleepCallback()` the
+MCU light-sleeps through SLEEP slots, so veto that sleep while the second radio is in use.
+
+See `examples/gateway_uplink` for a gateway that queues mesh data and forwards it in silent
+windows, with the second link behind a three-method interface and a stub that prints the frames.
 
 ---
 
@@ -354,6 +409,12 @@ mesher->Start();  // after a deep sleep: resumes the membership
   callback.
 - Deep sleep needs `RtcStateStore`: it is written before every sleep, so with `NvsStateStore`
   (flash) the node logs a warning and only light-sleeps.
+- The saved state has to fit the store (4096 bytes for `RtcStateStore`). Its largest size is
+  `747 + 5 × superframe slots + 66 × nodes` bytes: 33 nodes at 223 slots, 11 nodes at 512 slots.
+  At start the node logs a warning when `max_network_nodes` and `max_superframe_slots` allow a
+  state that does not fit, and `LoRaMeshProtocol::CheckResumeStateCapacity(config)` returns the
+  same answer to your code. A node whose state does not fit stays awake and loses nothing. Set
+  `max_network_nodes` and `max_superframe_slots` to what your network needs to get the guarantee.
 - The node deep-sleeps through the SLEEP run that leads to its next beacon (usually the long run
   before the discovery band at the end of the superframe), so it is awake for the discovery band.
   After waking it listens, without transmitting, until a beacon confirms its schedule;
@@ -402,15 +463,22 @@ NetworkStatus status = mesher->GetNetworkStatus();
 ```cpp
 if (Result r = mesher->IsReadyToSend(); !r) {
     // Not synchronized, no TX slot allocated, wrong protocol state,
-    // waiting for a beacon after a deep-sleep resume, or (kQueueFull) the
-    // queue already holds what the node's data slots carry in a superframe.
+    // waiting for a beacon after a deep-sleep resume, in the first
+    // superframe after joining, or (kQueueFull) the queue already holds
+    // what the node's data slots carry in a superframe.
 }
 if (Result r = mesher->IsReadyToSend(dst); !r) {
-    // Same checks plus self-send rejection and route lookup.
+    // Same checks plus self-send rejection and route lookup (kNoRoute).
 }
 ```
 
-A non-Success result for the destination overload does not preclude `Send()` from succeeding — direct delivery to a one-hop neighbor is attempted as a best-effort fallback.
+A node that has just joined owns data slots that its neighbours start listening to one superframe later, at their next sync beacon. `IsReadyToSend()` of the new node is not ready for that superframe. A message sent anyway in that superframe is likely lost, so wait for `IsReadyToSend` or use `SendReliable`.
+
+When the destination overload reports `kNoRoute`, `Send()` to that destination returns the same error and transmits nothing.
+
+**A network that does not admit the node**
+
+A node that is rejected (the network is full, or the node is beyond `max_hops`) or never answered waits 2 and then 4 superframes between its join rounds and gives the network up after the third. From then on `mesher->IsJoinSuspended()` returns true. A `NODE_ONLY` node keeps listening and asks again about every 256 superframes. An `AUTO` node creates a network of its own with a new network id, which clears the flag.
 
 **Runtime role changes**
 
@@ -423,6 +491,7 @@ Transitions:
 - `NODE_ONLY`/`AUTO` → `NETWORK_MANAGER` before joining: node creates a network immediately.
 - `NODE_ONLY`/`AUTO` → `NETWORK_MANAGER` while joined: broadcasts NM_CLAIM; an incumbent NM with a worse election priority surrenders and its members re-elect the claimant (same-network election).
 - `NETWORK_MANAGER` → `NODE_ONLY`/`AUTO` while NM: surrenders and triggers a re-election (~5 superframes of disruption).
+- `AUTO`/`NETWORK_MANAGER` → `NODE_ONLY` during an election (backoff running or claim sent): the election is cancelled and the node goes back to discovery.
 
 Avoid switching nodes to `AUTO` at runtime; see the warning in [Deployment Tips](#use-one-network_manager-and-node_only-everywhere-else).
 
@@ -441,6 +510,42 @@ auto sens = mesher->GetClosestNodeByCapability(NodeCapabilities::SENSOR);
 size_t pending_tx = mesher->GetTxQueueSize();
 size_t pending_rx = mesher->GetRxQueueSize();
 ```
+
+**Duty cycle ledger**
+
+Every node adds up the time on air of all the frames it sends (its own and the ones it forwards) over a sliding window and compares the sum with a limit. The defaults are one hour and 1 %, which is 36 s of airtime per hour.
+
+```cpp
+DutyCycleStatus duty = mesher->GetDutyCycleStatus();
+// duty.airtime_ms  time on air inside the window
+// duty.budget_ms   what the limit allows in one window (36000 by default)
+// duty.duty_cycle  airtime / window (0.01 is 1 %)
+// duty.usage       airtime / budget (1.0 means the limit is reached)
+
+uint32_t used_ms = mesher->GetAirtimeUsedMs();
+
+// Time until a frame of 60 bytes on the air fits the limit:
+// 0 = now, UINT32_MAX = the frame alone exceeds the budget
+uint32_t wait_ms = mesher->GetTimeUntilFrameAllowed(60);
+```
+
+Another limit or window is set on the builder, for example 10 % for a network in the 869.40 to 869.65 MHz sub-band:
+
+```cpp
+auto mesher = LoraMesher::Builder()
+    .withLoRaMeshProtocol(mesh_config)
+    .withDutyCycleLimit(0.10f)            // window stays one hour
+    .Build();
+```
+
+What it does and does not do:
+- It **measures and reports only**. LoRaMesher does not delay or drop a frame when the limit is reached. Enforcement is a later step. Staying inside the limit is still up to the configuration (`target_duty_cycle`) and to how much the application sends.
+- The airtime is computed from the radio configuration and the frame length, not read from the radio.
+- The account is kept in RAM and starts empty after a reset or a wake-up from deep sleep, so a node that deep-sleeps under-reports.
+- It keeps one account for the node and does not know about sub-bands.
+- The old edge of the window moves in steps of one sixtieth of the window (one minute by default), so the value can include up to that much extra history. It is never below the airtime of the window.
+
+See `PROTOCOL_SPEC.md` §9.5.
 
 ---
 
@@ -466,6 +571,10 @@ auto mesher = LoraMesher::Builder()
 
 Avoid configuring two NMs in the same area — their networks stay separate for the same reason.
 
+#### Network depth
+
+A network is at most `max_hops` hops deep, 5 by default and 16 at most. The Network Manager refuses the join of a node that is further away, so that node does not become a member. For a deeper network call `protocol.setMaxHops(n)` with the same value on every node. Each extra hop adds slots to every superframe and lengthens the timeouts that scale with the depth.
+
 **Approximate time from boot to a fully joined node** (at SF7 / BW 125 kHz with the default 10-slot, 10 s discovery-phase superframes):
 
 | Setup | NM up | Peer joined |
@@ -479,25 +588,91 @@ Once the network is operational, the NM scales slot duration to actual time-on-a
 
 ## Configuration
 
-Add these defines before including `loramesher.h` (or in `platformio.ini` as `build_flags`):
+Set these as `build_flags` in `platformio.ini`. The library's own source files read them, so a `#define` in the sketch does not reach them:
+
+```ini
+build_flags =
+    ; Log level: 0=DEBUG  1=INFO  2=WARNING (default)  3=ERROR  4=NO_LOG
+    -DLORAMESHER_LOG_LEVEL=1
+    ; Stack high-water-mark line of each library task, at any log level
+    ; -DLORAMESHER_LOG_STACK_MONITOR=1
+    ; Enable extra internal debug logs (task monitoring, state transitions)
+    ; -DDEBUG
+    ; Disable ANSI color codes in log output (useful when saving to flash)
+    ; -DLOGGER_DISABLE_COLORS
+```
+
+In the Arduino IDE with the ESP32 core, put the same flags in a `build_opt.h` file next to the sketch.
+
+### Logging
+
+The library logs WARNING and ERROR lines by default. Lines below `LORAMESHER_LOG_LEVEL` are not compiled in, so the default build carries no INFO or DEBUG text and spends no time on it. The examples set `-DLORAMESHER_LOG_LEVEL=1` in their `platformio.ini` to show INFO lines such as `PKT_RX` and `PKT_TX`. Use level 0 when you capture logs for analysis: the route (`RTENTRY`) and slot table (`SlotTable`) dumps are DEBUG lines.
+
+| Flag | Default | Effect |
+|---|---|---|
+| `LORAMESHER_LOG_LEVEL` | `2` (WARNING) | Lowest level compiled in: 0 DEBUG, 1 INFO, 2 WARNING, 3 ERROR, 4 none |
+| `LORAMESHER_LOG_STACK_MONITOR` | `1` at level 0 or 1, else `0` | `1` keeps the periodic `STACK[task] total=.. free=..` line at any log level, `0` removes it |
+
+`LORAMESHER_LOG_STACK_MONITOR=1` is the switch for field diagnosis of stack use in a WARNING build: the line reports the stack high-water mark of each library task on ESP32 and is written at INFO level.
+
+At run time `loramesher::LOG.SetLogLevel(loramesher::LogLevel::kError)` raises the level further. It cannot bring back lines that were not compiled in. A line below the run-time level returns before its text is formatted.
+
+A log line holds up to 127 characters. Every `LOG_*` call is checked by the compiler as a `printf` format, so a mismatch between a format and its arguments is a build warning.
+
+### Network presets
+
+A preset configures a network by what it is for. It sets the spreading factor, the bandwidth, the largest packet and the superframe layout, so a sketch only gives the pins and the radio of the board:
 
 ```cpp
-// Log level: 0=DEBUG  1=INFO  2=WARNING  3=ERROR  4=NO_LOG (default)
-#define LORAMESHER_LOG_LEVEL 1
+// Radio type of the board, at the frequency and power the presets were chosen for
+RadioConfig board(RadioType::kSx1276, kPresetFrequencyMhz);
+board.setPower(kPresetPowerDbm);
 
-// Enable extra internal debug logs (task monitoring, state transitions)
-// #define DEBUG
+NetworkPresetConfig config =
+    NetworkPresetConfig::Create(NetworkPreset::BATTERY_SENSOR, board);
+if (!config.IsValid()) {
+    // config.Validate() says what to change
+}
+config.protocol.setNodeRole(NodeRole::NODE_ONLY);  // per-node values go here
 
-// Disable ANSI color codes in log output (useful when saving to flash)
-// #define LOGGER_DISABLE_COLORS
-
-// Adjust the log message buffer size (default: 128)
-#define LOGGER_BUFFER_SIZE 256
+auto mesher = LoraMesher::Builder()
+    .withPinConfig(pins)
+    .withRadioConfig(config.radio)
+    .withLoRaMeshProtocol(config.protocol)
+    .Build();
 ```
+
+All nodes of a network must use the same preset and the same spreading factor. `config.radio` and `config.protocol` are ordinary configurations, so any value can still be changed before `Build()`.
+
+| Preset | Meant for | Wrong for | Radio | Packet, data slots | Superframe | Delay per hop | Messages per node and hour | Radio on | Max nodes |
+|---|---|---|---|---|---|---|---|---|---|
+| `BALANCED` | Mains relays with battery leaves | Relays on small batteries, payloads above 75 bytes | SF7, 125 kHz | 85 bytes, 3 slots | 68.0 s (272 slots of 250 ms) | up to 68 s | 159 of 75 bytes | 11.0 % | 33 |
+| `BATTERY_SENSOR` | A few small readings per hour on battery | Commands in seconds, payloads above 44 bytes | SF7, 125 kHz | 54 bytes, 1 slot | 72.0 s (288 slots of 250 ms) | up to 72 s | 50 of 44 bytes | 8.3 % | 50 |
+| `LOW_LATENCY` | Commands and alarms in a small network | Battery leaves, answers within seconds | SF7, 125 kHz | 54 bytes, 1 slot | 33.5 s (134 slots of 250 ms) | up to 34 s | 107 of 44 bytes | 17.9 % | 16 |
+| `HIGH_THROUGHPUT` | Images and files: camera traps, data loggers | Commands, more than 12 nodes, any spreading factor above 7 | SF7, 125 kHz | 242 bytes, 6 slots | 250.5 s (501 slots of 500 ms) | up to 4.2 min | 86 of 232 bytes (480 kB per day) | 7.8 % | 12 |
+| `LONG_RANGE` | Few nodes far apart | Anything that must arrive within minutes, payloads above 20 bytes | SF12, 125 kHz | 30 bytes, 1 slot | 724.5 s (414 slots of 1750 ms) | up to 12.1 min | 5 of 20 bytes | 5.8 % | 15 |
+| `LARGE_NETWORK` | Up to 50 nodes on mains or large batteries | Small batteries (radio on 21 % at 50 nodes) | SF7, 125 kHz | 106 bytes, 3 slots | 76.8 s (256 slots of 300 ms) | up to 77 s | 141 of 96 bytes | 11.7 % | 50 |
+
+The figures are for 10 nodes, 3 hops deep, coding rate 4/5, and come from the code that sizes the superframe. A message waits for the next data slot of its sender, so every hop towards the Network Manager can cost up to one superframe. "Radio on" is the share of slots in which an idle leaf that hears 2 neighbours is not asleep. Every preset plans the Network Manager for a 1 % TX duty cycle: it reaches 1.00 % in all presets except `BATTERY_SENSOR` (0.46 %). `config.Estimate(node_count, network_depth)` returns the same figures for your own network size, spreading factor and coding rate. A small network is faster: with 5 nodes, 2 hops deep, the superframe of `LOW_LATENCY` is 26.5 s and that of `LONG_RANGE` 9.3 min.
+
+**Packet size.** A slot is as long as the largest packet, so the largest packet decides how long every node listens. That is why most presets use a small packet. A payload above the "of N bytes" of the table is refused by `Send()`: choose the preset by the largest message of the application, or raise `config.protocol.setMaxPacketSize()` and check `Estimate()` again.
+
+**Spreading factor.** A second argument of `Create(preset, spreading_factor)`, or a third of `Create(preset, radio, spreading_factor)`, selects another spreading factor (7 to 12). `LONG_RANGE` shortens its packet with every step: 39 bytes at SF9, 34 at SF10, 31 at SF11 and 30 at SF12. `BALANCED` and `LARGE_NETWORK` cannot keep the 1 % duty cycle with their maximum node count at SF10, SF11 and SF12: `Validate()` then names the largest node count that works (17, 12 and 11), to set with `config.protocol.setMaxNetworkNodes()`. `HIGH_THROUGHPUT` is refused at every spreading factor above 7.
+
+**Frequency and power.** The values were chosen for a 125 kHz channel centred at 869.9 MHz (`kPresetFrequencyMhz`), in the 869.7 to 870.0 MHz sub-band of the European 863 to 870 MHz band, with a 1 % duty cycle and 14 dBm (`kPresetPowerDbm`). `Create(preset)` sets both. `Create(preset, radio)` keeps the frequency and the power of the radio you pass. Between 863 and 870 MHz `Validate()` refuses a channel that does not lie inside one sub-band, a target duty cycle above that of the sub-band and a configured power above that of the sub-band. `RadioConfig` starts at 17 dBm, which `Validate()` refuses at 869.9 MHz. The power is compared as configured, without antenna gain. Other frequencies are not checked. None of this is a statement of legal compliance: the rules that apply where the network runs are your responsibility.
+
+**Variants.** Two changes that the presets leave to you because they need another frequency:
+
+| Change | Settings | Result with 5 nodes, 2 hops deep |
+|---|---|---|
+| Faster `LOW_LATENCY` on a 500 kHz channel (about 6 dB less range) | `radio.setBandwidth(500)`, `radio.setFrequency(866.5)`, `protocol.setMaxPacketSize(124)` | Superframe 9.2 s (46 slots of 200 ms), payload 114 bytes, radio on 37 % |
+| Faster `LOW_LATENCY` in the 10 % sub-band | `radio.setFrequency(869.525)`, `protocol.setTargetDutyCycle(0.1)`, `min_sleep_fraction = 0` | Superframe 5.25 s (21 slots of 250 ms), payload 44 bytes, radio on 81 % |
+
+See `examples/preset_example`.
 
 ### Spreading factor and `max_packet_size`
 
-LoRaMesher selects a default `max_packet_size` from the active spreading factor and bandwidth so that time-on-air — and therefore TDMA slot duration — stays within practical bounds at high SF. At BW 125 kHz:
+LoRaMesher selects a default `max_packet_size` from the active spreading factor and bandwidth so that time-on-air — and therefore TDMA slot duration — stays within practical bounds at high SF.
 
 | SF | Default `max_packet_size` |
 |----|---------------------------|
@@ -525,6 +700,8 @@ auto mesher = LoraMesher::Builder()
 
 If you don't call `setMaxPacketSize()`, the SF-derived default is applied at protocol configuration time.
 
+`max_packet_size` counts the whole frame. `Send` and `SendBroadcast` carry at most `max_packet_size - 10` bytes of payload (232 at SF7/BW125, 41 at SF10 to SF12/BW125) and return `kInvalidParameter` for a larger one.
+
 ---
 
 ## Testing & Analysis
@@ -545,6 +722,28 @@ pio test -e test_native --list-tests
 ```
 
 > Run as a background task — integration tests take several minutes.
+
+For daily work there is a runner with three tiers. It builds each suite once and runs
+the test programs side by side:
+
+```bash
+scripts/lmtest.sh smoke   # 3 suites, before a commit
+scripts/lmtest.sh fast    # every suite except the 5 heavy ones, before a push
+scripts/lmtest.sh full    # every suite (GitHub runs this on every push)
+```
+
+It ends with exit code 0 only when every case passed. A test program that you run
+directly does the same. `CONTRIBUTOR_GUIDE.md` section 4.2.1 says what each tier leaves
+out.
+
+To check that the library also compiles and links for ESP32, without hardware:
+
+```bash
+pio run -e esp32
+```
+
+This builds the library sources together with `examples/simple_example`, so it also keeps
+that example compiling against the current sources.
 
 #### Faster local runs (optional)
 
@@ -743,6 +942,31 @@ grep -aE "STRESS SCORECARD|^(reliable|non-reliable|group|relay|collision|TDMA|su
 
 ---
 
+### Data Band Order Measurement (experimental switch)
+
+One optional behaviour is off by default and can be measured with `test/protocols/lora_mesh/services/test_data_band_order/`:
+
+| Switch | Setter on `LoRaMeshProtocolConfig` | Scope |
+|--------|------------------------------------|-------|
+| Interleaved order of the data band | `setDataBandOrder(DataBandOrder::INTERLEAVED)` | Network-wide: every node must use the same order |
+
+See `PROTOCOL_SPEC.md` §5.1 for what it does. The suite runs every scenario (lines of 3 to 8 nodes, a tree, two rings, every start slot of the superframe, control indices out of hop order, a join under traffic, missed beacons, an incomplete routing table, a route change, 10 % and 30 % frame loss) once per order and per seed, and asserts correctness only.
+
+```bash
+pio test -e test_native_profile -f "protocols/lora_mesh/services/test_data_band_order" --without-testing
+
+# One combination and seed (names: off, interleaved; seeds 42, 7, 2024).
+# Without LORAMESHER_BAND_BENCH_FULL=1 only the 3-node line with seed 42 runs (as in CI).
+LORAMESHER_BAND_BENCH_FULL=1 .pio/build/test_native_profile/program --gtest_filter='Variants/DataBandBench.*/interleaved_s42' > bench.log 2>&1
+
+grep -aE "^\[(SAMPLE|NET|JOIN|LOSS|LATE|OVERLAP)\]" bench.log
+```
+
+- `[SAMPLE]`: one message: flow, payload size class, hops, whether it was delivered and its delay in ms (with the slot duration and the superframe length to convert).
+- `[NET]`: one line per network: members, managers, control indices, data frames sent, data slots with two transmitters in range of one receiver (`data_overlaps`) and disagreements between slot tables.
+
+---
+
 ## Contributing
 
 ### One-Time Setup
@@ -797,7 +1021,7 @@ pio test -e test_native -v"
 
 ## Protocol Design
 
-LoRaMesher is a distance-vector mesh protocol layered over a TDMA superframe. Each node holds a slot allocation table and only transmits during its assigned slots; outside of those, it either listens for control traffic or sleeps. A single elected *Network Manager* distributes routing updates and slot allocations; election, joining, and recovery from manager loss are all driven by the protocol's six-state machine (Initialization → Discovery → Joining → Normal Operation → Network Manager → Fault Recovery).
+LoRaMesher is a distance-vector mesh protocol layered over a TDMA superframe. Each node holds a slot allocation table and only transmits during its assigned slots; outside of those, it either listens for control traffic or sleeps. A single elected *Network Manager* distributes routing updates and slot allocations; election, joining, and recovery from manager loss are all driven by the protocol's seven-state machine (Initialization, Discovery, Joining, Normal Operation, Network Manager, Fault Recovery, NM Election; see [PROTOCOL_SPEC.md](PROTOCOL_SPEC.md) section 2).
 
 For the full specification — state-machine transitions, message wire formats, routing algorithm, synchronization timing, discovery/joining flow, error handling, and performance characteristics — see [**PROTOCOL_SPEC.md**](PROTOCOL_SPEC.md). Sequence and superframe diagrams live under [`docs/`](docs/).
 

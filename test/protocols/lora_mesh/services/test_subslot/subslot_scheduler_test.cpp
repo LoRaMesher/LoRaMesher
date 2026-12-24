@@ -5,7 +5,10 @@
 
 #include <gtest/gtest.h>
 
+#include "protocols/lora_mesh/services/slot_tx_budget.hpp"
 #include "protocols/lora_mesh/services/subslot_scheduler.hpp"
+#include "types/messages/loramesher/sync_beacon_header.hpp"
+#include "utils/lora_airtime.hpp"
 
 namespace loramesher {
 namespace protocols {
@@ -267,6 +270,198 @@ TEST(SubslotSchedulerTest, ModerateToaCapsSubslotCount) {
     // identifier 3 % 3 effective subslots == 0 -> same subslot as identifier 0.
     EXPECT_EQ(t3.assigned_subslot, t0.assigned_subslot);
     EXPECT_GE(t0.tx_window_ms, 300u);
+}
+
+TEST(SubslotSchedulerTest, ToaAboveEqualDivisionWindowReducesSubslotCount) {
+    // Five subslots give a 184 ms window. A 200 ms message does not fit it,
+    // so the count drops until the window holds the message.
+    SubslotConfig config;
+    config.num_subslots = 5;
+    config.guard_time_ms = 10;
+    config.strategy = SubslotAssignment::ADDRESS_MODULO;
+
+    const uint32_t toa_ms = 200;
+
+    auto first = SubslotScheduler::ComputeTiming(1000, config, 0, toa_ms);
+    ASSERT_TRUE(first.is_valid);
+    EXPECT_GE(first.tx_window_ms, toa_ms);
+
+    // A transmission ends before the guard of the following subslot starts.
+    for (uint16_t id = 0; id < config.num_subslots; ++id) {
+        auto a = SubslotScheduler::ComputeTiming(1000, config, id, toa_ms);
+        ASSERT_TRUE(a.is_valid);
+        for (uint16_t other = 0; other < config.num_subslots; ++other) {
+            auto b =
+                SubslotScheduler::ComputeTiming(1000, config, other, toa_ms);
+            ASSERT_TRUE(b.is_valid);
+            if (b.assigned_subslot <= a.assigned_subslot)
+                continue;
+            EXPECT_LE(a.tx_start_offset_ms + toa_ms + config.guard_time_ms,
+                      b.tx_start_offset_ms)
+                << "Subslot " << static_cast<int>(a.assigned_subslot)
+                << " TX runs into subslot "
+                << static_cast<int>(b.assigned_subslot);
+        }
+    }
+}
+
+TEST(SubslotSchedulerTest, ToaAboveWindowKeepsTrailingGuard) {
+    // Five subslots with a 50 ms guard give a 144 ms window. A 170 ms message
+    // needs fewer subslots, and every subslot then ends its transmission
+    // before the trailing guard.
+    SubslotConfig config;
+    config.num_subslots = 5;
+    config.guard_time_ms = 50;
+    config.strategy = SubslotAssignment::ADDRESS_MODULO;
+
+    const uint32_t slot_ms = 1000;
+    const uint32_t toa_ms = 170;
+
+    for (uint16_t id = 0; id < config.num_subslots; ++id) {
+        auto timing =
+            SubslotScheduler::ComputeTiming(slot_ms, config, id, toa_ms);
+        ASSERT_TRUE(timing.is_valid);
+        EXPECT_GE(timing.tx_window_ms, toa_ms);
+        EXPECT_LE(timing.tx_start_offset_ms + toa_ms,
+                  slot_ms - SubslotScheduler::kTrailingGuardMs)
+            << "Subslot " << static_cast<int>(timing.assigned_subslot)
+            << " TX ends inside the trailing guard";
+    }
+}
+
+TEST(SubslotSchedulerTest, DefaultRadioSyncBeaconFitsEverySubslot) {
+    // Default radio settings (SF7, 125 kHz, CR 4/5, 242-byte packets) give a
+    // 500 ms slot and a 57 ms sync beacon. Every subslot handed out leaves
+    // room for the beacon and the receiver's processing margin.
+    SubslotConfig config;
+    config.num_subslots = 5;
+    config.guard_time_ms = 50;
+    config.strategy = SubslotAssignment::ADDRESS_MODULO;
+
+    const uint32_t slot_ms = 500;
+    const uint32_t toa_ms = 57;
+
+    for (uint16_t id = 0; id < config.num_subslots; ++id) {
+        auto timing =
+            SubslotScheduler::ComputeTiming(slot_ms, config, id, toa_ms);
+        ASSERT_TRUE(timing.is_valid);
+        EXPECT_GE(timing.tx_window_ms, toa_ms);
+        EXPECT_TRUE(FitsInSlot(timing.tx_start_offset_ms, 0, toa_ms, slot_ms))
+            << "Subslot " << static_cast<int>(timing.assigned_subslot) << " at "
+            << timing.tx_start_offset_ms << " ms leaves no processing margin";
+    }
+}
+
+TEST(SubslotSchedulerTest,
+     SyncBeaconFrameFitsItsSubslotAtEverySpreadingFactor) {
+    // 125 kHz, CR 4/5, 8-symbol preamble. The slot is sized for a 255-byte
+    // packet and the sync beacon slot is laid out for the beacon frame, so
+    // every beacon ends inside its own subslot window and leaves the
+    // receiver's processing margin, whatever the spreading factor.
+    SubslotConfig config;
+    config.num_subslots = 5;
+    config.guard_time_ms = 50;
+    config.strategy = SubslotAssignment::ADDRESS_MODULO;
+
+    const size_t beacon_size =
+        BaseHeader::Size() + SyncBeaconHeader::SyncBeaconFieldsSize();
+    ASSERT_EQ(beacon_size, 21u);
+
+    for (uint8_t sf = 7; sf <= 12; ++sf) {
+        const bool ldro = airtime::ShouldEnableLdro(sf, 125.0f);
+        const uint32_t max_packet_toa_ms = airtime::CalculateTimeOnAirMs(
+            sf, 125.0f, 5, 255, 8, true, true, ldro);
+        const uint32_t beacon_toa_ms = airtime::CalculateTimeOnAirMs(
+            sf, 125.0f, 5, static_cast<uint16_t>(beacon_size), 8, true, true,
+            ldro);
+        const uint32_t slot_ms =
+            ((max_packet_toa_ms + config.guard_time_ms + 50 + 49) / 50) * 50;
+
+        uint32_t previous_tx_end_ms = 0;
+        uint8_t previous_subslot = 0;
+        for (uint16_t id = 0; id < config.num_subslots; ++id) {
+            auto timing = SubslotScheduler::ComputeTiming(slot_ms, config, id,
+                                                          beacon_toa_ms);
+            ASSERT_TRUE(timing.is_valid) << "SF" << static_cast<int>(sf);
+            EXPECT_GE(timing.tx_window_ms, beacon_toa_ms)
+                << "SF" << static_cast<int>(sf);
+            EXPECT_TRUE(FitsInSlot(timing.tx_start_offset_ms, 0, beacon_toa_ms,
+                                   slot_ms))
+                << "SF" << static_cast<int>(sf) << " subslot "
+                << static_cast<int>(timing.assigned_subslot);
+            if (id > 0 && timing.assigned_subslot > previous_subslot) {
+                EXPECT_LE(previous_tx_end_ms, timing.tx_start_offset_ms)
+                    << "SF" << static_cast<int>(sf) << " subslot "
+                    << static_cast<int>(timing.assigned_subslot);
+            }
+            previous_subslot = timing.assigned_subslot;
+            previous_tx_end_ms = timing.tx_start_offset_ms + beacon_toa_ms;
+        }
+    }
+}
+
+TEST(SubslotSchedulerTest, LongerMessageKeepsTheSharedLayout) {
+    // SF7, 125 kHz: a 500 ms discovery slot is laid out for a 41 ms join
+    // request. A 46 ms join response is longer than the 44 ms window but
+    // fits every subslot, so it starts where a join request would.
+    SubslotConfig config;
+    config.num_subslots = 5;
+    config.guard_time_ms = 50;
+    config.strategy = SubslotAssignment::ADDRESS_MODULO;
+
+    const uint32_t slot_ms = 500;
+    const uint32_t layout_toa_ms = 41;
+    const uint32_t message_toa_ms = 46;
+
+    for (uint16_t id = 0; id < config.num_subslots; ++id) {
+        auto request =
+            SubslotScheduler::ComputeTiming(slot_ms, config, id, layout_toa_ms);
+        auto response = SubslotScheduler::ComputeTiming(
+            slot_ms, config, id, layout_toa_ms, message_toa_ms);
+        ASSERT_TRUE(request.is_valid);
+        ASSERT_TRUE(response.is_valid);
+        EXPECT_EQ(response.assigned_subslot, id);
+        EXPECT_EQ(response.tx_start_offset_ms, request.tx_start_offset_ms);
+        EXPECT_EQ(response.subslot_duration_ms, request.subslot_duration_ms);
+        EXPECT_TRUE(FitsInSlot(response.tx_start_offset_ms, 0, message_toa_ms,
+                               slot_ms));
+    }
+}
+
+TEST(SubslotSchedulerTest, LongerMessageUsesOnlySubslotsItFits) {
+    // SF10, 125 kHz: a 750 ms discovery slot holds two 289 ms join requests.
+    // A 330 ms join response does not fit the second subslot, so it always
+    // takes the first one and ends before the second one starts.
+    SubslotConfig config;
+    config.num_subslots = 5;
+    config.guard_time_ms = 50;
+    config.strategy = SubslotAssignment::ADDRESS_MODULO;
+
+    const uint32_t slot_ms = 750;
+    const uint32_t layout_toa_ms = 289;
+    const uint32_t message_toa_ms = 330;
+
+    auto first =
+        SubslotScheduler::ComputeTiming(slot_ms, config, 0, layout_toa_ms);
+    auto second =
+        SubslotScheduler::ComputeTiming(slot_ms, config, 1, layout_toa_ms);
+    ASSERT_TRUE(first.is_valid);
+    ASSERT_TRUE(second.is_valid);
+    EXPECT_EQ(first.assigned_subslot, 0);
+    EXPECT_EQ(second.assigned_subslot, 1);
+    EXPECT_GE(first.tx_window_ms, layout_toa_ms);
+
+    for (uint16_t id = 0; id < config.num_subslots; ++id) {
+        auto response = SubslotScheduler::ComputeTiming(
+            slot_ms, config, id, layout_toa_ms, message_toa_ms);
+        ASSERT_TRUE(response.is_valid);
+        EXPECT_EQ(response.assigned_subslot, 0);
+        EXPECT_EQ(response.tx_start_offset_ms, first.tx_start_offset_ms);
+        EXPECT_TRUE(FitsInSlot(response.tx_start_offset_ms, 0, message_toa_ms,
+                               slot_ms));
+        EXPECT_LE(response.tx_start_offset_ms + message_toa_ms,
+                  second.tx_start_offset_ms);
+    }
 }
 
 // ============================================================================

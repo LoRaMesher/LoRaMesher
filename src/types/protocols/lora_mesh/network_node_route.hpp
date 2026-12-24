@@ -407,27 +407,29 @@ class NetworkNodeRoute {
     static std::optional<NetworkNodeRoute> Deserialize(
         utils::ByteDeserializer& deserializer);
 
-    // Node identity information
-    RoutingTableEntry routing_entry;  ///< Routing entry for this node
+    // The members are declared by decreasing alignment (4-byte members, then
+    // 2-byte, then single bytes), so the object holds no padding between
+    // them. Keep that order when adding a member.
 
-    // Node status information
-    uint32_t last_seen = 0;           ///< Last time node was seen
-    bool is_network_manager = false;  ///< Whether node is network manager
-
-    // Routing information
-    AddressType next_hop = 0;   ///< Next hop to reach this node
+    uint32_t last_seen = 0;     ///< Last time node was seen
     uint32_t last_updated = 0;  ///< Last route update time
-    bool is_active = false;     ///< Whether route is active
 
     // Link quality statistics (not serialized for network transmission)
     LinkQualityStats link_stats;  ///< Link quality statistics
 
+    // Round-trip time toward this node (local, not serialized)
+    PathRtt path_rtt;  ///< Reset when the route's next hop or hop count changes
+
+    // Node identity information
+    RoutingTableEntry routing_entry;  ///< Routing entry for this node
+
+    AddressType next_hop = 0;         ///< Next hop to reach this node
+    bool is_network_manager = false;  ///< Whether node is network manager
+    bool is_active = false;           ///< Whether route is active
+
     // Control slot tracking (NM-local, not serialized for network transmission)
     uint8_t control_slot_index =
         0xFF;  ///< Assigned control slot index (0xFF = unassigned)
-
-    // Round-trip time toward this node (local, not serialized)
-    PathRtt path_rtt;  ///< Reset when the route's next hop or hop count changes
 
     /**
      * @brief Equality operator (based on address)

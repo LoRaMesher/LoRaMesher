@@ -242,7 +242,7 @@ TEST_F(HardwareManagerTest, SendMessageWithoutRunningFails) {
     CreateAndInitialize();
     // Not started (is_running_=false)
     std::vector<uint8_t> payload = {0x01, 0x02};
-    auto msg = BaseMessage::Create(0x1234, 0x5678, MessageType::PING, payload);
+    auto msg = BaseMessage::Create(0x1234, 0x5678, MessageType::DATA, payload);
     ASSERT_TRUE(msg.has_value());
 
     Result result = hardware_manager_->SendMessage(*msg);
@@ -264,7 +264,7 @@ TEST_F(HardwareManagerTest, SendMessageWithCallbackAfterStart) {
         });
 
     std::vector<uint8_t> payload = {0x01, 0x02, 0x03};
-    auto msg = BaseMessage::Create(0x1234, 0x5678, MessageType::PING, payload);
+    auto msg = BaseMessage::Create(0x1234, 0x5678, MessageType::DATA, payload);
     ASSERT_TRUE(msg.has_value());
 
     Result result = hardware_manager_->SendMessage(*msg);
@@ -272,6 +272,118 @@ TEST_F(HardwareManagerTest, SendMessageWithCallbackAfterStart) {
 
     // Callback may be triggered synchronously or via event loop
     // We just verify the function doesn't crash
+}
+
+// =============================================================================
+// Duty cycle ledger Tests
+// =============================================================================
+
+TEST_F(HardwareManagerTest, DutyCycleLedgerStartsEmptyWithDefaults) {
+    CreateAndInitialize();
+
+    const DutyCycleStatus status = hardware_manager_->GetDutyCycleStatus();
+    EXPECT_EQ(status.airtime_ms, 0u);
+    EXPECT_EQ(status.frames, 0u);
+    EXPECT_EQ(status.window_ms, 3600000u);
+    EXPECT_EQ(status.budget_ms, 36000u);
+    EXPECT_FLOAT_EQ(status.limit, 0.01f);
+    EXPECT_FLOAT_EQ(status.usage, 0.0f);
+    EXPECT_EQ(hardware_manager_->GetTimeUntilFrameAllowed(255), 0u);
+}
+
+TEST_F(HardwareManagerTest, DutyCycleLedgerCountsEverySentFrame) {
+    CreateAndInitialize();
+    ASSERT_TRUE(hardware_manager_->Start());
+
+    std::vector<uint8_t> payload = {0x01, 0x02, 0x03};
+    auto msg = BaseMessage::Create(0x1234, 0x5678, MessageType::DATA, payload);
+    ASSERT_TRUE(msg.has_value());
+    const uint32_t frame_us = hardware_manager_->GetFrameAirtimeUs(
+        static_cast<uint8_t>(msg->GetTotalSize()));
+    ASSERT_GT(frame_us, 0u);
+
+    ASSERT_TRUE(hardware_manager_->SendMessage(*msg));
+    ASSERT_TRUE(hardware_manager_->SendMessage(*msg));
+
+    const DutyCycleStatus status = hardware_manager_->GetDutyCycleStatus();
+    EXPECT_EQ(status.frames, 2u);
+    EXPECT_EQ(status.airtime_ms, (2u * frame_us + 999u) / 1000u);
+    EXPECT_NEAR(status.usage, 2.0 * frame_us / 36e6, 1e-6);
+    EXPECT_NEAR(status.duty_cycle, 2.0 * frame_us / 3600e6, 1e-8);
+}
+
+TEST_F(HardwareManagerTest, DutyCycleLedgerSkipsAFrameThatWasNotSent) {
+    CreateAndInitialize();
+    // Not started: SendMessage() refuses the frame
+    std::vector<uint8_t> payload = {0x01, 0x02};
+    auto msg = BaseMessage::Create(0x1234, 0x5678, MessageType::DATA, payload);
+    ASSERT_TRUE(msg.has_value());
+    EXPECT_FALSE(hardware_manager_->SendMessage(*msg));
+
+    EXPECT_EQ(hardware_manager_->GetDutyCycleStatus().frames, 0u);
+    EXPECT_EQ(hardware_manager_->GetDutyCycleStatus().airtime_ms, 0u);
+}
+
+TEST_F(HardwareManagerTest, SendMessageSucceedsAboveTheDutyCycleLimit) {
+    CreateAndInitialize();
+    ASSERT_TRUE(hardware_manager_->Start());
+
+    // One part per million of one second: a budget of one microsecond
+    DutyCycleConfig tight;
+    tight.window_ms = 1000;
+    tight.limit = 0.000001f;
+    ASSERT_TRUE(hardware_manager_->ConfigureDutyCycle(tight));
+
+    std::vector<uint8_t> payload = {0x01, 0x02, 0x03};
+    auto msg = BaseMessage::Create(0x1234, 0x5678, MessageType::DATA, payload);
+    ASSERT_TRUE(msg.has_value());
+    for (int i = 0; i < 3; ++i) {
+        Result result = hardware_manager_->SendMessage(*msg);
+        EXPECT_TRUE(result)
+            << "frame " << i << ": " << result.GetErrorMessage();
+    }
+
+    const DutyCycleStatus status = hardware_manager_->GetDutyCycleStatus();
+    EXPECT_EQ(status.frames, 3u);
+    EXPECT_GT(status.usage, 1.0f);
+    EXPECT_EQ(hardware_manager_->GetTimeUntilFrameAllowed(
+                  static_cast<uint8_t>(msg->GetTotalSize())),
+              UINT32_MAX);
+}
+
+TEST_F(HardwareManagerTest, ConfigureDutyCycleRejectsSettingsOutOfRange) {
+    CreateAndInitialize();
+
+    DutyCycleConfig config;
+    config.limit = 0.0f;
+    Result result = hardware_manager_->ConfigureDutyCycle(config);
+    EXPECT_FALSE(result);
+    EXPECT_EQ(result.getErrorCode(), LoraMesherErrorCode::kInvalidParameter);
+    EXPECT_EQ(hardware_manager_->GetDutyCycleStatus().budget_ms, 36000u);
+
+    config.limit = 0.1f;
+    config.window_ms = 600000;
+    EXPECT_TRUE(hardware_manager_->ConfigureDutyCycle(config));
+    EXPECT_EQ(hardware_manager_->GetDutyCycleStatus().budget_ms, 60000u);
+    EXPECT_EQ(hardware_manager_->GetDutyCycleStatus().window_ms, 600000u);
+}
+
+TEST_F(HardwareManagerTest, FrameAirtimeFollowsTheRadioConfiguration) {
+    RadioConfig config = radio_config_;
+    config.setSpreadingFactor(7);
+    config.setBandwidth(125.0f);
+    config.setCodingRate(5);
+    ASSERT_TRUE(config.setPreambleLength(8));
+    ASSERT_TRUE(config.setCRC(true));
+    hardware_manager_ = std::make_unique<HardwareManager>(pin_config_, config);
+
+    // 16 bytes at SF7 and 125 kHz: 50.25 symbols of 1024 us
+    EXPECT_EQ(hardware_manager_->GetFrameAirtimeUs(16), 51456u);
+
+    config.setSpreadingFactor(12);
+    ASSERT_TRUE(hardware_manager_->updateRadioConfig(config));
+    // 51 bytes at SF12 and 125 kHz: 75.25 symbols of 32768 us
+    EXPECT_EQ(hardware_manager_->GetFrameAirtimeUs(51), 2465792u);
 }
 
 // =============================================================================

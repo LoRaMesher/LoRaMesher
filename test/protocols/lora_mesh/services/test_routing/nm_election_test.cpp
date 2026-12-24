@@ -410,16 +410,16 @@ TEST_F(NMElectionTests, TwoAutoNodes_BackoffsEndingInOneSuperframe) {
 // ---------------------------------------------------------------------------
 // Test 4: Configured-NM node surrenders in election → enters DISCOVERY (not CreateNetwork)
 //
-// Topology: NM_A (0x1000, NM role, priority=0) ←→ NM_B (0x10FE, NM role, priority=127)
-//                                               ←→ NM_C (0x1010, NM role, priority=8)
+// Topology: NM_A (0x1000, NM role, priority=0) ←→ NM_B (0x10FE, NM role, priority=63)
+//                                               ←→ NM_C (0x1010, NM role, priority=4)
 //           Full mesh (all three connected)
 //
 // 1. All three merge into one network — NM_A (priority 0) wins all claims.
 // 2. NM_A fails.
 // 3. NM_B and NM_C enter FAULT_RECOVERY.  NM_C's backoff expires first
-//    (lower addr_bonus; gap exceeds max jitter) → NM_C sends NM_CLAIM (priority 8).
+//    (lower addr_bonus; gap exceeds max jitter) → NM_C sends NM_CLAIM (priority 4).
 // 4. NM_B receives NM_CLAIM from NM_C while still in FAULT_RECOVERY:
-//    8 < 127 → NM_B surrenders.
+//    4 < 63 → NM_B surrenders.
 //    Bug (pre-fix): surrender calls StartDiscovery() → for NM-role nodes
 //    StartDiscovery calls CreateNetwork() immediately → split-brain.
 //    Fix: surrender enters DISCOVERY directly, NM_B then joins NM_C.
@@ -444,9 +444,9 @@ TEST_F(NMElectionTests, ConfiguredNM_SurrendersInElection_JoinsNotCreates) {
     // nodes create competing networks.
     //
     // Topology: NM_A (0x0001, priority 0) + Helper (NODE_ONLY)
-    //           NM_B (0x0080, priority 64, NM role)
+    //           NM_B (0x0080, priority 32, NM role)
     // NM_A creates a 2-node network. NM_B starts isolated, then the bridge
-    // is enabled. NM_A wins the NM_CLAIM exchange (priority 0 < 64).
+    // is enabled. NM_A wins the NM_CLAIM exchange (priority 0 < 32).
     // NM_B surrenders → surrendered_in_election_ = true → joins NM_A.
     // Then NM_A fails: NM_B enters FAULT_RECOVERY → election → the flag
     // prevents CreateNetwork → NM_B enters DISCOVERY → eventually creates

@@ -16,6 +16,7 @@
 #include "protocols/lora_mesh/services/network_service.hpp"
 #include "protocols/lora_mesh/services/superframe_service.hpp"
 #include "types/configurations/protocol_configuration.hpp"
+#include "types/messages/loramesher/broadcast_message.hpp"
 #include "types/messages/loramesher/data_message.hpp"
 #include "types/messages/loramesher/group_message.hpp"
 #include "types/messages/loramesher/join_request_message.hpp"
@@ -65,8 +66,8 @@ class NetworkServiceCoverageTest : public ::testing::Test {
         cfg.node_timeout_ms = 10000;
         cfg.max_hops = 5;
         cfg.max_packet_size = 255;
-        cfg.default_data_slots = 2;
-        cfg.max_network_nodes = 20;
+        cfg.slots.default_data_slots = 2;
+        cfg.slots.max_network_nodes = 20;
         ASSERT_TRUE(service_->Configure(cfg));
     }
 
@@ -86,7 +87,8 @@ class NetworkServiceCoverageTest : public ::testing::Test {
 
     // Helper to build a sync beacon base message
     BaseMessage MakeSyncBeacon(AddressType src, uint16_t network_id = 0xABCD,
-                               uint8_t max_hops = 3, uint8_t total_slots = 20) {
+                               uint8_t max_hops = 3,
+                               uint16_t total_slots = 20) {
         auto beacon = SyncBeaconMessage::CreateOriginal(
             0xFFFF, src, network_id, total_slots,
             /*slot_duration=*/1000,
@@ -130,8 +132,8 @@ TEST_F(NetworkServiceCoverageTest, SlotTableToSuperframeReturnsNotImplemented) {
     cfg.node_address = 0x5001;
     cfg.max_hops = 5;
     cfg.max_packet_size = 255;
-    cfg.default_data_slots = 2;
-    cfg.max_network_nodes = 20;
+    cfg.slots.default_data_slots = 2;
+    cfg.slots.max_network_nodes = 20;
     ASSERT_TRUE(svc_no_sf->Configure(cfg));
 
     // With superframe_service_ available, UpdateSlotTable calls SlotTableToSuperframe.
@@ -147,8 +149,8 @@ TEST_F(NetworkServiceCoverageTest, SlotTableToSuperframeReturnsNotImplemented) {
     nm_cfg.node_address = 0x9001;
     nm_cfg.max_hops = 3;
     nm_cfg.max_packet_size = 255;
-    nm_cfg.default_data_slots = 2;
-    nm_cfg.max_network_nodes = 20;
+    nm_cfg.slots.default_data_slots = 2;
+    nm_cfg.slots.max_network_nodes = 20;
     nm_cfg.node_role = NodeRole::NETWORK_MANAGER;
 
     auto sf2 = std::make_shared<SuperframeService>();
@@ -178,8 +180,8 @@ TEST_F(NetworkServiceCoverageTest, CreateNetworkWithoutSuperframeReturnsError) {
     cfg.node_address = 0x4001;
     cfg.max_hops = 5;
     cfg.max_packet_size = 255;
-    cfg.default_data_slots = 2;
-    cfg.max_network_nodes = 20;
+    cfg.slots.default_data_slots = 2;
+    cfg.slots.max_network_nodes = 20;
     ASSERT_TRUE(svc->Configure(cfg));
 
     Result r = svc->CreateNetwork();
@@ -211,8 +213,8 @@ TEST_F(NetworkServiceCoverageTest,
     cfg.node_address = kNMAddress;
     cfg.max_hops = 5;
     cfg.max_packet_size = 255;
-    cfg.default_data_slots = 2;
-    cfg.max_network_nodes = 20;
+    cfg.slots.default_data_slots = 2;
+    cfg.slots.max_network_nodes = 20;
     ASSERT_TRUE(svc->Configure(cfg));
 
     // Force into NM state and set ourselves as NM
@@ -735,8 +737,8 @@ TEST_F(NetworkServiceCoverageTest, StartElectionBackoffForNodeOnlyRole) {
     cfg.node_address = 0x7001;
     cfg.max_hops = 5;
     cfg.max_packet_size = 255;
-    cfg.default_data_slots = 2;
-    cfg.max_network_nodes = 20;
+    cfg.slots.default_data_slots = 2;
+    cfg.slots.max_network_nodes = 20;
     cfg.node_role = NodeRole::NODE_ONLY;
 
     auto svc = std::make_unique<NetworkService>(0x7001, message_queue_,
@@ -1270,8 +1272,8 @@ TEST_F(NetworkServiceCoverageTest, GetMaxHopsWithStaleEntriesSkipsInactive) {
     cfg.node_timeout_ms = 1;   // 1 ms → already expired
     cfg.max_hops = 5;
     cfg.max_packet_size = 255;
-    cfg.default_data_slots = 2;
-    cfg.max_network_nodes = 20;
+    cfg.slots.default_data_slots = 2;
+    cfg.slots.max_network_nodes = 20;
     ASSERT_TRUE(service_->Configure(cfg));
 
     // Mark the route inactive (is_active = false).
@@ -1429,8 +1431,10 @@ TEST_F(NetworkServiceCoverageTest,
     ASSERT_EQ(service_->GetState(),
               INetworkService::ProtocolState::NETWORK_MANAGER);
 
-    // Send a claim with the best possible priority (0) → foreign NM wins, we yield.
-    BaseMessage claim_msg = MakeNMClaim(kOtherNode, 0, 0xCAFE);
+    // A claim for our network with the best possible priority (0) → the
+    // claimant wins, we yield.
+    BaseMessage claim_msg =
+        MakeNMClaim(kOtherNode, 0, service_->GetNetworkId());
     Result r = service_->ProcessNMClaim(claim_msg);
     EXPECT_TRUE(r) << r.GetErrorMessage();
     // We should have yielded → DISCOVERY state.
@@ -1477,10 +1481,24 @@ TEST_F(NetworkServiceCoverageTest, ExpandSyncListeningAfterMissedBeacons) {
     EXPECT_TRUE(has_sleep_sync_slot)
         << "Expected at least one SLEEP slot in sync beacon phase";
 
-    // Simulate 2 missed beacons by calling HandleSuperframeStart twice
-    // (in NORMAL_OPERATION without receiving any beacon)
+    // One superframe that ended without a beacon does not expand yet
     service_->HandleSuperframeStart();
     service_->HandleSuperframeStart();
+    EXPECT_EQ(service_->GetMissedSyncBeaconCount(), 1u);
+    bool still_has_sleep_sync_slot = false;
+    for (const auto& slot : service_->GetSlotTable()) {
+        if (slot.slot_number < 6 &&
+            slot.type ==
+                types::protocols::lora_mesh::SlotAllocation::SlotType::SLEEP) {
+            still_has_sleep_sync_slot = true;
+        }
+    }
+    EXPECT_TRUE(still_has_sleep_sync_slot)
+        << "listening expanded after one missed beacon";
+
+    // The second superframe that ends without a beacon expands the listening
+    service_->HandleSuperframeStart();
+    EXPECT_EQ(service_->GetMissedSyncBeaconCount(), kExpandListeningThreshold);
 
     // After 2 missed beacons, ALL sync beacon slots should be RX
     slot_table = service_->GetSlotTable();
@@ -1518,7 +1536,8 @@ TEST_F(NetworkServiceCoverageTest,
 
     using SlotType = types::protocols::lora_mesh::SlotAllocation::SlotType;
 
-    // Trigger expansion: two HandleSuperframeStart calls with no receive.
+    // Trigger expansion: two superframes end with no receive.
+    service_->HandleSuperframeStart();
     service_->HandleSuperframeStart();
     service_->HandleSuperframeStart();
 
@@ -1629,6 +1648,8 @@ TEST_F(NetworkServiceCoverageTest,
     // Cap the TX queue tightly so we can saturate it with a few SendData calls.
     message_queue_->SetMaxQueueSize(3);
     service_->SetState(INetworkService::ProtocolState::NORMAL_OPERATION);
+    ASSERT_TRUE(service_->GetRoutingTable()->UpdateRoute(
+        kOtherNode, kOtherNode, 1, 255, 1, 0, GetRTOS().getTickCount()));
 
     const std::vector<uint8_t> payload{0xDE, 0xAD, 0xBE, 0xEF};
 
@@ -1672,10 +1693,12 @@ TEST_F(NetworkServiceCoverageTest, SendDataRejectsPayloadAboveMtu) {
     cfg.node_address = kNodeAddress;
     cfg.max_hops = 5;
     cfg.max_packet_size = 51;
-    cfg.default_data_slots = 2;
-    cfg.max_network_nodes = 20;
+    cfg.slots.default_data_slots = 2;
+    cfg.slots.max_network_nodes = 20;
     ASSERT_TRUE(svc->Configure(cfg));
     svc->SetState(INetworkService::ProtocolState::NORMAL_OPERATION);
+    ASSERT_TRUE(svc->GetRoutingTable()->UpdateRoute(
+        kOtherNode, kOtherNode, 1, 255, 1, 0, GetRTOS().getTickCount()));
 
     const size_t header = BaseHeader::Size() + DataHeader::DataFieldsSize();
     const size_t mtu = 51u - header;
@@ -1690,6 +1713,84 @@ TEST_F(NetworkServiceCoverageTest, SendDataRejectsPayloadAboveMtu) {
     // Exactly at the MTU is accepted and queued.
     std::vector<uint8_t> at_mtu(mtu, 0xCD);
     Result ok = svc->SendData(kOtherNode, at_mtu);
+    EXPECT_TRUE(ok.IsSuccess()) << ok.GetErrorMessage();
+    EXPECT_EQ(message_queue_->GetQueueSize(SlotType::TX), 1u);
+}
+
+// ============================================================================
+// SendBroadcast applies the same max_packet_size limit as SendData: a payload
+// whose packet exceeds it is rejected and nothing is queued, a payload exactly
+// at the limit is accepted.
+// ============================================================================
+
+TEST_F(NetworkServiceCoverageTest, SendBroadcastRejectsPayloadAboveMtu) {
+    using SlotType = types::protocols::lora_mesh::SlotAllocation::SlotType;
+
+    // Configure a small MTU like SF12 (max_packet_size = 51).
+    auto svc = std::make_unique<NetworkService>(kNodeAddress, message_queue_,
+                                                superframe_, nullptr);
+    INetworkService::NetworkConfig cfg;
+    cfg.node_address = kNodeAddress;
+    cfg.max_hops = 5;
+    cfg.max_packet_size = 51;
+    cfg.slots.default_data_slots = 2;
+    cfg.slots.max_network_nodes = 20;
+    ASSERT_TRUE(svc->Configure(cfg));
+    svc->SetState(INetworkService::ProtocolState::NORMAL_OPERATION);
+
+    const size_t header =
+        BaseHeader::Size() + BroadcastMessage::kBroadcastFieldsSize;
+    const size_t mtu = 51u - header;
+
+    std::vector<uint8_t> too_big(mtu + 1, 0xAB);
+    Result rejected = svc->SendBroadcast(too_big);
+    EXPECT_FALSE(rejected.IsSuccess());
+    EXPECT_EQ(rejected.getErrorCode(), LoraMesherErrorCode::kInvalidParameter);
+    EXPECT_EQ(message_queue_->GetQueueSize(SlotType::TX), 0u);
+    while (message_queue_->ExtractMessageOfType(SlotType::TX)) {}
+
+    std::vector<uint8_t> at_mtu(mtu, 0xCD);
+    Result ok = svc->SendBroadcast(at_mtu);
+    EXPECT_TRUE(ok.IsSuccess()) << ok.GetErrorMessage();
+    EXPECT_EQ(message_queue_->GetQueueSize(SlotType::TX), 1u);
+}
+
+// ============================================================================
+// With the default 255-byte max_packet_size, SendBroadcast rejects every
+// payload whose serialized frame would be longer than 255 bytes.
+// ============================================================================
+
+TEST_F(NetworkServiceCoverageTest, SendBroadcastRejectsFrameAbove255Bytes) {
+    using SlotType = types::protocols::lora_mesh::SlotAllocation::SlotType;
+
+    auto svc = std::make_unique<NetworkService>(kNodeAddress, message_queue_,
+                                                superframe_, nullptr);
+    INetworkService::NetworkConfig cfg;
+    cfg.node_address = kNodeAddress;
+    cfg.max_hops = 5;
+    cfg.max_packet_size = 255;
+    cfg.slots.default_data_slots = 2;
+    cfg.slots.max_network_nodes = 20;
+    ASSERT_TRUE(svc->Configure(cfg));
+    svc->SetState(INetworkService::ProtocolState::NORMAL_OPERATION);
+
+    const size_t header =
+        BaseHeader::Size() + BroadcastMessage::kBroadcastFieldsSize;
+    const size_t largest_payload = 255u - header;
+
+    // Frames of 256 to 261 bytes
+    for (size_t size = largest_payload + 1; size <= largest_payload + 6;
+         ++size) {
+        std::vector<uint8_t> too_big(size, 0xAB);
+        Result rejected = svc->SendBroadcast(too_big);
+        EXPECT_FALSE(rejected.IsSuccess()) << "payload of " << size << " B";
+        EXPECT_EQ(message_queue_->GetQueueSize(SlotType::TX), 0u)
+            << "payload of " << size << " B";
+        while (message_queue_->ExtractMessageOfType(SlotType::TX)) {}
+    }
+
+    std::vector<uint8_t> largest(largest_payload, 0xCD);
+    Result ok = svc->SendBroadcast(largest);
     EXPECT_TRUE(ok.IsSuccess()) << ok.GetErrorMessage();
     EXPECT_EQ(message_queue_->GetQueueSize(SlotType::TX), 1u);
 }
@@ -1790,13 +1891,15 @@ class VirtualClock {
     os::RTOSMock* mock_;
 };
 
-/// Reliable framing prefix: [msg_seq:1][send_ts:4].
+/// Reliable framing prefix: [msg_seq:1][stream_epoch:1][send_ts:4].
 std::vector<uint8_t> ReliablePayload(uint8_t msg_seq,
                                      const std::vector<uint8_t>& app,
-                                     uint32_t send_ts = 1234) {
-    std::vector<uint8_t> out(5 + app.size());
+                                     uint32_t send_ts = 1234,
+                                     uint8_t stream_epoch = 0) {
+    std::vector<uint8_t> out(6 + app.size());
     utils::ByteSerializer ser(out.data(), out.size());
     ser.WriteUint8(msg_seq);
+    ser.WriteUint8(stream_epoch);
     ser.WriteUint32(send_ts);
     ser.WriteBytes(app.data(), app.size());
     return out;
@@ -1815,6 +1918,8 @@ std::optional<DataMessage> PopTx(MessageQueueService& queue) {
 TEST_F(NetworkServiceCoverageTest, ReliableRetryUsesFreshLinkSeqStableMsgSeq) {
     VirtualClock clock;
     service_->SetState(INetworkService::ProtocolState::NORMAL_OPERATION);
+    ASSERT_TRUE(service_->GetRoutingTable()->UpdateRoute(
+        kOtherNode, kOtherNode, 1, 255, 1, 0, GetRTOS().getTickCount()));
 
     auto id = service_->SendReliable(kOtherNode, {1, 2, 3}, /*max_retries=*/2,
                                      /*timeout_override_ms=*/1000);
@@ -1822,7 +1927,7 @@ TEST_F(NetworkServiceCoverageTest, ReliableRetryUsesFreshLinkSeqStableMsgSeq) {
 
     auto first = PopTx(*message_queue_);
     ASSERT_TRUE(first.has_value());
-    ASSERT_GE(first->GetPayload().size(), 5u);
+    ASSERT_GE(first->GetPayload().size(), 6u);
     EXPECT_EQ(first->GetPayload()[0], id.seq);
 
     clock.Advance(1000);
@@ -1832,7 +1937,7 @@ TEST_F(NetworkServiceCoverageTest, ReliableRetryUsesFreshLinkSeqStableMsgSeq) {
     ASSERT_TRUE(retry.has_value());
     EXPECT_NE(retry->GetSeqNum(), first->GetSeqNum())
         << "a retransmission must be a new link-layer packet";
-    ASSERT_GE(retry->GetPayload().size(), 5u);
+    ASSERT_GE(retry->GetPayload().size(), 6u);
     EXPECT_EQ(retry->GetPayload()[0], id.seq)
         << "the message sequence must stay stable across attempts";
 }
@@ -1930,9 +2035,9 @@ TEST_F(NetworkServiceCoverageTest, LateAckStillUpdatesPathRtt) {
     ASSERT_NE(id.source, 0);
     auto sent = PopTx(*message_queue_);
     ASSERT_TRUE(sent.has_value());
-    utils::ByteDeserializer deser(sent->GetPayload());
-    deser.ReadUint8();
-    uint32_t send_ts = deser.ReadUint32().value_or(0);
+    auto prefix = reliability::ReliablePrefix::Read(sent->GetPayload());
+    ASSERT_TRUE(prefix.has_value());
+    uint32_t send_ts = prefix->send_ts;
 
     // The message fails before its ACK arrives.
     clock.Advance(1000);
@@ -2043,6 +2148,69 @@ TEST_F(NetworkServiceCoverageTest, ExtendedCallbackReportsGroupDestination) {
     EXPECT_EQ(payload, data);
 }
 
+TEST_F(NetworkServiceCoverageTest, GroupFrameToNonGroupAddressIsNotRelayed) {
+    using SlotType = types::protocols::lora_mesh::SlotAllocation::SlotType;
+    service_->SetState(INetworkService::ProtocolState::NORMAL_OPERATION);
+    int deliveries = 0;
+    service_->SetDataReceivedExCallback(
+        [&](const ReceivedData&) { deliveries++; });
+
+    // DATA_GROUP frame from 0x0002 addressed to the unicast node 0x0005,
+    // TTL 10
+    const std::vector<uint8_t> frame = {0x05, 0x00, 0x02, 0x00, 0x14, 0x05,
+                                        0xFF, 0xFF, 0x0A, 0x00, 0x07};
+    auto message = BaseMessage::CreateFromSerialized(frame);
+    ASSERT_TRUE(message.has_value());
+    const size_t queued_before = message_queue_->GetQueueSize(SlotType::TX);
+
+    EXPECT_FALSE(service_->ProcessReceivedMessage(*message, 0).IsSuccess());
+
+    EXPECT_EQ(message_queue_->GetQueueSize(SlotType::TX), queued_before);
+    EXPECT_EQ(deliveries, 0);
+}
+
+TEST_F(NetworkServiceCoverageTest, ReliableOfARestartedSenderIsDelivered) {
+    service_->SetState(INetworkService::ProtocolState::NORMAL_OPERATION);
+    std::vector<std::vector<uint8_t>> delivered;
+    service_->SetDataReceivedExCallback([&](const ReceivedData& msg) {
+        delivered.emplace_back(msg.payload.begin(), msg.payload.end());
+    });
+    const size_t queued_before = message_queue_->GetQueueSize(SlotType::TX);
+
+    InjectData(*service_, 1, ReliablePayload(7, {0x01}, 50000, /*epoch=*/3),
+               MessageType::DATA_RELIABLE);
+    // A retransmission: acknowledged, not delivered again
+    InjectData(*service_, 2, ReliablePayload(7, {0x01}, 51000, /*epoch=*/3),
+               MessageType::DATA_RELIABLE);
+    // The sender restarted: the same sequence with a later timestamp and
+    // another stream epoch is a new message
+    InjectData(*service_, 3, ReliablePayload(7, {0x02}, 52000, /*epoch=*/4),
+               MessageType::DATA_RELIABLE);
+    InjectData(*service_, 4, ReliablePayload(7, {0x02}, 53000, /*epoch=*/4),
+               MessageType::DATA_RELIABLE);
+
+    ASSERT_EQ(delivered.size(), 2u);
+    EXPECT_EQ(delivered[0], std::vector<uint8_t>({0x01}));
+    EXPECT_EQ(delivered[1], std::vector<uint8_t>({0x02}));
+    // Every reception is acknowledged
+    EXPECT_EQ(message_queue_->GetQueueSize(SlotType::TX), queued_before + 4);
+}
+
+TEST_F(NetworkServiceCoverageTest, ReliableDataShorterThanItsPrefixIsDropped) {
+    service_->SetState(INetworkService::ProtocolState::NORMAL_OPERATION);
+    int deliveries = 0;
+    service_->SetDataReceivedExCallback(
+        [&](const ReceivedData&) { deliveries++; });
+
+    // Five bytes: one short of [msg_seq][stream_epoch][send_ts]
+    auto msg = DataMessage::Create(0x1001, 0x3003, 0x1001, {7, 0, 0, 0, 0}, 10,
+                                   1, MessageType::DATA_RELIABLE);
+    ASSERT_TRUE(msg.has_value());
+    EXPECT_FALSE(
+        service_->ProcessReceivedMessage(msg->ToBaseMessage(), 0).IsSuccess());
+    EXPECT_EQ(deliveries, 0);
+}
+
 TEST_F(NetworkServiceCoverageTest, ReliableSeqReusedAfterAFullWindowIsNew) {
     service_->SetState(INetworkService::ProtocolState::NORMAL_OPERATION);
     std::vector<std::vector<uint8_t>> delivered;
@@ -2065,6 +2233,10 @@ TEST_F(NetworkServiceCoverageTest, ReliableSeqReusedAfterAFullWindowIsNew) {
 TEST_F(NetworkServiceCoverageTest, ReliableSeqIsAllocatedPerDestination) {
     service_->SetState(INetworkService::ProtocolState::NORMAL_OPERATION);
     constexpr AddressType kFarNode = 0x4004;
+    ASSERT_TRUE(service_->GetRoutingTable()->UpdateRoute(
+        kOtherNode, kOtherNode, 1, 255, 1, 0, GetRTOS().getTickCount()));
+    ASSERT_TRUE(service_->GetRoutingTable()->UpdateRoute(
+        kFarNode, kFarNode, 1, 255, 1, 0, GetRTOS().getTickCount()));
 
     auto a1 = service_->SendReliable(kOtherNode, {1}, 0, 1000);
     auto a2 = service_->SendReliable(kOtherNode, {2}, 0, 1000);
@@ -2080,6 +2252,8 @@ TEST_F(NetworkServiceCoverageTest, ReliableSeqIsAllocatedPerDestination) {
 
 TEST_F(NetworkServiceCoverageTest, ReliableSendRefusedWhenStreamSpanIsFull) {
     service_->SetState(INetworkService::ProtocolState::NORMAL_OPERATION);
+    ASSERT_TRUE(service_->GetRoutingTable()->UpdateRoute(
+        kOtherNode, kOtherNode, 1, 255, 1, 0, GetRTOS().getTickCount()));
 
     // The first message stays unacknowledged.
     auto oldest = service_->SendReliable(kOtherNode, {0}, 3, 100000);
@@ -2147,15 +2321,96 @@ TEST_F(NetworkServiceCoverageTest, ImplausibleSyncBeaconIsIgnoredWhole) {
         100);
     EXPECT_NE(service_->GetNetworkManagerAddress(), kNMAddress);
 
+    // Superframe larger than this node can schedule.
+    service_->ProcessReceivedMessage(
+        MakeSyncBeacon(kNMAddress, 0xABCD, /*max_hops=*/3,
+                       /*total_slots=*/kMaxSuperframeSlots + 1),
+        100);
+    EXPECT_NE(service_->GetNetworkManagerAddress(), kNMAddress);
+
     service_->ProcessReceivedMessage(MakeSyncBeacon(kNMAddress), 100);
     EXPECT_EQ(service_->GetNetworkManagerAddress(), kNMAddress);
+}
+
+// A received sync beacon frame announcing a slot duration of 0 ms
+class ZeroSlotDurationSyncBeaconTest
+    : public NetworkServiceCoverageTest,
+      public ::testing::WithParamInterface<INetworkService::ProtocolState> {
+   protected:
+    static constexpr AddressType kFrameSource = 0x0002;
+
+    static std::vector<uint8_t> Frame() {
+        return {
+            0xFF, 0xFF,              // destination: broadcast
+            0x02, 0x00,              // source
+            0x46,                    // type: SYNC_BEACON
+            0x0F,                    // payload size
+            0x00, 0x00,              // network id
+            0x14, 0x00,              // total slots
+            0x00, 0x00,              // slot duration (ms)
+            0x02, 0x00,              // network manager
+            0x00,                    // hop count
+            0x00, 0x00, 0x00, 0x00,  // propagation delay (ms)
+            0x01,                    // max hops
+            0x01,                    // node count
+        };
+    }
+};
+
+TEST_P(ZeroSlotDurationSyncBeaconTest, IsIgnoredWhole) {
+    service_->SetState(GetParam());
+    ASSERT_NE(service_->GetNetworkManagerAddress(), kFrameSource);
+    const uint32_t slot_duration = superframe_->GetSlotDuration();
+    ASSERT_NE(slot_duration, 0u);
+
+    const std::vector<uint8_t> frame = Frame();
+    auto message = BaseMessage::CreateFromSerialized(frame);
+    ASSERT_TRUE(message.has_value());
+    ASSERT_EQ(message->GetType(), MessageType::SYNC_BEACON);
+    ASSERT_EQ(frame.size(),
+              SyncBeaconHeader::SyncBeaconFieldsSize() + BaseHeader::Size());
+    auto beacon = SyncBeaconMessage::CreateFromBaseMessage(*message);
+    ASSERT_TRUE(beacon.has_value());
+    ASSERT_EQ(beacon->GetTotalSlots(), 20u);
+    ASSERT_EQ(beacon->GetSlotDuration(), 0u);
+
+    service_->ProcessReceivedMessage(*message, 100);
+
+    EXPECT_NE(service_->GetNetworkManagerAddress(), kFrameSource);
+    EXPECT_EQ(service_->GetState(), GetParam());
+    EXPECT_EQ(superframe_->GetSlotDuration(), slot_duration);
+
+    // A well-formed beacon is still followed afterwards.
+    service_->ProcessReceivedMessage(MakeSyncBeacon(kNMAddress), 100);
+    EXPECT_EQ(service_->GetNetworkManagerAddress(), kNMAddress);
+}
+
+INSTANTIATE_TEST_SUITE_P(
+    ReceivingStates, ZeroSlotDurationSyncBeaconTest,
+    ::testing::Values(INetworkService::ProtocolState::DISCOVERY,
+                      INetworkService::ProtocolState::JOINING,
+                      INetworkService::ProtocolState::NORMAL_OPERATION,
+                      INetworkService::ProtocolState::FAULT_RECOVERY));
+
+TEST_F(NetworkServiceCoverageTest, SyncBeaconAnnouncesMoreThan255Slots) {
+    service_->SetState(INetworkService::ProtocolState::NORMAL_OPERATION);
+    service_->SetNetworkManager(kNMAddress);
+    service_->UpdateRouteEntry(kNMAddress, kNMAddress, 1, 200, 2, 0);
+
+    service_->ProcessReceivedMessage(
+        MakeSyncBeacon(kNMAddress, 0xABCD, /*max_hops=*/3,
+                       /*total_slots=*/300),
+        100);
+
+    EXPECT_EQ(superframe_->GetTotalSlots(), 300u);
+    EXPECT_EQ(service_->GetSlotTable().size(), 300u);
 }
 
 TEST_F(NetworkServiceCoverageTest, RoutingTableUsesConfiguredNodeLimit) {
     INetworkService::NetworkConfig cfg;
     cfg.node_address = kNodeAddress;
     cfg.max_hops = 5;
-    cfg.max_network_nodes = 100;
+    cfg.slots.max_network_nodes = 100;
     ASSERT_TRUE(service_->Configure(cfg));
     ASSERT_TRUE(service_->UpdateNetworkNode(kOtherNode, false, 1));
 
@@ -2163,6 +2418,236 @@ TEST_F(NetworkServiceCoverageTest, RoutingTableUsesConfiguredNodeLimit) {
         service_->GetRoutingTable()->SetControlSlotIndex(kOtherNode, 60));
     EXPECT_FALSE(
         service_->GetRoutingTable()->SetControlSlotIndex(kOtherNode, 100));
+}
+
+/**
+ * @brief A broadcast is new when its sender has used every sequence number
+ *        since the cached broadcast with the same number.
+ */
+TEST_F(NetworkServiceCoverageTest, BroadcastAfterSequenceWrapIsDelivered) {
+    VirtualClock clock;
+    service_->SetState(INetworkService::ProtocolState::NORMAL_OPERATION);
+    int deliveries = 0;
+    service_->SetDataReceivedCallback(
+        [&deliveries](AddressType, const std::vector<uint8_t>&) {
+            deliveries++;
+        });
+
+    const std::vector<uint8_t> first = {0x01};
+    auto broadcast = BroadcastMessage::Create(kOtherNode, /*ttl=*/1, 5, first);
+    ASSERT_TRUE(broadcast.has_value());
+    ASSERT_TRUE(
+        service_->ProcessReceivedMessage(broadcast->ToBaseMessage(), 0));
+    ASSERT_EQ(deliveries, 1);
+
+    // The sender numbers 255 packets this node is not a next hop of, so they
+    // never reach its duplicate cache, and its counter is back at 5. It
+    // sends them in its two data slots per superframe.
+    const uint32_t superframe_ms = superframe_->GetSuperframeDuration();
+    ASSERT_GT(superframe_ms, 0u);
+    for (int i = 1; i <= 255; ++i) {
+        const std::vector<uint8_t> other = {0xEE};
+        auto data = DataMessage::Create(
+            /*dest=*/0x4004, kOtherNode, /*next_hop=*/0x4004, other,
+            /*ttl=*/3, static_cast<uint8_t>(5 + i), MessageType::DATA);
+        ASSERT_TRUE(data.has_value());
+        ASSERT_TRUE(service_->ProcessReceivedMessage(data->ToBaseMessage(), 0));
+        if (i % 2 == 0) {
+            clock.Advance(superframe_ms);
+        }
+    }
+
+    const std::vector<uint8_t> second = {0x02};
+    broadcast = BroadcastMessage::Create(kOtherNode, /*ttl=*/1, 5, second);
+    ASSERT_TRUE(broadcast.has_value());
+    ASSERT_TRUE(
+        service_->ProcessReceivedMessage(broadcast->ToBaseMessage(), 0));
+    EXPECT_EQ(deliveries, 2);
+}
+
+/// Fixture for the lifetime of duplicate cache entries: initial TTL 10
+/// (max_hops 5) and a queue depth of 10 give 100 superframes.
+class DuplicateLifetimeTest : public NetworkServiceCoverageTest {
+   protected:
+    void SetUp() override {
+        NetworkServiceCoverageTest::SetUp();
+        service_->SetState(INetworkService::ProtocolState::NORMAL_OPERATION);
+        service_->SetDataReceivedCallback(
+            [this](AddressType, const std::vector<uint8_t>&) {
+                deliveries_++;
+            });
+        superframe_ms_ = superframe_->GetSuperframeDuration();
+        ASSERT_GT(superframe_ms_, 0u);
+    }
+
+    void ReceiveBroadcast(uint8_t seq) {
+        const std::vector<uint8_t> payload = {0x01};
+        auto broadcast =
+            BroadcastMessage::Create(kOtherNode, /*ttl=*/1, seq, payload);
+        ASSERT_TRUE(broadcast.has_value());
+        ASSERT_TRUE(
+            service_->ProcessReceivedMessage(broadcast->ToBaseMessage(), 0));
+    }
+
+    VirtualClock clock_;
+    int deliveries_ = 0;
+    uint32_t superframe_ms_ = 0;
+};
+
+TEST_F(DuplicateLifetimeTest, CopyAtTheLifetimeIsADuplicateOneMsLaterIsNew) {
+    ReceiveBroadcast(5);
+    ASSERT_EQ(deliveries_, 1);
+
+    clock_.Advance(100 * superframe_ms_ - 1);
+    ReceiveBroadcast(5);
+    EXPECT_EQ(deliveries_, 1);
+
+    // Exactly at the lifetime a copy can still be in flight
+    clock_.Advance(1);
+    ReceiveBroadcast(5);
+    EXPECT_EQ(deliveries_, 1);
+
+    clock_.Advance(1);
+    ReceiveBroadcast(5);
+    EXPECT_EQ(deliveries_, 2);
+
+    // The new packet is a duplicate for its own lifetime
+    clock_.Advance(100 * superframe_ms_);
+    ReceiveBroadcast(5);
+    EXPECT_EQ(deliveries_, 2);
+}
+
+TEST_F(DuplicateLifetimeTest, LifetimeFollowsTtlQueueDepthAndSuperframe) {
+    INetworkService::NetworkConfig cfg = service_->GetConfig();
+    cfg.max_hops = 3;  // Initial TTL 6
+    ASSERT_TRUE(service_->Configure(cfg));
+    message_queue_->SetMaxQueueSize(4);
+    service_->SetState(INetworkService::ProtocolState::NORMAL_OPERATION);
+
+    ReceiveBroadcast(5);
+    ASSERT_EQ(deliveries_, 1);
+
+    clock_.Advance(6 * 4 * superframe_ms_);
+    ReceiveBroadcast(5);
+    EXPECT_EQ(deliveries_, 1);
+
+    clock_.Advance(1);
+    ReceiveBroadcast(5);
+    EXPECT_EQ(deliveries_, 2);
+}
+
+TEST_F(DuplicateLifetimeTest, LifetimeFollowsAChangedSuperframe) {
+    ReceiveBroadcast(5);
+    ASSERT_EQ(deliveries_, 1);
+
+    // The superframe doubles: so does the time a copy can be in flight
+    ASSERT_TRUE(superframe_->UpdateSuperframeConfig(
+        2 * superframe_->GetTotalSlots(), superframe_->GetSlotDuration(),
+        false));
+    ASSERT_EQ(superframe_->GetSuperframeDuration(), 2 * superframe_ms_);
+
+    clock_.Advance(200 * superframe_ms_);
+    ReceiveBroadcast(5);
+    EXPECT_EQ(deliveries_, 1);
+
+    clock_.Advance(1);
+    ReceiveBroadcast(5);
+    EXPECT_EQ(deliveries_, 2);
+}
+
+TEST_F(DuplicateLifetimeTest, QueueWithoutLimitKeepsEntriesUntilEvicted) {
+    message_queue_->SetMaxQueueSize(0);
+
+    ReceiveBroadcast(5);
+    ASSERT_EQ(deliveries_, 1);
+
+    clock_.Advance(100000 * superframe_ms_);
+    ReceiveBroadcast(5);
+    EXPECT_EQ(deliveries_, 1);
+}
+
+TEST_F(DuplicateLifetimeTest, BestEffortDataAndGroupMessagesAgeTheSameWay) {
+    constexpr AddressType kGroup = 0x8001;
+    ASSERT_TRUE(service_->JoinGroup(kGroup));
+    const auto receive_data = [this]() {
+        auto data =
+            DataMessage::Create(kNodeAddress, kOtherNode, kNodeAddress, {0x01},
+                                /*ttl=*/3, /*seq=*/9, MessageType::DATA);
+        ASSERT_TRUE(data.has_value());
+        ASSERT_TRUE(service_->ProcessReceivedMessage(data->ToBaseMessage(), 0));
+    };
+    const auto receive_group = [this]() {
+        const std::vector<uint8_t> payload = {0x01};
+        auto group = GroupMessage::Create(kGroup, kOtherNode, /*ttl=*/1,
+                                          /*flags=*/0, /*seq=*/11, payload);
+        ASSERT_TRUE(group.has_value());
+        ASSERT_TRUE(
+            service_->ProcessReceivedMessage(group->ToBaseMessage(), 0));
+    };
+
+    receive_data();
+    receive_group();
+    ASSERT_EQ(deliveries_, 2);
+
+    clock_.Advance(100 * superframe_ms_);
+    receive_data();
+    receive_group();
+    EXPECT_EQ(deliveries_, 2);
+
+    clock_.Advance(1);
+    receive_data();
+    receive_group();
+    EXPECT_EQ(deliveries_, 4);
+}
+
+TEST_F(DuplicateLifetimeTest, RelayForwardsASequenceAgainAfterItsLifetime) {
+    constexpr AddressType kFarNode = 0x4004;
+    const auto receive = [this]() {
+        // kFarNode is reachable through kNMAddress
+        std::vector<RoutingTableEntry> entries = {
+            RoutingTableEntry(kFarNode, 1, 200, 2)};
+        ASSERT_TRUE(service_->ProcessReceivedMessage(
+            MakeRoutingTable(kNMAddress, kNMAddress, entries, 0), 0));
+        ASSERT_EQ(service_->FindNextHop(kFarNode), kNMAddress);
+        auto data =
+            DataMessage::Create(kFarNode, kOtherNode, kNodeAddress, {0x01},
+                                /*ttl=*/5, /*seq=*/9, MessageType::DATA);
+        ASSERT_TRUE(data.has_value());
+        ASSERT_TRUE(service_->ProcessReceivedMessage(data->ToBaseMessage(), 0));
+    };
+
+    receive();
+    ASSERT_EQ(message_queue_->GetQueueSize(SlotType::TX), 1u);
+
+    clock_.Advance(100 * superframe_ms_);
+    receive();
+    EXPECT_EQ(message_queue_->GetQueueSize(SlotType::TX), 1u);
+
+    clock_.Advance(1);
+    receive();
+    EXPECT_EQ(message_queue_->GetQueueSize(SlotType::TX), 2u);
+}
+
+/**
+ * @brief The tick count wraps while an entry is in the cache: its age is
+ *        still measured from the time it was recorded.
+ */
+TEST_F(DuplicateLifetimeTest, LifetimeIsMeasuredAcrossTheTickWrap) {
+    // 2^32 - 1000 ms: the tick count wraps one second from now
+    clock_.Advance(UINT32_MAX - GetRTOS().getTickCount() - 999);
+    ASSERT_EQ(GetRTOS().getTickCount(), UINT32_MAX - 999);
+
+    ReceiveBroadcast(5);
+    ASSERT_EQ(deliveries_, 1);
+
+    clock_.Advance(100 * superframe_ms_);
+    ASSERT_LT(GetRTOS().getTickCount(), UINT32_MAX - 999);
+    ReceiveBroadcast(5);
+    EXPECT_EQ(deliveries_, 1);
+
+    clock_.Advance(1);
+    ReceiveBroadcast(5);
+    EXPECT_EQ(deliveries_, 2);
 }
 
 }  // namespace test

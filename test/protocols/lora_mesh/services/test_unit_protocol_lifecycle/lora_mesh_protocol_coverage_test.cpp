@@ -28,6 +28,7 @@
 #include "types/error_codes/loramesher_error_codes.hpp"
 #include "types/messages/base_message.hpp"
 #include "types/messages/message_type.hpp"
+#include "types/storage/memory_state_store.hpp"
 
 namespace loramesher {
 namespace test {
@@ -320,14 +321,15 @@ TEST_F(LoraMeshProtocolCoverageTest,
 }
 
 /**
- * @brief SendMessage() with PING type routes to default TX slot (lines 374-376).
+ * @brief SendMessage() with a type that has no slot of its own routes to the
+ * default TX slot. 0x23 is a reserved type.
  */
 TEST_F(LoraMeshProtocolCoverageTest, SendMessageDefaultTypeRoutesTX) {
     auto protocol = CreateInitialized();
 
-    std::vector<uint8_t> ping_payload{0x01};
-    auto opt_msg =
-        BaseMessage::Create(0x2000, 0x1001, MessageType::PING, ping_payload);
+    std::vector<uint8_t> payload{0x01};
+    auto opt_msg = BaseMessage::Create(0x2000, 0x1001,
+                                       static_cast<MessageType>(0x23), payload);
     ASSERT_TRUE(opt_msg.has_value());
 
     Result result = protocol->SendMessage(*opt_msg);
@@ -774,6 +776,74 @@ TEST_F(LoraMeshProtocolCoverageTest, IsReadyToSendBroadcastTracksBase) {
     Result bcast = protocol->IsReadyToSend(kBroadcastAddress);
     EXPECT_EQ(static_cast<bool>(base), static_cast<bool>(bcast));
     EXPECT_EQ(base.getErrorCode(), bcast.getErrorCode());
+}
+
+namespace {
+
+/// Member configuration with deep sleep on and a store of @p capacity bytes
+LoRaMeshProtocolConfig DeepSleepConfig(uint8_t nodes, SlotCount max_slots,
+                                       size_t capacity) {
+    LoRaMeshProtocolConfig config(0x1001);
+    config.setMaxNetworkNodes(nodes);
+    SlotConfig slots = config.getSlotConfig();
+    slots.max_superframe_slots = max_slots;
+    config.setSlotConfig(slots);
+    config.setStateStore(std::make_shared<storage::MemoryStateStore>(capacity));
+    power::DeepSleepPolicy policy;
+    policy.enabled = true;
+    config.setDeepSleepPolicy(policy);
+    return config;
+}
+
+}  // namespace
+
+TEST(ResumeStateCapacityTest, FullNetworkThatDoesNotFitIsReported) {
+    // 50 nodes and 512 slots: 747 + 5 * 512 + 66 * 50 bytes
+    const LoRaMeshProtocolConfig config = DeepSleepConfig(50, 512, 4096);
+
+    const Result result =
+        protocols::LoRaMeshProtocol::CheckResumeStateCapacity(config);
+
+    ASSERT_FALSE(result);
+    EXPECT_EQ(result.getErrorCode(), LoraMesherErrorCode::kBufferOverflow);
+    const std::string message = result.GetErrorMessage();
+    EXPECT_NE(message.find("6607 bytes"), std::string::npos) << message;
+    EXPECT_NE(message.find("holds 4096"), std::string::npos) << message;
+    EXPECT_NE(message.find("up to 11 nodes"), std::string::npos) << message;
+}
+
+TEST(ResumeStateCapacityTest, NetworkThatFitsIsAccepted) {
+    EXPECT_TRUE(protocols::LoRaMeshProtocol::CheckResumeStateCapacity(
+        DeepSleepConfig(11, 512, 4096)));
+    EXPECT_FALSE(protocols::LoRaMeshProtocol::CheckResumeStateCapacity(
+        DeepSleepConfig(12, 512, 4096)));
+    EXPECT_TRUE(protocols::LoRaMeshProtocol::CheckResumeStateCapacity(
+        DeepSleepConfig(39, 150, 4096)));
+}
+
+TEST(ResumeStateCapacityTest, StoreWithoutALimitIsAccepted) {
+    EXPECT_TRUE(protocols::LoRaMeshProtocol::CheckResumeStateCapacity(
+        DeepSleepConfig(50, 512, SIZE_MAX)));
+}
+
+TEST(ResumeStateCapacityTest, NothingToCheckWithoutDeepSleep) {
+    LoRaMeshProtocolConfig config = DeepSleepConfig(50, 512, 4096);
+    config.setDeepSleepPolicy(power::DeepSleepPolicy{});
+    EXPECT_TRUE(protocols::LoRaMeshProtocol::CheckResumeStateCapacity(config));
+
+    LoRaMeshProtocolConfig no_store = DeepSleepConfig(50, 512, 4096);
+    no_store.setStateStore(nullptr);
+    EXPECT_TRUE(
+        protocols::LoRaMeshProtocol::CheckResumeStateCapacity(no_store));
+}
+
+TEST(ResumeStateCapacityTest, StoreRefusesABlobAboveItsCapacity) {
+    storage::MemoryStateStore store(8);
+    const std::vector<uint8_t> small(8, 0xAA);
+    const std::vector<uint8_t> large(9, 0xAA);
+    EXPECT_TRUE(store.Save(small));
+    EXPECT_FALSE(store.Save(large));
+    EXPECT_EQ(store.Load(), small);
 }
 
 }  // namespace test

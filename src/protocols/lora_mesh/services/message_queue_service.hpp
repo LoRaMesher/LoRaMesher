@@ -57,6 +57,22 @@ class MessageQueueService : public IMessageQueueService {
     void ClearAllQueues() override;
 
     /**
+     * @brief Put back a message taken with ExtractMessageOfType()
+     *
+     * The message held a place in the queue before it was taken, so it is
+     * accepted even when the queue is at capacity. It goes to the end of the
+     * queue.
+     *
+     * @param type Slot type of the queue the message was taken from
+     * @param message The message to put back
+     * @return Result kSuccess if queued; kInvalidArgument if the slot type is
+     *         out of range.
+     */
+    Result RequeueMessage(
+        types::protocols::lora_mesh::SlotAllocation::SlotType type,
+        std::unique_ptr<BaseMessage> message);
+
+    /**
      * @brief Set maximum queue size
      *
      * @param max_size Maximum size (0 = unlimited)
@@ -68,7 +84,7 @@ class MessageQueueService : public IMessageQueueService {
      *
      * @return size_t Maximum queue size
      */
-    size_t GetMaxQueueSize() const;
+    size_t GetMaxQueueSize() const override;
 
     /**
      * @brief Clear a specific message queue

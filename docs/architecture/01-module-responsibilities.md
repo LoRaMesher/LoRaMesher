@@ -25,7 +25,6 @@ fixed (WS-2).
 | `protocol_manager.{hpp,cpp}` | 143 / 269 | Factory + lifecycle for protocol instances | ✅ Clean factory. |
 | `protocol.hpp` (in `types/protocols/`) | 116 | Abstract protocol interface | ✅ Minimal. |
 | `lora_mesh_protocol.{hpp,cpp}` | 585 / **1683** | Per-protocol coordinator: event loop + state machine + service wiring | ⚠️ **Too large** — three concerns fused. Deferred split: coordinator / state-machine / event-dispatcher. |
-| `ping_pong_protocol.{hpp,cpp}` | 203 / 466 | Simple echo test protocol | ✅ OK. One nested `unordered_map` for ping tracking is avoidable (see `05-…`). |
 
 ### `protocols/lora_mesh/services/`
 

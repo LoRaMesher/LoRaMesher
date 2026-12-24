@@ -361,36 +361,25 @@ TEST_F(LoraMesherInitializationTest, NetworkStatusAccess) {
 }
 
 /**
- * @brief Test PingPong protocol configuration
+ * @brief Test that a builder without a protocol step uses the LoRaMesh protocol
  */
-TEST_F(LoraMesherInitializationTest, PingPongProtocolConfiguration) {
-    // Create LoraMesher with PingPong protocol instead of LoRaMesh
-    auto ping_pong_mesher =
-        LoraMesher::Builder()
-            .withRadioConfig(radio_config_)
-            .withPinConfig(pin_config_)
-            .withPingPongProtocol()  // Use PingPong instead of LoRaMesh
-            .Build();
+TEST_F(LoraMesherInitializationTest, DefaultProtocolIsLoRaMesh) {
+    auto default_mesher = LoraMesher::Builder()
+                              .withRadioConfig(radio_config_)
+                              .withPinConfig(pin_config_)
+                              .Build();
 
-    ASSERT_NE(ping_pong_mesher, nullptr);
+    ASSERT_NE(default_mesher, nullptr);
 
-    Result start_result = ping_pong_mesher->Start();
+    Result start_result = default_mesher->Start();
     EXPECT_TRUE(start_result)
-        << "PingPong protocol start failed: " << start_result.GetErrorMessage();
+        << "Start failed: " << start_result.GetErrorMessage();
 
-    // Should have PingPong protocol active
-    EXPECT_EQ(ping_pong_mesher->GetActiveProtocolType(),
-              protocols::ProtocolType::kPingPong);
+    EXPECT_EQ(default_mesher->GetActiveProtocolType(),
+              protocols::ProtocolType::kLoraMesh);
+    EXPECT_NE(default_mesher->GetLoRaMeshProtocol(), nullptr);
 
-    // PingPong protocol should be available
-    auto ping_pong_protocol = ping_pong_mesher->GetPingPongProtocol();
-    EXPECT_NE(ping_pong_protocol, nullptr);
-
-    // LoRaMesh protocol should not be available
-    auto lora_mesh_protocol = ping_pong_mesher->GetLoRaMeshProtocol();
-    EXPECT_EQ(lora_mesh_protocol, nullptr);
-
-    ping_pong_mesher->Stop();
+    default_mesher->Stop();
 }
 
 /**
@@ -525,7 +514,7 @@ TEST_F(LoraMesherInitializationTest, SendMessageNotRunning) {
     ASSERT_NE(mesher_, nullptr);
     // Not started yet
 
-    auto msg = BaseMessage::Create(0x1234, 0x5678, MessageType::PING,
+    auto msg = BaseMessage::Create(0x1234, 0x5678, MessageType::DATA,
                                    std::vector<uint8_t>{0x01});
     ASSERT_TRUE(msg.has_value());
     Result result = mesher_->SendMessage(*msg);
@@ -573,7 +562,7 @@ TEST_F(LoraMesherInitializationTest, SendMessageWhenRunning) {
 
     auto msg =
         BaseMessage::Create(0x1234, mesher_->GetNodeAddress(),
-                            MessageType::PING, std::vector<uint8_t>{0x01});
+                            MessageType::DATA, std::vector<uint8_t>{0x01});
     ASSERT_TRUE(msg.has_value());
     // SendMessage when running should not crash — protocol may succeed or fail
     Result result = mesher_->SendMessage(*msg);
@@ -620,43 +609,6 @@ TEST_F(LoraMesherInitializationTest, SendBeforeStartFails) {
     Result result = mesher_->Send(0x1234, data);
     EXPECT_FALSE(result);
     EXPECT_EQ(result.getErrorCode(), LoraMesherErrorCode::kInvalidState);
-}
-
-/**
- * @brief Test SendMessage() with no active protocol but instance is running
- *
- * Exercises the else-branch in SendMessage() (loramesher.cpp lines 151-153)
- * where active_protocol_ is nullptr. Achieved by building with PingPong
- * protocol (active_protocol_ set), starting, then verifying SendMessage
- * routes through the protocol. Separately, we test the null-protocol path
- * via GetRoutingTable/GetNetworkStatus on a non-mesh instance.
- */
-TEST_F(LoraMesherInitializationTest, SendMessageWithPingPongProtocol) {
-    // Build with PingPong — no LoRaMesh active_protocol_
-    auto ping_pong_mesher = LoraMesher::Builder()
-                                .withRadioConfig(radio_config_)
-                                .withPinConfig(pin_config_)
-                                .withPingPongProtocol()
-                                .Build();
-    ASSERT_NE(ping_pong_mesher, nullptr);
-    ASSERT_TRUE(ping_pong_mesher->Start());
-
-    // GetRoutingTable and GetNetworkStatus should handle no-mesh gracefully
-    auto table = ping_pong_mesher->GetRoutingTable();
-    EXPECT_EQ(table.size(), 0u);
-
-    NetworkStatus status = ping_pong_mesher->GetNetworkStatus();
-    EXPECT_EQ(
-        status.current_state,
-        protocols::lora_mesh::INetworkService::ProtocolState::INITIALIZING);
-    EXPECT_EQ(status.network_manager, 0u);
-    EXPECT_FALSE(status.is_synchronized);
-
-    // GetSlotTable should return empty span
-    auto slot_table = ping_pong_mesher->GetSlotTable();
-    EXPECT_EQ(slot_table.size(), 0u);
-
-    ping_pong_mesher->Stop();
 }
 
 /**
@@ -731,8 +683,7 @@ void loop() {
 #else
 int main(int argc, char** argv) {
     ::testing::InitGoogleTest(&argc, argv);
-    if (RUN_ALL_TESTS()) {}
-    // Always return zero-code and allow PlatformIO to parse results
-    return 0;
+    // The exit code is non-zero when a test case fails.
+    return RUN_ALL_TESTS();
 }
 #endif

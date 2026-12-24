@@ -58,18 +58,24 @@ class SubslotScheduler {
      * @param node_identifier Node-specific value used for subslot assignment
      *        (node address, random value or address/superframe hash,
      *        depending on the strategy)
-     * @param toa_ms Time-on-air of the message to transmit. When > 0, the
-     *        number of subslots is reduced so each subslot can hold one
-     *        transmission (guard + ToA); at high spreading factors, where one
-     *        message fills most of the slot, this collapses to a single
-     *        subslot (transmit at slot start). When 0, the configured
+     * @param toa_ms Time-on-air the slot is laid out for. All senders of a
+     *        slot pass the same value so that they divide it the same way.
+     *        When > 0, the number of subslots is reduced so each subslot can
+     *        hold one transmission (guard + ToA); at high spreading factors,
+     *        where one message fills most of the slot, this collapses to a
+     *        single subslot (transmit at slot start). When 0, the configured
      *        num_subslots is used (ToA unknown).
+     * @param message_toa_ms Time-on-air of the message to transmit, when it
+     *        differs from toa_ms (0 = same as toa_ms). A message longer than
+     *        the TX window is assigned only to the leading subslots in which
+     *        it ends, with the receiver's processing margin, inside the slot.
      * @return SubslotTiming Computed timing (check is_valid before use)
      */
     static SubslotTiming ComputeTiming(uint32_t slot_duration_ms,
                                        const SubslotConfig& config,
                                        uint16_t node_identifier,
-                                       uint32_t toa_ms = 0);
+                                       uint32_t toa_ms = 0,
+                                       uint32_t message_toa_ms = 0);
 
     /**
      * @brief Validate that a subslot configuration is feasible for a slot

@@ -14,6 +14,7 @@
 #include "protocols/lora_mesh/services/network_service.hpp"
 #include "protocols/lora_mesh/services/superframe_service.hpp"
 #include "types/messages/loramesher/ack_payload.hpp"
+#include "types/messages/loramesher/broadcast_message.hpp"
 #include "types/messages/loramesher/data_message.hpp"
 #include "types/messages/loramesher/join_request_message.hpp"
 #include "types/messages/loramesher/join_response_message.hpp"
@@ -79,8 +80,8 @@ class NetworkServiceResumeTest : public ::testing::Test {
         cfg.node_role = role;
         cfg.max_hops = 5;
         cfg.max_packet_size = 255;
-        cfg.default_data_slots = 2;
-        cfg.max_network_nodes = kMaxNodes;
+        cfg.slots.default_data_slots = 2;
+        cfg.slots.max_network_nodes = kMaxNodes;
         EXPECT_TRUE(node->service->Configure(cfg));
         nodes_.push_back(std::move(node));
         return *nodes_.back();
@@ -201,6 +202,26 @@ TEST_F(NetworkServiceResumeTest, ResumedMemberMatchesTheOriginal) {
     EXPECT_EQ(storage::ResumeSnapshotCodec::Encode(*recaptured), blob);
 }
 
+TEST_F(NetworkServiceResumeTest, ResumedMemberKeepsItsStreamEpoch) {
+    Node& original = MakeJoinedMember();
+    auto snapshot = original.service->CaptureResumeSnapshot();
+    ASSERT_TRUE(snapshot.has_value());
+    FillTiming(*snapshot, *original.superframe);
+    EXPECT_EQ(snapshot->network.stream_epoch,
+              original.service->CaptureSnapshot().stream_epoch);
+    snapshot->network.stream_epoch = 0x99;
+
+    // Its sequence streams continue, so their epoch stays
+    Node& resumed = MakeNode(kMember);
+    ASSERT_TRUE(resumed.service->ApplyResumeSnapshot(*snapshot));
+    EXPECT_EQ(resumed.service->CaptureSnapshot().stream_epoch, 0x99);
+
+    // A node that cannot resume starts its streams anew, with the next epoch
+    Node& restarted = MakeNode(kMember);
+    ASSERT_TRUE(restarted.service->ApplySnapshot(snapshot->network));
+    EXPECT_EQ(restarted.service->CaptureSnapshot().stream_epoch, 0x9A);
+}
+
 TEST_F(NetworkServiceResumeTest, SnapshotHoldsMembershipAndLinkHistory) {
     Node& member = MakeJoinedMember();
     auto snapshot = member.service->CaptureResumeSnapshot();
@@ -288,16 +309,46 @@ TEST_F(NetworkServiceResumeTest, DeepSleepNeedsASettledMember) {
     Node& member = MakeSettledMember();
     EXPECT_EQ(member.service->GetDeepSleepBlocker(), nullptr);
 
-    // A superframe without a beacon
+    // A superframe that ends without a beacon: the member has to settle
+    // again before it may deep-sleep
+    ASSERT_TRUE(member.service->HandleSuperframeStart());
+    ASSERT_EQ(member.service->GetMissedSyncBeaconCount(), 0u);
+    mock_->advanceTime(20000);
     ASSERT_TRUE(member.service->HandleSuperframeStart());
     ASSERT_GT(member.service->GetMissedSyncBeaconCount(), 0u);
-    EXPECT_STREQ(member.service->GetDeepSleepBlocker(), "missed sync beacons");
+    EXPECT_STREQ(member.service->GetDeepSleepBlocker(),
+                 "settling after joining");
 
-    mock_->advanceTime(1000);
-    ASSERT_TRUE(member.service->ProcessReceivedMessage(
-        Beacon(), GetRTOS().getTickCount()));
-    mock_->advanceTime(19000);
+    for (int i = 0; i < 3; ++i) {
+        mock_->advanceTime(1000);
+        ASSERT_TRUE(member.service->ProcessReceivedMessage(
+            Beacon(), GetRTOS().getTickCount()));
+        mock_->advanceTime(19000);
+        ASSERT_TRUE(member.service->HandleSuperframeStart());
+    }
+    EXPECT_EQ(member.service->GetMissedSyncBeaconCount(), 0u);
     EXPECT_EQ(member.service->GetDeepSleepBlocker(), nullptr);
+}
+
+TEST_F(NetworkServiceResumeTest, FrameFromNonUnicastSourceKeepsStateEncodable) {
+    const std::vector<uint8_t> payload = {0x01, 0x02};
+    for (AddressType source :
+         {AddressType{0x8001}, AddressType{0x0000}, kBroadcastAddress}) {
+        SCOPED_TRACE(testing::Message() << "source 0x" << std::hex << source);
+        Node& member = MakeSettledMember();
+        auto broadcast = BroadcastMessage::Create(source, 1, 7, payload);
+        ASSERT_TRUE(broadcast.has_value());
+        EXPECT_FALSE(member.service->ProcessReceivedMessage(
+            broadcast->ToBaseMessage(), GetRTOS().getTickCount()));
+
+        EXPECT_EQ(member.service->GetDeepSleepBlocker(), nullptr);
+        auto snapshot = member.service->CaptureResumeSnapshot();
+        ASSERT_TRUE(snapshot.has_value());
+        FillTiming(*snapshot, *member.superframe);
+        EXPECT_TRUE(
+            storage::ResumeSnapshotCodec::Encode(*snapshot).has_value());
+        nodes_.clear();
+    }
 }
 
 TEST_F(NetworkServiceResumeTest, PendingScheduleChangeSurvivesTheSleep) {
@@ -580,6 +631,10 @@ TEST_F(NetworkServiceResumeTest, BeaconJustBeforeTheSuperframeStartIsNotAMiss) {
 
 TEST_F(NetworkServiceResumeTest, SuperframeWithoutItsBeaconIsAMiss) {
     Node& member = MakeSettledMember();
+    // The beacon of a superframe is missed once that superframe has ended
+    ASSERT_TRUE(member.service->HandleSuperframeStart());
+    EXPECT_EQ(member.service->GetMissedSyncBeaconCount(), 0u);
+    mock_->advanceTime(20000);
     ASSERT_TRUE(member.service->HandleSuperframeStart());
     EXPECT_EQ(member.service->GetMissedSyncBeaconCount(), 1u);
     mock_->advanceTime(20000);
@@ -683,8 +738,8 @@ TEST_F(NetworkServiceResumeTest, RouteOutlivesOneMissedSuperframe) {
     NetworkService manager(kManager, queue, superframe, nullptr);
     INetworkService::NetworkConfig cfg;
     cfg.node_address = kManager;
-    cfg.default_data_slots = 2;
-    cfg.max_network_nodes = kMaxNodes;
+    cfg.slots.default_data_slots = 2;
+    cfg.slots.max_network_nodes = kMaxNodes;
     ASSERT_TRUE(manager.Configure(cfg));
     ASSERT_TRUE(manager.UpdateRouteEntry(kMember, kMember, 1, 200, 2, 0));
 

@@ -9,6 +9,7 @@
 #include <memory>
 #include <string>
 #include "types/configurations/radio_configuration.hpp"
+#include "types/configurations/slot_config.hpp"
 #include "types/messages/base_message.hpp"
 #include "types/power/power_types.hpp"
 #include "types/protocols/lora_mesh/subslot_config.hpp"
@@ -78,98 +79,6 @@ class BaseProtocolConfig {
 };
 
 /**
- * @brief Configuration for the PingPong protocol
- * 
- * Contains specific parameters needed for the PingPong protocol operation.
- */
-class PingPongProtocolConfig : public BaseProtocolConfig {
-   public:
-    /**
-     * @brief Constructor with PingPong-specific parameters
-     * 
-     * @param node_address The node's address in the network (0 means auto-assign)
-     * @param default_timeout Default timeout for ping requests in milliseconds
-     * @param retry_count Number of retries for failed pings
-     */
-    explicit PingPongProtocolConfig(AddressType node_address = 0,
-                                    uint32_t default_timeout = 2000,
-                                    uint8_t retry_count = 3)
-        : BaseProtocolConfig(node_address),
-          default_timeout_(default_timeout),
-          retry_count_(retry_count) {}
-
-    /**
-     * @brief Get the protocol type
-     * 
-     * @return protocols::ProtocolType Always returns kPingPong
-     */
-    protocols::ProtocolType getProtocolType() const override {
-        return protocols::ProtocolType::kPingPong;
-    }
-
-    /**
-     * @brief Get the default timeout for ping requests
-     * 
-     * @return uint32_t Timeout in milliseconds
-     */
-    uint32_t getDefaultTimeout() const { return default_timeout_; }
-
-    /**
-     * @brief Set the default timeout for ping requests
-     * 
-     * @param timeout Timeout in milliseconds
-     */
-    void setDefaultTimeout(uint32_t timeout) { default_timeout_ = timeout; }
-
-    /**
-     * @brief Get the number of retries for failed pings
-     * 
-     * @return uint8_t Number of retries
-     */
-    uint8_t getRetryCount() const { return retry_count_; }
-
-    /**
-     * @brief Set the number of retries for failed pings
-     * 
-     * @param count Number of retries
-     */
-    void setRetryCount(uint8_t count) { retry_count_ = count; }
-
-    /**
-     * @brief Check if configuration is valid
-     * 
-     * @return bool True if configuration is valid
-     */
-    bool IsValid() const override {
-        return default_timeout_ >= 100 &&    // At least 100ms timeout
-               default_timeout_ <= 30000 &&  // Maximum 30 seconds
-               retry_count_ <= 10;           // Maximum 10 retries
-    }
-
-    /**
-     * @brief Validate the configuration and return error message if invalid
-     * 
-     * @return std::string Empty string if valid, otherwise error description
-     */
-    std::string Validate() const override {
-        if (default_timeout_ < 100) {
-            return "Default timeout too short (minimum 100ms)";
-        }
-        if (default_timeout_ > 30000) {
-            return "Default timeout too long (maximum 30s)";
-        }
-        if (retry_count_ > 10) {
-            return "Too many retries (maximum 10)";
-        }
-        return "";
-    }
-
-   private:
-    uint32_t default_timeout_;  ///< Default timeout for ping requests in ms
-    uint8_t retry_count_;       ///< Number of retries for failed pings
-};
-
-/**
  * @brief Node role for network formation behavior
  *
  * Controls how a node behaves during network discovery and formation.
@@ -197,6 +106,14 @@ class LoRaMeshProtocolConfig : public BaseProtocolConfig {
     /// a sync beacon may announce.
     static constexpr uint8_t kMaxHopsLimit = 16;
 
+    /// Network depth a node accepts unless configured otherwise: a route, and
+    /// a join, more than this many hops from the network manager is refused
+    static constexpr uint8_t kDefaultMaxHops = 5;
+
+    /// Smallest max_packet_size: a routing table frame with one entry, the
+    /// largest frame a node must be able to send
+    static constexpr uint8_t kMinPacketSize = 23;
+
     /**
      * @brief Constructor with LoRaMesh-specific parameters
      * 
@@ -207,14 +124,15 @@ class LoRaMeshProtocolConfig : public BaseProtocolConfig {
      * @param max_packet_size Maximum packet size for messages
      * @param data_slots Number of data slots in the superframe
      * @param joining_timeout_ms Timeout for joining the network in milliseconds
-     * @param max_network_nodes Maximum number of nodes in the network
+     * @param max_network_nodes Maximum number of nodes in the network,
+     *        the network manager included
      * @param guard_time_ms TX guard time for RX readiness in milliseconds
      * @param wake_up_guard_ms Guard time before slot boundary for MCU wake-up in ms
      * @param max_data_slots Maximum total data slots allocatable in the superframe
      */
     explicit LoRaMeshProtocolConfig(
         AddressType node_address = 0, uint32_t hello_interval = 60000,
-        uint32_t route_timeout = 180000, uint8_t max_hops = 5,
+        uint32_t route_timeout = 180000, uint8_t max_hops = kDefaultMaxHops,
         uint8_t max_packet_size = 255, uint8_t default_data_slots = 2,
         uint32_t joining_timeout_ms = 30000, uint8_t max_network_nodes = 50,
         uint32_t guard_time_ms = 50, uint32_t wake_up_guard_ms = 20,
@@ -224,12 +142,13 @@ class LoRaMeshProtocolConfig : public BaseProtocolConfig {
           route_timeout_(route_timeout),
           max_hops_(max_hops),
           max_packet_size_(max_packet_size),
-          default_data_slots_(default_data_slots),
           joining_timeout_ms_(joining_timeout_ms),
-          max_network_nodes_(max_network_nodes),
-          max_data_slots_(max_data_slots),
           guard_time_ms_(guard_time_ms),
-          wake_up_guard_ms_(wake_up_guard_ms) {}
+          wake_up_guard_ms_(wake_up_guard_ms) {
+        slot_config_.default_data_slots = default_data_slots;
+        slot_config_.max_network_nodes = max_network_nodes;
+        slot_config_.max_data_slots = max_data_slots;
+    }
 
     /**
      * @brief Get the protocol type
@@ -256,7 +175,12 @@ class LoRaMeshProtocolConfig : public BaseProtocolConfig {
 
     /**
      * @brief Get the route timeout
-     * 
+     *
+     * A route that was not refreshed for this long is marked inactive, and
+     * its node is removed two minutes later. The network service raises the
+     * value in use to three routing broadcast rotations when those last
+     * longer.
+     *
      * @return uint32_t Timeout in milliseconds
      */
     uint32_t getRouteTimeout() const { return route_timeout_; }
@@ -338,7 +262,9 @@ class LoRaMeshProtocolConfig : public BaseProtocolConfig {
      * 
      * @return uint8_t Number of data slots
      */
-    uint8_t getDefaultDataSlots() const { return default_data_slots_; }
+    uint8_t getDefaultDataSlots() const {
+        return slot_config_.default_data_slots;
+    }
 
     /**
      * @brief Sets the default number of slots to request when joining
@@ -346,7 +272,7 @@ class LoRaMeshProtocolConfig : public BaseProtocolConfig {
      * @param num_slots Number of slots to request
      */
     void setDefaultDataSlots(uint8_t num_slots) {
-        default_data_slots_ = num_slots;
+        slot_config_.default_data_slots = num_slots;
     }
 
     /**
@@ -368,17 +294,22 @@ class LoRaMeshProtocolConfig : public BaseProtocolConfig {
     /**
      * @brief Get the maximum number of nodes in the network
      * 
-     * @return uint8_t Maximum number of nodes
+     * @return uint8_t Maximum number of nodes, the network manager included
      */
-    uint8_t getMaxNetworkNodes() const { return max_network_nodes_; }
+    uint8_t getMaxNetworkNodes() const {
+        return slot_config_.max_network_nodes;
+    }
 
     /**
      * @brief Set the maximum number of nodes in the network
-     * 
-     * @param max_nodes Maximum number of nodes
+     *
+     * The network manager counts as one node, so it admits up to
+     * max_nodes - 1 members. A join request beyond that is rejected.
+     *
+     * @param max_nodes Maximum number of nodes, the network manager included
      */
     void setMaxNetworkNodes(uint8_t max_nodes) {
-        max_network_nodes_ = max_nodes;
+        slot_config_.max_network_nodes = max_nodes;
     }
 
     /**
@@ -386,14 +317,56 @@ class LoRaMeshProtocolConfig : public BaseProtocolConfig {
      *
      * @return uint8_t Maximum total data slots
      */
-    uint8_t getMaxDataSlots() const { return max_data_slots_; }
+    uint8_t getMaxDataSlots() const { return slot_config_.max_data_slots; }
 
     /**
      * @brief Set the maximum total data slots allocatable in the superframe
      *
      * @param max_slots Maximum total data slots
      */
-    void setMaxDataSlots(uint8_t max_slots) { max_data_slots_ = max_slots; }
+    void setMaxDataSlots(uint8_t max_slots) {
+        slot_config_.max_data_slots = max_slots;
+    }
+
+    /**
+     * @brief Get every parameter that shapes the superframe
+     *
+     * @return const SlotConfig& Layout parameters of the superframe
+     */
+    const SlotConfig& getSlotConfig() const { return slot_config_; }
+
+    /**
+     * @brief Set every parameter that shapes the superframe at once
+     *
+     * All nodes of a network must use the same values. Values outside their
+     * range are clamped.
+     *
+     * @param slot_config Layout parameters of the superframe
+     */
+    void setSlotConfig(const SlotConfig& slot_config) {
+        slot_config_ = slot_config.Sanitized();
+    }
+
+    /**
+     * @brief Get the order of the data band
+     *
+     * @return DataBandOrder Order in which data slots are handed out
+     */
+    DataBandOrder getDataBandOrder() const {
+        return slot_config_.data_band_order;
+    }
+
+    /**
+     * @brief Set the order of the data band
+     *
+     * All nodes of a network must use the same order: two nodes with
+     * different orders transmit in the same data slot.
+     *
+     * @param order Order in which data slots are handed out
+     */
+    void setDataBandOrder(DataBandOrder order) {
+        slot_config_.data_band_order = order;
+    }
 
     /**
      * @brief Get the TX guard time for RX readiness
@@ -430,19 +403,21 @@ class LoRaMeshProtocolConfig : public BaseProtocolConfig {
     }
 
     /** @brief Get the target TX duty cycle (0.0–1.0, default 0.01 = 1%) */
-    float getTargetDutyCycle() const { return target_duty_cycle_; }
+    float getTargetDutyCycle() const { return slot_config_.target_duty_cycle; }
 
     /** @brief Set the target TX duty cycle (0.001–1.0) */
     void setTargetDutyCycle(float duty_cycle) {
-        target_duty_cycle_ = std::clamp(duty_cycle, 0.001f, 1.0f);
+        slot_config_.target_duty_cycle = std::clamp(duty_cycle, 0.001f, 1.0f);
     }
 
     /** @brief Get the minimum sleep fraction (0.0–1.0, default 0.30 = 30%) */
-    float getMinSleepFraction() const { return min_sleep_fraction_; }
+    float getMinSleepFraction() const {
+        return slot_config_.min_sleep_fraction;
+    }
 
     /** @brief Set the minimum sleep fraction (0.0–0.9) */
     void setMinSleepFraction(float fraction) {
-        min_sleep_fraction_ = std::clamp(fraction, 0.0f, 0.9f);
+        slot_config_.min_sleep_fraction = std::clamp(fraction, 0.0f, 0.9f);
     }
 
     /**
@@ -460,12 +435,14 @@ class LoRaMeshProtocolConfig : public BaseProtocolConfig {
     }
 
     /** @brief Get the churn margin (absolute extra slots, default 2) */
-    uint8_t getChurnMarginSlots() const { return churn_margin_slots_; }
+    uint8_t getChurnMarginSlots() const {
+        return slot_config_.churn_margin_slots;
+    }
 
     /** @brief Set the churn margin (absolute extra slots, clamped to 0–32) */
     void setChurnMarginSlots(uint8_t slots) {
-        churn_margin_slots_ = std::clamp(slots, static_cast<uint8_t>(0),
-                                         static_cast<uint8_t>(32));
+        slot_config_.churn_margin_slots =
+            std::min(slots, SlotConfig::kMaxChurnMarginSlots);
     }
 
     /** @brief Get EWMA alpha for link quality (0.0–1.0, default 0.30) */
@@ -690,10 +667,46 @@ class LoRaMeshProtocolConfig : public BaseProtocolConfig {
         if (wake_up_guard_ms_ > 500) {
             return "Wake-up guard time too long (maximum 500ms)";
         }
+        if (max_packet_size_ < kMinPacketSize) {
+            return "Max packet size too small (minimum 23 bytes)";
+        }
+        const std::string slot_error = ValidateSlotParameters();
+        if (!slot_error.empty()) {
+            return slot_error;
+        }
         return ValidateDeepSleepPolicy();
     }
 
    private:
+    std::string ValidateSlotParameters() const {
+        const uint32_t nodes = getMaxNetworkNodes();
+        const uint32_t node_data_slots = getDefaultDataSlots();
+        const uint32_t max_data_slots = getMaxDataSlots();
+        if (node_data_slots == 0) {
+            return "Default data slots must be at least 1";
+        }
+        if (nodes < 2) {
+            return "Max network nodes must be at least 2";
+        }
+        if (max_data_slots < node_data_slots) {
+            return "Max data slots must hold the data slots of one node";
+        }
+        // A full network at the hop limit: one sync beacon slot and the
+        // discovery slots of each hop layer, one control slot per node and
+        // the data band
+        const uint32_t hop_layers = static_cast<uint32_t>(max_hops_) + 1;
+        const uint32_t active_slots =
+            (1 + slot_config_.discovery_slots_per_hop) * hop_layers + nodes +
+            std::min(nodes * node_data_slots, max_data_slots);
+        const uint32_t superframe_limit = std::min<uint32_t>(
+            slot_config_.max_superframe_slots, kMaxSuperframeSlots);
+        if (active_slots > superframe_limit) {
+            return "Slot parameters need more slots than the largest "
+                   "superframe";
+        }
+        return "";
+    }
+
     std::string ValidateDeepSleepPolicy() const {
         if (!deep_sleep_policy_.enabled) {
             return "";
@@ -717,26 +730,18 @@ class LoRaMeshProtocolConfig : public BaseProtocolConfig {
     uint32_t hello_interval_ =
         60000;  ///< Interval between hello messages in ms
     uint32_t route_timeout_ =
-        60000;               ///< Time after which routes are considered stale
-    uint8_t max_hops_ = 10;  ///< Maximum number of hops for routing
+        180000;  ///< Time after which routes are considered stale
+    uint8_t max_hops_ =
+        kDefaultMaxHops;             ///< Maximum number of hops for routing
     uint8_t max_packet_size_ = 255;  ///< Maximum packet size
     bool max_packet_size_user_set_ =
         false;  ///< True when setMaxPacketSize() was called
-    uint8_t default_data_slots_ = 2;  ///< Data slots allocated to each node
     uint32_t joining_timeout_ms_ =
-        hello_interval_ * 3;  ///< Joining timeout in ms
-    uint8_t max_network_nodes_ =
-        50;  ///< Maximum number of nodes in the network
-    uint8_t max_data_slots_ =
-        100;  ///< Ceiling on total data slots allocatable in the superframe
+        hello_interval_ * 3;       ///< Joining timeout in ms
+    SlotConfig slot_config_;       ///< Layout parameters of the superframe
     uint32_t guard_time_ms_ = 50;  ///< TX guard time for RX readiness in ms
     uint32_t wake_up_guard_ms_ =
         20;  ///< Guard time before slot boundary for MCU wake-up
-    float target_duty_cycle_ = 0.01f;  ///< Target TX duty cycle (default 1%)
-    float min_sleep_fraction_ =
-        0.30f;  ///< Minimum fraction of superframe as sleep
-    uint8_t churn_margin_slots_ =
-        2;  ///< Absolute extra slots reserved by NM to absorb routing churn
     /// When true, RTENTRY log lines include capability/data-slot fields.
     bool log_routing_capabilities_ = false;
     float link_quality_ewma_alpha_ =
@@ -777,11 +782,12 @@ class LoRaMeshProtocolConfig : public BaseProtocolConfig {
 class ProtocolConfig {
    public:
     /**
-     * @brief Default constructor with PingPong protocol
+     * @brief Default constructor with the LoRaMesh protocol and its default
+     * configuration
      */
     ProtocolConfig()
-        : protocol_type_(protocols::ProtocolType::kPingPong),
-          config_(std::make_unique<PingPongProtocolConfig>()) {}
+        : protocol_type_(protocols::ProtocolType::kLoraMesh),
+          config_(std::make_unique<LoRaMeshProtocolConfig>()) {}
 
     /**
      * @brief Copy constructor
@@ -794,19 +800,14 @@ class ProtocolConfig {
         : protocol_type_(other.protocol_type_) {
         // Deep copy the configuration based on protocol type
         if (other.config_) {
-            if (protocol_type_ == protocols::ProtocolType::kPingPong) {
-                const auto& ping_pong_config =
-                    static_cast<const PingPongProtocolConfig&>(*other.config_);
-                config_ =
-                    std::make_unique<PingPongProtocolConfig>(ping_pong_config);
-            } else if (protocol_type_ == protocols::ProtocolType::kLoraMesh) {
+            if (protocol_type_ == protocols::ProtocolType::kLoraMesh) {
                 const auto& lora_mesh_config =
                     static_cast<const LoRaMeshProtocolConfig&>(*other.config_);
                 config_ =
                     std::make_unique<LoRaMeshProtocolConfig>(lora_mesh_config);
             } else {
-                // Default to PingPong if unknown type
-                config_ = std::make_unique<PingPongProtocolConfig>();
+                // Default LoRaMesh configuration for any other type
+                config_ = std::make_unique<LoRaMeshProtocolConfig>();
             }
         }
     }
@@ -825,22 +826,15 @@ class ProtocolConfig {
 
             // Deep copy the configuration based on protocol type
             if (other.config_) {
-                if (protocol_type_ == protocols::ProtocolType::kPingPong) {
-                    const auto& ping_pong_config =
-                        static_cast<const PingPongProtocolConfig&>(
-                            *other.config_);
-                    config_ = std::make_unique<PingPongProtocolConfig>(
-                        ping_pong_config);
-                } else if (protocol_type_ ==
-                           protocols::ProtocolType::kLoraMesh) {
+                if (protocol_type_ == protocols::ProtocolType::kLoraMesh) {
                     const auto& lora_mesh_config =
                         static_cast<const LoRaMeshProtocolConfig&>(
                             *other.config_);
                     config_ = std::make_unique<LoRaMeshProtocolConfig>(
                         lora_mesh_config);
                 } else {
-                    // Default to PingPong if unknown type
-                    config_ = std::make_unique<PingPongProtocolConfig>();
+                    // Default LoRaMesh configuration for any other type
+                    config_ = std::make_unique<LoRaMeshProtocolConfig>();
                 }
             } else {
                 config_.reset();
@@ -889,16 +883,6 @@ class ProtocolConfig {
     protocols::ProtocolType getProtocolType() const { return protocol_type_; }
 
     /**
-     * @brief Set the PingPong protocol configuration
-     * 
-     * @param config The PingPong protocol configuration
-     */
-    void setPingPongConfig(const PingPongProtocolConfig& config) {
-        protocol_type_ = protocols::ProtocolType::kPingPong;
-        config_ = std::make_unique<PingPongProtocolConfig>(config);
-    }
-
-    /**
      * @brief Set the LoRaMesh protocol configuration
      * 
      * @param config The LoRaMesh protocol configuration
@@ -906,19 +890,6 @@ class ProtocolConfig {
     void setLoRaMeshConfig(const LoRaMeshProtocolConfig& config) {
         protocol_type_ = protocols::ProtocolType::kLoraMesh;
         config_ = std::make_unique<LoRaMeshProtocolConfig>(config);
-    }
-
-    /**
-     * @brief Get the active protocol configuration as PingPong config
-     * 
-     * @return const PingPongProtocolConfig& Reference to the PingPong config
-     * @throws std::bad_cast if current config is not PingPong
-     */
-    const PingPongProtocolConfig& getPingPongConfig() const {
-        if (protocol_type_ != protocols::ProtocolType::kPingPong) {
-            throw std::bad_cast();
-        }
-        return static_cast<const PingPongProtocolConfig&>(*config_);
     }
 
     /**
@@ -972,7 +943,7 @@ class ProtocolConfig {
     /**
      * @brief Create default protocol configuration
      * 
-     * @return ProtocolConfig Default protocol configuration (PingPong)
+     * @return ProtocolConfig Default protocol configuration (LoRaMesh)
      */
     static ProtocolConfig CreateDefault() { return ProtocolConfig(); }
 

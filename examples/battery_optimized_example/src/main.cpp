@@ -19,8 +19,6 @@
 
 #include <Arduino.h>
 
-#include <iostream>
-
 #include "initDevices.h"
 #include "loramesher.hpp"
 
@@ -100,8 +98,8 @@ void OnWakeUp(PowerState previous_state) {
 // ============================================================================
 
 void OnDataReceived(AddressType source, const std::vector<uint8_t>& data) {
-    std::cout << "Received " << data.size() << " bytes from 0x" << std::hex
-              << source << std::dec << std::endl;
+    Serial.printf("Received %u bytes from 0x%x\n",
+                  static_cast<unsigned>(data.size()), source);
 }
 
 // ============================================================================
@@ -117,28 +115,27 @@ void OnDataReceived(AddressType source, const std::vector<uint8_t>& data) {
 void restartPreservingMeshState() {
     Result result = mesher->SaveState();
     if (!result) {
-        std::cerr << "Mesh state not saved: " << result.GetErrorMessage()
-                  << std::endl;
+        Serial.printf("Mesh state not saved: %s\n",
+                      result.GetErrorMessage().c_str());
     }
     esp_restart();
 }
 
 void printRoutingTable() {
     auto routes = mesher->GetRoutingTable();
-    std::cout << "Routes: " << routes.size() << std::endl;
+    Serial.printf("Routes: %u\n", static_cast<unsigned>(routes.size()));
     for (const auto& route : routes) {
-        std::cout << "  0x" << std::hex << route.destination << " via 0x"
-                  << route.next_hop << std::dec << " ("
-                  << static_cast<int>(route.hop_count) << " hops)" << std::endl;
+        Serial.printf("  0x%x via 0x%x (%u hops)\n", route.destination,
+                      route.next_hop, route.hop_count);
     }
 }
 
 void printNetworkStatus() {
     auto status = mesher->GetNetworkStatus();
-    std::cout << "Network: nodes=" << status.connected_nodes << ", manager=0x"
-              << std::hex << status.network_manager << std::dec
-              << ", sync=" << (status.is_synchronized ? "yes" : "no")
-              << std::endl;
+    Serial.printf("Network: nodes=%u, manager=0x%x, sync=%s\n",
+                  static_cast<unsigned>(status.connected_nodes),
+                  status.network_manager,
+                  status.is_synchronized ? "yes" : "no");
 }
 
 /**
@@ -162,8 +159,8 @@ bool sendTestMessage() {
 
     Result ready = mesher->IsReadyToSend(dest);
     if (!ready) {
-        std::cerr << "Not ready to send to 0x" << std::hex << dest << std::dec
-                  << ": " << ready.GetErrorMessage() << std::endl;
+        Serial.printf("Not ready to send to 0x%x: %s\n", dest,
+                      ready.GetErrorMessage().c_str());
         return ready.getErrorCode() == LoraMesherErrorCode::kInvalidState;
     }
 
@@ -172,10 +169,10 @@ bool sendTestMessage() {
         mesher->Send(dest, std::vector<uint8_t>(msg.begin(), msg.end()));
 
     if (result) {
-        std::cout << "Sent to 0x" << std::hex << dest << std::dec << std::endl;
+        Serial.printf("Sent to 0x%x\n", dest);
         message_counter++;
     } else {
-        std::cerr << "Send failed: " << result.GetErrorMessage() << std::endl;
+        Serial.printf("Send failed: %s\n", result.GetErrorMessage().c_str());
     }
     return false;
 }
@@ -228,8 +225,8 @@ void configureLoraMesher() {
     // 6. Start the mesh
     Result result = mesher->Start();
     if (!result) {
-        std::cerr << "Failed to start: " << result.GetErrorMessage()
-                  << std::endl;
+        Serial.printf("Failed to start: %s\n",
+                      result.GetErrorMessage().c_str());
         return;
     }
 
@@ -240,9 +237,8 @@ void configureLoraMesher() {
                                             AddressType next_hop,
                                             uint8_t hops) {
             if (updated) {
-                std::cout << "Route: 0x" << std::hex << dest << " via 0x"
-                          << next_hop << std::dec << " ("
-                          << static_cast<int>(hops) << " hops)" << std::endl;
+                Serial.printf("Route: 0x%x via 0x%x (%u hops)\n", dest,
+                              next_hop, hops);
             }
         });
     }

@@ -5,9 +5,16 @@
 
 #include "protocols/lora_mesh_protocol.hpp"
 #include "lora_mesh_protocol.hpp"
+
+#include <algorithm>
+#include <cstdlib>
+#include <limits>
+#include <string>
+
 #include "os/os_port.hpp"
 #include "protocols/lora_mesh/routing/distance_vector_routing_table.hpp"
 #include "protocols/lora_mesh/services/slot_tx_budget.hpp"
+#include "types/messages/loramesher/join_request_header.hpp"
 #include "types/messages/message_type.hpp"
 #include "types/radio/radio_event.hpp"
 #include "types/storage/resume_snapshot_codec.hpp"
@@ -17,6 +24,14 @@
 
 namespace {
 using namespace loramesher::types::protocols::lora_mesh;
+
+/// Size of the frame a discovery slot is laid out for. Join requests are the
+/// frames that contend in a discovery slot, so every sender sizes the subslot
+/// layout by a join request and all of them divide the slot the same way
+/// whatever message each one sends.
+constexpr uint8_t kDiscoveryLayoutFrameSize = static_cast<uint8_t>(
+    loramesher::BaseHeader::Size() +
+    loramesher::JoinRequestHeader::JoinRequestFieldsSize());
 }  // namespace
 
 namespace loramesher {
@@ -115,8 +130,8 @@ Result LoRaMeshProtocol::Init(
     // the configured node limit.
     auto routing_table =
         std::make_unique<lora_mesh::DistanceVectorRoutingTable>(
-            node_address,
-            lora_mesh::INetworkService::NetworkConfig{}.max_network_nodes);
+            node_address, lora_mesh::INetworkService::NetworkConfig{}
+                              .slots.max_network_nodes);
 
     // Create network service
     network_service_ = std::make_shared<lora_mesh::NetworkService>(
@@ -238,7 +253,8 @@ Result LoRaMeshProtocol::WireCallbacks() {
     superframe_service_->SetSuperframeCallback(
         [this](uint16_t slot, bool new_superframe) {
             SlotTransitionData data{slot, new_superframe,
-                                    superframe_service_->GetTimeInSlot()};
+                                    superframe_service_->GetTimeInSlot(),
+                                    superframe_service_->GetScheduleEpoch()};
             GetRTOS().SendToQueue(slot_transition_queue_, &data, 0);
             NotifyProtocolTask(ProtocolNotificationType::SLOT_TRANSITION);
         });
@@ -296,9 +312,6 @@ Result LoRaMeshProtocol::Configure(const LoRaMeshProtocolConfig& config) {
         service_config_.network_config;
     net_config.node_address = config.getNodeAddress();
     net_config.node_role = config.getNodeRole();
-    net_config.target_duty_cycle = config.getTargetDutyCycle();
-    net_config.min_sleep_fraction = config.getMinSleepFraction();
-    net_config.churn_margin_slots = config.getChurnMarginSlots();
     net_config.log_routing_capabilities = config.getLogRoutingCapabilities();
     net_config.link_quality_ewma_alpha = config.getLinkQualityEwmaAlpha();
     net_config.consecutive_missed_for_inactivation =
@@ -330,6 +343,8 @@ Result LoRaMeshProtocol::Configure(const LoRaMeshProtocolConfig& config) {
         LOG_WARNING(
             "Deep sleep disabled: it needs a state store that allows a write "
             "before every sleep (RtcStateStore)");
+    } else if (Result fits = CheckResumeStateCapacity(config); !fits) {
+        LOG_WARNING("%s", fits.GetErrorMessage().c_str());
     }
 
     // Set node capabilities from config
@@ -512,7 +527,8 @@ void LoRaMeshProtocol::ShutdownProtocolTask() {
     task_gate_.RequestExit();
     NotifyProtocolTask(ProtocolNotificationType::SHUTDOWN);
     if (!task_gate_.WaitExited(StopTimeoutMs())) {
-        LOG_ERROR("Protocol task did not exit within %u ms; deleting it",
+        LOG_ERROR("Protocol task did not exit within %" PRIu32
+                  " ms; deleting it",
                   StopTimeoutMs());
     }
 
@@ -713,6 +729,10 @@ lora_mesh::INetworkService::ProtocolState LoRaMeshProtocol::GetState() const {
     return network_service_->GetState();
 }
 
+bool LoRaMeshProtocol::IsJoinSuspended() const {
+    return network_service_ && network_service_->IsJoinSuspended();
+}
+
 bool LoRaMeshProtocol::IsSynchronized() const {
     if (!network_service_ || !superframe_service_) {
         return false;  // Services not initialized
@@ -752,6 +772,10 @@ Result LoRaMeshProtocol::IsReadyToSend() const {
     if (network_service_->IsAwaitingResync()) {
         return Result(LoraMesherErrorCode::kInvalidState,
                       "Waiting for a beacon after resuming");
+    }
+    if (network_service_->IsAnnouncingJoin()) {
+        return Result(LoraMesherErrorCode::kInvalidState,
+                      "Joined: neighbours listen from the second sync beacon");
     }
     const uint8_t data_slots = GetDataSlotsPerSuperframe();
     if (data_slots == 0) {
@@ -829,11 +853,13 @@ LoRaMeshProtocol::StartMode LoRaMeshProtocol::RestoreState() {
         return StartMode::kCold;
     }
     auto blob = store->Load();
+    // The stored blob is for this start only: it is erased also when the
+    // store withholds it, so that no later start applies it
+    store->Clear();
     if (!blob) {
         LOG_INFO("No saved state: cold start");
         return StartMode::kCold;
     }
-    store->Clear();
 
     if (storage::ResumeSnapshotCodec::HasMagic(*blob)) {
         auto resume = storage::ResumeSnapshotCodec::Decode(*blob);
@@ -1160,6 +1186,12 @@ void LoRaMeshProtocol::ProtocolTaskFunction(void* parameters) {
                     while (rtos.ReceiveFromQueue(
                                protocol->slot_transition_queue_, &data, 0) ==
                            os::QueueResult::kOk) {
+                        // The superframe was restarted at slot 0 after this
+                        // slot was reported
+                        if (data.schedule_epoch !=
+                            protocol->superframe_service_->GetScheduleEpoch()) {
+                            continue;
+                        }
                         protocol->current_slot_arrival_time_ms_ =
                             data.arrival_time_ms;
                         protocol->OnSlotTransition(data.slot,
@@ -1243,6 +1275,9 @@ void LoRaMeshProtocol::ProtocolTaskFunction(void* parameters) {
             }
         }
 
+        // Radio events whose notification was dropped are handled here
+        protocol->ProcessRadioEvents();
+
         // Advance reliable-delivery retransmission timers (≤100 ms cadence).
         protocol->network_service_->ProcessReliableTimers();
 
@@ -1259,10 +1294,11 @@ void LoRaMeshProtocol::ProtocolTaskFunction(void* parameters) {
 void LoRaMeshProtocol::ProcessRadioEvents() {
     radio::RadioEvent* raw_event_ptr = nullptr;
 
-    // Check for any queued radio events (with zero timeout)
-    if (GetRTOS().ReceiveFromQueue(radio_event_queue_, &raw_event_ptr, 0) ==
-            os::QueueResult::kOk &&
-        raw_event_ptr != nullptr) {
+    // Handle every queued radio event (with zero timeout): an event can be
+    // queued without a notification of its own
+    while (GetRTOS().ReceiveFromQueue(radio_event_queue_, &raw_event_ptr, 0) ==
+               os::QueueResult::kOk &&
+           raw_event_ptr != nullptr) {
 
         // Immediately wrap in unique_ptr for automatic cleanup
         std::unique_ptr<radio::RadioEvent> event(raw_event_ptr);
@@ -1353,27 +1389,28 @@ void LoRaMeshProtocol::OnSlotTransition(uint16_t current_slot,
         network_service_->HandleSuperframeStart();
     }
 
+    // A transition served after its slot ended keeps only the bookkeeping
+    // above. The slot that is current now belongs to its own transition, so
+    // the radio is left alone and queued frames wait for the node's next slot.
+    const uint16_t slot_now = superframe_service_->GetCurrentSlot();
+    if (slot_now != current_slot) {
+        LOG_WARNING("Slot %u transition served in slot %u, slot skipped",
+                    current_slot, slot_now);
+        return;
+    }
+
     // Get current slot type and its position within the discovery band
-    SlotAllocation::SlotType slot_type = SlotAllocation::SlotType::SLEEP;
-    uint8_t discovery_index = 0;
+    const auto slot_lookup = network_service_->LookUpSlot(current_slot);
+    const SlotAllocation::SlotType slot_type = slot_lookup.type;
 
-    network_service_->ForEachSlot([&](const SlotAllocation& allocation) {
-        if (allocation.slot_number == current_slot) {
-            slot_type = allocation.type;
-        } else if (allocation.slot_number < current_slot &&
-                   allocation.IsDiscoverySlot()) {
-            discovery_index++;
-        }
-    });
-
-    LOG_INFO("Slot %d transition: type=%s start=%u%s", current_slot,
+    LOG_INFO("Slot %d transition: type=%s start=%" PRIu32 "%s", current_slot,
              slot_utils::SlotTypeToString(slot_type).c_str(),
              superframe_service_->GetSlotStartTime(current_slot),
              new_superframe ? " (new superframe)" : "");
 
     if (slot_type == SlotAllocation::SlotType::DISCOVERY_RX ||
         slot_type == SlotAllocation::SlotType::DISCOVERY_TX) {
-        network_service_->HandleDiscoverySlotStart(discovery_index);
+        network_service_->HandleDiscoverySlotStart(slot_lookup.discovery_index);
     }
 
     // Process messages based on slot type
@@ -1401,24 +1438,44 @@ bool LoRaMeshProtocol::CanFitInSlot(uint8_t message_size,
     // A packet whose airtime alone exceeds the slot can never fit; skip the
     // TX rather than transmit and overrun into the following slot.
     if (toa_ms > slot_duration) {
-        LOG_ERROR("ToA %u ms for %u bytes exceeds slot %u ms; skipping TX",
+        LOG_ERROR("ToA %" PRIu32 " ms for %u bytes exceeds slot %" PRIu32
+                  " ms; skipping TX",
                   toa_ms, message_size, slot_duration);
         return false;
     }
 
     if (!lora_mesh::FitsInSlot(time_in_slot, additional_delay_ms, toa_ms,
                                slot_duration)) {
-        LOG_WARNING(
-            "TX skip: in_slot=%u + delay=%u + ToA=%u + margin=%u = %u > "
-            "slot=%u",
-            time_in_slot, additional_delay_ms, toa_ms,
-            lora_mesh::kRxProcessingMarginMs,
-            time_in_slot + additional_delay_ms + toa_ms +
-                lora_mesh::kRxProcessingMarginMs,
-            slot_duration);
+        LOG_WARNING("TX skip: in_slot=%" PRIu32 " + delay=%" PRIu32
+                    " + ToA=%" PRIu32 " + margin=%" PRIu32 " = %" PRIu32
+                    " > "
+                    "slot=%" PRIu32,
+                    time_in_slot, additional_delay_ms, toa_ms,
+                    lora_mesh::kRxProcessingMarginMs,
+                    time_in_slot + additional_delay_ms + toa_ms +
+                        lora_mesh::kRxProcessingMarginMs,
+                    slot_duration);
         return false;
     }
     return true;
+}
+
+bool LoRaMeshProtocol::CanEverFitInSlot(size_t message_size,
+                                        uint32_t min_delay_ms) const {
+    if (message_size > std::numeric_limits<uint8_t>::max()) {
+        return false;
+    }
+    if (!hardware_ || !superframe_service_) {
+        return true;
+    }
+
+    uint32_t slot_duration = superframe_service_->GetSlotDuration();
+    if (slot_duration == 0) {
+        return true;
+    }
+    uint32_t toa_ms =
+        hardware_->getTimeOnAir(static_cast<uint8_t>(message_size));
+    return lora_mesh::FitsInSlot(0, min_delay_ms, toa_ms, slot_duration);
 }
 
 Result LoRaMeshProtocol::TrySendGuardedMessage(
@@ -1429,9 +1486,21 @@ Result LoRaMeshProtocol::TrySendGuardedMessage(
     if (!message)
         return Result::Success();
 
+    // Re-queuing a message that fits no slot would keep it queued forever.
+    if (!CanEverFitInSlot(message->GetTotalSize(), guard_time_ms)) {
+        LOG_WARNING(
+            "Dropping %s message of %zu B from 0x%04X: it cannot fit a %" PRIu32
+            " ms "
+            "slot",
+            slot_utils::SlotTypeToString(slot_type).c_str(),
+            message->GetTotalSize(), message->GetSource(),
+            superframe_service_ ? superframe_service_->GetSlotDuration() : 0u);
+        return Result::Success();
+    }
+
     if (!CanFitInSlot(static_cast<uint8_t>(message->GetTotalSize()),
                       guard_time_ms)) {
-        Result requeue_result = message_queue_service_->AddMessageToQueue(
+        Result requeue_result = message_queue_service_->RequeueMessage(
             slot_type, std::move(message));
         if (!requeue_result) {
             LOG_ERROR("Failed to re-queue guarded message: %s",
@@ -1476,8 +1545,18 @@ Result LoRaMeshProtocol::TrySendSubslottedMessage(
     uint8_t msg_size = static_cast<uint8_t>(message->GetTotalSize());
     uint32_t msg_toa_ms = hardware_->getTimeOnAir(msg_size);
 
+    // The subslot count depends on the time on air, so senders that share a
+    // slot lay it out for the same frame: discovery slots carry frames of
+    // several sizes and are laid out for a join request, sync beacons all
+    // have one size.
+    uint32_t layout_toa_ms = msg_toa_ms;
+    if (slot_type == SlotAllocation::SlotType::DISCOVERY_TX) {
+        layout_toa_ms = hardware_->getTimeOnAir(kDiscoveryLayoutFrameSize);
+    }
+
     auto subslot_timing = lora_mesh::SubslotScheduler::ComputeTiming(
-        superframe_service_->GetSlotDuration(), config, identifier, msg_toa_ms);
+        superframe_service_->GetSlotDuration(), config, identifier,
+        layout_toa_ms, msg_toa_ms);
 
     bool use_subslot = false;
     if (subslot_timing.is_valid) {
@@ -1490,8 +1569,8 @@ Result LoRaMeshProtocol::TrySendSubslottedMessage(
         if (CanFitInSlot(msg_size, subslot_delay)) {
             use_subslot = true;
             if (subslot_delay > 0) {
-                LOG_DEBUG("Waiting %u ms for subslot %d", subslot_delay,
-                          subslot_timing.assigned_subslot);
+                LOG_DEBUG("Waiting %" PRIu32 " ms for subslot %d",
+                          subslot_delay, subslot_timing.assigned_subslot);
                 GetRTOS().delay(subslot_delay);
             }
         }
@@ -1499,7 +1578,7 @@ Result LoRaMeshProtocol::TrySendSubslottedMessage(
 
     if (!use_subslot) {
         if (!CanFitInSlot(msg_size)) {
-            Result requeue_result = message_queue_service_->AddMessageToQueue(
+            Result requeue_result = message_queue_service_->RequeueMessage(
                 slot_type, std::move(message));
             if (!requeue_result) {
                 LOG_ERROR("Failed to re-queue subslotted message: %s",
@@ -1774,7 +1853,7 @@ void LoRaMeshProtocol::SleepThroughSleepRun() {
     ctx.sleep_duration_ms = until_active - wake_margin;
 
     // Application-level power management (disable GPS, sensors, etc.)
-    LOG_DEBUG("Invoking prepare-sleep callback for slot %u (%u ms)",
+    LOG_DEBUG("Invoking prepare-sleep callback for slot %u (%" PRIu32 " ms)",
               ctx.current_slot, ctx.sleep_duration_ms);
     auto sleep_result = prepare_sleep_callback_(ctx);
     if (!sleep_result.allow_sleep) {
@@ -1804,6 +1883,41 @@ void LoRaMeshProtocol::SleepThroughSleepRun() {
 
     // The wake callback fires at the next active slot
     current_power_state_ = power::PowerState::LIGHT_SLEEP;
+}
+
+Result LoRaMeshProtocol::CheckResumeStateCapacity(
+    const LoRaMeshProtocolConfig& config) {
+    const auto store = config.getStateStore();
+    if (!config.getDeepSleepPolicy().enabled || !store) {
+        return Result::Success();
+    }
+    const SlotConfig& slots = config.getSlotConfig();
+    const size_t superframe_slots =
+        std::min<size_t>(slots.max_superframe_slots, kMaxSuperframeSlots);
+    const size_t nodes = config.getMaxNetworkNodes();
+    const size_t worst_case =
+        storage::ResumeSnapshotCodec::WorstCaseSize(nodes, superframe_slots);
+    const size_t capacity = store->Capacity();
+    if (worst_case <= capacity) {
+        return Result::Success();
+    }
+    // Largest network of the same superframe whose state always fits
+    size_t fitting_nodes = 0;
+    while (fitting_nodes < nodes &&
+           storage::ResumeSnapshotCodec::WorstCaseSize(
+               fitting_nodes + 1, superframe_slots) <= capacity) {
+        ++fitting_nodes;
+    }
+    return Result(
+        LoraMesherErrorCode::kBufferOverflow,
+        "Deep sleep is not guaranteed: the saved state of a member can reach " +
+            std::to_string(worst_case) + " bytes (" + std::to_string(nodes) +
+            " nodes, superframe of " + std::to_string(superframe_slots) +
+            " slots) and the state store holds " + std::to_string(capacity) +
+            ". It always fits up to " + std::to_string(fitting_nodes) +
+            " nodes. A node whose state does not fit stays awake. Lower "
+            "max_network_nodes or max_superframe_slots, or use a larger "
+            "store");
 }
 
 bool LoRaMeshProtocol::TryDeepSleep(uint32_t until_active_ms,
@@ -1880,7 +1994,8 @@ bool LoRaMeshProtocol::TryDeepSleep(uint32_t until_active_ms,
         LOG_DEBUG("No deep sleep: messages queued");
         return false;
     }
-    LOG_INFO("Deep sleep for %u ms (state %zu bytes, waking %u ms early)",
+    LOG_INFO("Deep sleep for %" PRIu32 " ms (state %zu bytes, waking %" PRIu32
+             " ms early)",
              sleep_ms, blob->size(), margin);
     current_power_state_ = power::PowerState::DEEP_SLEEP;
     GetRTOS().DeepSleep(static_cast<uint32_t>(sleep_clock.ToClockMs(sleep_ms)));
@@ -1895,15 +2010,16 @@ LoRaMeshProtocol::ServiceConfiguration LoRaMeshProtocol::CreateServiceConfig(
     // Network configuration
     service_config.network_config.node_address = config.getNodeAddress();
     service_config.network_config.hello_interval_ms = 60000;
-    service_config.network_config.route_timeout_ms = 180000;
-    service_config.network_config.node_timeout_ms = 300000;
+    // A node is erased a fixed time after its route expired
+    const uint32_t route_timeout_ms = config.getRouteTimeout();
+    service_config.network_config.route_timeout_ms = route_timeout_ms;
+    service_config.network_config.node_timeout_ms =
+        route_timeout_ms > UINT32_MAX - kNodeRemovalGraceMs
+            ? UINT32_MAX
+            : route_timeout_ms + kNodeRemovalGraceMs;
     service_config.network_config.max_hops = config.getMaxHops();
     service_config.network_config.max_packet_size = config.getMaxPacketSize();
-    service_config.network_config.default_data_slots =
-        config.getDefaultDataSlots();
-    service_config.network_config.max_network_nodes =
-        config.getMaxNetworkNodes();
-    service_config.network_config.max_data_slots = config.getMaxDataSlots();
+    service_config.network_config.slots = config.getSlotConfig();
     service_config.network_config.guard_time_ms = config.getGuardTime();
     service_config.network_config.log_routing_capabilities =
         config.getLogRoutingCapabilities();
@@ -1927,18 +2043,12 @@ LoRaMeshProtocol::CreateServiceConfigForTest(
     // Network configuration
     service_config.network_config.node_address = config.getNodeAddress();
     service_config.network_config.hello_interval_ms = DEFAULT_HELLO_INTERVAL_MS;
-    service_config.network_config.route_timeout_ms =
-        service_config.network_config.hello_interval_ms * 3;
-    service_config.network_config.node_timeout_ms =
-        service_config.network_config.hello_interval_ms * 3;
+    service_config.network_config.route_timeout_ms = config.getRouteTimeout();
+    service_config.network_config.node_timeout_ms = config.getRouteTimeout();
     service_config.network_config.guard_time_ms = config.getGuardTime();
     service_config.network_config.max_hops = config.getMaxHops();
     service_config.network_config.max_packet_size = config.getMaxPacketSize();
-    service_config.network_config.default_data_slots =
-        config.getDefaultDataSlots();
-    service_config.network_config.max_network_nodes =
-        config.getMaxNetworkNodes();
-    service_config.network_config.max_data_slots = config.getMaxDataSlots();
+    service_config.network_config.slots = config.getSlotConfig();
 
     // Message queue configuration
     service_config.message_queue_size = 10;
@@ -2068,6 +2178,142 @@ uint32_t LoRaMeshProtocol::GetSuperframeDuration() const {
     if (!superframe_service_)
         return 0;
     return superframe_service_->GetSuperframeDuration();
+}
+
+bool LoRaMeshProtocol::HasMemberSchedule() const {
+    if (!network_service_ || !superframe_service_) {
+        return false;
+    }
+    const auto state = network_service_->GetState();
+    const bool is_member =
+        state == lora_mesh::INetworkService::ProtocolState::NORMAL_OPERATION ||
+        state == lora_mesh::INetworkService::ProtocolState::NETWORK_MANAGER;
+    return is_member && IsSynchronized() &&
+           !network_service_->IsAwaitingResync();
+}
+
+std::optional<SilentWindow> LoRaMeshProtocol::PlaceSilentWindow(
+    const lora_mesh::SlotScheduler::SilentRun& run, uint32_t slot_start_ms,
+    uint32_t now_ms, uint32_t slot_duration_ms, uint32_t airtime_ms,
+    uint32_t guard_ms) {
+    // Times relative to now: the run began at or before the slot in progress
+    // when slots_ahead is 0, and lies ahead otherwise
+    const int64_t into_slot = static_cast<int32_t>(now_ms - slot_start_ms);
+    const int64_t slot_ms = slot_duration_ms;
+    const int64_t run_begin =
+        (static_cast<int64_t>(run.slots_ahead) - run.slots_elapsed) * slot_ms -
+        into_slot;
+    const int64_t run_end =
+        (static_cast<int64_t>(run.slots_ahead) + run.slot_count) * slot_ms -
+        into_slot;
+
+    const int64_t begin = std::max<int64_t>(0, run_begin + guard_ms);
+    const int64_t end = run_end - guard_ms;
+    const int64_t needed = std::max<int64_t>(1, airtime_ms);
+    if (end - begin < needed || end > INT32_MAX) {
+        return std::nullopt;
+    }
+
+    SilentWindow window;
+    window.time_until_start_ms = static_cast<uint32_t>(begin);
+    window.duration_ms = static_cast<uint32_t>(end - begin);
+    window.start_slack_ms = window.duration_ms - airtime_ms;
+    window.start_ms = now_ms + window.time_until_start_ms;
+    window.first_slot = run.first_slot;
+    window.slot_count = run.slot_count;
+    window.guard_ms = guard_ms;
+    window.network_wide = run.in_sleep_band;
+    return window;
+}
+
+std::optional<SilentWindow> LoRaMeshProtocol::GetNextSilentWindow(
+    uint32_t airtime_ms, uint32_t guard_ms, bool network_wide_only) const {
+    if (!HasMemberSchedule()) {
+        return std::nullopt;
+    }
+    const uint32_t slot_ms = superframe_service_->GetSlotDuration();
+    const uint16_t total_slots = superframe_service_->GetTotalSlots();
+    const uint64_t superframe_ms = static_cast<uint64_t>(slot_ms) * total_slots;
+    if (superframe_ms == 0 || superframe_ms > INT32_MAX) {
+        return std::nullopt;
+    }
+    // A run under way needs the airtime and the end guard, a run ahead
+    // needs the start guard too: shorter runs are not worth placing
+    const uint64_t needed_ms =
+        static_cast<uint64_t>(airtime_ms) + static_cast<uint64_t>(guard_ms);
+    const uint64_t needed_slots =
+        std::max<uint64_t>(1, (needed_ms + slot_ms - 1) / slot_ms);
+    if (needed_slots > total_slots) {
+        return std::nullopt;
+    }
+    const auto min_slots = static_cast<uint16_t>(needed_slots);
+
+    // Slot in progress, from the position of now inside the superframe
+    const uint32_t now = GetRTOS().getTickCount();
+    const uint32_t origin = superframe_service_->GetSlotStartTime(0);
+    const int64_t period = static_cast<int64_t>(superframe_ms);
+    int64_t position = static_cast<int32_t>(now - origin) % period;
+    if (position < 0) {
+        position += period;
+    }
+    const auto current_slot = static_cast<uint16_t>(position / slot_ms);
+    const uint32_t slot_start = now - static_cast<uint32_t>(position % slot_ms);
+
+    // Runs in the order they come, through one superframe and back to the
+    // slot in progress: the first one that holds the request is the answer
+    uint32_t skipped = 0;
+    std::optional<uint32_t> generation;
+    while (skipped <= total_slots) {
+        const auto from_slot =
+            static_cast<uint16_t>((current_slot + skipped) % total_slots);
+        auto run = network_service_->FindSilentRun(
+            from_slot, total_slots, min_slots, network_wide_only);
+        if (!run || (generation && run->generation != *generation)) {
+            return std::nullopt;
+        }
+        generation = run->generation;
+        const uint32_t next = skipped + run->slots_ahead + run->slot_count;
+        if (skipped > 0) {
+            // The run lies ahead of the slot in progress
+            run->slots_ahead =
+                static_cast<uint16_t>(skipped + run->slots_ahead);
+            run->slots_elapsed = 0;
+        }
+        auto window = PlaceSilentWindow(*run, slot_start, now, slot_ms,
+                                        airtime_ms, guard_ms);
+        if (window) {
+            window->generation = run->generation;
+            window->superframe_ms = static_cast<uint32_t>(superframe_ms);
+            window->schedule_origin_ms = origin;
+            return window;
+        }
+        skipped = next;
+    }
+    return std::nullopt;
+}
+
+uint32_t LoRaMeshProtocol::GetSilentWindowGeneration() const {
+    return network_service_ ? network_service_->GetSilentGeneration() : 0;
+}
+
+bool LoRaMeshProtocol::IsSilentWindowValid(const SilentWindow& window) const {
+    if (!HasMemberSchedule() || window.duration_ms == 0) {
+        return false;
+    }
+    if (window.generation != network_service_->GetSilentGeneration() ||
+        window.superframe_ms != superframe_service_->GetSuperframeDuration()) {
+        return false;
+    }
+    // Clock corrections move the slot grid; the guard absorbs small ones
+    const int32_t moved = utils::WrapToPeriod(
+        static_cast<int32_t>(superframe_service_->GetSlotStartTime(0) -
+                             window.schedule_origin_ms),
+        window.superframe_ms);
+    if (static_cast<uint32_t>(std::abs(moved)) > window.guard_ms) {
+        return false;
+    }
+    const uint32_t end_ms = window.start_ms + window.duration_ms;
+    return !utils::TimeReached(GetRTOS().getTickCount(), end_ms);
 }
 
 size_t LoRaMeshProtocol::GetTxQueueSize() const {

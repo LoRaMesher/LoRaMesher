@@ -1,11 +1,70 @@
 # Migration Guide
 
+- [2.0.0 → 3.0.0](#200--300)
 - [1.x → 2.0.0](#1x--200)
 - [0.0.x → 1.0.0](#00x--100)
 
 For protocol-level details (state machine, message formats, TDMA superframe,
 routing), see [PROTOCOL_SPEC.md](PROTOCOL_SPEC.md). For the full release
 summary, see [CHANGELOG.md](CHANGELOG.md).
+
+## 2.0.0 → 3.0.0
+
+> **Network upgrade is all-or-nothing.** The sync beacon grows from 20 to 21
+> bytes (`total_slots` is a 16-bit field). A 2.0.0 node does not reject the
+> new beacon, it misreads it, so 2.0.0 and 3.0.0 nodes cannot share a network.
+> Flash every node in one window.
+
+- Application code that uses `LoraMesher` and `LoRaMeshProtocolConfig` keeps
+  compiling. Code that fills `INetworkService::NetworkConfig` directly sets
+  the slot limits through its `slots` member (`cfg.slots.max_network_nodes`).
+- `max_network_nodes` counts the Network Manager, so a manager admits
+  `max_network_nodes - 1` members. Raise the value by one to keep the number
+  of members a 2.0.0 manager accepted.
+- `SendBroadcast` returns `kInvalidParameter` for a payload whose frame would
+  exceed `max_packet_size`. The largest payload is 245 bytes.
+- A resume snapshot saved by 2.0.0 is discarded, and the node rejoins after
+  the update. A warm-restart snapshot saved by 2.0.0 is discarded too, and
+  the node starts cold.
+- Reliable messages carry one more byte (`stream_epoch`, 6-byte prefix). The
+  largest `SendReliable()` payload is 239 bytes (was 240) and the largest
+  acknowledged `SendGroup()` payload 238 bytes (was 239). A longer payload
+  returns an invalid message id, as before.
+- The ping pong protocol is removed. Replace `withPingPongProtocol()` with
+  `withLoRaMeshProtocol()`, and exchange application data with `Send()` and
+  `SetDataCallback()`. A builder without a protocol step, and a default
+  `ProtocolConfig`, now use the LoRaMesh protocol with its default
+  configuration. `MessageType::PING` and `MessageType::PONG` no longer exist,
+  and their values 0x23 and 0x24 stay reserved. The full list of removed names
+  is in [CHANGELOG.md](CHANGELOG.md).
+- The library logs WARNING and ERROR lines by default (it logged DEBUG and
+  up). Add `-DLORAMESHER_LOG_LEVEL=1` (INFO) or `=0` (DEBUG) to `build_flags`
+  to get the earlier output. See the README section "Logging".
+- `Send()` to a destination without a route returns `kNoRoute` and sends
+  nothing. It used to return success. Code that sends right after joining
+  has to handle the error: wait until `IsReadyToSend(destination)` succeeds,
+  or retry. `SendReliable()` to such a destination returns a `MessageId` with
+  `source == 0`. Group and broadcast sends need no route and are unchanged.
+- `IsReadyToSend()` of a node that has just joined is not ready until its
+  second sync beacon as a member, about one superframe. Code that polls it
+  needs no change. Code that sends without asking loses that message as
+  before.
+- A node that a network does not admit gives it up after three join rounds.
+  `IsJoinSuspended()` then returns true. A `NODE_ONLY` node asks again about
+  every 256 superframes. An `AUTO` node creates its own network with a new
+  network id.
+- A member enters `FAULT_RECOVERY` after five missed sync beacons (was
+  four), so a lost manager is noticed one superframe later.
+- The default of `max_hops` is 5 everywhere. A node more than `max_hops`
+  hops from the manager is not admitted. Raise the value on every node of
+  the network for a deeper network.
+- An application `IStateStore` can override `Capacity()` to report its size.
+  With deep sleep enabled, `Configure` then warns when the configured limits
+  allow a saved state that does not fit. The default reports no limit.
+- The upgrade window also covers the reliable prefix: a 2.0.0 node misreads
+  a 3.0.0 reliable message, as it misreads the beacon.
+
+See [CHANGELOG.md](CHANGELOG.md) for the full list of changes.
 
 ## 1.x → 2.0.0
 

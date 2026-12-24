@@ -26,7 +26,7 @@ class MessageQueueServiceTest : public ::testing::Test {
     MessageQueueServiceTest() : service_(5) {}
 
     std::unique_ptr<BaseMessage> MakeMessage(
-        MessageType type = MessageType::PING) {
+        MessageType type = MessageType::ACK) {
         auto opt = BaseMessage::Create(kDst, kSrc, type,
                                        std::vector<uint8_t>{0x01, 0x02});
         EXPECT_TRUE(opt.has_value());
@@ -63,10 +63,10 @@ TEST_F(MessageQueueServiceTest, AddToAllValidSlotTypes) {
 }
 
 TEST_F(MessageQueueServiceTest, QueueFullRejectsNewMessage) {
-    // Fill to capacity (5) with PING messages
+    // Fill to capacity (5) with ACK messages
     for (int i = 0; i < 5; ++i) {
         Result r = service_.AddMessageToQueue(SlotType::TX,
-                                              MakeMessage(MessageType::PING));
+                                              MakeMessage(MessageType::ACK));
         EXPECT_TRUE(r.IsSuccess());
     }
     EXPECT_EQ(service_.GetQueueSize(SlotType::TX), 5u);
@@ -82,7 +82,7 @@ TEST_F(MessageQueueServiceTest, QueueFullRejectsNewMessage) {
     for (int i = 0; i < 5; ++i) {
         auto extracted = service_.ExtractMessageOfType(SlotType::TX);
         ASSERT_NE(extracted, nullptr);
-        EXPECT_EQ(extracted->GetType(), MessageType::PING);
+        EXPECT_EQ(extracted->GetType(), MessageType::ACK);
     }
     EXPECT_TRUE(service_.IsQueueEmpty(SlotType::TX));
 }
@@ -135,11 +135,11 @@ TEST_F(MessageQueueServiceTest, ExtractReturnsAndRemovesMessage) {
 }
 
 TEST_F(MessageQueueServiceTest, ExtractFIFOOrder) {
-    service_.AddMessageToQueue(SlotType::RX, MakeMessage(MessageType::PING));
+    service_.AddMessageToQueue(SlotType::RX, MakeMessage(MessageType::ACK));
     service_.AddMessageToQueue(SlotType::RX, MakeMessage(MessageType::DATA));
     auto first = service_.ExtractMessageOfType(SlotType::RX);
     ASSERT_NE(first, nullptr);
-    EXPECT_EQ(first->GetType(), MessageType::PING);
+    EXPECT_EQ(first->GetType(), MessageType::ACK);
     auto second = service_.ExtractMessageOfType(SlotType::RX);
     ASSERT_NE(second, nullptr);
     EXPECT_EQ(second->GetType(), MessageType::DATA);
@@ -290,21 +290,21 @@ TEST_F(MessageQueueServiceTest, GetTotalMessageCountEmptyIsZero) {
 // ---- HasMessage ----
 
 TEST_F(MessageQueueServiceTest, HasMessageFindsExisting) {
-    service_.AddMessageToQueue(SlotType::TX, MakeMessage(MessageType::PING));
-    EXPECT_TRUE(service_.HasMessage(MessageType::PING));
+    service_.AddMessageToQueue(SlotType::TX, MakeMessage(MessageType::ACK));
+    EXPECT_TRUE(service_.HasMessage(MessageType::ACK));
 }
 
 TEST_F(MessageQueueServiceTest, HasMessageReturnsFalseForMissing) {
-    service_.AddMessageToQueue(SlotType::TX, MakeMessage(MessageType::PING));
+    service_.AddMessageToQueue(SlotType::TX, MakeMessage(MessageType::ACK));
     EXPECT_FALSE(service_.HasMessage(MessageType::DATA));
 }
 
 TEST_F(MessageQueueServiceTest, HasMessageEmptyQueueReturnsFalse) {
-    EXPECT_FALSE(service_.HasMessage(MessageType::PING));
+    EXPECT_FALSE(service_.HasMessage(MessageType::ACK));
 }
 
 TEST_F(MessageQueueServiceTest, HasMessageAcrossMultipleQueues) {
-    service_.AddMessageToQueue(SlotType::TX, MakeMessage(MessageType::PING));
+    service_.AddMessageToQueue(SlotType::TX, MakeMessage(MessageType::ACK));
     service_.AddMessageToQueue(SlotType::RX, MakeMessage(MessageType::DATA));
     EXPECT_TRUE(service_.HasMessage(MessageType::DATA));
 }
@@ -312,19 +312,19 @@ TEST_F(MessageQueueServiceTest, HasMessageAcrossMultipleQueues) {
 // ---- RemoveMessage ----
 
 TEST_F(MessageQueueServiceTest, RemoveMessageFoundReturnsTrue) {
-    service_.AddMessageToQueue(SlotType::TX, MakeMessage(MessageType::PING));
-    EXPECT_TRUE(service_.RemoveMessage(MessageType::PING));
+    service_.AddMessageToQueue(SlotType::TX, MakeMessage(MessageType::ACK));
+    EXPECT_TRUE(service_.RemoveMessage(MessageType::ACK));
     EXPECT_TRUE(service_.IsQueueEmpty(SlotType::TX));
 }
 
 TEST_F(MessageQueueServiceTest, RemoveMessageNotFoundReturnsFalse) {
-    service_.AddMessageToQueue(SlotType::TX, MakeMessage(MessageType::PING));
+    service_.AddMessageToQueue(SlotType::TX, MakeMessage(MessageType::ACK));
     EXPECT_FALSE(service_.RemoveMessage(MessageType::DATA));
     EXPECT_EQ(service_.GetQueueSize(SlotType::TX), 1u);
 }
 
 TEST_F(MessageQueueServiceTest, RemoveMessageFromSecondQueue) {
-    service_.AddMessageToQueue(SlotType::TX, MakeMessage(MessageType::PING));
+    service_.AddMessageToQueue(SlotType::TX, MakeMessage(MessageType::ACK));
     service_.AddMessageToQueue(SlotType::RX, MakeMessage(MessageType::DATA));
     EXPECT_TRUE(service_.RemoveMessage(MessageType::DATA));
     EXPECT_EQ(service_.GetTotalMessageCount(), 1u);
@@ -332,7 +332,7 @@ TEST_F(MessageQueueServiceTest, RemoveMessageFromSecondQueue) {
 }
 
 TEST_F(MessageQueueServiceTest, RemoveMessageOnEmptyQueueReturnsFalse) {
-    EXPECT_FALSE(service_.RemoveMessage(MessageType::PING));
+    EXPECT_FALSE(service_.RemoveMessage(MessageType::ACK));
 }
 
 // ---- Default constructor ----
@@ -358,6 +358,46 @@ TEST_F(MessageQueueServiceTest, ControlRXSlotType) {
 TEST_F(MessageQueueServiceTest, SyncBeaconTXSlotType) {
     service_.AddMessageToQueue(SlotType::SYNC_BEACON_TX, MakeMessage());
     EXPECT_EQ(service_.GetQueueSize(SlotType::SYNC_BEACON_TX), 1u);
+}
+
+/**
+ * @brief A message taken for sending and put back, as the slot handler does
+ *        when it does not fit the slot, stays queued even when another
+ *        message was added in between.
+ */
+TEST_F(MessageQueueServiceTest, PutBackAfterAnotherAddKeepsTheMessage) {
+    for (int i = 0; i < 5; ++i) {
+        ASSERT_TRUE(service_.AddMessageToQueue(SlotType::TX, MakeMessage()));
+    }
+
+    auto head = service_.ExtractMessageOfType(SlotType::TX);
+    ASSERT_NE(head, nullptr);
+    ASSERT_TRUE(service_.AddMessageToQueue(SlotType::TX,
+                                           MakeMessage(MessageType::DATA)));
+
+    Result put_back = service_.RequeueMessage(SlotType::TX, std::move(head));
+    EXPECT_TRUE(put_back.IsSuccess()) << put_back.GetErrorMessage();
+    EXPECT_EQ(service_.GetQueueSize(SlotType::TX), 6u);
+}
+
+TEST_F(MessageQueueServiceTest, PutBackMessageGoesToTheEndOfTheQueue) {
+    service_.AddMessageToQueue(SlotType::TX, MakeMessage(MessageType::ACK));
+    service_.AddMessageToQueue(SlotType::TX, MakeMessage(MessageType::DATA));
+
+    auto head = service_.ExtractMessageOfType(SlotType::TX);
+    ASSERT_NE(head, nullptr);
+    ASSERT_TRUE(service_.RequeueMessage(SlotType::TX, std::move(head)));
+
+    auto next = service_.ExtractMessageOfType(SlotType::TX);
+    ASSERT_NE(next, nullptr);
+    EXPECT_EQ(next->GetType(), MessageType::DATA);
+}
+
+TEST_F(MessageQueueServiceTest, PutBackRejectsInvalidSlotType) {
+    Result result =
+        service_.RequeueMessage(static_cast<SlotType>(0), MakeMessage());
+    EXPECT_EQ(result.getErrorCode(), LoraMesherErrorCode::kInvalidArgument);
+    EXPECT_EQ(service_.GetTotalMessageCount(), 0u);
 }
 
 }  // namespace test

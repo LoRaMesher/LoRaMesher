@@ -47,6 +47,45 @@ struct NetworkStatus {
 };
 
 /**
+ * @brief A stretch of the schedule in which this node is silent
+ *
+ * The node neither transmits nor listens on the mesh channel in it: every
+ * slot of the stretch is a SLEEP slot of this node. Times are in
+ * milliseconds. Reported by LoraMesher::GetNextSilentWindow().
+ */
+struct SilentWindow {
+    /// Time from the call to the start of the window (0: it is open now)
+    uint32_t time_until_start_ms = 0;
+    /// Length of the window; everything must be finished when it ends
+    uint32_t duration_ms = 0;
+    /// A transmission of the airtime given in the call may start at the
+    /// start of the window or up to this long after it, and still ends
+    /// inside the window
+    uint32_t start_slack_ms = 0;
+    /// Start of the window on the library clock (os::RTOS::getTickCount())
+    uint32_t start_ms = 0;
+    /// First SLEEP slot of the window, as a slot number in the superframe.
+    /// For a window that is open it is the slot in progress
+    uint16_t first_slot = 0;
+    /// Number of consecutive SLEEP slots from first_slot to the next active
+    /// slot
+    uint16_t slot_count = 0;
+    /// Margin kept clear at both ends of the SLEEP slots
+    uint32_t guard_ms = 0;
+    /// True if the window lies in the sleep band of the superframe, where
+    /// no node of the network has an active slot. False for SLEEP slots that
+    /// only this node has (other nodes may transmit in them)
+    bool network_wide = false;
+    /// LoraMesher::GetSilentWindowGeneration() when the window was reported
+    uint32_t generation = 0;
+    /// Superframe length when the window was reported
+    uint32_t superframe_ms = 0;
+    /// Start of the superframe on the library clock when the window was
+    /// reported
+    uint32_t schedule_origin_ms = 0;
+};
+
+/**
  * @brief Simple data callback type for application layer
  *
  * @note Recommendation: Forward to separate task for processing

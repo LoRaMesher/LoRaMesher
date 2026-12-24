@@ -53,7 +53,7 @@ std::optional<BroadcastMessage> BroadcastMessage::CreateFromSerialized(
 
     if (base_header->GetType() != MessageType::DATA_BROADCAST) {
         LOG_ERROR("Wrong message type for broadcast: 0x%02X",
-                  static_cast<int>(base_header->GetType()));
+                  static_cast<unsigned>(base_header->GetType()));
         return std::nullopt;
     }
 

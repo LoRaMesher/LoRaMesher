@@ -9,6 +9,7 @@
 #include <functional>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <vector>
 
 #include "config/task_config.hpp"
@@ -19,6 +20,7 @@
 #include "lora_mesh/services/superframe_service.hpp"
 #include "os/rtos.hpp"
 #include "os/task_run_gate.hpp"
+#include "types/application/application_types.hpp"
 #include "types/configurations/protocol_configuration.hpp"
 #include "types/protocols/protocol.hpp"
 #include "utils/compat/span.hpp"
@@ -65,6 +67,8 @@ class LoRaMeshProtocol : public Protocol {
         bool new_superframe;
         uint32_t
             arrival_time_ms;  ///< GetTimeInSlot() captured when the superframe callback fired
+        uint32_t
+            schedule_epoch;  ///< GetScheduleEpoch() captured when the superframe callback fired
     };
 
     /**
@@ -94,6 +98,22 @@ class LoRaMeshProtocol : public Protocol {
      * @return Result Success or error details
      */
     Result Configure(const LoRaMeshProtocolConfig& config);
+
+    /**
+     * @brief Check that the state a deep-sleeping member saves fits the
+     *        configured state store
+     *
+     * Compares the largest resume state of a member of a full network
+     * (max_network_nodes nodes, a superframe of max_superframe_slots slots)
+     * with the capacity of the store. A node whose state does not fit when
+     * it is about to sleep stays awake for that sleep period.
+     *
+     * @param config Configuration to check
+     * @return Success when deep sleep is off, no store is set or the state
+     *         always fits. kBufferOverflow with the sizes otherwise.
+     */
+    static Result CheckResumeStateCapacity(
+        const LoRaMeshProtocolConfig& config);
 
     /**
      * @brief Start protocol operation
@@ -224,6 +244,16 @@ class LoRaMeshProtocol : public Protocol {
      * @return ProtocolState Current state
      */
     lora_mesh::INetworkService::ProtocolState GetState() const;
+
+    /**
+     * @brief True once the node has given up joining the network it hears
+     *
+     * The network rejected the node, or left it unanswered, in three join
+     * rounds in a row. A NODE_ONLY node stays in DISCOVERY and asks again
+     * about every 256 superframes. A node with another role creates a
+     * network of its own, which clears the flag.
+     */
+    bool IsJoinSuspended() const;
 
     /**
      * @brief Check if protocol is synchronized
@@ -496,6 +526,77 @@ class LoRaMeshProtocol : public Protocol {
     uint32_t GetSuperframeDuration() const;
 
     /**
+     * @brief Default margin kept clear at both ends of a silent window (ms)
+     *
+     * Covers the clock offset between neighbours and the wake-up of the
+     * radio before the next active slot.
+     */
+    static constexpr uint32_t kDefaultSilentWindowGuardMs = 100;
+
+    /**
+     * @brief Next stretch of the schedule in which this node is silent
+     *
+     * Looks through the slot table for the next run of SLEEP slots, the
+     * sleep band included, that holds @p airtime_ms plus @p guard_ms at each
+     * end. A run that is under way is reported with time_until_start_ms 0
+     * when enough of it is left.
+     *
+     * @param airtime_ms Longest transmission the caller wants to place in
+     *        the window (0: any window)
+     * @param guard_ms Margin kept clear after the last active slot and
+     *        before the next one
+     * @param network_wide_only Only report windows inside the sleep band,
+     *        where no node of the network has an active slot
+     * @return The window, or nullopt when the node is not a synchronized
+     *         member of a network or no run of SLEEP slots is long enough
+     */
+    std::optional<SilentWindow> GetNextSilentWindow(
+        uint32_t airtime_ms = 0,
+        uint32_t guard_ms = kDefaultSilentWindowGuardMs,
+        bool network_wide_only = false) const;
+
+    /**
+     * @brief Counter of the changes to this node's SLEEP slots
+     *
+     * Grows whenever a rebuild or reshaping of the slot table changes which
+     * slots are SLEEP, the number of slots or the sleep band. A window
+     * reported under another value was read from a table that no longer
+     * holds.
+     *
+     * @return uint32_t Current generation
+     */
+    uint32_t GetSilentWindowGeneration() const;
+
+    /**
+     * @brief Whether a reported silent window can still be used
+     *
+     * @param window Window returned by GetNextSilentWindow()
+     * @return true while the node is a synchronized member, the SLEEP slots
+     *         are the ones the window was read from, the schedule has not
+     *         moved by more than the window's guard, and the window has not
+     *         ended
+     */
+    bool IsSilentWindowValid(const SilentWindow& window) const;
+
+    /**
+     * @brief Place a run of SLEEP slots in time
+     *
+     * @param run Run found from the slot in progress
+     * @param slot_start_ms Start of the slot in progress (tick ms)
+     * @param now_ms Current tick time, inside the slot in progress
+     * @param slot_duration_ms Duration of a slot
+     * @param airtime_ms Transmission the window must hold
+     * @param guard_ms Margin kept clear at both ends of the run
+     * @return The window, or nullopt if what is left of the run does not
+     *         hold @p airtime_ms between the guards. The schedule fields
+     *         (generation, superframe_ms, schedule_origin_ms) are left 0
+     */
+    static std::optional<SilentWindow> PlaceSilentWindow(
+        const lora_mesh::SlotScheduler::SilentRun& run, uint32_t slot_start_ms,
+        uint32_t now_ms, uint32_t slot_duration_ms, uint32_t airtime_ms,
+        uint32_t guard_ms);
+
+    /**
      * @brief Get number of messages pending in the TX queue
      *
      * @return size_t Number of messages waiting to be transmitted
@@ -526,8 +627,12 @@ class LoRaMeshProtocol : public Protocol {
 
     /**
      * @brief Handle slot transition callback from superframe service
-     * 
-     * @param current_slot Current slot number
+     *
+     * Runs the slot's radio action only while that slot is still the current
+     * one. A transition served after its slot ended keeps the superframe
+     * bookkeeping and skips the slot.
+     *
+     * @param current_slot Slot number the transition was posted for
      * @param new_superframe Whether this is a new superframe
      */
     void OnSlotTransition(uint16_t current_slot, bool new_superframe);
@@ -538,6 +643,12 @@ class LoRaMeshProtocol : public Protocol {
      * @param new_state New protocol state
      */
     void OnStateChange(lora_mesh::INetworkService::ProtocolState new_state);
+
+    /**
+     * @brief True while the slot table describes a network this node is a
+     *        synchronized member of
+     */
+    bool HasMemberSchedule() const;
 
     /**
      * @brief Next slot after the current one that is not SLEEP
@@ -751,7 +862,14 @@ class LoRaMeshProtocol : public Protocol {
     bool CanFitInSlot(uint8_t message_size,
                       uint32_t additional_delay_ms = 0) const;
 
+    /// Returns true if a message of this size can be transmitted in a slot of
+    /// the current duration when its transmission starts as early as possible.
+    /// @param message_size  Serialized size in bytes
+    /// @param min_delay_ms  Delay always waited before transmitting (guard time)
+    bool CanEverFitInSlot(size_t message_size, uint32_t min_delay_ms) const;
+
     /// Extracts a queued message and sends it with guard-time + ToA check.
+    /// A message that fits no slot is discarded.
     Result TrySendGuardedMessage(
         types::protocols::lora_mesh::SlotAllocation::SlotType slot_type);
 
@@ -826,6 +944,8 @@ class LoRaMeshProtocol : public Protocol {
     /// Shortest MCU light sleep worth entering (ms)
     static constexpr uint32_t kMinLightSleepMs = 10;
     static constexpr uint32_t DEFAULT_HELLO_INTERVAL_MS = 60000;
+    /// Time between the expiry of a route and the removal of its node (ms)
+    static constexpr uint32_t kNodeRemovalGraceMs = 120000;
     /// Bound on waiting for a newly created protocol task to park
     static constexpr uint32_t kTaskStartTimeoutMs = 2000;
     /// Lower bound of StopTimeoutMs()

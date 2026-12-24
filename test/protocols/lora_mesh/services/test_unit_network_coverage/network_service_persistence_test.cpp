@@ -16,6 +16,7 @@
 #include "types/messages/loramesher/join_response_message.hpp"
 #include "types/messages/loramesher/nm_claim_message.hpp"
 #include "types/messages/loramesher/sync_beacon_message.hpp"
+#include "types/storage/snapshot_codec.hpp"
 
 #ifdef ARDUINO
 
@@ -69,8 +70,8 @@ class NetworkServicePersistenceTest : public ::testing::Test {
         cfg.node_role = role;
         cfg.max_hops = 5;
         cfg.max_packet_size = 255;
-        cfg.default_data_slots = 2;
-        cfg.max_network_nodes = 20;
+        cfg.slots.default_data_slots = 2;
+        cfg.slots.max_network_nodes = 20;
         cfg.node_timeout_ms = kNodeTimeoutMs;
         EXPECT_TRUE(node.service->Configure(cfg));
         EXPECT_TRUE(node.superframe->StartSuperframe());
@@ -165,6 +166,22 @@ TEST_F(NetworkServicePersistenceTest, ManagerSnapshotRecordsMemberSlots) {
     EXPECT_GT(snapshot.superframe_duration_ms, 0u);
 }
 
+TEST_F(NetworkServicePersistenceTest, ManagerSnapshotSkipsNonUnicastMembers) {
+    auto& manager = MakeService(kManager, NodeRole::NETWORK_MANAGER);
+    ASSERT_TRUE(manager.StartDiscovery(5000));
+    ASSERT_EQ(manager.GetState(), ProtocolState::NETWORK_MANAGER);
+    Join(manager, 0x2001);
+    // A route to an address of the group range that holds a control slot
+    manager.UpdateRouteEntry(0x9000, 0x9000, 1, 200, 2, 0);
+    ASSERT_TRUE(manager.GetRoutingTable()->SetControlSlotIndex(0x9000, 5));
+
+    const auto snapshot = manager.CaptureSnapshot();
+
+    ASSERT_EQ(snapshot.reservations.size(), 1u);
+    EXPECT_EQ(snapshot.reservations.front().address, 0x2001);
+    EXPECT_TRUE(storage::SnapshotCodec::Encode(snapshot).has_value());
+}
+
 TEST_F(NetworkServicePersistenceTest, JoinResponseCarriesTheNetworkId) {
     auto& manager = MakeService(kManager, NodeRole::NETWORK_MANAGER);
     ASSERT_TRUE(manager.StartDiscovery(5000));
@@ -198,6 +215,77 @@ TEST_F(NetworkServicePersistenceTest, SequenceContinuesPastCachedNumbers) {
 
     // 240 + 32 wraps to 16: no number a neighbour may still cache is reused
     EXPECT_EQ(node.CaptureSnapshot().last_sequence, 16u);
+}
+
+TEST_F(NetworkServicePersistenceTest, WarmRestartTakesTheNextStreamEpoch) {
+    auto& node = MakeService(0x2001, NodeRole::AUTO);
+    storage::NetworkSnapshot snapshot;
+    snapshot.node_address = 0x2001;
+    snapshot.stream_epoch = 41;
+
+    ASSERT_TRUE(node.ApplySnapshot(snapshot));
+
+    EXPECT_EQ(node.CaptureSnapshot().stream_epoch, 42u);
+}
+
+TEST_F(NetworkServicePersistenceTest, StreamEpochWrapsAfterItsLastValue) {
+    auto& node = MakeService(0x2001, NodeRole::AUTO);
+    storage::NetworkSnapshot snapshot;
+    snapshot.node_address = 0x2001;
+    snapshot.stream_epoch = 255;
+
+    ASSERT_TRUE(node.ApplySnapshot(snapshot));
+
+    EXPECT_EQ(node.CaptureSnapshot().stream_epoch, 0u);
+}
+
+TEST_F(NetworkServicePersistenceTest, EachWarmRestartInARowHasItsOwnEpoch) {
+    auto& first_run = MakeService(0x2001, NodeRole::AUTO);
+    const uint8_t first_epoch = first_run.CaptureSnapshot().stream_epoch;
+
+    auto& second_run = MakeService(0x2001, NodeRole::AUTO);
+    ASSERT_TRUE(second_run.ApplySnapshot(first_run.CaptureSnapshot()));
+    EXPECT_EQ(second_run.CaptureSnapshot().stream_epoch,
+              static_cast<uint8_t>(first_epoch + 1));
+
+    auto& third_run = MakeService(0x2001, NodeRole::AUTO);
+    ASSERT_TRUE(third_run.ApplySnapshot(second_run.CaptureSnapshot()));
+    EXPECT_EQ(third_run.CaptureSnapshot().stream_epoch,
+              static_cast<uint8_t>(first_epoch + 2));
+}
+
+TEST_F(NetworkServicePersistenceTest, SnapshotOfAnotherNodeKeepsTheEpoch) {
+    auto& node = MakeService(0x3000, NodeRole::AUTO);
+    const uint8_t epoch = node.CaptureSnapshot().stream_epoch;
+    storage::NetworkSnapshot snapshot;
+    snapshot.node_address = 0x2001;
+    snapshot.stream_epoch = static_cast<uint8_t>(epoch + 100);
+
+    EXPECT_FALSE(node.ApplySnapshot(snapshot));
+
+    EXPECT_EQ(node.CaptureSnapshot().stream_epoch, epoch);
+}
+
+TEST_F(NetworkServicePersistenceTest, ReliableMessagesCarryTheEpochOfTheRun) {
+    auto& node = MakeService(0x2001, NodeRole::AUTO);
+    storage::NetworkSnapshot snapshot;
+    snapshot.node_address = 0x2001;
+    snapshot.stream_epoch = 41;
+    ASSERT_TRUE(node.ApplySnapshot(snapshot));
+    node.SetState(ProtocolState::NORMAL_OPERATION);
+    ASSERT_TRUE(node.GetRoutingTable()->UpdateRoute(
+        0x2002, 0x2002, 1, 255, 1, 0, GetRTOS().getTickCount()));
+
+    ASSERT_NE(node.SendReliable(0x2002, {1, 2, 3}, 0, 1000).source, 0u);
+
+    auto queued = QueueOf(node).ExtractMessageOfType(
+        types::protocols::lora_mesh::SlotAllocation::SlotType::TX);
+    ASSERT_NE(queued, nullptr);
+    auto data = DataMessage::CreateFromBaseMessage(*queued);
+    ASSERT_TRUE(data.has_value());
+    auto prefix = reliability::ReliablePrefix::Read(data->GetPayload());
+    ASSERT_TRUE(prefix.has_value());
+    EXPECT_EQ(prefix->stream_epoch, 42u);
 }
 
 TEST_F(NetworkServicePersistenceTest, ManagerResumesNetworkWithReservedSlots) {

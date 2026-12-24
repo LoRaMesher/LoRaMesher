@@ -18,6 +18,7 @@ NetworkSnapshot MakeManagerSnapshot() {
     snapshot.was_network_manager = true;
     snapshot.network_id = 0xBEEF;
     snapshot.last_sequence = 200;
+    snapshot.stream_epoch = 0xA5;
     snapshot.network_depth = 3;
     snapshot.superframe_duration_ms = 123456;
     snapshot.reservations = {{0x1001, 1}, {0x1002, 2}, {0x1007, 5}};
@@ -44,7 +45,7 @@ TEST(SnapshotCodecTest, ManagerSnapshotRoundTrips) {
     const NetworkSnapshot snapshot = MakeManagerSnapshot();
     const auto blob = EncodeOrFail(snapshot);
     EXPECT_EQ(blob.size(), SnapshotCodec::EncodedSize(snapshot));
-    EXPECT_EQ(blob.size(), 17u + 3u * 3u + 4u);
+    EXPECT_EQ(blob.size(), 18u + 3u * 3u + 4u);
 
     auto decoded = SnapshotCodec::Decode(blob);
     ASSERT_TRUE(decoded.has_value());
@@ -54,7 +55,7 @@ TEST(SnapshotCodecTest, ManagerSnapshotRoundTrips) {
 TEST(SnapshotCodecTest, MemberSnapshotWithoutReservationsRoundTrips) {
     const NetworkSnapshot snapshot = MakeMemberSnapshot();
     const auto blob = EncodeOrFail(snapshot);
-    EXPECT_EQ(blob.size(), 21u);
+    EXPECT_EQ(blob.size(), 22u);
 
     auto decoded = SnapshotCodec::Decode(blob);
     ASSERT_TRUE(decoded.has_value());
@@ -63,7 +64,7 @@ TEST(SnapshotCodecTest, MemberSnapshotWithoutReservationsRoundTrips) {
 
 TEST(SnapshotCodecTest, LayoutIsLittleEndianWithMagicFirst) {
     const auto blob = EncodeOrFail(MakeMemberSnapshot());
-    ASSERT_GE(blob.size(), 17u);
+    ASSERT_GE(blob.size(), 18u);
     EXPECT_EQ(blob[0], 'L');
     EXPECT_EQ(blob[1], 'M');
     EXPECT_EQ(blob[2], 'S');
@@ -74,6 +75,21 @@ TEST(SnapshotCodecTest, LayoutIsLittleEndianWithMagicFirst) {
     EXPECT_EQ(blob[7], 0x20);
     EXPECT_EQ(blob[8], 0x34);
     EXPECT_EQ(blob[9], 0x12);
+}
+
+TEST(SnapshotCodecTest, StreamEpochIsStoredBeforeTheReservationCount) {
+    NetworkSnapshot snapshot = MakeMemberSnapshot();
+    for (uint8_t epoch : {uint8_t{0}, uint8_t{1}, uint8_t{255}}) {
+        snapshot.stream_epoch = epoch;
+        const auto blob = EncodeOrFail(snapshot);
+        ASSERT_EQ(blob.size(), 22u);
+        EXPECT_EQ(blob[16], epoch);
+        EXPECT_EQ(blob[17], 0u);  // No reservations
+
+        auto decoded = SnapshotCodec::Decode(blob);
+        ASSERT_TRUE(decoded.has_value());
+        EXPECT_EQ(decoded->stream_epoch, epoch);
+    }
 }
 
 TEST(SnapshotCodecTest, LargestSnapshotRoundTrips) {
@@ -133,6 +149,7 @@ std::vector<uint8_t> EncodeUnchecked(const NetworkSnapshot& snapshot,
         0,
         0,
         0,
+        snapshot.stream_epoch,
         static_cast<uint8_t>(snapshot.reservations.size())};
     for (const auto& reservation : snapshot.reservations) {
         blob.push_back(static_cast<uint8_t>(reservation.address));
@@ -149,7 +166,8 @@ std::vector<uint8_t> EncodeUnchecked(const NetworkSnapshot& snapshot,
 TEST(SnapshotCodecTest, CraftedBlobWithValidCrcIsAccepted) {
     NetworkSnapshot snapshot = MakeManagerSnapshot();
     snapshot.superframe_duration_ms = 0;
-    auto decoded = SnapshotCodec::Decode(EncodeUnchecked(snapshot, 1, 1));
+    auto decoded = SnapshotCodec::Decode(
+        EncodeUnchecked(snapshot, SnapshotCodec::kFormatVersion, 1));
     ASSERT_TRUE(decoded.has_value());
     EXPECT_EQ(*decoded, snapshot);
 }
@@ -157,8 +175,13 @@ TEST(SnapshotCodecTest, CraftedBlobWithValidCrcIsAccepted) {
 TEST(SnapshotCodecTest, OtherFormatVersionIsRejected) {
     NetworkSnapshot snapshot = MakeManagerSnapshot();
     snapshot.superframe_duration_ms = 0;
-    EXPECT_FALSE(
-        SnapshotCodec::Decode(EncodeUnchecked(snapshot, 2, 1)).has_value());
+    for (uint8_t version :
+         {uint8_t{1}, uint8_t{SnapshotCodec::kFormatVersion + 1}}) {
+        EXPECT_FALSE(
+            SnapshotCodec::Decode(EncodeUnchecked(snapshot, version, 1))
+                .has_value())
+            << static_cast<int>(version);
+    }
 }
 
 TEST(SnapshotCodecTest, UnknownFlagIsRejected) {
@@ -186,6 +209,9 @@ std::vector<InvalidSnapshotCase> InvalidSnapshots() {
     cases.push_back({"NodeAddressBroadcast", with([](NetworkSnapshot& s) {
                          s.node_address = kBroadcastAddress;
                      })});
+    cases.push_back({"NodeAddressInGroupRange", with([](NetworkSnapshot& s) {
+                         s.node_address = 0x8000;
+                     })});
     cases.push_back({"MemberWithReservations", with([](NetworkSnapshot& s) {
                          s.was_network_manager = false;
                      })});
@@ -197,6 +223,9 @@ std::vector<InvalidSnapshotCase> InvalidSnapshots() {
                      })});
     cases.push_back({"ReservationForBroadcast", with([](NetworkSnapshot& s) {
                          s.reservations.push_back({kBroadcastAddress, 9});
+                     })});
+    cases.push_back({"ReservationForGroupAddress", with([](NetworkSnapshot& s) {
+                         s.reservations.push_back({0x9000, 9});
                      })});
     cases.push_back({"ReservationOfManagerSlot", with([](NetworkSnapshot& s) {
                          s.reservations.push_back({0x1009, 0});

@@ -2187,4 +2187,55 @@ TEST_F(RTOSMockTest, GetRandomUsesTheNodeStreamOnTheTestThread) {
     EXPECT_EQ(from_test_thread, from_task["0x1001"]);
 }
 
+/**
+ * @brief A task created while the finished thread of a deleted task is still
+ * registered runs with its own state. The system may give the new thread the
+ * id of the finished one, so the rounds cover both orders of the two entries.
+ */
+TEST_F(RTOSMockTest, NewTaskDoesNotSeeTheStopRequestOfAFinishedTask) {
+    struct Probe {
+        std::atomic<bool> ran{false};
+        std::atomic<bool> stopped_at_start{false};
+    };
+
+    auto run_until_stopped = [](void*) {
+        while (!GetRTOS().ShouldStopOrPause()) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        }
+    };
+    auto probe_then_run = [](void* param) {
+        auto* probe = static_cast<Probe*>(param);
+        bool stop = GetRTOS().ShouldStopOrPause();
+        probe->stopped_at_start.store(stop);
+        probe->ran.store(true);
+        while (!stop) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+            stop = GetRTOS().ShouldStopOrPause();
+        }
+    };
+
+    for (int round = 0; round < 8; ++round) {
+        Probe probe;
+        TaskHandle_t first = nullptr;
+        TaskHandle_t second = nullptr;
+        ASSERT_TRUE(rtosInstance->CreateTask(run_until_stopped, "First", 8192,
+                                             nullptr, 1, &first));
+
+        rtosInstance->SetTaskJoinedHookForTest([&]() {
+            ASSERT_TRUE(rtosInstance->CreateTask(probe_then_run, "Second", 8192,
+                                                 &probe, 1, &second));
+            for (int i = 0; i < 2000 && !probe.ran.load(); ++i) {
+                std::this_thread::sleep_for(std::chrono::milliseconds(1));
+            }
+        });
+        rtosInstance->DeleteTask(first);
+        rtosInstance->SetTaskJoinedHookForTest(nullptr);
+
+        ASSERT_NE(second, nullptr);
+        EXPECT_TRUE(probe.ran.load()) << "round " << round;
+        EXPECT_FALSE(probe.stopped_at_start.load()) << "round " << round;
+        rtosInstance->DeleteTask(second);
+    }
+}
+
 #endif  // ARDUINO

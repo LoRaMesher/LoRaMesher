@@ -6,7 +6,6 @@
 #include "superframe_service.hpp"
 #include <algorithm>
 #include <cstdlib>
-#include <random>
 
 #include "config/task_config.hpp"
 #include "os/os_port.hpp"
@@ -76,10 +75,12 @@ Result SuperframeService::StartSuperframe() {
     // We cannot update this superframe since after the syncronization,
     // we are setting this to start, and we do not want to update our
     // superframe_start_time_.
-    if (update_start_time_in_new_superframe) {
+    const bool starts_at_slot_zero = update_start_time_in_new_superframe;
+    if (starts_at_slot_zero) {
         superframe_start_time_ = current_time;
         is_synchronized_ = true;  // Consider synchronized when starting
-        last_slot_ = 0xFFFF;
+        last_slot_ = 0;
+        ++schedule_epoch_;
     }
 
     service_start_time_ = current_time;
@@ -107,11 +108,21 @@ Result SuperframeService::StartSuperframe() {
         }
     }
 
-    LOG_INFO("Superframe service started - %d slots, %dms per slot",
+    LOG_INFO("Superframe service started - %d slots, %" PRIu32 "ms per slot",
              total_slots_.load(), slot_duration_ms_.load());
 
     // Notify update task that superframe has started
     // NotifyUpdateTask(SuperframeNotificationType::STARTED);
+
+    // A superframe on this node's own time base begins now, in slot 0. The
+    // update task reports slots from the next boundary on, so slot 0 is
+    // reported here.
+    if (starts_at_slot_zero) {
+        SuperframeCallback callback = GetSuperframeCallback();
+        if (callback) {
+            callback(0, true);
+        }
+    }
 
     return Result::Success();
 }
@@ -145,7 +156,8 @@ Result SuperframeService::ResumeAt(uint32_t last_known_start,
     last_slot_ = static_cast<uint16_t>((now - superframe_start_time_) /
                                        slot_duration_ms);
 
-    LOG_INFO("Resuming superframe #%u at slot %u (start %u ms)",
+    LOG_INFO("Resuming superframe #%" PRIu32 " at slot %u (start %" PRIu32
+             " ms)",
              superframes_completed_.load(), last_slot_.load(),
              superframe_start_time_.load());
     return StartSuperframe();
@@ -171,11 +183,12 @@ Result SuperframeService::StopSuperframe() {
     // Called from the update task itself, it parks at its next iteration
     if (update_task_handle_ && !update_gate_.IsCurrentTask() &&
         !update_gate_.WaitParked(kUpdateTaskStopTimeoutMs)) {
-        LOG_WARNING("Superframe update task did not park within %u ms",
+        LOG_WARNING("Superframe update task did not park within %" PRIu32 " ms",
                     kUpdateTaskStopTimeoutMs);
     }
 
-    LOG_INFO("Superframe service stopped after %d completed superframes",
+    LOG_INFO("Superframe service stopped after %" PRIu32
+             " completed superframes",
              superframes_completed_.load());
 
     return Result::Success();
@@ -197,7 +210,7 @@ Result SuperframeService::HandleNewSuperframe() {
         superframe_start_time_ = current_time;
     } else {
         uint32_t superframe_end_time = GetSuperframeEndTime();
-        if (current_time >= superframe_end_time) {
+        if (utils::TimeReached(current_time, superframe_end_time)) {
             superframe_start_time_ =
                 superframe_start_time_ + GetSuperframeDuration();
         } else {
@@ -212,7 +225,7 @@ Result SuperframeService::HandleNewSuperframe() {
     // Update timing statistics
     UpdateTimingStats();
 
-    LOG_DEBUG("Started superframe #%d", superframes_completed_.load());
+    LOG_DEBUG("Started superframe #%" PRIu32, superframes_completed_.load());
 
     // Notify callback if set
     SuperframeCallback callback = GetSuperframeCallback();
@@ -292,6 +305,8 @@ Result SuperframeService::UpdateSuperframeConfig(uint16_t total_slots,
     NotifyUpdateTask(SuperframeNotificationType::CONFIG_CHANGED);
 
     if (update_superframe) {
+        // The superframe restarts at slot 0 with the new configuration
+        ++schedule_epoch_;
         Result result = HandleNewSuperframe();
         if (!result.IsSuccess()) {
             LOG_ERROR("Failed to handle new superframe: %s",
@@ -310,6 +325,10 @@ Result SuperframeService::StartSuperframeDiscovery() {
     }
 
     LOG_DEBUG("Starting superframe discovery");
+
+    // One draw per discovery start: the timeout stays the same for every
+    // caller until the next start
+    discovery_jitter_draw_ = GetRTOS().GetRandom();
 
     return UpdateSuperframeConfig(DEFAULT_DISCOVERY_SLOT_COUNT,
                                   DEFAULT_SLOT_DURATION_MS);
@@ -335,7 +354,8 @@ bool SuperframeService::IsUnhandledSlot(uint16_t current_slot,
         return false;
     }
     // Wrap-around, also when a large time jump skips slot 0 entirely
-    new_superframe = GetRTOS().getTickCount() >= GetSuperframeEndTime();
+    new_superframe =
+        utils::TimeReached(GetRTOS().getTickCount(), GetSuperframeEndTime());
     return new_superframe;
 }
 
@@ -347,14 +367,14 @@ uint32_t SuperframeService::GetDiscoveryTimeout() {
     // Base discovery timeout: 3 superframes worth of time
     uint32_t base_timeout = total_slots_ * slot_duration_ms_ * 3;
 
-    // Add per-node jitter to prevent simultaneous network creation when
-    // multiple nodes start at nearly the same time. Seeded with the node
-    // address so each node deterministically picks a different offset.
+    // Add jitter to prevent simultaneous network creation when multiple
+    // nodes start at nearly the same time. The jitter is the random value
+    // drawn at the discovery start, reduced to [0, max jitter].
     if (discovery_jitter_max_ms_ > 0) {
-        std::minstd_rand rng(node_address_);
-        std::uniform_int_distribution<uint32_t> dist(0,
-                                                     discovery_jitter_max_ms_);
-        return base_timeout + dist(rng);
+        const uint64_t jitter_range =
+            static_cast<uint64_t>(discovery_jitter_max_ms_) + 1;
+        return base_timeout +
+               static_cast<uint32_t>(discovery_jitter_draw_ % jitter_range);
     }
 
     return base_timeout;
@@ -368,7 +388,7 @@ uint16_t SuperframeService::GetCurrentSlot() const {
     uint32_t current_time = GetRTOS().getTickCount();
 
     if (auto_advance_) {
-        if (current_time < superframe_start_time_) {
+        if (!utils::TimeReached(current_time, superframe_start_time_)) {
             // LOG_DEBUG(
             //     "[TIMING_SLOT] Node 0x%04X: current_time (%u) < "
             //     "superframe_start_time_ (%u), returning slot 0",
@@ -393,7 +413,7 @@ uint16_t SuperframeService::GetCurrentSlot() const {
         return static_cast<uint16_t>(slot_index);
     } else {
         // Calculate slot without wrapping around to new superframe
-        if (current_time < superframe_start_time_) {
+        if (!utils::TimeReached(current_time, superframe_start_time_)) {
             return 0;
         }
 
@@ -441,7 +461,7 @@ uint32_t SuperframeService::GetTimeRemainingInSlot() {
     uint16_t current_slot = GetCurrentSlot();
     uint32_t current_slot_end_time = GetSlotEndTime(current_slot);
 
-    if (current_time >= current_slot_end_time) {
+    if (utils::TimeReached(current_time, current_slot_end_time)) {
         return 0;
     }
 
@@ -458,7 +478,7 @@ uint32_t SuperframeService::GetTimeInSlot() const {
     uint32_t slot_start_time =
         superframe_start_time_ + (current_slot * slot_duration_ms_);
 
-    if (current_time < slot_start_time) {
+    if (!utils::TimeReached(current_time, slot_start_time)) {
         return 0;
     }
 
@@ -491,21 +511,21 @@ Result SuperframeService::SynchronizeWith(uint32_t external_slot_start_time,
 
     // Enhanced diagnostic logging for timing analysis
     LOG_INFO("[TIMING_SYNC] Node 0x%04X synchronization START:", node_address_);
-    LOG_INFO("[TIMING_SYNC]   external_slot_start_time: %u ms",
+    LOG_INFO("[TIMING_SYNC]   external_slot_start_time: %" PRIu32 " ms",
              external_slot_start_time);
     LOG_INFO("[TIMING_SYNC]   external_slot: %u", external_slot);
-    LOG_DEBUG("[TIMING_SYNC]   slot_duration: %u ms", slot_duration);
-    LOG_DEBUG("[TIMING_SYNC]   elapsed_time: %u ms", elapsed_time);
-    LOG_DEBUG("[TIMING_SYNC]   current_time: %u ms", current_time);
-    LOG_DEBUG("[TIMING_SYNC]   old_superframe_start: %u ms",
+    LOG_DEBUG("[TIMING_SYNC]   slot_duration: %" PRIu32 " ms", slot_duration);
+    LOG_DEBUG("[TIMING_SYNC]   elapsed_time: %" PRIu32 " ms", elapsed_time);
+    LOG_DEBUG("[TIMING_SYNC]   current_time: %" PRIu32 " ms", current_time);
+    LOG_DEBUG("[TIMING_SYNC]   old_superframe_start: %" PRIu32 " ms",
               superframe_start_time_.load());
 
     // Check for potential underflow
     if (elapsed_time > external_slot_start_time) {
-        LOG_ERROR(
-            "[TIMING_SYNC] Underflow detected: elapsed_time (%u) > "
-            "external_slot_start_time (%u)",
-            elapsed_time, external_slot_start_time);
+        LOG_ERROR("[TIMING_SYNC] Underflow detected: elapsed_time (%" PRIu32
+                  ") > "
+                  "external_slot_start_time (%" PRIu32 ")",
+                  elapsed_time, external_slot_start_time);
         // Instead of failing, use the external slot start time as reference
         // This handles cases where slot calculation produces invalid timing
         LOG_INFO(
@@ -523,12 +543,15 @@ Result SuperframeService::SynchronizeWith(uint32_t external_slot_start_time,
     uint32_t superframe_duration = slot_duration * total_slots_;
 
     // Additional validation: ensure calculated time is reasonable
-    // Superframe start should be in the past but not too far in the future
-    if (external_slot_start_time > current_time + superframe_duration) {
-        LOG_ERROR(
-            "[TIMING_SYNC] Invalid calculated_superframe_start (%u) > "
-            "reasonable future time (%u)",
-            external_slot_start_time, current_time + superframe_duration);
+    // Superframe start should be in the past but not too far in the future.
+    // The signed distance on the wrapping tick counter decides which side of
+    // the current time a start lies on.
+    if (!utils::TimeReached(current_time + superframe_duration,
+                            external_slot_start_time)) {
+        LOG_ERROR("[TIMING_SYNC] Invalid calculated_superframe_start (%" PRIu32
+                  ") > "
+                  "reasonable future time (%" PRIu32 ")",
+                  external_slot_start_time, current_time + superframe_duration);
         // Fall back to using current time as base
         LOG_INFO(
             "[TIMING_SYNC] Using current_time as superframe reference "
@@ -546,13 +569,13 @@ Result SuperframeService::SynchronizeWith(uint32_t external_slot_start_time,
     uint32_t old_start = superframe_start_time_;
     superframe_start_time_ = external_slot_start_time;
 
-    LOG_INFO("[TIMING_SYNC]   calculated_superframe_start: %u ms",
+    LOG_INFO("[TIMING_SYNC]   calculated_superframe_start: %" PRIu32 " ms",
              external_slot_start_time);
-    LOG_INFO(
-        "[TIMING_SYNC] Previous superframe start time: %dms, new start "
-        "time: "
-        "%dms",
-        old_start, external_slot_start_time);
+    LOG_INFO("[TIMING_SYNC] Previous superframe start time: %" PRIu32
+             "ms, new start "
+             "time: "
+             "%" PRIu32 "ms",
+             old_start, external_slot_start_time);
 
     // TODO: Old_start should be stored and used here. This won't work now because
     // Other nodes that are not network manager, would update this after the superframe_start_time_ has been updated
@@ -568,7 +591,8 @@ Result SuperframeService::SynchronizeWith(uint32_t external_slot_start_time,
     is_synchronized_ = true;
     last_sync_time_ = current_time;
 
-    LOG_INFO("Synchronized superframe with external timing (drift: %dms)",
+    LOG_INFO("Synchronized superframe with external timing (drift: %" PRId32
+             "ms)",
              drift);
 
     // Send consolidated sync complete notification
@@ -722,7 +746,7 @@ void SuperframeService::DeleteUpdateTask() {
         GetRTOS().SendToQueue(notification_queue_, &stop_notification, 0);
     }
     if (!update_gate_.WaitExited(kUpdateTaskStopTimeoutMs)) {
-        LOG_ERROR("Superframe update task did not exit within %u ms",
+        LOG_ERROR("Superframe update task did not exit within %" PRIu32 " ms",
                   kUpdateTaskStopTimeoutMs);
     }
 
@@ -883,15 +907,16 @@ uint32_t SuperframeService::CalculateNextEventTimeout() const {
         return 1;
     }
 
-    uint32_t current_slot_start =
-        superframe_start_time_ + (current_slot * slot_duration_ms_);
-    uint32_t next_slot_time = current_slot_start + slot_duration_ms_;
+    uint32_t next_slot_offset = (current_slot + 1) * slot_duration_ms_;
 
     // Calculate time until superframe end
     uint32_t superframe_end_time = GetSuperframeEndTime();
 
-    // Choose the earlier of next slot or superframe end
-    uint32_t next_event_time = std::min(next_slot_time, superframe_end_time);
+    // Choose the earlier of next slot or superframe end, compared as offsets
+    // from the superframe start so the choice holds across a tick wrap
+    uint32_t next_event_time =
+        superframe_start_time_ +
+        std::min(next_slot_offset, GetSuperframeDuration());
 
     // Log all this data
     // LOG_DEBUG("Current time: %d ms", current_time);
@@ -902,11 +927,11 @@ uint32_t SuperframeService::CalculateNextEventTimeout() const {
     // LOG_DEBUG("Superframe end time: %d ms", superframe_end_time);
 
     // If we're past the event time, handle differently based on synchronization state
-    if (current_time >= next_event_time) {
+    if (utils::TimeReached(current_time, next_event_time)) {
         // If we're past the superframe end and not updating start time in new superframe
         // (non-manager nodes), fall through to UpdateSuperframeState() immediately.
         // HandleNewSuperframe() will advance superframe_start_time_ correctly.
-        if (current_time >= superframe_end_time &&
+        if (utils::TimeReached(current_time, superframe_end_time) &&
             !update_start_time_in_new_superframe) {
             return 1;
         }
@@ -958,11 +983,11 @@ void SuperframeService::NotifyUpdateTask(
     uint32_t messages_waiting =
         rtos.getQueueMessagesWaiting(notification_queue_);
     if (messages_waiting >= (NOTIFICATION_QUEUE_SIZE - 2)) {
-        LOG_WARNING(
-            "Notification queue near full (%u/%u), dropping notification "
-            "(type: %d)",
-            messages_waiting, NOTIFICATION_QUEUE_SIZE,
-            static_cast<int>(notification_type));
+        LOG_WARNING("Notification queue near full (%" PRIu32 "/%" PRIu32
+                    "), dropping notification "
+                    "(type: %d)",
+                    messages_waiting, NOTIFICATION_QUEUE_SIZE,
+                    static_cast<int>(notification_type));
         return;
     }
 
@@ -988,7 +1013,7 @@ uint32_t SuperframeService::GetTimeSinceSuperframeStart() {
 
     uint32_t current_time = GetRTOS().getTickCount();
 
-    if (current_time < superframe_start_time_) {
+    if (!utils::TimeReached(current_time, superframe_start_time_)) {
         return 0;  // Before superframe started
     }
 

@@ -7,6 +7,405 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [3.0.0] - 2026-12-24
+
+### BREAKING
+- **The sync beacon is 21 bytes (was 20).** `total_slots` is a 16-bit field.
+  Nodes on 2.0.0 and nodes on 3.0.0 cannot share a network: a 2.0.0 node does
+  not reject the new beacon, it misreads it. Update all nodes of a network
+  together.
+- **The reliable prefix is 6 bytes (was 5).** DATA_RELIABLE and acknowledged
+  DATA_GROUP payloads carry a `stream_epoch` byte after `msg_seq` (#237). A
+  node with the 5-byte prefix does not reject the new one, it reads the
+  timestamp and the payload one byte off. The largest reliable payload is
+  239 bytes (was 240), and 238 bytes (was 239) for an acknowledged group
+  message.
+- Resume snapshots use format version 6 and warm-restart snapshots format
+  version 2. A snapshot saved by 2.0.0 is discarded: a member that slept
+  rejoins, and a node that restarts starts cold.
+- **The ping pong protocol is removed.** It was a point-to-point test
+  protocol next to the mesh protocol. Removed names and what to use instead:
+  - `LoraMesher::Builder::withPingPongProtocol()`: use
+    `withLoRaMeshProtocol()`. A builder without a protocol step now builds a
+    LoRaMesh node with the default configuration (it built a ping pong node).
+  - `LoraMesher::GetPingPongProtocol()`: use `GetLoRaMeshProtocol()`.
+  - `protocols::PingPongProtocol` and its header
+    `protocols/ping_pong_protocol.hpp`: send application data with
+    `LoraMesher::Send()` and receive it with `SetDataCallback()`.
+  - `PingPongProtocolConfig`, `ProtocolConfig::setPingPongConfig()` and
+    `ProtocolConfig::getPingPongConfig()`: use `LoRaMeshProtocolConfig`,
+    `setLoRaMeshConfig()` and `getLoRaMeshConfig()`. A default
+    `ProtocolConfig` now holds a default `LoRaMeshProtocolConfig`.
+  - `protocols::ProtocolType::kPingPong`: use `kLoraMesh`. `kLoraMesh` and
+    `kCustomProtocol` keep their values 1 and 2, and 0 is reserved.
+    `LoraMesher::GetActiveProtocolType()` returns `kLoraMesh` before
+    `Start()`.
+  - `MessageType::PING` (0x23) and `MessageType::PONG` (0x24),
+    `PingPongMessage`, `PingPongHeader` and `PingPongSubtype`: no
+    replacement. The type values 0x23 and 0x24 are reserved and are not given
+    to another message.
+  - `config::TaskConfig::kPingPongProcessStackSize` and
+    `kPingPongTimeoutStackSize`: no replacement.
+- **The default log level is WARNING (was DEBUG).** A project that relied on
+  INFO or DEBUG lines without setting a level now sees warnings and errors
+  only. Add `-DLORAMESHER_LOG_LEVEL=1` (INFO) or `=0` (DEBUG) to `build_flags`
+  to get them back. The examples set INFO in their `platformio.ini`. The
+  periodic `STACK[...]` line has its own switch,
+  `LORAMESHER_LOG_STACK_MONITOR`. `Logger::Debug`, `Info`, `Warning` and
+  `Error` are variadic functions checked as `printf` formats (were
+  templates), so a call whose arguments do not match its format no longer
+  compiles with `-Werror=format`.
+- **A send without a route is an error.** `Send()` to a destination the
+  routing table has no route to returns `kNoRoute` and transmits nothing. It
+  used to return success and send one frame with the destination as next hop,
+  which reached nobody unless the destination happened to listen.
+  `SendReliable()` to such a destination returns a `MessageId` with
+  `source == 0`. It used to spend every retry and report `Failed` many
+  superframes later. Code that sends right after joining, before the first
+  routing update, now gets the error and has to retry: check
+  `IsReadyToSend(destination)` first (#221).
+
+These changes keep the frame formats and still need every node of a network
+on the same version to work as described:
+- Subslot layout (#169): the number of subslots of a sync beacon or discovery
+  slot now follows the TX window, and a discovery slot is laid out for a
+  JOIN_REQUEST whatever frame a node sends in it. All senders of a slot must
+  divide it the same way. With the default radio settings a 2.0.0 node uses 5
+  subslots for sync beacons and a 3.0.0 node uses 4, so their transmissions
+  can overlap.
+- Network Manager election (#166, #167): a 2.0.0 node with the
+  `NETWORK_MANAGER` role still announces a priority of up to 127 and can lose
+  to an `AUTO` node, and on an exact priority tie a 2.0.0 node never yields.
+- Reception quality (#163): a 2.0.0 node still relays the reception quality
+  measured by a neighbour, so a 3.0.0 node next to it can still take a
+  one-way link for a two-way link.
+- Route expiry (#181, #182): a 2.0.0 node keeps advertising a route to a node
+  that left, and a 3.0.0 node whose next hop is that node keeps the route
+  too.
+- Neighbouring networks (#224, #226): a 2.0.0 manager still yields to an
+  NM_CLAIM of another network, and a 2.0.0 node still takes the routing table
+  of a node of another network and advertises those routes to its own
+  network.
+- Group frames (#243): a 2.0.0 node still relays a DATA_GROUP frame whose
+  destination is not a group address.
+
+Changes that need no matching update of the other nodes: #162, #171, #174,
+#175, #177, #179, #188, #189, #193 to #196, #203 to #205, #211, #213, #216,
+#228, #233, #235, #239 and #245 act on the node that runs them. For #171, a
+node of another implementation that addressed the first hop of a sponsored
+join request to the sponsor is answered only through the sponsor's forward.
+For #216, give every node of a network the same route timeout.
+Of the third round, #186, #197, #218, #219, #221, #230, #231, #232, #238 and
+#242 act on the node that runs them. #237 is the reliable prefix change above.
+
+### Changed
+Behaviour changes a user can notice:
+- **Configurations that are now rejected.** `LoRaMeshProtocolConfig::Validate()`
+  returns an error for `default_data_slots = 0`, `max_network_nodes < 2`,
+  `max_data_slots < default_data_slots`, a `max_packet_size` below 23 bytes,
+  and slot parameters whose full network at the hop limit needs more slots
+  than `max_superframe_slots`. These configurations used to be accepted and
+  gave a network that carries nothing or that no node can join (#193). See
+  `PROTOCOL_SPEC.md` §5.1.
+- **The configured route timeout is used.** The value given to the
+  `LoRaMeshProtocolConfig` constructor or to `setRouteTimeout()` now sets when
+  a route goes inactive, and its node is removed 120 s later. It used to be
+  checked and then ignored: every node ran with 180 s and 300 s. The default
+  stays 180 s, so only code that sets another value sees a change (#216).
+- **A new network sends its first sync beacon at once.** A node that creates
+  a network after a discovery timeout sends the first beacon in slot 0 of its
+  first superframe. It used to send it one superframe later, so neighbours
+  now find the network sooner (#189).
+- **The discovery timeout differs at every start.** The jitter added to it is
+  drawn from the platform's random source at each discovery start. It used to
+  be derived from the node address, so a node waited the same time at every
+  start and addresses 1 to 8 got no jitter (#188).
+- **A node that falls behind skips the slot.** When the protocol task serves a
+  slot after it ended (after `Pause()` and `Resume()`, or after a callback
+  that ran past a slot boundary), the node no longer transmits in the slot
+  that is current by then. Its frames wait for its next slot (#211).
+- **A member leaves after five missed beacons.** A member enters
+  `FAULT_RECOVERY` when five superframes in a row have ended without a sync
+  beacon, as documented. It used to count the superframe that had just
+  started, so it left after four, one superframe early. The wider beacon
+  listening starts after two missed beacons and no longer after one (#231).
+- **`IsReadyToSend()` waits one superframe after a join.** The neighbours of
+  a new member start listening to its data slots at the sync beacon after
+  its first routing table message. Until then `IsReadyToSend()` of the new
+  member returns `kInvalidState`. It used to report ready while a message
+  sent in that superframe was lost. `Send()` and the schedule are unchanged
+  (#230).
+- **A node that is not admitted stops asking.** A node whose join is
+  rejected or never answered used to start the next join round with the next
+  beacon, without end, and a full network answered every request. It now
+  waits 2 and then 4 superframes between rounds and gives the network up
+  after the third. `IsJoinSuspended()` reports it. A `NODE_ONLY` node then
+  asks once about every 256 superframes. An `AUTO` node creates a network of
+  its own with a new network id. It used to reuse the id of the network that
+  refused it (#218).
+- **Frames with an invalid address are dropped.** A received frame whose
+  source is not a unicast address (`0x0001`–`0x7FFF`) is discarded before any
+  handler runs (#194), and a DATA_GROUP frame whose destination is not a
+  group address is discarded and not relayed (#243).
+- **Networks in range of each other stay apart.** A Network Manager ignores an
+  NM_CLAIM that carries another network id, so an election next door no
+  longer makes it give up its network (#224). A node that belongs to a
+  network discards a ROUTE_TABLE whose sender follows another manager, so the
+  nodes of the other network no longer appear in its routing table, its
+  control band and its node count (#226).
+- **A node switched to `NODE_ONLY` during an election stops running for
+  manager.** It used to send its NM_CLAIM and create a network all the same
+  (#239).
+- `ReliableOptions::timeout_ms` and `GroupSendOptions::window_ms` are capped
+  at `INT32_MAX` ms (about 24.8 days). A larger value used to make the send
+  fail within a few timer runs (#235).
+- The state store is erased at every start, also when `Load()` returns no
+  snapshot. An `IStateStore` of the application therefore gets a `Clear()`
+  call at each start (#196).
+- `JoinRequestMessage::Create` and `JoinResponseMessage::Create` return
+  `std::nullopt` for extra info above 249 and 246 bytes (#245).
+- The default of `max_hops` is 5 everywhere. A member default of 10 that no
+  constructor used is gone, and `LoRaMeshProtocolConfig::kDefaultMaxHops`
+  names the value. The manager refuses a join that reached it over more hops
+  than `max_hops`. Every node of a network needs the same value. See the
+  README section "Network depth" and `PROTOCOL_SPEC.md` (#232).
+
+Other changes:
+- The sync beacon announces the superframe size in 16 bits: the beacon grows
+  from 20 to 21 bytes and a superframe can hold up to 512 slots (was 255).
+  A Network Manager whose duty cycle, sleep fraction or active bands need
+  more than 255 slots now announces the longer superframe. A node discards a
+  beacon that announces more slots than it can schedule.
+- The slot table takes 3 kB of RAM (was 1.5 kB). The saved state of a member
+  that deep-sleeps takes 5 bytes per slot, so a superframe near 512 slots may
+  not fit an `RtcStateStore` (4096 bytes); the node then does not deep-sleep.
+- `INetworkService::NetworkConfig` keeps the slot limits in its `slots` member
+  (a `SlotConfig`): `default_data_slots`, `max_data_slots`,
+  `max_network_nodes`, `churn_margin_slots`, `target_duty_cycle` and
+  `min_sleep_fraction` moved there.
+- `max_network_nodes` counts the Network Manager: a manager admits
+  `max_network_nodes - 1` members (49 with the default of 50).
+- `SendBroadcast` returns `kInvalidParameter` for a payload whose frame would
+  exceed `max_packet_size`. It used to accept the payload and never send it.
+- A route is kept alive only by its own next hop. A route to a node that left
+  times out after `route_timeout_ms`, and a longer path through the same next
+  hop is taken up only after that timeout. See `PROTOCOL_SPEC.md` §4.
+- The examples print with `Serial.printf` and no longer include `<iostream>`.
+  Together with the other changes of this release, `simple_example` for
+  `ttgo-lora32-v1` uses 571,183 bytes of flash (was 794,200) and 24,368
+  bytes of static RAM (was 31,504).
+  The printed text is the same, and counts are always printed in decimal.
+- The slot table dump (`SlotTable[...]`, DEBUG) is written as one log line
+  per row (was one multi-line message).
+
+### Added
+- `SlotConfig` holds every parameter that shapes the superframe in one place.
+  `LoRaMeshProtocolConfig::getSlotConfig()` / `setSlotConfig()` read and
+  replace it as a whole; the existing setters keep working. New parameters:
+  `discovery_slots_per_hop`, `min_superframe_slots` and
+  `max_superframe_slots`. All nodes of a network must use the same values.
+  See `PROTOCOL_SPEC.md` §5.1.
+- Build flag `LORAMESHER_MAX_SLOTS` (default 512) sets the largest superframe
+  a node can schedule.
+- `Configure` warns when the state a deep-sleeping member saves can outgrow
+  the state store. The largest size is `747 + 5 × superframe slots + 66 ×
+  nodes` bytes, so the 4096 bytes of an `RtcStateStore` hold 33 nodes at 223
+  slots and 11 nodes at 512 slots, fewer than documented before. The warning
+  gives both sizes and the number of nodes that always fits.
+  `LoRaMeshProtocol::CheckResumeStateCapacity()`,
+  `ResumeSnapshotCodec::WorstCaseSize()` and `IStateStore::Capacity()` give
+  the same figures to the application. The blob format is unchanged (#197).
+- Duty cycle ledger. Every node adds up the time on air of the frames it
+  sends over a sliding window (one hour by default) and compares it with a
+  limit (1 % by default). `LoraMesher::GetDutyCycleStatus()`,
+  `GetAirtimeUsedMs()` and `GetTimeUntilFrameAllowed()` read it, and
+  `Builder::withDutyCycleLimit()` sets the limit and the window. The ledger
+  reports only: no transmission is delayed or refused. It uses about 300 bytes
+  of RAM and no heap. `airtime::CalculateTimeOnAirUs()` gives the time on air
+  in microseconds. See `PROTOCOL_SPEC.md` §9.5.
+- Silent window accessor: `LoraMesher::GetNextSilentWindow(airtime_ms,
+  guard_ms, network_wide_only)` reports the next run of SLEEP slots of this
+  node, the sleep band included, as a start time and a length.
+  `IsSilentWindowValid()` and `GetSilentWindowGeneration()` tell whether an
+  earlier answer still holds after a slot table rebuild. The mesh schedule
+  and the frames on the air are unchanged. `examples/gateway_uplink` uses it
+  to forward mesh data to a second link, which is a stub: the library has no
+  driver for a second radio. See `PROTOCOL_SPEC.md` §5.10.5.
+- `LoraMesher::IsJoinSuspended()` tells that the node gave up a network
+  that did not admit it (#218).
+- Network presets: `NetworkPresetConfig::Create(NetworkPreset, radio)` returns
+  a radio and a protocol configuration for one kind of network (`BALANCED`,
+  `BATTERY_SENSOR`, `LOW_LATENCY`, `HIGH_THROUGHPUT`, `LONG_RANGE`,
+  `LARGE_NETWORK`). `Validate()` refuses a combination that cannot keep its
+  duty cycle or that leaves its sub-band of the 863 to 870 MHz band, and
+  `Estimate()` gives the superframe, delay, capacity and radio time for a
+  network size. See `README.md` "Network presets" and
+  `examples/preset_example`.
+- Experimental, off by default: an interleaved order of the data band.
+  `SlotConfig::data_band_order = DataBandOrder::INTERLEAVED` (or
+  `setDataBandOrder()`) gives the data slots in the order `0 3 1 2 2 1 3 0`
+  where the default gives `0 0 1 1 2 2 3 3` (4 nodes, 2 slots each), so a
+  packet towards the manager crosses several hops in one superframe. In the
+  simulator the uplink over 4 hops takes 27.7 slots on average (was 143.7)
+  and the downlink 1 slot more. The order is not announced on the air: every
+  node of a network must use the same one. See `PROTOCOL_SPEC.md` §5.1.
+
+### Fixed
+- A reliable message whose 8-bit sequence came round is no longer
+  acknowledged and then dropped as a duplicate. This happened to a group
+  member after the sender had sent 225 to 256 acknowledged messages to other
+  groups, and to any destination that missed that many reliable messages of
+  one sender. The sender was told `Delivered` and the application got
+  nothing. A receiver now starts a sender's stream afresh when the frame was
+  sent more than twice the largest retransmission timeout after the newest
+  frame it knows, and a node that has joined a group follows the sequences
+  of every acknowledged group message it hears from that sender. No frame
+  changes. With a timeout override or group window that spaces attempts
+  further apart than that, a late attempt can be delivered twice (#186).
+- Reliable messages of a sender that restarted are no longer acknowledged
+  and dropped when their sequence falls in the window the destination
+  remembers (#237). Every reliable message carries the stream epoch of its
+  sender, and a destination that sees another epoch starts that sender's
+  stream anew. A warm restart takes the stored epoch plus one. A cold start
+  draws its epoch, so it still repeats the previous one about once in 256
+  restarts. See `PROTOCOL_SPEC.md` 3.2.6.
+- A broadcast, group or forwarded data message is no longer dropped as a
+  duplicate when its sender's 8-bit sequence comes back to a number a
+  neighbour cached long ago (#238). Each entry of the duplicate cache keeps
+  the time it was recorded and counts for `initial TTL × queue depth ×
+  superframe` only (100 superframes with the defaults), the longest time a
+  copy can still arrive. A sender that uses 256 numbers faster than that is
+  not covered. The cache takes 256 bytes (was 128) and a resume snapshot up
+  to 128 bytes more. No frame changes. See `PROTOCOL_SPEC.md` 3.2.6.
+- A sync beacon announcing a slot duration of 0 ms is discarded. It used to
+  stop the node with a division by zero (#162).
+- A node no longer advertises the reception quality measured by a neighbour,
+  so the other end of a one-way link detects it (#163).
+- Routes to a node that left the network expire. Mentions by other neighbours
+  no longer keep them alive (#181), and routes to it that loop between the
+  remaining nodes die out (#182).
+- Two managers of one network: a Network Manager that hears a sync beacon of
+  its own network naming another manager with a lower address stops its
+  beacons and joins that manager. It used to ignore the beacon, and the
+  network stayed split. Two managers that send their beacons at the same
+  instant still do not find each other (#242).
+- A node that lost its manager and hears a sync beacon before its election
+  starts joins the manager named in that beacon. It used to cancel the
+  election and restart discovery, which for a node with the
+  `NETWORK_MANAGER` role meant creating a second network next to the one it
+  had just heard (#242).
+- Network Manager election: two claims with the same priority are ordered by
+  address, so exactly one node yields (#166).
+- Network Manager election: a node with the `NETWORK_MANAGER` role always
+  outranks an `AUTO` node (#167).
+- A manager answers only join requests addressed to it, a node that left the
+  manager role no longer answers them, and a joiner accepts a join response
+  only from the manager it is joining (#171).
+- A manager no longer admits a node for which no control slot index is left
+  (#174).
+- A repeated join request, a re-join and a pending join are each counted once
+  against the node and slot limits, so joins near the limits are no longer
+  rejected by mistake (#175).
+- A manager stores for a joining node the number of data slots its join
+  response granted. When the request asked for more than was left, the
+  manager kept the requested number and its slot table differed from the
+  one of the member (#219).
+- The subslot count follows the TX window, so a transmission ends before the
+  guard of the next subslot. A message longer than the window uses only the
+  subslots in which it still ends inside the slot (#169).
+- The superframe schedule, beacon synchronisation, the sync beacon rate limit
+  and the join timeout keep working when the 32-bit millisecond counter wraps
+  after 49.7 days (#177).
+- A queued frame that can never fit a slot of the network is dropped with a
+  warning. It used to be queued again at every slot (#179).
+- `pio run -e esp32` links: the environment builds the simple example with
+  the library (#173).
+- A node no longer warm-restarts from a snapshot of an earlier run. After a
+  watchdog, panic or reset-pin restart `RtcStateStore::Load()` returns
+  nothing and left the blob in RTC memory, and a later software reset loaded
+  it (#196).
+- A warm restart snapshot with a node address or a reservation in the group
+  range is refused, and a manager leaves such an address out of the snapshot
+  it saves (#195).
+- A broadcast from a non-unicast source no longer blocks deep sleep. Its entry
+  in the duplicate cache made the resume snapshot fail to encode until 32
+  newer broadcasts had pushed it out (#194).
+- When a direct neighbour times out, the routes through it go inactive in the
+  same pass, also a route refreshed after the neighbour was last heard, such
+  as the route to the manager (#203).
+- A full routing table evicts the node seen longest ago also after the
+  millisecond counter wraps, and never the neighbour whose routing table it
+  is processing (#204).
+- With room for a single entry per routing broadcast, routes that carry
+  capabilities are broadcast again. They share one rotation with the other
+  routes (#205).
+- The protocol task handles every queued radio event on each turn. After one
+  dropped notification every received frame used to be handled only when the
+  next frame arrived (#213).
+- A message put back because it did not fit the rest of the slot is kept when
+  the queue filled up in the meantime. It used to be freed (#233).
+- A sponsor listens to the data slots of the node it sponsored from the first
+  superframe in which that node owns them. It used to sleep through them for
+  one superframe (#228).
+- A join message whose extra info does not fit the one-byte payload size is
+  refused at creation. The size byte used to wrap and `ToBaseMessage()` wrote
+  past its buffer or returned a cut payload (#245).
+- A `NETWORK_MANAGER` role node no longer serves, as manager, the slot 0
+  transition its discovery superframe had queued at `Start()`. Queued slot
+  transitions of a superframe that was restarted are dropped (#189).
+
+### Performance
+- The handler of a slot transition reads the entry of the current slot from
+  its position in the slot table. It used to walk the whole table at every
+  slot.
+- Processing a routing table message looks the sender up once (was three
+  times) and writes `last_seen` once per entry.
+- `NetworkNodeRoute` is 68 bytes (was 76): its members are ordered by
+  alignment. This is 8 bytes less per known node in the routing table and in
+  every copy of it. The wire format and the saved state do not change.
+- The logger tests the run-time level before it formats a line or takes its
+  lock, and its lock is a mutex with priority inheritance on ESP32. A line
+  below the level costs a compare and a return.
+- The `RTENTRY` line and the slot table dump are built in a stack buffer and
+  only when DEBUG is on. They used to allocate at every level.
+
+### Internal
+- `DistanceVectorRoutingTable::ProcessRoutingTableMessage` and `UpdateRoute`
+  are split into named steps that share one implementation of the route
+  update rules. A replay test pins the state and the log of the routing table
+  over three recorded streams of 6000 operations.
+- A resume snapshot whose slot table is out of order is rejected. The
+  firmware never writes one.
+- The payload limits in `PROTOCOL_SPEC.md` are corrected to 245 bytes (DATA,
+  DATA_BROADCAST) and 244 (DATA_GROUP).
+- `PROTOCOL_SPEC.md` §2 describes the seven states and the transitions the
+  code takes, the NM election included. It listed six states and three
+  transitions that never happen.
+- `PROTOCOL_SPEC.md` corrections: the air time table of §9.3 is recomputed
+  from `airtime::CalculateTimeOnAirMs` and pinned by a test (the old values
+  were about half the real ones), the frame has no checksum and no length
+  prefix of its own, the sync beacon `payload_size` is the size of its
+  fields.
+- `MessageQueueService::RequeueMessage()` puts a message taken with
+  `ExtractMessageOfType()` back whatever the queue size.
+- Every `LOG_*` call is checked by the compiler as a `printf` format, and
+  the native test environments and `pio run -e esp32` treat a mismatch as an
+  error.
+- Test programs end with a non-zero exit code when a case fails. They used
+  to end with 0 whatever happened.
+- `scripts/lmtest.sh` runs the suites in three tiers (smoke, fast, full),
+  builds each suite once and runs the programs in parallel. `CLAUDE.md` and
+  the contributor guide say which tier to run when.
+- The mock RTOS hands every task thread its own task record. A task created
+  right after another one ended could find the record of the ended task.
+- The workflows build `examples/gateway_uplink` and `examples/preset_example`
+  with the other examples.
+- The library compiles with GCC 8.4, the compiler of PlatformIO platform
+  `espressif32@6.5.0` (Arduino core 2.0.14). `SlotConfig::operator==`
+  compares its members one by one, because that compiler has no defaulted
+  comparison operators. `examples/simple_example` is built with that
+  platform and with the pinned `espressif32@8.0.0`.
+
 ## [2.0.0] - 2026-12-10
 
 The on-air protocol changes: every node of a network must run 2.x.
@@ -216,7 +615,8 @@ Final release of the pre-rewrite line. Tagged as `v0.0.11-legacy` for
 reference; no further updates planned. Users on `0.0.x` should follow
 [MIGRATION.md](MIGRATION.md) to move to `1.0.0`.
 
-[Unreleased]: https://github.com/LoRaMesher/LoRaMesher/compare/v2.0.0...HEAD
+[Unreleased]: https://github.com/LoRaMesher/LoRaMesher/compare/v3.0.0...HEAD
+[3.0.0]: https://github.com/LoRaMesher/LoRaMesher/compare/v2.0.0...v3.0.0
 [2.0.0]: https://github.com/LoRaMesher/LoRaMesher/compare/v1.0.0...v2.0.0
 [1.0.0]: https://github.com/LoRaMesher/LoRaMesher/releases/tag/v1.0.0
 [0.0.11-alpha]: https://github.com/LoRaMesher/LoRaMesher/releases/tag/v0.0.11-legacy

@@ -97,6 +97,18 @@ class SuperframeService : public ISuperframeService {
     bool IsRunning() const { return is_running_; }
 
     /**
+     * @brief Count of the times the superframe was put at slot 0 on request
+     *
+     * Changes when StartSuperframe() begins a superframe on this node's own
+     * time base and when UpdateSuperframeConfig() restarts the superframe. A
+     * slot reported under an earlier value belongs to a superframe that no
+     * longer runs.
+     *
+     * @return uint32_t Current schedule epoch
+     */
+    uint32_t GetScheduleEpoch() const { return schedule_epoch_; }
+
+    /**
      * @brief Tell the update task that the MCU woke from sleep
      *
      * While the MCU slept, the update task's wait did not progress; it
@@ -468,6 +480,10 @@ class SuperframeService : public ISuperframeService {
     /// Default 5000ms provides sufficient spread for nodes starting within 1-10s.
     uint32_t discovery_jitter_max_ms_ = 5000;
 
+    /// Random value drawn at every discovery start. The discovery jitter is
+    /// this value reduced to [0, discovery_jitter_max_ms_].
+    std::atomic<uint32_t> discovery_jitter_draw_ = 0;
+
     std::atomic<bool> is_running_;
     bool is_synchronized_;
     std::atomic<bool> auto_advance_ = true;
@@ -480,6 +496,7 @@ class SuperframeService : public ISuperframeService {
     std::atomic<SuperframeNotificationType> last_notification_{
         SuperframeNotificationType::STARTED};  ///< Last notification sent
     std::atomic<uint16_t> last_slot_;
+    std::atomic<uint32_t> schedule_epoch_{0};  ///< See GetScheduleEpoch()
     uint32_t service_start_time_;
     SuperframeCallback superframe_callback_;
     mutable std::mutex callback_mutex_;

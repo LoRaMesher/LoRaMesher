@@ -18,10 +18,6 @@ namespace {
 constexpr uint8_t kFlagWasNetworkManager = 0x01;
 constexpr uint8_t kNoControlSlot = 0xFF;
 
-bool IsUnicast(AddressType address) {
-    return address != 0 && address != kBroadcastAddress;
-}
-
 }  // namespace
 
 size_t SnapshotCodec::EncodedSize(const NetworkSnapshot& snapshot) {
@@ -30,7 +26,7 @@ size_t SnapshotCodec::EncodedSize(const NetworkSnapshot& snapshot) {
 }
 
 bool SnapshotCodec::IsValid(const NetworkSnapshot& snapshot) {
-    if (!IsUnicast(snapshot.node_address)) {
+    if (!IsUnicastAddress(snapshot.node_address)) {
         return false;
     }
     if (snapshot.reservations.size() > kMaxReservations) {
@@ -43,7 +39,7 @@ bool SnapshotCodec::IsValid(const NetworkSnapshot& snapshot) {
     std::bitset<256> used_indices;
     std::set<AddressType> used_addresses;
     for (const auto& reservation : snapshot.reservations) {
-        if (!IsUnicast(reservation.address) ||
+        if (!IsUnicastAddress(reservation.address) ||
             reservation.address == snapshot.node_address) {
             return false;
         }
@@ -77,6 +73,7 @@ std::optional<std::vector<uint8_t>> SnapshotCodec::Encode(
     serializer.WriteUint8(snapshot.last_sequence);
     serializer.WriteUint8(snapshot.network_depth);
     serializer.WriteUint32(snapshot.superframe_duration_ms);
+    serializer.WriteUint8(snapshot.stream_epoch);
     serializer.WriteUint8(static_cast<uint8_t>(snapshot.reservations.size()));
     for (const auto& reservation : snapshot.reservations) {
         serializer.WriteUint16(reservation.address);
@@ -112,6 +109,7 @@ std::optional<NetworkSnapshot> SnapshotCodec::Decode(
     snapshot.last_sequence = *deserializer.ReadUint8();
     snapshot.network_depth = *deserializer.ReadUint8();
     snapshot.superframe_duration_ms = *deserializer.ReadUint32();
+    snapshot.stream_epoch = *deserializer.ReadUint8();
     const uint8_t reservation_count = *deserializer.ReadUint8();
 
     // The blob must hold exactly the announced reservations and the CRC

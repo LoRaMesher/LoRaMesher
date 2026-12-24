@@ -8,10 +8,14 @@
 
 #include <gtest/gtest.h>
 
+#include <cstring>
 #include <string>
 
 #include "protocols/lora_mesh/routing/distance_vector_routing_table.hpp"
+#include "types/messages/loramesher/routing_table_message.hpp"
 #include "types/protocols/lora_mesh/network_node_route.hpp"
+#include "utils/alloc_counter.hpp"
+#include "utils/logger.hpp"
 
 namespace loramesher {
 namespace test {
@@ -2317,6 +2321,109 @@ TEST_F(RoutingTableUnitTest,
     EXPECT_EQ(n1->link_stats.CalculateQuality(), 1);
 }
 
+/**
+ * @brief A destination learned only from a neighbour's table is advertised
+ * with reception quality 0: the value in the neighbour's entry is that
+ * neighbour's own measurement and is not passed on.
+ */
+TEST_F(RoutingTableUnitTest,
+       SecondHandRouteIsAdvertisedWithZeroReceptionQuality) {
+    RoutingTableEntry heard_by_neighbor = CreateEntry(kRemoteNode, 1);
+    heard_by_neighbor.reception_quality = 231;
+    heard_by_neighbor.next_hop = kRemoteNode;
+
+    uint32_t t = kCurrentTime;
+    for (int i = 0; i < 4; i++) {
+        routing_table_->ProcessRoutingTableMessage(
+            kNeighbor1, std::vector<RoutingTableEntry>{heard_by_neighbor}, t,
+            kGoodQuality, kMaxHops);
+        routing_table_->UpdateLinkStatistics();
+        t += 1000;
+    }
+
+    auto remote = FindRoute(*routing_table_, kRemoteNode);
+    ASSERT_TRUE(remote.has_value());
+    EXPECT_EQ(remote->next_hop, kNeighbor1);
+    EXPECT_EQ(remote->routing_entry.hop_count, 2);
+    ASSERT_EQ(remote->link_stats.messages_received, 0u);
+
+    bool advertised = false;
+    for (const auto& entry : routing_table_->GetRoutingEntries(0)) {
+        if (entry.destination == kRemoteNode) {
+            advertised = true;
+            EXPECT_EQ(entry.reception_quality, 0)
+                << "Entry for a node never received directly";
+        }
+    }
+    EXPECT_TRUE(advertised);
+
+    for (const auto& entry : routing_table_->GetNextBroadcastSlice(0, 16)) {
+        if (entry.destination == kRemoteNode) {
+            EXPECT_EQ(entry.reception_quality, 0)
+                << "Broadcast slice entry for a node never received directly";
+        }
+    }
+}
+
+/**
+ * @brief Node D hears node B, B never hears D and knows D only through a
+ * common neighbour that does hear D. D reads its own entry in B's tables as
+ * "B does not hear me" and judges the link to B unidirectional.
+ */
+TEST_F(RoutingTableUnitTest,
+       PeerKnowingUsOnlySecondHandIsJudgedUnidirectional) {
+    constexpr uint8_t kGrace =
+        NetworkNodeRoute::LinkQualityStats::kUnidirectionalGraceBroadcasts;
+    constexpr AddressType kNodeB = kLocalAddress;
+    constexpr AddressType kNodeA = kNeighbor1;
+    constexpr AddressType kNodeD = kRemoteNode;
+    DistanceVectorRoutingTable& table_b = *routing_table_;
+    DistanceVectorRoutingTable table_d(kNodeD);
+
+    RoutingTableEntry a_hears_d = CreateEntry(kNodeD, 1);
+    a_hears_d.reception_quality = 231;
+    a_hears_d.next_hop = kNodeD;
+
+    uint32_t t = kCurrentTime;
+    auto exchange = [&]() {
+        // B receives the table of A, which lists D as heard directly.
+        table_b.ProcessRoutingTableMessage(
+            kNodeA, std::vector<RoutingTableEntry>{a_hears_d}, t, kGoodQuality,
+            kMaxHops);
+        table_b.UpdateLinkStatistics();
+
+        // B broadcasts its table. D receives it, B receives nothing from D.
+        auto message = RoutingTableMessage::Create(
+            0xFFFF, kNodeB, kNodeA, 1, table_b.GetRoutingEntries(0));
+        ASSERT_TRUE(message.has_value());
+        auto bytes = message->Serialize();
+        ASSERT_TRUE(bytes.has_value());
+        auto received = RoutingTableMessage::CreateFromSerialized(*bytes);
+        ASSERT_TRUE(received.has_value());
+        table_d.ProcessRoutingTableMessage(
+            kNodeB, received->GetEntries(), t,
+            received->GetReceptionQualityFor(kNodeD), kMaxHops);
+        table_d.UpdateLinkStatistics();
+        t += 1000;
+    };
+
+    for (int i = 0; i < 3; i++) {
+        exchange();
+    }
+    for (uint8_t own_broadcasts = 1; own_broadcasts <= kGrace;
+         own_broadcasts++) {
+        table_d.NotifyLocalRoutingBroadcast();
+        exchange();
+    }
+
+    auto b_seen_by_d = FindRoute(table_d, kNodeB);
+    ASSERT_TRUE(b_seen_by_d.has_value());
+    EXPECT_EQ(b_seen_by_d->link_stats.remote_link_quality, 0)
+        << "B never received D, yet D recorded that B hears it";
+    EXPECT_TRUE(b_seen_by_d->link_stats.IsUnidirectional());
+    EXPECT_EQ(b_seen_by_d->link_stats.CalculateQuality(), 1);
+}
+
 // =============================================================================
 // HasUnidirectionalRisk / SetMaxNodes overflow
 // =============================================================================
@@ -2493,6 +2600,94 @@ TEST_F(RoutingTableUnitTest, PathRttKeptWhenSameRouteIsRefreshed) {
     auto rtt = routing_table_->GetPathRtt(kRemoteNode);
     ASSERT_TRUE(rtt.has_value());
     EXPECT_EQ(rtt->srtt_ms, 1000u);
+}
+
+// =============================================================================
+// RTENTRY log line
+// =============================================================================
+
+/**
+ * @brief The RTENTRY line written into a caller's buffer is the text the
+ * string overload returns, and it fits kRouteEntryLineSize at its longest.
+ */
+TEST_F(RoutingTableUnitTest, FormatRouteEntryIntoBufferMatchesString) {
+    NetworkNodeRoute node(0xFFFE, 0xFFFD, /*hops=*/255, /*quality=*/255,
+                          kCurrentTime);
+    node.is_network_manager = true;
+    node.routing_entry.capabilities = 0xFF;
+    node.routing_entry.allocated_data_slots = 255;
+
+    for (bool include_caps : {false, true}) {
+        char line[DistanceVectorRoutingTable::kRouteEntryLineSize];
+        DistanceVectorRoutingTable::FormatRouteEntry(node, include_caps, line,
+                                                     sizeof(line));
+        const std::string expected =
+            DistanceVectorRoutingTable::FormatRouteEntry(node, include_caps);
+        EXPECT_EQ(expected, line);
+        EXPECT_LT(expected.size(),
+                  DistanceVectorRoutingTable::kRouteEntryLineSize - 1);
+    }
+
+    char small[16];
+    DistanceVectorRoutingTable::FormatRouteEntry(node, true, small,
+                                                 sizeof(small));
+    EXPECT_EQ(std::strlen(small), sizeof(small) - 1);
+}
+
+namespace {
+
+/// Log handler that counts RTENTRY lines without allocating.
+class RouteEntryLineCounter : public LogHandler {
+   public:
+    void Write(LogLevel /*level*/, const char* /*node_addr*/,
+               const char* message) override {
+        if (std::strncmp(message, "RTENTRY ", 8) == 0) {
+            ++route_entry_lines_;
+        }
+    }
+
+    void Flush() override {}
+
+    size_t route_entry_lines_ = 0;
+};
+
+}  // namespace
+
+/**
+ * @brief Writing an RTENTRY line takes no heap allocation: route updates that
+ * allocate nothing for the table itself allocate nothing when each of them
+ * also writes its RTENTRY line.
+ */
+TEST_F(RoutingTableUnitTest, RouteEntryLogLineDoesNotAllocate) {
+    auto handler = std::make_unique<RouteEntryLineCounter>();
+    auto* lines = handler.get();
+    std::unique_ptr<LogHandler> previous = LOG.SetHandler(std::move(handler));
+    LOG.SetLogLevel(LogLevel::kDebug);
+
+    routing_table_->SetLogRoutingCapabilities(true);
+    AddDirectNeighbor(kNeighbor1);
+    routing_table_->UpdateRoute(kNeighbor1, kRemoteNode, 9, kGoodQuality, 0, 0,
+                                kCurrentTime);
+    const size_t lines_before = lines->route_entry_lines_;
+
+    size_t allocations = 0;
+    {
+        loramesher::test::AllocationCounter counter;
+        for (uint8_t round = 1; round <= 4; ++round) {
+            // A shorter path and a new slot count: the route changes.
+            routing_table_->UpdateRoute(
+                kNeighbor1, kRemoteNode, static_cast<uint8_t>(9 - round),
+                kGoodQuality, round, 0, kCurrentTime + round);
+        }
+        allocations = counter.Count();
+    }
+    const size_t lines_written = lines->route_entry_lines_ - lines_before;
+
+    // The handler stays alive until its counters have been read.
+    std::unique_ptr<LogHandler> counting = LOG.SetHandler(std::move(previous));
+
+    EXPECT_EQ(lines_written, 4u);
+    EXPECT_EQ(allocations, 0u);
 }
 
 }  // namespace test

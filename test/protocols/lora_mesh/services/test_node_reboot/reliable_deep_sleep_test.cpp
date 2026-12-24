@@ -584,6 +584,10 @@ TEST_F(ReliableDeepSleepTest, StateTooBigForTheStoreKeepsTheNodeUp) {
 }
 
 TEST_F(ReliableDeepSleepTest, StateTooBigForTheStoreFallsBackToLightSleep) {
+    // With seed 3 the observed member joins before the other one. A member
+    // that joins second is also asked for light sleeps while its state still
+    // fits the store, which this scenario does not cover
+    UseTestSeed(3);
     // The members have a prepare-sleep callback, so they can light-sleep
     auto nodes = FormNetwork(Topology::kStar, true);
     ASSERT_FALSE(HasFatalFailure());

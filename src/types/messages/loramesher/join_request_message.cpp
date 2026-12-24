@@ -21,6 +21,16 @@ std::optional<JoinRequestMessage> JoinRequestMessage::Create(
     const std::vector<uint8_t>& additional_info, AddressType next_hop,
     AddressType sponsor_address, uint8_t hop_count) {
 
+    if (additional_info.size() >
+        BaseMessage::kMaxPayloadSize -
+            JoinRequestHeader::JoinRequestFieldsSize()) {
+        LOG_ERROR("Join request additional info too large: %zu bytes (max %zu)",
+                  additional_info.size(),
+                  BaseMessage::kMaxPayloadSize -
+                      JoinRequestHeader::JoinRequestFieldsSize());
+        return std::nullopt;
+    }
+
     // Create the header with the join request information
     JoinRequestHeader header(dest, src, requested_slots, next_hop,
                              additional_info.size(), sponsor_address,

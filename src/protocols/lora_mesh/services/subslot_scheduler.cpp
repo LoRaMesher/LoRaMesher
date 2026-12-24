@@ -7,6 +7,7 @@
 
 #include <algorithm>
 
+#include "protocols/lora_mesh/services/slot_tx_budget.hpp"
 #include "utils/logger.hpp"
 
 namespace loramesher {
@@ -16,12 +17,14 @@ namespace lora_mesh {
 SubslotTiming SubslotScheduler::ComputeTiming(uint32_t slot_duration_ms,
                                               const SubslotConfig& config,
                                               uint16_t node_identifier,
-                                              uint32_t toa_ms) {
+                                              uint32_t toa_ms,
+                                              uint32_t message_toa_ms) {
     SubslotTiming timing;
 
     if (config.num_subslots == 0 || slot_duration_ms == 0) {
-        LOG_WARNING("Invalid subslot config: num_subslots=%d, slot_duration=%u",
-                    config.num_subslots, slot_duration_ms);
+        LOG_WARNING(
+            "Invalid subslot config: num_subslots=%d, slot_duration=%" PRIu32,
+            config.num_subslots, slot_duration_ms);
         return timing;  // is_valid = false
     }
 
@@ -47,13 +50,14 @@ SubslotTiming SubslotScheduler::ComputeTiming(uint32_t slot_duration_ms,
         return true;
     };
 
-    // Pick the largest subslot count (up to the configured value) whose last
-    // subslot still completes a transmission of the given ToA within the slot.
-    // When ToA is small relative to the slot (low spreading factors) the full
-    // configured count fits and behaviour is unchanged; when ToA approaches the
-    // slot duration (high spreading factors) the count collapses toward a
-    // single subslot rather than scheduling TX past the slot boundary. With ToA
-    // unknown (0) the configured count is kept.
+    // Pick the largest subslot count (up to the configured value) whose TX
+    // window holds a transmission of the given ToA, so that a transmission
+    // ends before the next subslot's guard and the last one ends before the
+    // trailing guard. When ToA is small relative to the slot (low spreading
+    // factors) the full configured count fits and behaviour is unchanged; when
+    // ToA approaches the slot duration (high spreading factors) the count
+    // collapses toward a single subslot rather than scheduling TX past the
+    // slot boundary. With ToA unknown (0) the configured count is kept.
     uint8_t effective_subslots = config.num_subslots;
     uint32_t subslot_duration = 0;
     uint32_t tx_window = 0;
@@ -62,13 +66,9 @@ SubslotTiming SubslotScheduler::ComputeTiming(uint32_t slot_duration_ms,
         for (uint8_t n = config.num_subslots; n >= 1; --n) {
             uint32_t sd = 0;
             uint32_t txw = 0;
-            if (compute_layout(n, sd, txw)) {
-                uint32_t last_offset =
-                    static_cast<uint32_t>(n - 1) * sd + config.guard_time_ms;
-                if (last_offset + toa_ms <= slot_duration_ms) {
-                    effective_subslots = n;
-                    break;
-                }
+            if (compute_layout(n, sd, txw) && toa_ms <= txw) {
+                effective_subslots = n;
+                break;
             }
             if (n == 1)
                 break;
@@ -76,16 +76,32 @@ SubslotTiming SubslotScheduler::ComputeTiming(uint32_t slot_duration_ms,
     }
 
     if (!compute_layout(effective_subslots, subslot_duration, tx_window)) {
-        LOG_WARNING("Subslot layout infeasible: slot_duration=%u, subslots=%d",
+        LOG_WARNING("Subslot layout infeasible: slot_duration=%" PRIu32
+                    ", subslots=%d",
                     slot_duration_ms, effective_subslots);
         return timing;  // is_valid = false
     }
     timing.tx_window_ms = tx_window;
     timing.subslot_duration_ms = subslot_duration;
 
-    // All assignment strategies map the identifier onto the feasible subslots.
+    // A message longer than the TX window cannot use every subslot: keep the
+    // leading ones in which it ends, with the processing margin, inside the
+    // slot.
+    const uint32_t own_toa_ms = message_toa_ms > 0 ? message_toa_ms : toa_ms;
+    uint8_t usable_subslots = effective_subslots;
+    if (own_toa_ms > tx_window) {
+        while (usable_subslots > 1 &&
+               !FitsInSlot(static_cast<uint32_t>(usable_subslots - 1) *
+                                   subslot_duration +
+                               config.guard_time_ms,
+                           0, own_toa_ms, slot_duration_ms)) {
+            --usable_subslots;
+        }
+    }
+
+    // All assignment strategies map the identifier onto the usable subslots.
     timing.assigned_subslot =
-        static_cast<uint8_t>(node_identifier % effective_subslots);
+        static_cast<uint8_t>(node_identifier % usable_subslots);
 
     // TX start = subslot_index * subslot_duration + guard_time
     timing.tx_start_offset_ms = static_cast<uint32_t>(timing.assigned_subslot) *
@@ -93,19 +109,21 @@ SubslotTiming SubslotScheduler::ComputeTiming(uint32_t slot_duration_ms,
                                 config.guard_time_ms;
 
     // With a known ToA, confirm the transmission completes within the slot.
-    if (toa_ms > 0 && timing.tx_start_offset_ms + toa_ms > slot_duration_ms) {
-        LOG_WARNING("Subslot infeasible: offset=%u + ToA=%u > slot=%u",
-                    timing.tx_start_offset_ms, toa_ms, slot_duration_ms);
+    if (own_toa_ms > 0 &&
+        timing.tx_start_offset_ms + own_toa_ms > slot_duration_ms) {
+        LOG_WARNING("Subslot infeasible: offset=%" PRIu32 " + ToA=%" PRIu32
+                    " > slot=%" PRIu32,
+                    timing.tx_start_offset_ms, own_toa_ms, slot_duration_ms);
         return timing;  // is_valid = false
     }
 
     timing.is_valid = true;
 
-    LOG_DEBUG(
-        "Subslot timing: node_id=%u, subslot=%d/%d, tx_start=%u ms, "
-        "tx_window=%u ms",
-        node_identifier, timing.assigned_subslot, effective_subslots,
-        timing.tx_start_offset_ms, timing.tx_window_ms);
+    LOG_DEBUG("Subslot timing: node_id=%u, subslot=%d/%d, tx_start=%" PRIu32
+              " ms, "
+              "tx_window=%" PRIu32 " ms",
+              node_identifier, timing.assigned_subslot, usable_subslots,
+              timing.tx_start_offset_ms, timing.tx_window_ms);
 
     return timing;
 }
