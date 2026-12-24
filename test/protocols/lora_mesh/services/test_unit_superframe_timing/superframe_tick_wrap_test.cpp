@@ -146,6 +146,25 @@ TEST_F(SuperframeTickWrapTest, ElapsedTimesAreMeasuredAcrossTheTickWrap) {
     EXPECT_EQ(service_->GetTimeRemainingInSlot(), 49u);
 }
 
+TEST_F(SuperframeTickWrapTest, SlotAbove255IsReadAcrossTheTickWrap) {
+    // A 512-slot superframe whose slot 300 holds the wrap
+    static constexpr uint16_t kLargeSlots = 512;
+    const uint32_t start = BeforeWrap(300 * kSlotMs + 50);
+    MoveClockTo(start);
+    ASSERT_TRUE(service_->ResumeAt(start, kLargeSlots, kSlotMs, 0));
+
+    mock_->advanceTime(300 * kSlotMs + 51);
+    ASSERT_EQ(mock_->getTickCount(), 1u);
+    EXPECT_EQ(service_->GetTotalSlots(), kLargeSlots);
+    EXPECT_EQ(service_->GetTimeSinceSuperframeStart(), 300 * kSlotMs + 51);
+    EXPECT_EQ(service_->GetCurrentSlot(), 300u);
+    EXPECT_EQ(service_->GetTimeInSlot(), 51u);
+    EXPECT_EQ(service_->GetTimeRemainingInSlot(), 49u);
+
+    mock_->advanceTime(211 * kSlotMs);
+    EXPECT_EQ(service_->GetCurrentSlot(), 511u);
+}
+
 TEST_F(SuperframeTickWrapTest, EarlyNewSuperframeKeepsAStartWhoseEndIsWrapped) {
     // The superframe ends 50 ms after the wrap
     const uint32_t start = BeforeWrap(950);

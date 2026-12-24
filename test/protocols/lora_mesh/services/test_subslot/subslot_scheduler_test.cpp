@@ -7,6 +7,8 @@
 
 #include "protocols/lora_mesh/services/slot_tx_budget.hpp"
 #include "protocols/lora_mesh/services/subslot_scheduler.hpp"
+#include "types/messages/loramesher/sync_beacon_header.hpp"
+#include "utils/lora_airtime.hpp"
 
 namespace loramesher {
 namespace protocols {
@@ -347,6 +349,53 @@ TEST(SubslotSchedulerTest, DefaultRadioSyncBeaconFitsEverySubslot) {
         EXPECT_TRUE(FitsInSlot(timing.tx_start_offset_ms, 0, toa_ms, slot_ms))
             << "Subslot " << static_cast<int>(timing.assigned_subslot) << " at "
             << timing.tx_start_offset_ms << " ms leaves no processing margin";
+    }
+}
+
+TEST(SubslotSchedulerTest, SyncBeaconFrameFitsItsSubslotAtEverySpreadingFactor) {
+    // 125 kHz, CR 4/5, 8-symbol preamble. The slot is sized for a 255-byte
+    // packet and the sync beacon slot is laid out for the beacon frame, so
+    // every beacon ends inside its own subslot window and leaves the
+    // receiver's processing margin, whatever the spreading factor.
+    SubslotConfig config;
+    config.num_subslots = 5;
+    config.guard_time_ms = 50;
+    config.strategy = SubslotAssignment::ADDRESS_MODULO;
+
+    const size_t beacon_size =
+        BaseHeader::Size() + SyncBeaconHeader::SyncBeaconFieldsSize();
+    ASSERT_EQ(beacon_size, 21u);
+
+    for (uint8_t sf = 7; sf <= 12; ++sf) {
+        const bool ldro = airtime::ShouldEnableLdro(sf, 125.0f);
+        const uint32_t max_packet_toa_ms = airtime::CalculateTimeOnAirMs(
+            sf, 125.0f, 5, 255, 8, true, true, ldro);
+        const uint32_t beacon_toa_ms = airtime::CalculateTimeOnAirMs(
+            sf, 125.0f, 5, static_cast<uint16_t>(beacon_size), 8, true, true,
+            ldro);
+        const uint32_t slot_ms =
+            ((max_packet_toa_ms + config.guard_time_ms + 50 + 49) / 50) * 50;
+
+        uint32_t previous_tx_end_ms = 0;
+        uint8_t previous_subslot = 0;
+        for (uint16_t id = 0; id < config.num_subslots; ++id) {
+            auto timing = SubslotScheduler::ComputeTiming(slot_ms, config, id,
+                                                          beacon_toa_ms);
+            ASSERT_TRUE(timing.is_valid) << "SF" << static_cast<int>(sf);
+            EXPECT_GE(timing.tx_window_ms, beacon_toa_ms)
+                << "SF" << static_cast<int>(sf);
+            EXPECT_TRUE(FitsInSlot(timing.tx_start_offset_ms, 0, beacon_toa_ms,
+                                   slot_ms))
+                << "SF" << static_cast<int>(sf) << " subslot "
+                << static_cast<int>(timing.assigned_subslot);
+            if (id > 0 && timing.assigned_subslot > previous_subslot) {
+                EXPECT_LE(previous_tx_end_ms, timing.tx_start_offset_ms)
+                    << "SF" << static_cast<int>(sf) << " subslot "
+                    << static_cast<int>(timing.assigned_subslot);
+            }
+            previous_subslot = timing.assigned_subslot;
+            previous_tx_end_ms = timing.tx_start_offset_ms + beacon_toa_ms;
+        }
     }
 }
 

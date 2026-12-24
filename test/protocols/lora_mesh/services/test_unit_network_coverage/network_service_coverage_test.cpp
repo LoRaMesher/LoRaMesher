@@ -2273,6 +2273,12 @@ TEST_P(ZeroSlotDurationSyncBeaconTest, IsIgnoredWhole) {
     auto message = BaseMessage::CreateFromSerialized(frame);
     ASSERT_TRUE(message.has_value());
     ASSERT_EQ(message->GetType(), MessageType::SYNC_BEACON);
+    ASSERT_EQ(frame.size(), SyncBeaconHeader::SyncBeaconFieldsSize() +
+                                BaseHeader::Size());
+    auto beacon = SyncBeaconMessage::CreateFromBaseMessage(*message);
+    ASSERT_TRUE(beacon.has_value());
+    ASSERT_EQ(beacon->GetTotalSlots(), 20u);
+    ASSERT_EQ(beacon->GetSlotDuration(), 0u);
 
     service_->ProcessReceivedMessage(*message, 100);
 
