@@ -1417,6 +1417,39 @@ A direct neighbour's index comes from its routing-table header
 When two neighbours claim the same index, the most recently heard one owns it.
 An index whose slots would exceed `max_data_slots` gets no data slots.
 
+**Data band order (optional, off by default).** `SlotConfig::data_band_order`
+selects the owner `c` of data slot `k`. With `d = default_data_slots` and
+`N` control slots:
+
+| Order | Owner of data slot `k` | 4 nodes, `d = 2` |
+|-------|------------------------|------------------|
+| `ASCENDING` (default) | `k / d` | `0 0 1 1 2 2 3 3` |
+| `INTERLEAVED` | block `b = k / d`: index `b` for the first `d - d / 2` slots of the block, index `N - 1 - b` for the rest | `0 3 1 2 2 1 3 0` |
+
+With `INTERLEAVED` every index keeps `d` slots per superframe. Its first slots
+stay where `ASCENDING` puts them and follow each other in ascending index
+order. Its remaining slots follow each other in descending index order, two
+slots apart. Control indices are handed out in join order, so a packet that
+travels towards lower indices (usually towards the Network Manager) can cross
+several hops in one superframe, as a packet towards higher indices already
+does. With `d = 1` both orders are the same. When `max_data_slots` cuts the
+band, `ASCENDING` drops the highest indices and `INTERLEAVED` drops slots of
+the highest indices (ascending pass) and of the lowest indices (descending
+pass).
+
+The order is not announced on the air. It is part of `SlotConfig`, so every
+node of a network must be configured with the same order: a node with another
+order than its network transmits in data slots of other nodes.
+
+**Data TX only after the superframe's beacon (optional, off by default).**
+With `LoRaMeshProtocolConfig::setDataTxRequiresSyncBeacon(true)` a member
+skips its data TX slots in every superframe whose sync beacon it has not
+received. Queued messages stay queued. Its slot table is rebuilt only when a
+beacon arrives, so without the beacon its data slots may be those of another
+node (the data band starts at `(max_hops + 1) + node_count`). The Network
+Manager is not affected. `LoRaMeshProtocol::GetDataSlotsGivenUp()` counts the
+skipped slots. Sync, control and discovery slots are not affected.
+
 **Layout parameters** (`SlotConfig`, `types/configurations/slot_config.hpp`).
 One structure holds every value that shapes the superframe. It is read with
 `LoRaMeshProtocolConfig::getSlotConfig()` and replaced as a whole with
@@ -1435,6 +1468,7 @@ a network must be configured with the same `SlotConfig`.
 | `min_sleep_fraction` | 0.30 | Smallest sleep share of the superframe (0.0–0.9) |
 | `min_superframe_slots` | 16 | Smallest superframe the manager announces |
 | `max_superframe_slots` | 512 | Largest superframe the manager announces |
+| `data_band_order` | `ASCENDING` | Owner of each data slot (`ASCENDING` or `INTERLEAVED`) |
 
 **Superframe size limit.** `total_slots` is a 16-bit field. A node schedules at
 most `LORAMESHER_MAX_SLOTS` slots (build flag, default 512), which sizes its
@@ -1951,6 +1985,8 @@ Where:
 - `kRxProcessingMarginMs` (20 ms): margin for the receiver to finish processing before the slot ends
 
 **Non-subslotted TX** (CONTROL_TX, TX, SYNC_BEACON_TX for NM): the guard time is passed as `pre_tx_delay`. If the check fails, the message is not transmitted.
+
+**Late dequeue (optional, off by default).** By default a non-subslotted TX slot takes its message from the queue at the slot start, checks the fit and then waits the guard time. With `LoRaMeshProtocolConfig::setLateTxDequeue(true)` the node first waits the guard time, then handles the frames received meanwhile, and only then takes a message from the queue and checks the fit with `pre_tx_delay = 0`. A frame whose reception ends inside the guard time of the relay's own TX slot is then forwarded in that slot. The node stays awake for the guard time in every such TX slot, also when its queue is empty.
 
 **Subslotted TX** (DISCOVERY_TX, SYNC_BEACON_TX for non-NM): if the check fails with the subslot offset, the node retries with `pre_tx_delay = 0` (immediate TX, bypassing the subslot). If it still does not fit, the message is re-queued for the next slot attempt.
 
