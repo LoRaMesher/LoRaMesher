@@ -11,7 +11,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The examples print with `Serial.printf` and no longer include `<iostream>`.
   The firmware image of `simple_example` for `ttgo-lora32-v1` goes from
   854,192 to 622,640 bytes and its static RAM from 31,504 to 24,368 bytes.
-  The printed text is the same.
+  The printed text is the same, and counts are always printed in decimal.
+
+### Performance
+- `NetworkNodeRoute` is 68 bytes (was 76): its members are ordered by
+  alignment. This is 8 bytes less per known node in the routing table and in
+  every copy of it. The wire format and the saved state do not change.
 
 ## [3.0.0] - 2026-12-24
 
