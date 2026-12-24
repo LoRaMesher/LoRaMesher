@@ -3512,9 +3512,9 @@ Recovery flow when sync is lost:
 - **Network State**: ~300 bytes
 - **Total Dynamic**: ~4KB (approximate, depends on configuration)
 
-#### 9.4.3 Message Pool (optional)
+#### 9.4.3 Message Pool
 
-With `setMessagePoolEnabled(true)` the node allocates one pool at start and takes every received, queued and forwarded frame and every radio event from it. The frames on the air do not change.
+The node allocates one pool at start and takes every received, queued and forwarded frame and every radio event from it. `setMessagePoolEnabled(false)` selects one heap allocation per frame instead, a path kept for one release as a fallback. The frames on the air are the same in both.
 
 - **Message blocks**: `setMessagePoolBlocks()`, or by default `RADIO_QUEUE_SIZE (10) + 4 × (queue limit (10) + 1) + 2 = 56`: the receive queue, the four transmit queues with one frame put back each, one frame with the radio task and one being sent.
 - **Block size**: one `BaseMessage` with room for the largest payload the node allows, `max_packet_size` (after the cap of the spreading factor) minus the 6 byte header. On ESP32 a block is 33 bytes plus that payload, rounded up to 4, plus one byte of state: 273 bytes for 242 byte packets, 145 for 115, 81 for 51.

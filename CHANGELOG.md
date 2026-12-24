@@ -199,13 +199,15 @@ Other changes:
   per row (was one multi-line message).
 
 ### Added
-- **Message pool, off by default.**
-  `LoRaMeshProtocolConfig::setMessagePoolEnabled(true)` makes the node take
+- **Message pool, on by default.** The node takes
   every received, queued and forwarded frame and every radio event from a
-  pool it allocates once at `Start()`. In a host test of a five-node line
-  with unicast, reliable and broadcast traffic the library then makes no
-  heap allocation over ten superframes (21 per node and superframe without
-  the pool). A frame that finds no free block is dropped and counted, the
+  pool it allocates once at `Start()`.
+  `LoRaMeshProtocolConfig::setMessagePoolEnabled(false)` selects the former
+  path, one heap allocation per frame. That path is kept for this release
+  as a fallback and is planned to be removed in the next one. In a host
+  test of a five-node line with unicast, reliable and broadcast traffic the
+  library makes no heap allocation over ten superframes with the pool (21
+  per node and superframe without it). A frame that finds no free block is dropped and counted, the
   node never waits and never takes a block from the heap in its place.
   `setMessagePoolBlocks()` sets the number of blocks (default 56, enough for
   full queues) and `LoRaMeshProtocol::GetMessagePoolStats()` reports use,

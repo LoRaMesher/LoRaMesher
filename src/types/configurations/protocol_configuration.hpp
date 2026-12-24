@@ -444,14 +444,15 @@ class LoRaMeshProtocolConfig : public BaseProtocolConfig {
     /**
      * @brief Take messages and radio events from a pool allocated at start
      *
-     * Off by default: every received, queued and forwarded frame is
-     * allocated from the heap and freed. With the pool, the node allocates
-     * the storage for all of them once, when it starts, and a frame that
+     * On by default: the node allocates the storage for every received,
+     * queued and forwarded frame once, when it starts, and a frame that
      * finds no free block is dropped and counted, see
-     * LoRaMeshProtocol::GetMessagePoolStats(). Read when the protocol starts
-     * for the first time.
+     * LoRaMeshProtocol::GetMessagePoolStats(). With false every frame is
+     * allocated from the heap and freed, as before the pool existed. The
+     * heap path is kept for one release and is planned to be removed. Read
+     * when the protocol starts for the first time.
      *
-     * @param enable True to use the message pool
+     * @param enable True to use the message pool, false for the heap
      */
     void setMessagePoolEnabled(bool enable) { message_pool_enabled_ = enable; }
 
@@ -787,7 +788,7 @@ class LoRaMeshProtocolConfig : public BaseProtocolConfig {
     /// When true, RTENTRY log lines include capability/data-slot fields.
     bool log_routing_capabilities_ = false;
     /// Messages and radio events come from a pool allocated at start
-    bool message_pool_enabled_ = false;
+    bool message_pool_enabled_ = true;
     /// Message blocks of the pool, 0 to derive the number
     uint16_t message_pool_blocks_ = 0;
     float link_quality_ewma_alpha_ =

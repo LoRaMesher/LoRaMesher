@@ -549,11 +549,13 @@ See `PROTOCOL_SPEC.md` §9.5.
 
 **Message pool (no heap use while the node runs)**
 
-By default every received, queued and forwarded frame is allocated from the heap and freed. With the message pool the node allocates the storage for all of them once, at `Start()`, and takes nothing from the heap for frames while it runs. It is off by default.
+The node allocates the storage for every received, queued and forwarded frame once, at `Start()`, and takes nothing from the heap for frames while it runs. This message pool is on by default.
 
 ```cpp
 LoRaMeshProtocolConfig mesh_config;
-mesh_config.setMessagePoolEnabled(true);
+// Optional: back to one heap allocation per frame, as before the pool.
+// This path is kept for one release and is planned to be removed.
+// mesh_config.setMessagePoolEnabled(false);
 // Optional: number of message blocks. 0 (default) sizes the pool so that
 // the receive queue and the transmit queues can all be full at once (56).
 // mesh_config.setMessagePoolBlocks(32);
