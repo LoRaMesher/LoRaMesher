@@ -274,6 +274,51 @@ TEST_F(VersionedBeaconTest, ManagerAnnouncesAnInterleavedDataBand) {
               wire::kLayoutFlagDataBandOrder);
 }
 
+/**
+ * A manager yields its network to a lower-address manager of the same
+ * network only on a beacon it accepts. A beacon of the other format, of
+ * another slot configuration or of another data band order is counted and
+ * reported, and the manager keeps its network.
+ */
+TEST_F(VersionedBeaconTest, ManagerYieldsOnlyToABeaconItAccepts) {
+    constexpr AddressType kLowerManager = 0x0800;
+    ASSERT_TRUE(superframe_->StartSuperframe());
+    ASSERT_TRUE(service_->CreateNetwork());
+    ASSERT_EQ(service_->GetState(), ProtocolState::NETWORK_MANAGER);
+    const uint16_t network = service_->GetNetworkId();
+
+    const auto rival = [&](bool versioned, uint8_t ver_flags, uint8_t hash) {
+        auto beacon = SyncBeaconMessage::CreateOriginal(
+            0xFFFF, kLowerManager, network, 20, 1000, kLowerManager, 50, 3, 2);
+        EXPECT_TRUE(beacon.has_value());
+        if (versioned) {
+            beacon->SetVersioned(ver_flags, hash);
+        }
+        return beacon->ToBaseMessage();
+    };
+    const BaseMessage refused[] = {
+        rival(false, 0, 0),
+        rival(true, GoodVerFlags(), static_cast<uint8_t>(OwnHash() ^ 0x55)),
+        rival(true,
+              wire::MakeVerFlags(wire::kWireVersion,
+                                 wire::kLayoutFlagDataBandOrder),
+              OwnHash()),
+    };
+    uint32_t count = 0;
+    for (const BaseMessage& beacon : refused) {
+        EXPECT_TRUE(service_->ProcessReceivedMessage(beacon, 1000));
+        EXPECT_EQ(service_->GetState(), ProtocolState::NETWORK_MANAGER);
+        EXPECT_EQ(service_->GetNetworkManagerAddress(), kNodeAddress);
+        EXPECT_EQ(service_->GetIncompatibleBeaconCount(), ++count);
+    }
+
+    EXPECT_TRUE(service_->ProcessReceivedMessage(
+        rival(true, GoodVerFlags(), OwnHash()), 1000));
+    EXPECT_EQ(service_->GetState(), ProtocolState::JOINING);
+    EXPECT_EQ(service_->GetNetworkManagerAddress(), kLowerManager);
+    EXPECT_EQ(service_->GetIncompatibleBeaconCount(), count);
+}
+
 TEST_F(VersionedBeaconTest, DelayPatchWritesThreeBytesAtOffsetEleven) {
     ASSERT_TRUE(superframe_->StartSuperframe());
     ASSERT_TRUE(service_->CreateNetwork());

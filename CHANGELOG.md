@@ -11,7 +11,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Versioned sync beacon, off by default
   (`LoRaMeshProtocolConfig::setVersionedBeacon(true)`): type `0x41`, 21 bytes,
   with a 3-bit wire version, 5 layout flags and an 8-bit hash of the shared
-  slot configuration. A node refuses a network whose beacon type, size,
+  slot configuration. Layout flag 0 announces the interleaved data band. A node refuses a network whose beacon type, size,
   version, flags or hash it does not match and reports it through
   `SetIncompatibleNetworkCallback()`. With the switch off the beacon is the
   `0x46` beacon of 3.0.0, byte for byte.
