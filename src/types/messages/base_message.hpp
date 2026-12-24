@@ -17,6 +17,7 @@
 #include "types/error_codes/result.hpp"
 #include "utils/byte_operations.h"
 #include "utils/compat/span.hpp"
+#include "utils/fixed_pool.hpp"
 
 namespace loramesher {
 
@@ -172,6 +173,17 @@ class BaseMessage {
     std::optional<std::vector<uint8_t>> Serialize() const;
 
     /**
+     * @brief Serializes the complete message into a buffer of the caller
+     *
+     * Writes the same bytes Serialize() returns and allocates nothing.
+     *
+     * @param buffer Destination, at least GetTotalSize() bytes
+     * @return size_t Bytes written, 0 when the buffer is too small or the
+     *         header cannot be serialized
+     */
+    size_t SerializeInto(std::span<uint8_t> buffer) const;
+
+    /**
      * @bief Gets the destination address of the message
      *
      * @return AddressType Destination address
@@ -236,6 +248,13 @@ class BaseMessage {
     ///< Optional callback to invoke before transmission
     std::function<void(BaseMessage&)> pre_send_callback_;
 };
+
+/**
+ * @brief Owner of a message that lives in a message pool or on the heap
+ *
+ * A std::unique_ptr<BaseMessage> converts to it.
+ */
+using MessagePtr = utils::PoolPtr<BaseMessage>;
 
 /**
  * @brief Interface for message types that can be converted to BaseMessage

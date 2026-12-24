@@ -125,19 +125,32 @@ std::optional<BaseMessage> BaseMessage::CreateFromSerialized(
 
 std::optional<std::vector<uint8_t>> BaseMessage::Serialize() const {
     std::vector<uint8_t> serialized(GetTotalSize());
-    utils::ByteSerializer serializer(serialized);
+    if (SerializeInto(serialized) != serialized.size()) {
+        return std::nullopt;
+    }
+    return serialized;
+}
+
+size_t BaseMessage::SerializeInto(std::span<uint8_t> buffer) const {
+    const size_t total_size = GetTotalSize();
+    if (buffer.size() < total_size) {
+        LOG_ERROR("Buffer of %zu bytes is too small for a %zu byte message",
+                  buffer.size(), total_size);
+        return 0;
+    }
+    utils::ByteSerializer serializer(buffer.data(), total_size);
 
     // Serialize the header
     Result result = header_.Serialize(serializer);
     if (!result.IsSuccess()) {
         LOG_ERROR("Failed to serialize header: %s",
                   result.GetErrorMessage().c_str());
-        return std::nullopt;
+        return 0;
     }
 
     // Serialize the payload
     serializer.WriteBytes(payload_data_, payload_size_);
-    return serialized;
+    return total_size;
 }
 
 Result BaseMessage::ValidateInputs(AddressType dest, AddressType src,
