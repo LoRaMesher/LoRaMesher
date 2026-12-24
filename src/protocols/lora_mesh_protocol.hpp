@@ -534,9 +534,22 @@ class LoRaMeshProtocol : public Protocol {
      * @brief Counters of the interrupt-driven transmit
      *
      * @return InterruptTransmitStats All zero while the transmit is not
-     *         interrupt driven (setInterruptDrivenTransmit)
+     *         interrupt driven, see IsTransmitInterruptDriven()
      */
     InterruptTransmitStats GetInterruptTransmitStats() const;
+
+    /**
+     * @brief Whether a transmission returns while the frame is in the air
+     *
+     * Decided when the protocol starts, from the configured TransmitMode
+     * and from what the radio can do.
+     *
+     * @return bool True if the transmit is interrupt driven, false if the
+     *         protocol task waits for the end of each frame
+     */
+    bool IsTransmitInterruptDriven() const {
+        return interrupt_driven_transmit_;
+    }
 
     /**
      * @brief Counters of the message pool
@@ -681,6 +694,10 @@ class LoRaMeshProtocol : public Protocol {
      * @return bool True if the slot cannot transmit
      */
     bool TransmitStillInTheAir();
+
+    /// Chooses the transmit mode from the configuration and from what the
+    /// radio can do, and tells the hardware.
+    void SelectTransmitMode();
 
     /**
      * @brief Sends a frame taken from a queue, or puts it back
@@ -1011,7 +1028,7 @@ class LoRaMeshProtocol : public Protocol {
         0;  ///< GetTimeInSlot() at slot boundary (from SlotTransitionData)
     /// Frames kept queued because a frame was still in the air
     std::atomic<uint32_t> transmits_deferred_{0};
-    /// Copy of the configuration switch, read in the slot handlers
+    /// The transmit mode chosen at start, read in the slot handlers
     bool interrupt_driven_transmit_ = false;
 
     // Runtime role change — written by application threads, read on the

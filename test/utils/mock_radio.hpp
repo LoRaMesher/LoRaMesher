@@ -60,6 +60,7 @@ class MockRadio : public IRadio {
     // clang-format off
     MOCK_METHOD(Result, StartSend, (const uint8_t* data, size_t len), (override));
     // clang-format on
+    MOCK_METHOD(bool, SupportsStartSend, (), (override));
     MOCK_METHOD(bool, IsSendDone, (), (override));
     MOCK_METHOD(Result, FinishSend, (), (override));
     MOCK_METHOD(Result, setActionSent, (void (*callback)(void)), (override));

@@ -388,8 +388,7 @@ Result LoRaMeshProtocol::Start() {
     DrainProtocolQueues();
     SetUpMessagePool();
     network_service_->ReserveWorkingMemory();
-    interrupt_driven_transmit_ = config_.getInterruptDrivenTransmit();
-    hardware_->SetInterruptDrivenTransmit(interrupt_driven_transmit_);
+    SelectTransmitMode();
 
     Result result = WireCallbacks();
     if (!result) {
@@ -516,6 +515,23 @@ LoRaMeshProtocol::GetInterruptTransmitStats() const {
     }
     stats.deferred = transmits_deferred_.load(std::memory_order_relaxed);
     return stats;
+}
+
+void LoRaMeshProtocol::SelectTransmitMode() {
+    const TransmitMode mode = config_.getTransmitMode();
+    const bool supported = hardware_->SupportsInterruptDrivenTransmit();
+    interrupt_driven_transmit_ = mode == TransmitMode::kInterruptDriven ||
+                                 (mode == TransmitMode::kAuto && supported);
+    if (mode == TransmitMode::kInterruptDriven && !supported) {
+        LOG_WARNING(
+            "Interrupt-driven transmit is forced, and the radio does "
+            "not report that it can end a transmission by interrupt");
+    } else if (mode == TransmitMode::kAuto && !supported) {
+        LOG_INFO(
+            "Transmit blocks the protocol task: the radio cannot end a "
+            "transmission by interrupt");
+    }
+    hardware_->SetInterruptDrivenTransmit(interrupt_driven_transmit_);
 }
 
 bool LoRaMeshProtocol::TransmitStillInTheAir() {

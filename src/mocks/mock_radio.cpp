@@ -151,6 +151,10 @@ Result MockRadio::StartSend(const uint8_t* data, size_t len) {
     return pimpl_->mock.StartSend(data, len);
 }
 
+bool MockRadio::SupportsStartSend() {
+    return pimpl_->mock.SupportsStartSend();
+}
+
 bool MockRadio::IsSendDone() {
     return pimpl_->mock.IsSendDone();
 }

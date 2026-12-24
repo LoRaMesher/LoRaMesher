@@ -262,6 +262,12 @@ Result RadioLibRadio::StartSend(const uint8_t* data, size_t len) {
     return Result::Success();
 }
 
+bool RadioLibRadio::SupportsStartSend() {
+    std::lock_guard<std::mutex> lock(radio_mutex_);
+    // The radio task waits for the interrupt, so it has to exist
+    return current_module_ && current_module_->SupportsStartSend();
+}
+
 TransmitStats RadioLibRadio::GetTransmitStats() const {
     TransmitStats stats;
     stats.started = transmits_started_.load(std::memory_order_relaxed);

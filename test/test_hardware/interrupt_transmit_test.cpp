@@ -444,6 +444,16 @@ TEST_F(InterruptTransmitTest, AFrameThatCannotStartLeavesTheRadioUsable) {
     EXPECT_EQ(EventCount(), 1u);
 }
 
+TEST_F(InterruptTransmitTest, TheRadioReportsWhatItsModuleCanDo) {
+    auto& mock = GetRadioLibMockForTesting(*radio_);
+
+    // A module that says nothing can only send and wait
+    EXPECT_FALSE(radio_->SupportsStartSend());
+
+    EXPECT_CALL(mock, SupportsStartSend()).WillRepeatedly(Return(true));
+    EXPECT_TRUE(radio_->SupportsStartSend());
+}
+
 TEST_F(InterruptTransmitTest, AnEmptyFrameIsRefused) {
     const std::vector<uint8_t> frame = Frame();
     Result empty = radio_->StartSend(frame.data(), 0);

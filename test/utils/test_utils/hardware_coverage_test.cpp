@@ -376,6 +376,12 @@ TEST_F(HardwareManagerTest, InterruptDrivenSendStartsTheSameBytes) {
     auto msg = BaseMessage::Create(0x1234, 0x5678, MessageType::DATA, payload);
     ASSERT_TRUE(msg.has_value());
 
+    // The hardware reports what its radio can do
+    EXPECT_FALSE(hardware_manager_->SupportsInterruptDrivenTransmit());
+    EXPECT_CALL(mock, SupportsStartSend())
+        .WillRepeatedly(::testing::Return(true));
+    EXPECT_TRUE(hardware_manager_->SupportsInterruptDrivenTransmit());
+
     // The default: the call returns with the frame sent and the event made
     ASSERT_TRUE(hardware_manager_->SendMessage(*msg));
     EXPECT_EQ(transmitted_events, 1);

@@ -11,6 +11,7 @@
 #include <gtest/gtest.h>
 
 #include <cstdio>
+#include <functional>
 #include <map>
 #include <mutex>
 #include <string>
@@ -347,6 +348,101 @@ TEST_F(InterruptTransmitRecoveryTests,
     EXPECT_EQ(after.completed, after.started);
     EXPECT_GE(ReceivedTotal() - received_before, 8u);
     EXPECT_EQ(GetHopCount(*line_.front(), line_.back()->address), 2);
+}
+
+/**
+ * The transmit mode a node ends up with: what the configuration asks for
+ * and what its radio can do.
+ */
+class TransmitModeSelectionTests : public InterruptTransmitNetworkTests {
+   protected:
+    /// A line whose nodes use @p configure and whose middle node has a radio
+    /// with or without the interrupt at the end of a frame
+    void CreateLineWith(
+        const std::function<void(LoRaMeshProtocolConfig&)>& configure,
+        bool relay_radio_has_interrupt) {
+        for (int i = 0; i < kNodeCount; i++) {
+            const AddressType address = static_cast<AddressType>(0x2000 + i);
+            TestNode& node = CreateNode(
+                "N" + std::to_string(i + 1), address,
+                i == 0 ? NodeRole::NETWORK_MANAGER : NodeRole::NODE_ONLY,
+                PinConfig(), RadioConfig(), configure);
+            line_.push_back(&node);
+        }
+        // Read by the protocol when the node starts
+        line_[1]->network_adapter->SetSupportsStartSend(
+            relay_radio_has_interrupt);
+        for (int i = 0; i < kNodeCount; i++) {
+            for (int j = i + 1; j < kNodeCount; j++) {
+                SetLinkStatus(*line_[i], *line_[j], j == i + 1);
+            }
+        }
+    }
+
+    /// Traffic over the relay in both directions, delivered
+    void ExpectTrafficCrossesTheLine() {
+        const uint32_t superframe_ms = GetSuperframeDuration(*line_.front());
+        const size_t received_before = ReceivedTotal();
+        for (int i = 0; i < 4; i++) {
+            RunTrafficSuperframe(i, superframe_ms);
+        }
+        AdvanceTime(superframe_ms, 0, kStepMs);
+        EXPECT_GE(ReceivedTotal() - received_before, 8u);
+    }
+};
+
+TEST_F(TransmitModeSelectionTests, AutoFollowsTheRadioOfEachNode) {
+    CreateLineWith(
+        [](LoRaMeshProtocolConfig& config) { config.setTransmitModeAuto(); },
+        /*relay_radio_has_interrupt=*/false);
+    RecordFrames();
+    ASSERT_NO_FATAL_FAILURE(FormNetwork());
+
+    EXPECT_TRUE(line_[0]->protocol->IsTransmitInterruptDriven());
+    EXPECT_FALSE(line_[1]->protocol->IsTransmitInterruptDriven());
+    EXPECT_TRUE(line_[2]->protocol->IsTransmitInterruptDriven());
+
+    ExpectTrafficCrossesTheLine();
+    PrintStats("auto");
+
+    // The relay sent every frame with the blocking call, its neighbours
+    // none
+    const auto relay = line_[1]->protocol->GetInterruptTransmitStats();
+    EXPECT_EQ(relay.started, 0u);
+    EXPECT_GT(FramesFrom(line_[1]->address), 10u);
+    for (TestNode* node : {line_[0], line_[2]}) {
+        const auto stats = node->protocol->GetInterruptTransmitStats();
+        EXPECT_EQ(stats.started, FramesFrom(node->address));
+        EXPECT_EQ(stats.completed, stats.started);
+        EXPECT_EQ(stats.timed_out, 0u);
+    }
+}
+
+TEST_F(TransmitModeSelectionTests, ForcedBlockingIgnoresWhatTheRadioCanDo) {
+    CreateLineWith(
+        [](LoRaMeshProtocolConfig& config) {
+            config.setInterruptDrivenTransmit(false);
+        },
+        /*relay_radio_has_interrupt=*/true);
+    RecordFrames();
+    ASSERT_NO_FATAL_FAILURE(FormNetwork());
+    ExpectTrafficCrossesTheLine();
+    for (TestNode* node : line_) {
+        EXPECT_FALSE(node->protocol->IsTransmitInterruptDriven());
+        EXPECT_EQ(node->protocol->GetInterruptTransmitStats().started, 0u);
+    }
+}
+
+TEST_F(TransmitModeSelectionTests, ForcedInterruptDrivenIsNotOverridden) {
+    CreateLineWith(
+        [](LoRaMeshProtocolConfig& config) {
+            config.setInterruptDrivenTransmit(true);
+        },
+        /*relay_radio_has_interrupt=*/false);
+    for (TestNode* node : line_) {
+        ASSERT_TRUE(StartNode(*node));
+        EXPECT_TRUE(node->protocol->IsTransmitInterruptDriven());
+    }
 }
 
 }  // namespace test

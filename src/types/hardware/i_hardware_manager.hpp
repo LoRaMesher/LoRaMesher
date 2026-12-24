@@ -288,6 +288,14 @@ class IHardwareManager {
     virtual void SetInterruptDrivenTransmit(bool enabled) { (void)enabled; }
 
     /**
+     * @brief Whether the radio can end a transmission by interrupt
+     *
+     * @return bool True if SetInterruptDrivenTransmit(true) can be used,
+     *         false if the hardware can only send and wait
+     */
+    virtual bool SupportsInterruptDrivenTransmit() { return false; }
+
+    /**
      * @brief Whether a frame is in the air
      *
      * @return bool True from the start of a transmission to its end

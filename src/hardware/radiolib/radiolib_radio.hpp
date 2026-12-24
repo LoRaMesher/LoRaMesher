@@ -100,6 +100,14 @@ class RadioLibRadio : public IRadio {
      */
     Result StartSend(const uint8_t* data, size_t len) override;
 
+    /**
+     * @brief Whether the radio module in use can end a transmission by
+     *        interrupt
+     *
+     * @return bool True once a module that supports it is configured
+     */
+    bool SupportsStartSend() override;
+
     TransmitStats GetTransmitStats() const override;
 
     /// Time allowed after the time on air of a frame for the interrupt of

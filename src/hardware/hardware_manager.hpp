@@ -206,6 +206,10 @@ class HardwareManager : public IHardwareManager {
         interrupt_driven_transmit_ = enabled;
     }
 
+    bool SupportsInterruptDrivenTransmit() override {
+        return radio_ && radio_->SupportsStartSend();
+    }
+
     bool IsTransmitting() override {
         return radio_ && radio_->IsTransmitting();
     }

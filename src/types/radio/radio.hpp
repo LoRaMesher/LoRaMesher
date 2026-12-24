@@ -201,6 +201,17 @@ class IRadio {
     }
 
     /**
+     * @brief Whether the radio can send with StartSend() and report the end
+     *        of the frame with an interrupt
+     *
+     * False for a radio that can only send with Send(), and for a radio
+     * module whose interrupt line is not connected.
+     *
+     * @return bool True if StartSend() can be used
+     */
+    virtual bool SupportsStartSend() { return false; }
+
+    /**
      * @brief Whether the frame started with StartSend() has left the radio
      *
      * Reads the interrupt flags of the radio.

@@ -96,6 +96,20 @@ enum class NodeRole : uint8_t {
 };
 
 /**
+ * @brief How the protocol task transmits a frame
+ */
+enum class TransmitMode : uint8_t {
+    /// Start the transmission and wait in the radio driver until the frame
+    /// has left
+    kBlocking = 0,
+    /// Start the transmission and go on. The interrupt of the radio reports
+    /// the end of the frame.
+    kInterruptDriven,
+    /// Interrupt driven when the radio can do it, blocking when it cannot
+    kAuto
+};
+
+/**
  * @brief Configuration for the LoRaMesh protocol
  *
  * Contains specific parameters needed for the LoRaMesh routing protocol.
@@ -478,30 +492,44 @@ class LoRaMeshProtocolConfig : public BaseProtocolConfig {
     }
 
     /**
-     * @brief Whether a transmission returns while the frame is in the air
+     * @brief How the protocol task transmits
      *
-     * @return bool True if the transmit is interrupt driven
+     * @return TransmitMode kBlocking, kInterruptDriven or kAuto
      */
-    bool getInterruptDrivenTransmit() const {
-        return interrupt_driven_transmit_;
+    TransmitMode getTransmitMode() const { return transmit_mode_; }
+
+    /**
+     * @brief Force the transmit to be interrupt driven, or to block
+     *
+     * True: the protocol task starts a transmission and goes on, and the
+     * interrupt of the radio reports the end of the frame as a radio event.
+     * A transmission whose interrupt does not come is ended by a timeout.
+     * The frame starts one guard time after the slot start, measured from
+     * the slot start. A radio that cannot do it fails every transmission.
+     *
+     * False: the protocol task starts a transmission and waits in the radio
+     * driver until the frame has left.
+     *
+     * The bytes on the air are the same in both modes. See
+     * setTransmitModeAuto() for the choice by the radio.
+     *
+     * @param enable True for the interrupt-driven transmit, false for the
+     *        blocking one
+     */
+    void setInterruptDrivenTransmit(bool enable) {
+        transmit_mode_ =
+            enable ? TransmitMode::kInterruptDriven : TransmitMode::kBlocking;
     }
 
     /**
-     * @brief Transmit without holding the protocol task for the time on air
+     * @brief Let the radio decide how the protocol task transmits
      *
-     * Off by default: the protocol task starts a transmission and waits in
-     * the radio driver until the frame has left. On: the task starts the
-     * transmission and goes on, and the interrupt of the radio reports the
-     * end of the frame as a radio event. A transmission whose interrupt
-     * does not come is ended by a timeout. The frame starts one guard time
-     * after the slot start, measured from the slot start. The bytes on the
-     * air are the same in both modes.
-     *
-     * @param enable True for the interrupt-driven transmit
+     * Interrupt driven when the radio reports that it can end a
+     * transmission by interrupt (a radio module with its interrupt line
+     * connected), blocking when it cannot. The choice is made when the
+     * protocol starts, see LoRaMeshProtocol::IsTransmitInterruptDriven().
      */
-    void setInterruptDrivenTransmit(bool enable) {
-        interrupt_driven_transmit_ = enable;
-    }
+    void setTransmitModeAuto() { transmit_mode_ = TransmitMode::kAuto; }
 
     /** @brief Get the churn margin (absolute extra slots, default 2) */
     uint8_t getChurnMarginSlots() const {
@@ -817,8 +845,8 @@ class LoRaMeshProtocolConfig : public BaseProtocolConfig {
     bool message_pool_enabled_ = true;
     /// Message blocks of the pool, 0 to derive the number
     uint16_t message_pool_blocks_ = 0;
-    /// A transmission returns while the frame is in the air
-    bool interrupt_driven_transmit_ = false;
+    /// How the protocol task transmits
+    TransmitMode transmit_mode_ = TransmitMode::kBlocking;
     float link_quality_ewma_alpha_ =
         0.30f;  ///< EWMA smoothing factor for link quality
     uint8_t consecutive_missed_for_inactivation_ =

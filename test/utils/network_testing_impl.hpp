@@ -1603,6 +1603,9 @@ class RadioToNetworkAdapter : public IRadioReceiver {
                                              /*report_done=*/true);
                     return Result::Success();
                 }));
+        EXPECT_CALL(*radio_, SupportsStartSend())
+            .WillRepeatedly(testing::Invoke(
+                [this]() -> bool { return supports_start_send_.load(); }));
         EXPECT_CALL(*radio_, IsSendDone())
             .WillRepeatedly(testing::Invoke(
                 [this]() -> bool { return transmit_done_flag_.load(); }));
@@ -1627,6 +1630,18 @@ class RadioToNetworkAdapter : public IRadioReceiver {
      * @param lose True to lose it
      */
     void SetLoseTransmitDone(bool lose) { lose_transmit_done_ = lose; }
+
+    /**
+     * @brief Make the radio one that can only send with Send()
+     *
+     * Read by the protocol when it starts.
+     *
+     * @param supported False for a radio without the interrupt at the end
+     *        of a frame
+     */
+    void SetSupportsStartSend(bool supported) {
+        supports_start_send_ = supported;
+    }
 
     /**
      * @brief The frame started with StartSend() has left the air
@@ -1727,6 +1742,7 @@ class RadioToNetworkAdapter : public IRadioReceiver {
     std::atomic<bool> transmit_done_flag_{false};
     /// Test switch: the interrupt of the end of a frame never comes
     std::atomic<bool> lose_transmit_done_{false};
+    std::atomic<bool> supports_start_send_{true};
 };
 
 }  // namespace test

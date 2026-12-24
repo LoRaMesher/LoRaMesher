@@ -69,6 +69,7 @@ class MockRadio : public IRadio {
     RadioState getState() override;
     Result ClearActionReceive() override;
     Result StartSend(const uint8_t* data, size_t len) override;
+    bool SupportsStartSend() override;
     bool IsSendDone() override;
     Result FinishSend() override;
     Result setActionSent(void (*callback)(void)) override;

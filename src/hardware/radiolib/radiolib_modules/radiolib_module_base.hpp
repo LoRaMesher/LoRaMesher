@@ -245,6 +245,11 @@ class RadioLibModuleBase : public IRadio {
         return Result::Success();
     }
 
+    /// The end of a frame is reported on the interrupt line of the module
+    /// (DIO0 on SX127x, DIO1 on SX126x), the line that reports a received
+    /// frame
+    bool SupportsStartSend() override { return irq_pin_ >= 0; }
+
     Result StartSend(const uint8_t* data, size_t len) override {
         if (!initialized_) {
             return Result::Error(LoraMesherErrorCode::kNotInitialized);
