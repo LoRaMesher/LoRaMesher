@@ -14,6 +14,18 @@ namespace loramesher {
 namespace radio {
 
 /**
+ * @brief Frames a radio dropped before they reached the protocol, by the
+ * protected bit of their type byte
+ */
+struct ProtectedFrameDrops {
+    /// Protected frames dropped while such frames are not accepted
+    uint32_t refused = 0;
+    /// Protected frames of a wrong length or with a reserved bit, dropped
+    /// while such frames are accepted
+    uint32_t malformed = 0;
+};
+
+/**
  * @brief Interface for radio implementations
  * 
  * This interface defines the standard operations that any radio implementation
@@ -269,6 +281,17 @@ class IRadio {
      * @return uint32_t Time on air in milliseconds
      */
     virtual uint32_t getTimeOnAir(uint8_t length) = 0;
+
+    /**
+     * @brief Whether received frames with an authentication tag are passed on
+     *
+     * Off by default: such a frame is dropped at the type check and counted.
+     */
+    virtual void SetAcceptProtectedFrames(bool /*accept*/) {}
+
+    /// Frames dropped on reception because of the protected bit, see
+    /// ProtectedFrameDrops
+    virtual ProtectedFrameDrops GetProtectedFrameDrops() const { return {}; }
 
     /**
      * @brief Read the received data from the radio

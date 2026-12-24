@@ -204,6 +204,17 @@ Result HardwareManager::ConfigureDutyCycle(const DutyCycleConfig& config) {
     return Result::Success();
 }
 
+void HardwareManager::SetAcceptProtectedFrames(bool accept) {
+    if (radio_) {
+        radio_->SetAcceptProtectedFrames(accept);
+    }
+}
+
+radio::ProtectedFrameDrops HardwareManager::GetProtectedFrameDrops() const {
+    return radio_ ? radio_->GetProtectedFrameDrops()
+                  : radio::ProtectedFrameDrops{};
+}
+
 Result HardwareManager::setPinConfig(const PinConfig& pin_config) {
     if (!pin_config.IsValid()) {
         return Result::Error(LoraMesherErrorCode::kInvalidParameter);

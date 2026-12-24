@@ -560,11 +560,29 @@ void RadioLibRadio::HandleInterrupt() {
     last_packet_rssi_ = current_module_->getRSSI();
     last_packet_snr_ = current_module_->getSNR();
 
+    // A frame with an authentication tag is refused before any parsing
+    // unless the protocol asked for such frames
+    constexpr size_t kTypeOffset = 4;
+    const bool accept_protected = accept_protected_frames_.load();
+    const bool is_protected =
+        static_cast<size_t>(length) > kTypeOffset &&
+        message_type::IsProtectedType(rx_buffer_[kTypeOffset]);
+    if (is_protected && !accept_protected) {
+        ++protected_refused_;
+        LOG_DEBUG("Dropped a frame with an authentication tag");
+        current_module_->StartReceive();
+        lock.unlock();
+        return;
+    }
+
     // Try to deserialize the received data into a message (zero-copy span)
     std::optional<BaseMessage> message_optional =
         BaseMessage::CreateFromSerialized(
-            std::span<const uint8_t>(rx_buffer_, length));
+            std::span<const uint8_t>(rx_buffer_, length), accept_protected);
     if (!message_optional) {
+        if (is_protected) {
+            ++protected_malformed_;
+        }
         LOG_ERROR("Failed to deserialize message");
         current_module_->StartReceive();
         lock.unlock();

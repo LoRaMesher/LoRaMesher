@@ -1,6 +1,7 @@
 #pragma once
 
 #include <array>
+#include <atomic>
 #include <memory>
 #include <mutex>
 #include <queue>
@@ -171,6 +172,14 @@ class RadioLibRadio : public IRadio {
      * @return uint32_t Time on air in milliseconds
      */
     uint32_t getTimeOnAir(uint8_t length) override;
+
+    void SetAcceptProtectedFrames(bool accept) override {
+        accept_protected_frames_ = accept;
+    }
+
+    ProtectedFrameDrops GetProtectedFrameDrops() const override {
+        return {protected_refused_.load(), protected_malformed_.load()};
+    }
 
     /**
      * @brief Set the radio frequency
@@ -370,6 +379,13 @@ class RadioLibRadio : public IRadio {
 
     float last_packet_rssi_{0.0f};  ///< RSSI of last received packet
     float last_packet_snr_{0.0f};   ///< SNR of last received packet
+
+    /// Whether received frames with an authentication tag are passed on
+    std::atomic<bool> accept_protected_frames_{false};
+    /// Protected frames dropped while they are not accepted
+    std::atomic<uint32_t> protected_refused_{0};
+    /// Protected frames of a wrong length dropped while they are accepted
+    std::atomic<uint32_t> protected_malformed_{0};
 
     // Message queue for received data
     os::QueueHandle_t receive_queue_{nullptr};  // Queue for radio events

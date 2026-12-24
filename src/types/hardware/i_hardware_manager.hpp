@@ -221,6 +221,15 @@ class IHardwareManager {
      */
     virtual uint32_t getTimeOnAir(uint8_t length) = 0;
 
+    /// Whether received frames with an authentication tag are passed on.
+    /// See radio::IRadio::SetAcceptProtectedFrames().
+    virtual void SetAcceptProtectedFrames(bool /*accept*/) {}
+
+    /// Frames the radio dropped because of the protected bit
+    virtual radio::ProtectedFrameDrops GetProtectedFrameDrops() const {
+        return {};
+    }
+
     /**
      * @brief Change the radio operational state
      *
