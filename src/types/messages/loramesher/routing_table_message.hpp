@@ -143,6 +143,23 @@ class RoutingTableMessage : public IConvertibleToBaseMessage {
     uint8_t GetSourceControlSlotIndex() const;
 
     /**
+     * @brief Term of the network manager named by this message
+     *
+     * The term is an optional byte after the last entry. A message without
+     * it comes from a node that does not use manager succession.
+     *
+     * @return The term, or std::nullopt when the message carries none
+     */
+    std::optional<uint8_t> GetNmTerm() const { return nm_term_; }
+
+    /**
+     * @brief Sets or removes the trailing term byte
+     *
+     * @param nm_term Term to append after the entries, std::nullopt for none
+     */
+    void SetNmTerm(std::optional<uint8_t> nm_term) { nm_term_ = nm_term; }
+
+    /**
      * @brief Gets the total size of the payload message
      * 
      * @return size_t Total payload size in bytes
@@ -187,8 +204,9 @@ class RoutingTableMessage : public IConvertibleToBaseMessage {
 
     RoutingTableHeader header_;  ///< Routing table message header
     std::array<RoutingTableEntry, kMaxRoutingEntries>
-        entries_{};            ///< Network node routes
-    uint8_t entry_count_ = 0;  ///< Number of valid entries
+        entries_{};                   ///< Network node routes
+    uint8_t entry_count_ = 0;         ///< Number of valid entries
+    std::optional<uint8_t> nm_term_;  ///< Trailing manager term, if any
 };
 
 }  // namespace loramesher

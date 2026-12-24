@@ -83,8 +83,13 @@ std::optional<RoutingTableMessage> RoutingTableMessage::CreateFromBaseMessage(
         *table_version, entry_count, *source_capabilities,
         *source_allocated_data_slots, *source_control_slot_index);
 
-    return RoutingTableMessage(header, std::span<const RoutingTableEntry>(
-                                           entries.data(), entry_count));
+    RoutingTableMessage routing_msg(header, std::span<const RoutingTableEntry>(
+                                                entries.data(), entry_count));
+    // Optional trailing byte: term of the network manager
+    if (payload.size() > required_payload) {
+        routing_msg.nm_term_ = deserializer.ReadUint8();
+    }
+    return routing_msg;
 }
 
 std::optional<RoutingTableMessage> RoutingTableMessage::Create(
@@ -170,8 +175,12 @@ std::optional<RoutingTableMessage> RoutingTableMessage::CreateFromSerialized(
         entries[i] = *entry;
     }
 
-    return RoutingTableMessage(*header, std::span<const RoutingTableEntry>(
-                                            entries.data(), entry_count));
+    RoutingTableMessage routing_msg(*header, std::span<const RoutingTableEntry>(
+                                                 entries.data(), entry_count));
+    if (data.size() > required_size) {
+        routing_msg.nm_term_ = deserializer.ReadUint8();
+    }
+    return routing_msg;
 }
 
 AddressType RoutingTableMessage::GetNetworkManager() const {
@@ -231,6 +240,7 @@ size_t RoutingTableMessage::GetTotalPayloadSize() const {
     // Base size: routing table fields + entries
     size_t size = header_.RoutingTableFieldsSize();
     size += RoutingTableEntry::Size() * entry_count_;
+    size += nm_term_ ? 1 : 0;
 
     return size;
 }
@@ -239,6 +249,7 @@ BaseMessage RoutingTableMessage::ToBaseMessage() const {
     // Calculate payload size (only routing table fields + entries, no BaseHeader)
     size_t payload_size = RoutingTableHeader::RoutingTableFieldsSize();
     payload_size += entry_count_ * RoutingTableEntry::Size();
+    payload_size += nm_term_ ? 1 : 0;
 
     if (payload_size > BaseMessage::kMaxPayloadSize) {
         LOG_ERROR("Routing table message payload too large: %zu > %zu",
@@ -261,6 +272,9 @@ BaseMessage RoutingTableMessage::ToBaseMessage() const {
     // Serialize all network node routes
     for (uint8_t i = 0; i < entry_count_; ++i) {
         entries_[i].Serialize(serializer);
+    }
+    if (nm_term_) {
+        serializer.WriteUint8(*nm_term_);
     }
 
     // Create the base message with the correct type and our payload
@@ -296,6 +310,11 @@ std::optional<std::vector<uint8_t>> RoutingTableMessage::Serialize() const {
             LOG_ERROR("Failed to serialize network node route");
             return std::nullopt;
         }
+    }
+    if (nm_term_) {
+        // The base header counts the term as payload
+        serialized[BaseHeader::Size() - 1] += 1;
+        serializer.WriteUint8(*nm_term_);
     }
 
     return serialized;

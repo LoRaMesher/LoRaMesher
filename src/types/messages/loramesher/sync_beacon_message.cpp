@@ -5,6 +5,7 @@
 
 #include "sync_beacon_message.hpp"
 
+#include <algorithm>
 #include <array>
 
 #include "utils/compat/span.hpp"
@@ -81,7 +82,11 @@ std::optional<SyncBeaconMessage> SyncBeaconMessage::CreateFromSerialized(
         return std::nullopt;
     }
 
-    return SyncBeaconMessage(*header);
+    SyncBeaconMessage beacon(*header);
+    if (data.size() > kMinHeaderSize) {
+        beacon.nm_term_ = deserializer.ReadUint8();
+    }
+    return beacon;
 }
 
 std::optional<SyncBeaconMessage> SyncBeaconMessage::CreateFromBaseMessage(
@@ -116,7 +121,12 @@ std::optional<SyncBeaconMessage> SyncBeaconMessage::CreateFromBaseMessage(
                             *hop_count, *propagation_delay_ms, *max_hops,
                             *node_count);
 
-    return SyncBeaconMessage(header);
+    SyncBeaconMessage beacon(header);
+    // Optional trailing byte: term of the network manager
+    if (payload.size() > SyncBeaconHeader::SyncBeaconFieldsSize()) {
+        beacon.nm_term_ = deserializer.ReadUint8();
+    }
+    return beacon;
 }
 
 // Core synchronization field getters (optimized)
@@ -175,7 +185,7 @@ const SyncBeaconHeader& SyncBeaconMessage::GetHeader() const {
 }
 
 size_t SyncBeaconMessage::GetTotalSize() const {
-    return header_.GetSize();  // No additional payload for sync beacons
+    return header_.GetSize() + (nm_term_ ? 1 : 0);
 }
 
 std::optional<SyncBeaconMessage> SyncBeaconMessage::CreateForwardedBeacon(
@@ -186,7 +196,9 @@ std::optional<SyncBeaconMessage> SyncBeaconMessage::CreateForwardedBeacon(
     SyncBeaconHeader forwarded_header = header_.CreateForwardedBeacon(
         forwarding_node, processing_delay, guard_time_ms);
 
-    return SyncBeaconMessage(forwarded_header);
+    SyncBeaconMessage forwarded(forwarded_header);
+    forwarded.nm_term_ = nm_term_;
+    return forwarded;
 }
 
 uint32_t SyncBeaconMessage::CalculateOriginalTiming(
@@ -224,7 +236,19 @@ BaseMessage SyncBeaconMessage::ToBaseMessage() const {
                            MessageType::SYNC_BEACON, {});
     }
 
-    return base_message.value();
+    if (!nm_term_) {
+        return base_message.value();
+    }
+
+    // Append the term after the fixed fields
+    constexpr size_t kFieldsSize = SyncBeaconHeader::SyncBeaconFieldsSize();
+    std::array<uint8_t, kFieldsSize + 1> with_term{};
+    const auto fields = base_message->GetPayload();
+    std::copy(fields.begin(), fields.begin() + kFieldsSize, with_term.begin());
+    with_term[kFieldsSize] = *nm_term_;
+    return BaseMessage(header_.GetDestination(), header_.GetSource(),
+                       MessageType::SYNC_BEACON,
+                       std::span<const uint8_t>(with_term));
 }
 
 std::optional<std::vector<uint8_t>> SyncBeaconMessage::Serialize() const {
@@ -237,6 +261,12 @@ std::optional<std::vector<uint8_t>> SyncBeaconMessage::Serialize() const {
     if (!result.IsSuccess()) {
         LOG_ERROR("Failed to serialize sync beacon header");
         return std::nullopt;
+    }
+    if (nm_term_) {
+        // The base header counts the term as payload
+        serialized[BaseHeader::Size() - 1] =
+            static_cast<uint8_t>(SyncBeaconHeader::SyncBeaconFieldsSize() + 1);
+        serializer.WriteUint8(*nm_term_);
     }
 
     return serialized;
