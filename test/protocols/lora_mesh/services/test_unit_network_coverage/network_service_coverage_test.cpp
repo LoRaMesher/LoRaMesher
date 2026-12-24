@@ -1431,8 +1431,10 @@ TEST_F(NetworkServiceCoverageTest,
     ASSERT_EQ(service_->GetState(),
               INetworkService::ProtocolState::NETWORK_MANAGER);
 
-    // Send a claim with the best possible priority (0) → foreign NM wins, we yield.
-    BaseMessage claim_msg = MakeNMClaim(kOtherNode, 0, 0xCAFE);
+    // A claim for our network with the best possible priority (0) → the
+    // claimant wins, we yield.
+    BaseMessage claim_msg =
+        MakeNMClaim(kOtherNode, 0, service_->GetNetworkId());
     Result r = service_->ProcessNMClaim(claim_msg);
     EXPECT_TRUE(r) << r.GetErrorMessage();
     // We should have yielded → DISCOVERY state.

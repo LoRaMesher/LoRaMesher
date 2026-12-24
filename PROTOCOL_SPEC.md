@@ -2315,11 +2315,16 @@ hears an NM_CLAIM sent in any slot.
   its election window instead of both nodes creating the network
 - Otherwise ignore
 
+**On receiving NM_CLAIM** (in NETWORK_MANAGER):
+- If the claim carries a non-zero `network_id` different from ours → ignore while network merging is
+  disabled (§10.6.9): an election in a neighbouring network neither removes this manager nor is answered
+- Else if the claimant outranks us → yield: stop the beacons, enter DISCOVERY and join the winner
+- Otherwise answer with our own NM_CLAIM
+
 A claimant outranks a node when its `election_priority` is lower, or when both priorities are equal
 and the claimant's 16-bit address (the NM_CLAIM source) is lower. Two different nodes never tie, so
 of two nodes that hear each other's claim exactly one yields. A node in NETWORK_MANAGER state
-applies the same order: it yields to a claimant that outranks it and answers any other claim with
-its own NM_CLAIM.
+applies the same order to every claim it does not ignore.
 
 **Election priority** (lower = wins):
 ```
@@ -3450,7 +3455,7 @@ Network partition recovery using explicit route poisoning (ROUTE_POISON messages
 
 #### 10.6.9 Network Merging (Disabled)
 
-Implemented but disabled: `kNetworkMergeEnabled` (`network_service.hpp`) is `false`, so a Network Manager that hears a foreign network's sync beacon ignores it and the networks stay separate. The mechanism below describes the code path the flag gates.
+Implemented but disabled: `kNetworkMergeEnabled` (`network_service.hpp`) is `false`, so a Network Manager that hears a foreign network's sync beacon, or an NM_CLAIM carrying another network id, ignores it and the networks stay separate. The mechanism below describes the code path the flag gates.
 
 When two independently formed networks come within radio range of each other, the "lite merge"
 mechanism merges them into a single network governed by the lower-priority NM.

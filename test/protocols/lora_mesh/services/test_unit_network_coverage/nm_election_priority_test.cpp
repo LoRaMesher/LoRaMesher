@@ -141,6 +141,18 @@ class NMElectionPriorityTest : public ::testing::Test {
         return *claim;
     }
 
+    /// The sender's NM_CLAIM, made for the network of the receiver: a
+    /// manager acts only on a claim for its own network
+    BaseMessage ClaimForNetworkOf(Node& sender, const Node& receiver) {
+        auto claim = NMClaimMessage::CreateFromBaseMessage(Claim(sender));
+        EXPECT_TRUE(claim.has_value());
+        auto same_network = NMClaimMessage::Create(
+            claim->GetSource(), claim->GetPriority(),
+            claim->GetNetworkNodeCount(), receiver.service->GetNetworkId());
+        EXPECT_TRUE(same_network.has_value());
+        return same_network->ToBaseMessage();
+    }
+
     static uint8_t PriorityOf(const BaseMessage& claim_frame) {
         auto claim = NMClaimMessage::CreateFromBaseMessage(claim_frame);
         EXPECT_TRUE(claim.has_value());
@@ -175,8 +187,10 @@ TEST_F(NMElectionPriorityTest, TiedManagersExactlyOneYields) {
         BecomeManager(*x);
         BecomeManager(*y);
 
-        const BaseMessage claim_x = Claim(*x);
-        const BaseMessage claim_y = Claim(*y);
+        // Both manage the same network: each claim carries the network id
+        // of the manager that hears it
+        const BaseMessage claim_x = ClaimForNetworkOf(*x, *y);
+        const BaseMessage claim_y = ClaimForNetworkOf(*y, *x);
         ASSERT_EQ(PriorityOf(claim_x), PriorityOf(claim_y));
 
         Deliver(*x, claim_y);
@@ -294,7 +308,8 @@ TEST_F(NMElectionPriorityTest, AutoManagerYieldsToNetworkManagerRoleClaim) {
         BecomeManager(*configured);
         BecomeManager(*incumbent);
 
-        Deliver(*incumbent, Claim(*configured));
+        // The configured manager claims the network of the incumbent
+        Deliver(*incumbent, ClaimForNetworkOf(*configured, *incumbent));
         EXPECT_EQ(incumbent->service->GetState(), State::DISCOVERY);
     }
 }

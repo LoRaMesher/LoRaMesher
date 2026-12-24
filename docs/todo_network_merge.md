@@ -20,7 +20,10 @@ deterministic fix design so it can be implemented later.
   `HandleForeignBeacon()` call in `ProcessSyncBeacon()`
   (`src/protocols/lora_mesh/services/network_service.cpp`, NETWORK_MANAGER foreign-beacon branch) — is
   skipped when the flag is false. A foreign beacon is logged and ignored; the two networks coexist.
-- **Only the cross-network merge trigger is gated.** Same-network NM election (`NM_CLAIM` during
+- **The yield to a foreign claim is gated too.** With the flag false, a network manager ignores an
+  `NM_CLAIM` whose non-zero network id differs from its own (`ProcessNMClaim()`, NETWORK_MANAGER
+  branch), so an election in a neighbouring network does not remove it.
+- **Only these two cross-network steps are gated.** Same-network NM election (`NM_CLAIM` during
   `NM_ELECTION` / `FAULT_RECOVERY`, exercised by `nm_election_test.cpp`) is untouched and still works,
   except for the one surrender scenario listed below whose setup relies on two separately formed
   networks meeting.

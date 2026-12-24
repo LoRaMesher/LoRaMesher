@@ -157,8 +157,9 @@ TEST_F(NetworkServiceStateCoverageTest, ProcessNMClaimNMStateYields) {
     ASSERT_EQ(svc2->GetState(),
               INetworkService::ProtocolState::NETWORK_MANAGER);
 
-    // Send claim with priority 0 (highest) — forces svc2 to yield
-    auto claim_opt = NMClaimMessage::Create(0x0001, 0, 2, 0xBEEF);
+    // Claim for the same network with priority 0 (highest) — forces svc2 to
+    // yield
+    auto claim_opt = NMClaimMessage::Create(0x0001, 0, 2, svc2->GetNetworkId());
     ASSERT_TRUE(claim_opt.has_value());
     BaseMessage base_msg = claim_opt->ToBaseMessage();
 
