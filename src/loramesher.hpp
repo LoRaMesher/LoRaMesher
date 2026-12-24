@@ -16,6 +16,7 @@
 #include "protocols/protocol_manager.hpp"
 #include "types/application/application_types.hpp"
 #include "types/configurations/loramesher_configuration.hpp"
+#include "types/configurations/network_preset.hpp"
 #include "types/messages/base_message.hpp"
 #include "types/node_capabilities.hpp"
 #include "types/storage/memory_state_store.hpp"
