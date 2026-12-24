@@ -91,7 +91,7 @@ Result SyncBeaconService::SendSyncBeacon(const Context& ctx) {
     // Set callback to update propagation_delay right before transmission
     SetSyncBeaconPreSendCallback(base_msg);
 
-    auto base_msg_ptr = std::make_unique<BaseMessage>(std::move(base_msg));
+    auto base_msg_ptr = message_queue_service_->NewMessage(std::move(base_msg));
     Result queue_result = message_queue_service_->AddMessageToQueue(
         types::protocols::lora_mesh::SlotAllocation::SlotType::SYNC_BEACON_TX,
         std::move(base_msg_ptr));
@@ -136,7 +136,7 @@ Result SyncBeaconService::ForwardSyncBeacon(
     message_queue_service_->ClearQueue(
         types::protocols::lora_mesh::SlotAllocation::SlotType::SYNC_BEACON_TX);
 
-    auto base_msg_ptr = std::make_unique<BaseMessage>(std::move(base_msg));
+    auto base_msg_ptr = message_queue_service_->NewMessage(std::move(base_msg));
     Result queue_result = message_queue_service_->AddMessageToQueue(
         types::protocols::lora_mesh::SlotAllocation::SlotType::SYNC_BEACON_TX,
         std::move(base_msg_ptr));

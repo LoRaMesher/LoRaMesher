@@ -20,7 +20,7 @@ class RadioEventTest : public ::testing::Test {
 
     void TearDown() override {}
 
-    std::unique_ptr<BaseMessage> message;
+    MessagePtr message;
 };
 
 TEST_F(RadioEventTest, CreateReceivedEventTest) {

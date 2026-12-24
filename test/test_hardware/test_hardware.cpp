@@ -126,7 +126,7 @@ TEST_F(HardwareManagerTest, SetActionReceiveAfterInit) {
     auto mgr = CreateManager();
     ASSERT_TRUE(mgr->Initialize());
     bool called = false;
-    auto cb = [&called](std::unique_ptr<radio::RadioEvent>) {
+    auto cb = [&called](radio::RadioEventPtr) {
         called = true;
     };
     Result result = mgr->setActionReceive(cb);
@@ -164,7 +164,7 @@ TEST_F(HardwareManagerTest, SendMessageWithCallbackInvokesCallback) {
     ASSERT_TRUE(mgr->Start());
 
     bool cb_called = false;
-    auto cb = [&cb_called](std::unique_ptr<radio::RadioEvent> event) {
+    auto cb = [&cb_called](radio::RadioEventPtr event) {
         if (event)
             cb_called = true;
     };

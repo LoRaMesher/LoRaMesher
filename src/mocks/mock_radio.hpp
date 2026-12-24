@@ -64,7 +64,7 @@ class MockRadio : public IRadio {
     // Event Handling
     Result setActionReceive(void (*callback)(void)) override;
     Result setActionReceive(
-        std::function<void(std::unique_ptr<RadioEvent>)> callback) override;
+        std::function<void(RadioEventPtr)> callback) override;
     Result setState(RadioState state) override;
     RadioState getState() override;
     Result ClearActionReceive() override;

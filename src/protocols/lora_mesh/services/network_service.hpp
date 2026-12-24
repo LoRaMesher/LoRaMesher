@@ -651,10 +651,9 @@ class NetworkService : public INetworkService {
      * @brief Create a routing table message for broadcast
      *
      * @param destination Destination address (default broadcast)
-     * @return std::unique_ptr<BaseMessage> Message ready for transmission
+     * @return MessagePtr Message ready for transmission
      */
-    std::unique_ptr<BaseMessage> CreateRoutingTableMessage(
-        AddressType destination = 0xFFFF);
+    MessagePtr CreateRoutingTableMessage(AddressType destination = 0xFFFF);
 
     /**
      * @brief Compute the maximum number of routing entries that fit in
@@ -799,15 +798,15 @@ class NetworkService : public INetworkService {
     Result ProcessAckMessage(const BaseMessage& message);
 
     /**
-     * @brief Forward a data message to the next hop
+     * @brief Forward a received data frame to the next hop
      *
-     * Looks up the next hop for the final destination and queues
-     * a new data message with updated next_hop field.
+     * Looks up the next hop for the final destination and queues a copy of
+     * the frame with the new next hop and the TTL one lower.
      *
-     * @param original_msg The original data message to forward
+     * @param received The received data frame
      * @return Result Success or error
      */
-    Result ForwardDataMessage(const DataMessage& original_msg);
+    Result ForwardDataFrame(const BaseMessage& received);
 
     /**
      * @brief Send user data to a destination
@@ -1629,9 +1628,10 @@ class NetworkService : public INetworkService {
     uint8_t FindLowestAvailableControlSlot();
 
     /**
-     * @brief Forward a broadcast message with decremented TTL
+     * @brief Queue a copy of a received broadcast frame with the TTL one
+     *        lower
      */
-    Result ForwardBroadcastMessage(const BroadcastMessage& original);
+    Result ForwardBroadcastFrame(const BaseMessage& received);
 
     /**
      * @brief Serialize a typed message into a BaseMessage and enqueue it for TX
@@ -1648,9 +1648,22 @@ class NetworkService : public INetworkService {
     Result EnqueueForTransmission(
         types::protocols::lora_mesh::SlotAllocation::SlotType slot_type,
         const MessageT& message) {
-        auto base_msg = std::make_unique<BaseMessage>(message.ToBaseMessage());
-        return message_queue_service_->AddMessageToQueue(slot_type,
-                                                         std::move(base_msg));
+        return EnqueueForTransmission(slot_type, message.ToBaseMessage());
+    }
+
+    /**
+     * @brief Store a frame and add it to a transmit slot queue
+     *
+     * @param slot_type Transmit slot to enqueue into
+     * @param frame Frame to send
+     * @return Result of the enqueue operation, kMemoryError when the message
+     *         pool has no free block
+     */
+    Result EnqueueForTransmission(
+        types::protocols::lora_mesh::SlotAllocation::SlotType slot_type,
+        BaseMessage&& frame) {
+        return message_queue_service_->AddMessageToQueue(
+            slot_type, message_queue_service_->NewMessage(std::move(frame)));
     }
 
     // Member variables
@@ -1912,6 +1925,15 @@ class NetworkService : public INetworkService {
 
     // Reliable delivery / group multicast subsystem
     DataReceivedExCallback data_received_ex_callback_;
+    /// Payload handed to the data callback, with room for the largest one
+    std::vector<uint8_t> delivery_buffer_;
+    /// Entries of the routing message being built. Kept between messages so
+    /// that building one reuses its memory. Requires network_mutex_.
+    std::vector<RoutingTableEntry> routing_slice_scratch_;
+    /// Copy of the routing table read once per routing round by the
+    /// protocol task. Kept between rounds so that the copy reuses its memory.
+    std::vector<types::protocols::lora_mesh::NetworkNodeRoute>
+        expectation_nodes_scratch_;
 
     /// Deliver a received payload addressed to @p dest (this node, a group or
     /// broadcast) to both the legacy and extended callbacks.

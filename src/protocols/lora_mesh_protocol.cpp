@@ -140,7 +140,7 @@ Result LoRaMeshProtocol::Init(
 
     // Initialize radio event queue
     radio_event_queue_ =
-        GetRTOS().CreateQueue(RADIO_QUEUE_SIZE, sizeof(radio::RadioEvent*));
+        GetRTOS().CreateQueue(RADIO_QUEUE_SIZE, sizeof(QueuedRadioEvent));
     if (!radio_event_queue_) {
         return Result(LoraMesherErrorCode::kConfigurationError,
                       "Failed to create radio event queue");
@@ -214,28 +214,25 @@ void LoRaMeshProtocol::BindNetworkServiceCallbacks() {
 
 Result LoRaMeshProtocol::WireCallbacks() {
     // Radio callback: hand events to the protocol task
-    Result result = hardware_->setActionReceive(
-        [this](std::unique_ptr<radio::RadioEvent> event) {
+    Result result =
+        hardware_->setActionReceive([this](radio::RadioEventPtr event) {
             if (!event) {
                 LOG_WARNING("Received null radio event");
                 return;
             }
 
-            // Send to radio event queue
-            // Transfer ownership by releasing unique_ptr to raw pointer
-            radio::RadioEvent* raw_event = event.release();
-
             if (!radio_event_queue_) {
                 LOG_ERROR("Radio event queue not initialized");
-                delete raw_event;  // Clean up if queue is not ready
                 return;
             }
 
-            if (GetRTOS().SendToQueue(radio_event_queue_, &raw_event, 10) !=
+            // The queue copies the detached owner. The protocol task
+            // attaches it again.
+            QueuedRadioEvent queued = utils::Detach(std::move(event));
+            if (GetRTOS().SendToQueue(radio_event_queue_, &queued, 10) !=
                 os::QueueResult::kOk) {
                 LOG_ERROR("Failed to send radio event to queue");
-                // Reclaim ownership and clean up if sending failed
-                delete raw_event;
+                utils::Attach(queued).reset();
                 return;
             }
 
@@ -389,6 +386,7 @@ Result LoRaMeshProtocol::Start() {
     LOG_DEBUG("Starting LoRaMesh protocol... for node 0x%04X", node_address_);
 
     DrainProtocolQueues();
+    SetUpMessagePool();
 
     Result result = WireCallbacks();
     if (!result) {
@@ -445,6 +443,39 @@ Result LoRaMeshProtocol::Start() {
 
     LOG_INFO("LoRaMesh protocol started");
     return Result::Success();
+}
+
+size_t LoRaMeshProtocol::RequiredMessagePoolBlocks(size_t message_queue_size) {
+    // Frames wait in four transmit queues: data, control, discovery and
+    // sync beacon. Each can hold one message above its limit when a frame
+    // that did not fit its slot is put back.
+    constexpr size_t kTransmitQueues = 4;
+    // One frame is with the radio task and one is taken out for sending
+    constexpr size_t kInFlight = 2;
+    return RADIO_QUEUE_SIZE + kTransmitQueues * (message_queue_size + 1) +
+           kInFlight;
+}
+
+void LoRaMeshProtocol::SetUpMessagePool() {
+    // The pool is made once: blocks of it may be in use across a restart
+    if (config_.getMessagePoolEnabled() && !message_pool_) {
+        size_t blocks = config_.getMessagePoolBlocks();
+        if (blocks == 0) {
+            blocks =
+                RequiredMessagePoolBlocks(service_config_.message_queue_size);
+        }
+        // One event per queued event, one being made, one being handled
+        message_pool_ =
+            std::make_shared<MessagePool>(blocks, RADIO_QUEUE_SIZE + 2);
+        LOG_INFO("Message pool: %zu message blocks, %zu bytes", blocks,
+                 message_pool_->GetStats().storage_bytes);
+    }
+    message_queue_service_->SetMessagePool(message_pool_);
+    hardware_->SetMessagePool(message_pool_);
+}
+
+MessagePoolStats LoRaMeshProtocol::GetMessagePoolStats() const {
+    return message_pool_ ? message_pool_->GetStats() : MessagePoolStats{};
 }
 
 void LoRaMeshProtocol::RollbackStart() {
@@ -571,7 +602,7 @@ Result LoRaMeshProtocol::SendMessage(const BaseMessage& message) {
             break;
     }
 
-    auto msg_copy = std::make_unique<BaseMessage>(message);
+    auto msg_copy = message_queue_service_->NewMessage(message);
     Result queue_result = message_queue_service_->AddMessageToQueue(
         slot_type, std::move(msg_copy));
     if (!queue_result) {
@@ -1292,83 +1323,62 @@ void LoRaMeshProtocol::ProtocolTaskFunction(void* parameters) {
 }
 
 void LoRaMeshProtocol::ProcessRadioEvents() {
-    radio::RadioEvent* raw_event_ptr = nullptr;
+    QueuedRadioEvent queued;
 
     // Handle every queued radio event (with zero timeout): an event can be
     // queued without a notification of its own
-    while (GetRTOS().ReceiveFromQueue(radio_event_queue_, &raw_event_ptr, 0) ==
+    while (GetRTOS().ReceiveFromQueue(radio_event_queue_, &queued, 0) ==
                os::QueueResult::kOk &&
-           raw_event_ptr != nullptr) {
+           queued.object != nullptr) {
 
-        // Immediately wrap in unique_ptr for automatic cleanup
-        std::unique_ptr<radio::RadioEvent> event(raw_event_ptr);
+        // Take the ownership back for automatic cleanup
+        radio::RadioEventPtr event = utils::Attach(queued);
 
-        // Process the event
-        if (event->HasMessage()) {
-            const BaseMessage* message = event->getMessage();
-            if (message) {
-                // Only process received events as received messages
-                if (event->getType() == radio::RadioEventType::kReceived) {
-                    // Extract the reception timestamp from the RadioEvent
-                    uint32_t reception_timestamp = event->getTimestamp();
-                    network_service_->ProcessReceivedMessage(
-                        *message, reception_timestamp, event->getRssi(),
-                        event->getSnr());
-                    // Stay in RX for the rest of any listening window (a
-                    // subslotted slot or an RX/CONTROL_RX/SYNC_BEACON_RX slot)
-                    // so a later transmission in the same slot is still caught.
-                    // Sleeping after the first packet drops any neighbour whose
-                    // packet arrives later in the window.
-                    if (in_subslotted_slot_ || in_rx_slot_) {
-                        Result result =
-                            hardware_->setState(radio::RadioState::kReceive);
-                        if (!result) {
-                            LOG_WARNING(
-                                "Failed to keep radio in receive during "
-                                "listening slot: %s",
-                                result.GetErrorMessage().c_str());
-                        }
-                    } else {
-                        Result result =
-                            hardware_->setState(radio::RadioState::kSleep);
-                        if (!result) {
-                            LOG_WARNING(
-                                "Failed to set radio to sleep state: %s",
-                                result.GetErrorMessage().c_str());
-                        }
-                    }
-                } else if (event->getType() ==
-                           radio::RadioEventType::kTransmitted) {
-                    // After TX in a listening window (subslotted or RX slot),
-                    // return to RX to catch later transmissions in the slot.
-                    if (in_subslotted_slot_ || in_rx_slot_) {
-                        Result result =
-                            hardware_->setState(radio::RadioState::kReceive);
-                        if (!result) {
-                            LOG_WARNING(
-                                "Failed to set radio to receive after TX "
-                                "in listening slot: %s",
-                                result.GetErrorMessage().c_str());
-                        }
-                    } else {
-                        Result result =
-                            hardware_->setState(radio::RadioState::kSleep);
-                        if (!result) {
-                            LOG_WARNING(
-                                "Failed to set radio to sleep state: %s",
-                                result.GetErrorMessage().c_str());
-                        }
-                    }
-                    LOG_DEBUG("Processed radio event for transmitted message");
-                } else {
-                    LOG_DEBUG("Processed radio event with message of type %d",
-                              static_cast<int>(event->getType()));
+        switch (event->getType()) {
+            case radio::RadioEventType::kReceived: {
+                const BaseMessage* message = event->getMessage();
+                if (!message) {
+                    LOG_DEBUG("Received radio event without message");
+                    break;
                 }
+                network_service_->ProcessReceivedMessage(
+                    *message, event->getTimestamp(), event->getRssi(),
+                    event->getSnr());
+                // Stay in RX for the rest of any listening window (a
+                // subslotted slot or an RX/CONTROL_RX/SYNC_BEACON_RX slot)
+                // so a later transmission in the same slot is still caught.
+                // Sleeping after the first packet drops any neighbour whose
+                // packet arrives later in the window.
+                SetRadioStateAfterEvent(
+                    "Failed to keep radio in receive during listening slot");
+                break;
             }
-        } else {
-            // TODO: Handle radio events without messages
-            LOG_DEBUG("Received radio event without message");
+            case radio::RadioEventType::kTransmitted:
+                // After TX in a listening window (subslotted or RX slot),
+                // return to RX to catch later transmissions in the slot.
+                SetRadioStateAfterEvent(
+                    "Failed to set radio to receive after TX in listening "
+                    "slot");
+                LOG_DEBUG("Processed radio event for transmitted message");
+                break;
+            default:
+                LOG_DEBUG("Processed radio event of type %d",
+                          static_cast<int>(event->getType()));
+                break;
         }
+    }
+}
+
+void LoRaMeshProtocol::SetRadioStateAfterEvent(
+    const char* receive_failure_text) {
+    const bool listening = in_subslotted_slot_ || in_rx_slot_;
+    Result result = hardware_->setState(listening ? radio::RadioState::kReceive
+                                                  : radio::RadioState::kSleep);
+    if (!result) {
+        LOG_WARNING("%s: %s",
+                    listening ? receive_failure_text
+                              : "Failed to set radio to sleep state",
+                    result.GetErrorMessage().c_str());
     }
 }
 
@@ -2361,15 +2371,14 @@ void LoRaMeshProtocol::DrainRadioEventQueue() {
         return;
     }
 
-    radio::RadioEvent* raw_event_ptr = nullptr;
+    QueuedRadioEvent queued;
 
     // Drain all remaining events from the queue
-    while (GetRTOS().ReceiveFromQueue(radio_event_queue_, &raw_event_ptr, 0) ==
+    while (GetRTOS().ReceiveFromQueue(radio_event_queue_, &queued, 0) ==
                os::QueueResult::kOk &&
-           raw_event_ptr != nullptr) {
-        // Wrap in unique_ptr for automatic cleanup
-        std::unique_ptr<radio::RadioEvent> event(raw_event_ptr);
-        // Event is automatically cleaned up when it goes out of scope
+           queued.object != nullptr) {
+        // The event is released when its owner goes out of scope
+        radio::RadioEventPtr event = utils::Attach(queued);
     }
 }
 

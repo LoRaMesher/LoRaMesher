@@ -17,7 +17,7 @@ class BaseMessageTest : public ::testing::Test {
     static constexpr AddressType src = 0x5678;
     static const inline std::vector<uint8_t> payload{0x01, 0x02, 0x03};
 
-    std::unique_ptr<BaseMessage> msg_ptr;
+    MessagePtr msg_ptr;
 
     void SetUp() override { CreateMessage(); }
 
@@ -222,7 +222,7 @@ TEST_F(BaseMessageTest, CreateErrorTest) {
 
 // Test chained operations
 TEST_F(BaseMessageTest, ChainedOperationsTest) {
-    std::vector<std::unique_ptr<BaseMessage>> messages;
+    std::vector<MessagePtr> messages;
 
     // Create and move messages in a chain
     for (int i = 0; i < 10; ++i) {
