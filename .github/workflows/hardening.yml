@@ -7,6 +7,12 @@ on: [push, pull_request]
 permissions:
   contents: read
 
+# A newer push to the same pull request cancels the runs of the older one.
+# Runs of a push to a branch are never cancelled.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.sha }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
   # Compiles src/ with g++ and fails on a finding in a warning class that has
   # none today (scripts/check_warnings.sh lists the classes).
