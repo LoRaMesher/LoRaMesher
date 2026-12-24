@@ -468,6 +468,17 @@ entry. For active direct neighbours this self-report takes precedence over the
 `control_slot_index` relayed in other nodes' entries, because the data band
 (§5.1) assigns a neighbour's data slots by that index.
 
+**Network filter**: a node in JOINING, NORMAL_OPERATION or NETWORK_MANAGER state
+discards a ROUTE_TABLE whose `network_manager` is non-zero and differs from the
+manager it follows. The sender belongs to another network, or to the other half
+of a split network, and runs on another schedule: it does not become a
+neighbour, its control slot index and its routes are not stored, and it does not
+count as a node of this network. After a manager change inside one network a
+member follows the new manager from the first sync beacon it accepts, and takes
+the routing tables of the nodes that already follow it from then on. Nodes
+without a network (DISCOVERY, FAULT_RECOVERY, NM_ELECTION) accept every
+ROUTE_TABLE.
+
 **Usage in Distance-Vector Protocol**:
 1. Each node broadcasts routing table during CONTROL_TX slots
 2. Version increments enable delta updates and loop detection
