@@ -50,6 +50,9 @@ class SyncBeaconService {
         uint16_t guard_time_ms = 0;           ///< config_.guard_time_ms
         uint16_t slot_count = 0;              ///< total slots in the superframe
         uint8_t allocated_control_slots = 0;  ///< advertised node count
+        bool versioned_beacon = false;  ///< originate the versioned layout
+        uint8_t layout_flags = 0;       ///< layout flags the manager announces
+        uint8_t config_hash = 0;        ///< hash of the shared configuration
     };
 
     /// Coordinator callbacks. Kept to genuine collaborator operations.

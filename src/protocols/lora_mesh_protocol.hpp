@@ -219,6 +219,13 @@ class LoRaMeshProtocol : public Protocol {
     void SetDataReceivedExCallback(
         lora_mesh::NetworkService::DataReceivedExCallback callback);
 
+    /** @brief Register the callback for networks this node cannot join */
+    void SetIncompatibleNetworkCallback(
+        lora_mesh::NetworkService::IncompatibleNetworkCallback callback);
+
+    /** @brief Number of sync beacons refused as incompatible */
+    uint32_t GetIncompatibleBeaconCount() const;
+
     /**
      * @brief Pause all protocol services
      *

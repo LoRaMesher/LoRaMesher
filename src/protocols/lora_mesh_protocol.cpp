@@ -318,6 +318,7 @@ Result LoRaMeshProtocol::Configure(const LoRaMeshProtocolConfig& config) {
         config.getConsecutiveMissedForInactivation();
     net_config.min_consecutive_for_reactivation =
         config.getMinConsecutiveForReactivation();
+    net_config.versioned_beacon = config.getVersionedBeacon();
 
     Result result = network_service_->Configure(net_config);
     if (!result) {
@@ -674,6 +675,18 @@ void LoRaMeshProtocol::SetDataReceivedExCallback(
     if (network_service_) {
         network_service_->SetDataReceivedExCallback(std::move(callback));
     }
+}
+
+void LoRaMeshProtocol::SetIncompatibleNetworkCallback(
+    lora_mesh::NetworkService::IncompatibleNetworkCallback callback) {
+    if (network_service_) {
+        network_service_->SetIncompatibleNetworkCallback(std::move(callback));
+    }
+}
+
+uint32_t LoRaMeshProtocol::GetIncompatibleBeaconCount() const {
+    return network_service_ ? network_service_->GetIncompatibleBeaconCount()
+                            : 0;
 }
 
 Result LoRaMeshProtocol::Pause() {

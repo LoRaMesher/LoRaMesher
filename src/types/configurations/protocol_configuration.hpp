@@ -586,6 +586,26 @@ class LoRaMeshProtocolConfig : public BaseProtocolConfig {
     }
 
     /**
+     * @brief Select the sync beacon format the node speaks
+     *
+     * With the versioned beacon the manager announces a wire version, layout
+     * flags and a hash of the shared slot configuration, and a node refuses a
+     * network whose values it does not match. Every node of a network must
+     * use the same setting: a node with the versioned beacon and a node
+     * without it do not join each other. The network depth is limited to
+     * 15 hops with the versioned beacon.
+     *
+     * @param enabled True for the versioned beacon (type 0x41), false for
+     *        the unversioned one (type 0x46, the default)
+     */
+    void setVersionedBeacon(bool enabled) { versioned_beacon_ = enabled; }
+
+    /**
+     * @brief Whether the node speaks the versioned sync beacon
+     */
+    bool getVersionedBeacon() const { return versioned_beacon_; }
+
+    /**
      * @brief Get the subslot config for sync beacon slots
      *
      * @return const SubslotConfig& Sync beacon subslot configuration
@@ -657,6 +677,9 @@ class LoRaMeshProtocolConfig : public BaseProtocolConfig {
         }
         if (max_hops_ > kMaxHopsLimit) {
             return "Max hops too large (maximum 16)";
+        }
+        if (versioned_beacon_ && max_hops_ > wire::kMaxPackedHops) {
+            return "Max hops too large for the versioned beacon (maximum 15)";
         }
         if (guard_time_ms_ < 10) {
             return "Guard time too short (minimum 10ms)";
@@ -758,6 +781,7 @@ class LoRaMeshProtocolConfig : public BaseProtocolConfig {
     std::shared_ptr<storage::IStateStore> state_store_;
     /// When a member deep-sleeps (disabled by default)
     power::DeepSleepPolicy deep_sleep_policy_;
+    bool versioned_beacon_ = false;  ///< Speak the versioned sync beacon
 
     /// Subslot config for sync beacon TX slots (ADDRESS_HASH by default).
     /// A deterministic per-superframe hash of the address reshuffles same-hop

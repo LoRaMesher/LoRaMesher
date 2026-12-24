@@ -864,6 +864,36 @@ class NetworkService : public INetworkService {
      */
     void SetDataReceivedExCallback(DataReceivedExCallback callback);
 
+    /// Callback that reports a network whose sync beacons this node refuses
+    using IncompatibleNetworkCallback =
+        std::function<void(const wire::IncompatibleNetwork&)>;
+
+    /**
+     * @brief Register the callback for networks this node cannot join
+     *
+     * Called from the protocol task, once per network and reason, when a
+     * sync beacon has another format, wire version, layout or shared
+     * configuration than this node.
+     *
+     * @param callback Callback, or nullptr to remove it
+     */
+    void SetIncompatibleNetworkCallback(IncompatibleNetworkCallback callback);
+
+    /**
+     * @brief Number of sync beacons refused as incompatible
+     */
+    uint32_t GetIncompatibleBeaconCount() const;
+
+    /**
+     * @brief Compare a sync beacon with the format this node speaks
+     *
+     * @param message Received sync beacon of either type
+     * @return wire::IncompatibleNetwork Reason kNone when the node may
+     *         synchronise to the beacon, otherwise why it may not
+     */
+    wire::IncompatibleNetwork CheckBeaconCompatibility(
+        const BaseMessage& message) const;
+
     /**
      * @brief Advance reliable-delivery retransmission timers
      *
@@ -1912,6 +1942,20 @@ class NetworkService : public INetworkService {
 
     // Reliable delivery / group multicast subsystem
     DataReceivedExCallback data_received_ex_callback_;
+
+    /**
+     * @brief Count a refused sync beacon and report its network once
+     *
+     * @param info Network and reason of the refusal
+     */
+    void ReportIncompatibleNetwork(const wire::IncompatibleNetwork& info);
+
+    IncompatibleNetworkCallback incompatible_network_callback_;
+    /// Sync beacons refused as incompatible
+    uint32_t incompatible_beacon_count_ = 0;
+    /// Networks and reasons already reported to the application
+    std::array<wire::IncompatibleNetwork, 4> reported_incompatible_{};
+    size_t next_reported_incompatible_ = 0;
 
     /// Deliver a received payload addressed to @p dest (this node, a group or
     /// broadcast) to both the legacy and extended callbacks.

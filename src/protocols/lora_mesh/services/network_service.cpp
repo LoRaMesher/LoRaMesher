@@ -234,6 +234,9 @@ SyncBeaconService::Context NetworkService::MakeSyncContext() const {
     ctx.guard_time_ms = config_.guard_time_ms;
     ctx.slot_count = GetSlotCount();
     ctx.allocated_control_slots = GetAllocatedControlSlots();
+    ctx.versioned_beacon = config_.versioned_beacon;
+    ctx.layout_flags = wire::kSupportedLayoutFlags;
+    ctx.config_hash = config_.slots.ConfigHash();
     return ctx;
 }
 
@@ -1272,6 +1275,7 @@ Result NetworkService::ProcessReceivedMessage(const BaseMessage& message,
             return ProcessSlotAllocation(message, reception_timestamp);
 
         case MessageType::SYNC_BEACON:
+        case MessageType::SYNC_BEACON_VERSIONED:
             return ProcessSyncBeacon(message, reception_timestamp);
 
         case MessageType::NM_CLAIM:
@@ -3314,8 +3318,107 @@ bool IsPlausibleSyncBeacon(const SyncBeaconMessage& beacon) {
 
 }  // namespace
 
+wire::IncompatibleNetwork NetworkService::CheckBeaconCompatibility(
+    const BaseMessage& message) const {
+    wire::IncompatibleNetwork info;
+    const bool versioned_frame =
+        message.GetType() == MessageType::SYNC_BEACON_VERSIONED;
+    if (!versioned_frame && !config_.versioned_beacon) {
+        return info;
+    }
+
+    if (versioned_frame && config_.versioned_beacon &&
+        message.GetPayload().size() !=
+            SyncBeaconHeader::SyncBeaconFieldsSize()) {
+        info.reason = wire::BeaconRefusal::kSize;
+        info.seen = static_cast<uint8_t>(message.GetPayload().size());
+        info.expected =
+            static_cast<uint8_t>(SyncBeaconHeader::SyncBeaconFieldsSize());
+        return info;
+    }
+
+    // Only the network and its manager are read from a beacon of the other
+    // format, never its timing
+    auto beacon = SyncBeaconMessage::CreateFromBaseMessage(message);
+    if (beacon) {
+        info.network_id = beacon->GetNetworkId();
+        info.network_manager = beacon->GetNetworkManager();
+    }
+
+    if (versioned_frame != config_.versioned_beacon) {
+        info.reason = versioned_frame ? wire::BeaconRefusal::kVersionedFormat
+                                      : wire::BeaconRefusal::kLegacyFormat;
+        info.seen = beacon ? beacon->GetHeader().GetWireVersion() : 0;
+        info.expected = config_.versioned_beacon ? wire::kWireVersion : 0;
+        return info;
+    }
+    if (!beacon) {
+        return info;
+    }
+
+    const SyncBeaconHeader& header = beacon->GetHeader();
+    if (header.GetWireVersion() != wire::kWireVersion) {
+        info.reason = wire::BeaconRefusal::kWireVersion;
+        info.seen = header.GetWireVersion();
+        info.expected = wire::kWireVersion;
+    } else if ((header.GetLayoutFlags() & ~wire::kSupportedLayoutFlags) != 0) {
+        info.reason = wire::BeaconRefusal::kLayoutFlags;
+        info.seen = header.GetLayoutFlags();
+        info.expected = wire::kSupportedLayoutFlags;
+    } else if (header.GetConfigHash() != wire::kConfigHashUnchecked &&
+               header.GetConfigHash() != config_.slots.ConfigHash()) {
+        info.reason = wire::BeaconRefusal::kConfigHash;
+        info.seen = header.GetConfigHash();
+        info.expected = config_.slots.ConfigHash();
+    }
+    return info;
+}
+
+void NetworkService::ReportIncompatibleNetwork(
+    const wire::IncompatibleNetwork& info) {
+    if (incompatible_beacon_count_ < UINT32_MAX) {
+        ++incompatible_beacon_count_;
+    }
+    for (const auto& reported : reported_incompatible_) {
+        if (reported.reason == info.reason &&
+            reported.network_id == info.network_id) {
+            return;
+        }
+    }
+    reported_incompatible_[next_reported_incompatible_] = info;
+    next_reported_incompatible_ =
+        (next_reported_incompatible_ + 1) % reported_incompatible_.size();
+
+    LOG_WARNING(
+        "Incompatible network 0x%04X (manager 0x%04X): reason %d, beacon "
+        "value %u, expected %u",
+        info.network_id, info.network_manager, static_cast<int>(info.reason),
+        static_cast<unsigned>(info.seen), static_cast<unsigned>(info.expected));
+    if (incompatible_network_callback_) {
+        incompatible_network_callback_(info);
+    }
+}
+
+void NetworkService::SetIncompatibleNetworkCallback(
+    IncompatibleNetworkCallback callback) {
+    incompatible_network_callback_ = std::move(callback);
+}
+
+uint32_t NetworkService::GetIncompatibleBeaconCount() const {
+    return incompatible_beacon_count_;
+}
+
 Result NetworkService::ProcessSyncBeacon(const BaseMessage& message,
                                          uint32_t reception_timestamp) {
+    // A beacon of another format, version, layout or configuration changes
+    // no state
+    const wire::IncompatibleNetwork incompatible =
+        CheckBeaconCompatibility(message);
+    if (incompatible.reason != wire::BeaconRefusal::kNone) {
+        ReportIncompatibleNetwork(incompatible);
+        return Result::Success();
+    }
+
     // A manager never synchronizes to another node's superframe. It reacts to
     // a beacon in two cases: a foreign network (merge path), and its own
     // network announced under another manager.
@@ -4135,6 +4238,9 @@ void NetworkService::ResetNetworkState() {
     ResetJoinRounds();
     settled_superframes_ = 0;
     relayed_joiner_ = 0;
+    incompatible_beacon_count_ = 0;
+    reported_incompatible_ = {};
+    next_reported_incompatible_ = 0;
     sleep_tally_ = {};
     reliable_messaging_->Reset();
     message_cache_.Reset();
