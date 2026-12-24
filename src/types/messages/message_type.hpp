@@ -48,13 +48,14 @@ enum class MessageType : uint8_t {
     ROUTE_TABLE = 0x32,  ///< 0011 0010: Routing table update
 
     // System messages (0x4x)
-    SYNC = 0x41,             ///< 0100 0001: Synchronization packet
-    JOIN_REQUEST = 0x42,     ///< 0100 0010: Request to join network
-    JOIN_RESPONSE = 0x43,    ///< 0100 0011: Response to join request
-    SLOT_REQUEST = 0x44,     ///< 0100 0100: Request for slot allocation
-    SLOT_ALLOCATION = 0x45,  ///< 0100 0101: Slot allocation response
-    SYNC_BEACON = 0x46,      ///< 0100 0110: Multi-hop sync beacon
-    NM_CLAIM = 0x47,         ///< 0100 0111: Network Manager election claim
+    SYNC = 0x41,                   ///< 0100 0001: Versioned sync beacon
+    SYNC_BEACON_VERSIONED = SYNC,  ///< Sync beacon with version, flags, hash
+    JOIN_REQUEST = 0x42,           ///< 0100 0010: Request to join network
+    JOIN_RESPONSE = 0x43,          ///< 0100 0011: Response to join request
+    SLOT_REQUEST = 0x44,           ///< 0100 0100: Request for slot allocation
+    SLOT_ALLOCATION = 0x45,        ///< 0100 0101: Slot allocation response
+    SYNC_BEACON = 0x46,  ///< 0100 0110: Unversioned multi-hop sync beacon
+    NM_CLAIM = 0x47,     ///< 0100 0111: Network Manager election claim
 };
 
 /**
