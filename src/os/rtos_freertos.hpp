@@ -401,22 +401,21 @@ class RTOSFreeRTOS : public RTOS {
     }
 
     /**
-     * @brief Creates a system-level binary semaphore (identical to CreateBinarySemaphore on ESP32)
+     * @brief Creates a system-level lock as a FreeRTOS mutex
      *
-     * On real hardware, system and application semaphores are identical.
-     * The distinction only matters in desktop mock for virtual time handling.
+     * The mutex has priority inheritance: while a low-priority task holds it,
+     * that task runs at the priority of the highest task waiting for it. It
+     * is created available, and the task that takes it must be the one that
+     * gives it back. It must not be used from an interrupt handler.
      *
      * @return Handle to the created system semaphore
      */
     SemaphoreHandle_t CreateSystemSemaphore() override {
-        SemaphoreHandle_t semaphore = CreateBinarySemaphore();
-
-        GiveSystemSemaphore(semaphore);
-        return semaphore;
+        return xSemaphoreCreateMutex();
     }
 
     /**
-     * @brief Takes a system semaphore (identical to TakeSemaphore on ESP32)
+     * @brief Takes a system semaphore
      *
      * @param semaphore Handle to the system semaphore
      * @param timeout Maximum time to wait in milliseconds
@@ -428,7 +427,9 @@ class RTOSFreeRTOS : public RTOS {
     }
 
     /**
-     * @brief Gives a system semaphore (identical to GiveSemaphore on ESP32)
+     * @brief Gives a system semaphore
+     *
+     * Called by the task that took it.
      *
      * @param semaphore Handle to the system semaphore
      * @return true if successful, false otherwise
@@ -438,7 +439,7 @@ class RTOSFreeRTOS : public RTOS {
     }
 
     /**
-     * @brief Deletes a system semaphore (identical to DeleteSemaphore on ESP32)
+     * @brief Deletes a system semaphore
      *
      * @param semaphore Handle to the system semaphore to delete
      */

@@ -1896,7 +1896,7 @@ class RTOSMock : public RTOS {
     }
 
     /**
-     * @brief Creates a system-level binary semaphore using wall-clock time.
+     * @brief Creates a system-level mutex using wall-clock time.
      *
      * System semaphores explicitly bypass virtual-time mode and always operate
      * on real (wall-clock) time. This is required for infrastructure components

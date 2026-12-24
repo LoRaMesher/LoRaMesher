@@ -292,7 +292,7 @@ class Logger {
    private:
     std::atomic<LogLevel> min_log_level_{LogLevel::kDebug};
     std::unique_ptr<LogHandler> handler_;
-    // Binary semaphore for thread safety using RTOS abstraction
+    // Mutex with priority inheritance, from the RTOS abstraction
     os::SemaphoreHandle_t logger_semaphore_;
     // Shutdown flag to prevent logging during destruction (atomic for thread safety)
     std::atomic<bool> shutdown_requested_{false};
