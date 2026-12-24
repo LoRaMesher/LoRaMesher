@@ -9,11 +9,14 @@
 
 #include <algorithm>
 #include <atomic>
+#include <cstring>
 #include <memory>
 #include <thread>
 #include <vector>
 
 #include "protocols/lora_mesh/services/slot_scheduler.hpp"
+#include "utils/alloc_counter.hpp"
+#include "utils/logger.hpp"
 
 namespace loramesher {
 namespace protocols {
@@ -573,6 +576,96 @@ TEST_F(SlotSchedulerTest, SnapshotIsConsistentDuringConcurrentRebuilds) {
     writer.join();
 
     EXPECT_EQ(torn, 0u);
+}
+
+/// Log handler that records the shape of what it is given, and the heap
+/// allocations made around the slot table dump, without allocating itself.
+class LineShapeHandler : public LogHandler {
+   public:
+    void Write(LogLevel /*level*/, const char* /*node_addr*/,
+               const char* message) override {
+        const size_t length = std::strlen(message);
+        ++lines_;
+        longest_ = std::max(longest_, length);
+        if (std::strchr(message, '\n') != nullptr) {
+            ++lines_with_newline_;
+        }
+        if (std::strncmp(message, "SlotTable[", 10) == 0) {
+            ++table_headers_;
+            in_table_ = true;
+            allocations_before_table_ = allocations_at_last_line_;
+        } else if (in_table_ && length > 2 && message[2] == '|') {
+            ++table_rows_;
+        } else if (in_table_ && std::strncmp(message, "  ", 2) == 0) {
+            ++table_detail_lines_;
+        } else {
+            if (in_table_) {
+                allocations_after_table_ = test::t_allocation_count;
+            }
+            in_table_ = false;
+        }
+        allocations_at_last_line_ = test::t_allocation_count;
+    }
+
+    void Flush() override {}
+
+    size_t lines_ = 0;
+    size_t longest_ = 0;
+    size_t lines_with_newline_ = 0;
+    size_t table_headers_ = 0;
+    size_t table_rows_ = 0;
+    size_t table_detail_lines_ = 0;
+    /// Allocation count at the line written before the table header.
+    size_t allocations_before_table_ = 0;
+    /// Allocation count at the first line written after the table.
+    size_t allocations_after_table_ = 0;
+
+   private:
+    bool in_table_ = false;
+    size_t allocations_at_last_line_ = 0;
+};
+
+/**
+ * @brief The slot table dump is one log line per row, each within the logger
+ * line length, no heap block is allocated between the line before the dump
+ * and the line after it, and a run-time level above DEBUG leaves it out.
+ */
+TEST_F(SlotSchedulerTest, SlotTableDumpIsLineByLineAndDoesNotAllocate) {
+    SlotScheduler::Context ctx = NmContext();
+    for (AddressType address = 2; address <= 9; ++address) {
+        NetworkNodeRoute node(address, address, /*hops=*/1, /*quality=*/200,
+                              /*time=*/0);
+        node.routing_entry.allocated_data_slots = 2;
+        nodes_.push_back(node);
+    }
+    ctx.beacon_node_count = static_cast<uint8_t>(nodes_.size() + 1);
+
+    auto handler = std::make_unique<LineShapeHandler>();
+    auto* shape = handler.get();
+    std::unique_ptr<LogHandler> previous = LOG.SetHandler(std::move(handler));
+
+    LOG.SetLogLevel(LogLevel::kInfo);
+    EXPECT_TRUE(MakeScheduler()->UpdateSlotTableIfDirty(ctx, true).IsSuccess());
+    const size_t headers_at_info = shape->table_headers_;
+    const size_t lines_at_info = shape->lines_;
+
+    LOG.SetLogLevel(LogLevel::kDebug);
+    auto scheduler = MakeScheduler();
+    EXPECT_TRUE(scheduler->UpdateSlotTableIfDirty(ctx, true).IsSuccess());
+    const uint16_t slot_count = scheduler->GetSlotCount();
+
+    // The handler stays alive until its counters have been read.
+    std::unique_ptr<LogHandler> recording = LOG.SetHandler(std::move(previous));
+
+    EXPECT_EQ(headers_at_info, 0u);
+    EXPECT_GE(lines_at_info, 1u);
+    EXPECT_EQ(shape->table_headers_, 1u);
+    EXPECT_EQ(shape->table_rows_, (slot_count + 19u) / 20u);
+    EXPECT_GE(shape->table_detail_lines_, 1u);
+    EXPECT_EQ(shape->lines_with_newline_, 0u);
+    EXPECT_LT(shape->longest_, static_cast<size_t>(LOGGER_BUFFER_SIZE));
+    EXPECT_EQ(shape->allocations_after_table_,
+              shape->allocations_before_table_);
 }
 
 }  // namespace

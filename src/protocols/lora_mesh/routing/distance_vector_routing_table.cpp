@@ -1371,10 +1371,17 @@ void DistanceVectorRoutingTable::SetLogRoutingCapabilities(bool enable) {
 std::string DistanceVectorRoutingTable::FormatRouteEntry(
     const types::protocols::lora_mesh::NetworkNodeRoute& node,
     bool include_caps) {
-    char buf[160];
+    char buf[kRouteEntryLineSize];
+    FormatRouteEntry(node, include_caps, buf, sizeof(buf));
+    return std::string(buf);
+}
+
+void DistanceVectorRoutingTable::FormatRouteEntry(
+    const types::protocols::lora_mesh::NetworkNodeRoute& node,
+    bool include_caps, char* buf, size_t buf_size) {
     if (include_caps) {
         std::snprintf(
-            buf, sizeof(buf),
+            buf, buf_size,
             "RTENTRY dest=0x%04X via=0x%04X hops=%d quality=%d active=%d nm=%d "
             "cap=0x%02X slots=%d",
             node.routing_entry.destination, node.next_hop,
@@ -1384,18 +1391,26 @@ std::string DistanceVectorRoutingTable::FormatRouteEntry(
             node.routing_entry.allocated_data_slots);
     } else {
         std::snprintf(
-            buf, sizeof(buf),
+            buf, buf_size,
             "RTENTRY dest=0x%04X via=0x%04X hops=%d quality=%d active=%d nm=%d",
             node.routing_entry.destination, node.next_hop,
             node.routing_entry.hop_count, node.routing_entry.link_quality,
             node.is_active ? 1 : 0, node.is_network_manager ? 1 : 0);
     }
-    return std::string(buf);
 }
 
 void DistanceVectorRoutingTable::LogRouteEntry(
     const types::protocols::lora_mesh::NetworkNodeRoute& node) {
-    LOG_DEBUG("%s", FormatRouteEntry(node, log_capabilities_).c_str());
+#if LORAMESHER_LOG_LEVEL > 0
+    (void)node;
+#else
+    if (!LOG.IsEnabled(LogLevel::kDebug)) {
+        return;
+    }
+    char line[kRouteEntryLineSize];
+    FormatRouteEntry(node, log_capabilities_, line, sizeof(line));
+    LOG.LogRaw(LogLevel::kDebug, line);
+#endif
 }
 
 }  // namespace lora_mesh

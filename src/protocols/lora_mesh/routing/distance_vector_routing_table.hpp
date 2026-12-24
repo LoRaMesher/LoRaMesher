@@ -121,6 +121,24 @@ class DistanceVectorRoutingTable : public IRoutingTable {
         const types::protocols::lora_mesh::NetworkNodeRoute& node,
         bool include_caps);
 
+    /// Size of a buffer that holds any RTENTRY line with its terminator.
+    static constexpr size_t kRouteEntryLineSize = 128;
+
+    /**
+     * @brief Format a single RTENTRY log line into a caller's buffer.
+     *
+     * Writes the same text as the overload that returns a string, without
+     * allocating. The text is cut to fit @p buf_size and always terminated.
+     *
+     * @param node The route entry to format
+     * @param include_caps Whether to append capability/slot fields
+     * @param buf Destination buffer
+     * @param buf_size Size of @p buf in bytes, kRouteEntryLineSize fits all
+     */
+    static void FormatRouteEntry(
+        const types::protocols::lora_mesh::NetworkNodeRoute& node,
+        bool include_caps, char* buf, size_t buf_size);
+
     void SetRouteUpdateCallback(RouteUpdateCallback callback) override;
 
     void SetMaxNodes(size_t max_nodes) override;
