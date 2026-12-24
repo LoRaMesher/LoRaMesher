@@ -382,7 +382,8 @@ size_t ResumeSnapshotCodec::EncodedSize(const ResumeSnapshot& snapshot) {
 }
 
 size_t ResumeSnapshotCodec::WorstCaseSize(size_t network_nodes,
-                                          size_t superframe_slots) {
+                                          size_t superframe_slots,
+                                          bool authenticated) {
     const size_t routes = std::min(network_nodes, kMaxRoutes);
     const size_t streams = std::min(network_nodes, kMaxSequenceStreams);
     const size_t slots = std::min(superframe_slots, kMaxSlots);
@@ -393,7 +394,8 @@ size_t ResumeSnapshotCodec::WorstCaseSize(size_t network_nodes,
            routes * (kRouteSize + kLinkStatsSize + kPathRttSize) + 1 +
            streams * kSequenceStreamSize + 1 +
            kMaxDeliveryStreams * kDeliveryStreamSize + 1 +
-           kMaxSeenMessages * kSeenMessageSize + 1 + kCrcSize;
+           kMaxSeenMessages * kSeenMessageSize + 1 + kCrcSize +
+           (authenticated ? ResumeSnapshot::kSecurityStateSize : 0);
 }
 
 bool ResumeSnapshotCodec::HasMagic(std::span<const uint8_t> data) {

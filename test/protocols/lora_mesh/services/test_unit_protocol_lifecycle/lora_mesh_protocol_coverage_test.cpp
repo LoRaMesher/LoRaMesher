@@ -31,6 +31,7 @@
 #include "types/messages/base_message.hpp"
 #include "types/messages/message_type.hpp"
 #include "types/storage/memory_state_store.hpp"
+#include "types/storage/resume_snapshot_codec.hpp"
 
 namespace loramesher {
 namespace test {
@@ -993,6 +994,32 @@ TEST(ResumeStateCapacityTest, NothingToCheckWithoutDeepSleep) {
     no_store.setStateStore(nullptr);
     EXPECT_TRUE(
         protocols::LoRaMeshProtocol::CheckResumeStateCapacity(no_store));
+}
+
+/**
+ * A node in authenticated mode saves 31 bytes more, so a store that just
+ * holds the state of a network with the mode off is reported with it on.
+ * Lean: cost_snapshot_bytes.
+ */
+TEST(ResumeStateCapacityTest, AuthenticatedModeCountsItsState) {
+    const size_t plain_size =
+        storage::ResumeSnapshotCodec::WorstCaseSize(11, 512);
+    LoRaMeshProtocolConfig config = DeepSleepConfig(11, 512, plain_size);
+    EXPECT_TRUE(protocols::LoRaMeshProtocol::CheckResumeStateCapacity(config));
+
+    config.setSecurityMode(security::SecurityMode::kAuthenticated);
+    const Result result =
+        protocols::LoRaMeshProtocol::CheckResumeStateCapacity(config);
+    ASSERT_FALSE(result);
+    const std::string message = result.GetErrorMessage();
+    EXPECT_NE(message.find(std::to_string(plain_size + 31) + " bytes"),
+              std::string::npos)
+        << message;
+    EXPECT_NE(message.find("up to 10 nodes"), std::string::npos) << message;
+
+    LoRaMeshProtocolConfig larger = DeepSleepConfig(11, 512, plain_size + 31);
+    larger.setSecurityMode(security::SecurityMode::kAuthenticated);
+    EXPECT_TRUE(protocols::LoRaMeshProtocol::CheckResumeStateCapacity(larger));
 }
 
 TEST(ResumeStateCapacityTest, StoreRefusesABlobAboveItsCapacity) {

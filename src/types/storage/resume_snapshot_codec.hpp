@@ -115,9 +115,12 @@ class ResumeSnapshotCodec {
      *
      * @param network_nodes Nodes the routing table can hold
      * @param superframe_slots Slots of the superframe the member follows
+     * @param authenticated The snapshot ends with the state of the
+     *        authenticated mode
      * @return Size in bytes
      */
-    static size_t WorstCaseSize(size_t network_nodes, size_t superframe_slots);
+    static size_t WorstCaseSize(size_t network_nodes, size_t superframe_slots,
+                                bool authenticated = false);
 
     /**
      * @brief Encode a snapshot

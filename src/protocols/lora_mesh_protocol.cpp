@@ -2224,17 +2224,20 @@ Result LoRaMeshProtocol::CheckResumeStateCapacity(
     const size_t superframe_slots =
         std::min<size_t>(slots.max_superframe_slots, kMaxSuperframeSlots);
     const size_t nodes = config.getMaxNetworkNodes();
-    const size_t worst_case =
-        storage::ResumeSnapshotCodec::WorstCaseSize(nodes, superframe_slots);
+    // A node in authenticated mode saves the state of the mode as well
+    const bool authenticated =
+        config.getSecurityMode() == security::SecurityMode::kAuthenticated;
+    const size_t worst_case = storage::ResumeSnapshotCodec::WorstCaseSize(
+        nodes, superframe_slots, authenticated);
     const size_t capacity = store->Capacity();
     if (worst_case <= capacity) {
         return Result::Success();
     }
     // Largest network of the same superframe whose state always fits
     size_t fitting_nodes = 0;
-    while (fitting_nodes < nodes &&
-           storage::ResumeSnapshotCodec::WorstCaseSize(
-               fitting_nodes + 1, superframe_slots) <= capacity) {
+    while (fitting_nodes < nodes && storage::ResumeSnapshotCodec::WorstCaseSize(
+                                        fitting_nodes + 1, superframe_slots,
+                                        authenticated) <= capacity) {
         ++fitting_nodes;
     }
     return Result(

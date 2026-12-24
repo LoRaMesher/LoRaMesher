@@ -886,6 +886,12 @@ TEST(ResumeSnapshotCodecTest, WorstCaseSizeIsTheSizeOfAFullSnapshot) {
         ASSERT_FALSE(blob.empty());
         EXPECT_EQ(ResumeSnapshotCodec::WorstCaseSize(nodes, slots),
                   blob.size());
+
+        // With the state of the authenticated mode
+        ResumeSnapshot authenticated = MakeFullSnapshot(nodes, slots);
+        authenticated.security.assign(ResumeSnapshot::kSecurityStateSize, 0x11);
+        EXPECT_EQ(ResumeSnapshotCodec::WorstCaseSize(nodes, slots, true),
+                  EncodeOrFail(authenticated).size());
     }
 }
 
