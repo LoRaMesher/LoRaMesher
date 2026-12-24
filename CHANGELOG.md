@@ -141,6 +141,14 @@ Behaviour changes a user can notice:
   stream anew. A warm restart takes the stored epoch plus one. A cold start
   draws its epoch, so it still repeats the previous one about once in 256
   restarts. See `PROTOCOL_SPEC.md` 3.2.6.
+- A broadcast, group or forwarded data message is no longer dropped as a
+  duplicate when its sender's 8-bit sequence comes back to a number a
+  neighbour cached long ago (#238). Each entry of the duplicate cache keeps
+  the time it was recorded and counts for `initial TTL × queue depth ×
+  superframe` only (100 superframes with the defaults), the longest time a
+  copy can still arrive. A sender that uses 256 numbers faster than that is
+  not covered. The cache takes 256 bytes (was 128) and a resume snapshot up
+  to 128 bytes more. No frame changes. See `PROTOCOL_SPEC.md` 3.2.6.
 - A sync beacon announcing a slot duration of 0 ms is discarded. It used to
   stop the node with a division by zero (#162).
 - A node no longer advertises the reception quality measured by a neighbour,

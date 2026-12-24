@@ -674,7 +674,7 @@ User payload: up to 245 bytes, less when `max_packet_size` is lower
 
 **Broadcast Behavior**:
 - Each receiving node delivers to the application layer AND re-broadcasts with TTL-1
-- De-duplication: 32-entry circular cache keyed on `(source, seq_num)` prevents duplicate delivery
+- De-duplication: 32-entry circular cache keyed on `(source, seq_num)` prevents duplicate delivery. An entry counts for the duplicate lifetime only (see below)
 - A single per-node sequence counter numbers every link-layer packet a node originates (DATA, DATA_BROADCAST, DATA_GROUP and each DATA_RELIABLE attempt)
 - The counter starts at a random value on a cold start, so a restarted node rarely reuses a number its neighbours still cache. A warm restart continues the stored count
 - Messages with TTL ≤ 1 are delivered but not forwarded
@@ -683,6 +683,16 @@ User payload: up to 245 bytes, less when `max_packet_size` is lower
 - TTL prevents infinite forwarding loops during routing convergence
 - Sequence number + de-duplication cache detects messages already seen
 - Own messages heard back are silently dropped (source == self check)
+
+**Duplicate Lifetime** (link-level de-duplication of DATA, DATA_BROADCAST and DATA_GROUP):
+- `seq_num` has 8 bits and one counter numbers every packet a node originates. A node records only the packets it is a next hop of. A sender can therefore come back to a number while a neighbour still holds the entry of the earlier packet with that number, since the cache evicts an entry only after 32 newer ones.
+- Each entry keeps the tick count at which it was recorded. It counts as seen while `now − recorded ≤ L`, with `L = initial_TTL × queue_depth × superframe_duration`. An entry of exactly `L` still counts. An older entry is ignored, and removed when the next packet is recorded.
+- Derivation of `L`, the longest time a copy of a packet can still arrive after the first copy: a packet is transmitted at most `initial_TTL` times, because every hop decrements the TTL (`initial_TTL = 2 × max_hops`, or 10 when `max_hops` is 0). Before each transmission it waits in a TX queue that holds at most `queue_depth` packets (`message_queue_size`, default 10), and a node sends at least one queued packet per superframe, so it waits at most `queue_depth` superframes per hop. With the defaults `L` is 10 × 10 = 100 superframes.
+- A node computes `L` from its own `max_hops`, queue depth and current superframe duration, at every received frame. The nodes of a network are expected to share the first two. While the superframe duration is unknown, or when the queues have no limit, there is no lifetime and an entry counts until it is evicted. `L` is capped at 2^31 − 1 ms.
+- The tick count is 32 bits wide and wraps after about 49.7 days. The age is the difference of two tick counts, so it is right across a wrap. An expired entry is removed at the next record, so it is gone long before the tick count comes round to its time again. A member that deep-sleeps saves the time of each entry and continues its tick count (Section 5.8.4), so the ages go on through the sleep.
+- Not covered: (1) a sender that uses 256 numbers in less than `L` (with the defaults, more than 2.56 packets per superframe on average, which needs more than two data slots). The entry is still alive when the number comes back and the packet is dropped, as before. (2) A copy that arrives later than `L`, because a relay sent less than one queued packet per superframe (duty-cycle limit, a message put back in the queue because it did not fit its slot). It is taken for a new packet: delivered again, and forwarded with its remaining TTL.
+- The delivery windows of reliable messages have no age (see Reliable Delivery Behavior): a retransmission can come later than any bound that would still expire before the stream wraps.
+- Cost: 8 bytes per entry in RAM (256 bytes for the cache, was 128) and 7 bytes per entry in a resume snapshot (was 3).
 
 **DATA_RELIABLE Message Wire Format** (DataHeader + 6-byte reliable prefix):
 ```
@@ -2264,7 +2274,7 @@ embedding the warm-restart snapshot (Section 6.5.1):
 | Routes: count (1); 22 per route, plus 33 of link statistics and 8 of round-trip time when they hold data | 1 + 22 to 63 per route |
 | Reliable unicast sequence streams: count (1); destination (2), next sequence (1) | 1 + 3 per stream |
 | Delivered reliable messages: count (1); source (2), kind (1), highest sequence (1), bitmap (4), last send timestamp (4), stream epoch of the sender (1) | 1 + 13 per stream |
-| Duplicate cache: count (1); source (2), sequence (1), oldest first | 1 + 3 per entry |
+| Duplicate cache: count (1); source (2), sequence (1), tick count when recorded (4), oldest first. Entries past their lifetime are not saved | 1 + 7 per entry |
 | Open reliable messages: count (1). Per message: destination (2), sequence (1), flags (1), retries left, retries allowed, attempts not queued in a row and their limit (1 each), first timeout, current timeout, timeout bound, requeue delay and next deadline (4 each), payload length (1), payload. A group message adds its window deadline (4), responder count (1) and responders (2 each) | 1 + 29 + payload per message, plus 5 + 2 per responder for a group message |
 | CRC-32 of all previous bytes | 4 |
 
@@ -2936,10 +2946,12 @@ itself, of a non-unicast address, of control slot 0 or duplicated).
 #### 6.5.2 Restart Behavior
 
 **Every node** continues its message sequence numbers at `last_sequence + 32`, past every number a
-neighbour's duplicate cache may still hold, so its first messages after the restart are not
-dropped as duplicates. Its reliable sequence streams start anew with the stream epoch after the
-stored one (Section 3.2.6, stream epoch), so their first messages are not taken for
-retransmissions of the previous run.
+neighbour's duplicate cache holds among the last 32 packets it recorded, so its first messages
+after the restart are not dropped as duplicates. A neighbour that recorded only some of the node's
+packets may hold an older number: that entry stops counting after the duplicate lifetime
+(Section 3.2.6). Its reliable sequence streams start anew with the stream epoch after the stored
+one (Section 3.2.6, stream epoch), so their first messages are not taken for retransmissions of
+the previous run.
 
 **A network manager** (snapshot flag set; a NODE_ONLY node ignores it) restores its network id and
 holds every member's control slot:
