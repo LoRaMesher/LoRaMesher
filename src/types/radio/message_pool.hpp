@@ -20,8 +20,10 @@ namespace loramesher {
  */
 struct MessagePoolStats {
     utils::PoolStats messages;  ///< Blocks that hold a message
-    utils::PoolStats events;    ///< Blocks that hold a radio event
-    size_t storage_bytes = 0;   ///< Bytes the pool allocated when it was made
+    /// Full-size blocks, for a message longer than the node's packet limit
+    utils::PoolStats long_messages;
+    utils::PoolStats events;   ///< Blocks that hold a radio event
+    size_t storage_bytes = 0;  ///< Bytes the pool allocated when it was made
 };
 
 /**
@@ -32,21 +34,33 @@ struct MessagePoolStats {
  * the heap for them while it runs. When every block is in use a request
  * returns an empty pointer and is counted: the caller drops the frame and
  * reports an error.
+ *
+ * A message block has room for the largest payload the node allows. A few
+ * full-size blocks take the messages that are longer: a frame received
+ * from a node with a larger packet limit, for example.
  */
 class MessagePool {
    public:
+    /// Full-size blocks of a pool whose message blocks are shorter
+    static constexpr size_t kLongMessageBlocks = 2;
+
     /**
      * @brief Construct a pool
      *
      * @param message_blocks Number of messages the pool can hold
      * @param event_blocks Number of radio events the pool can hold
-     * @param max_payload_size Largest payload a message of the pool can
-     *        hold. A block has room for no more, and a larger message is
-     *        refused and counted.
+     * @param max_payload_size Largest payload the node allows. A message
+     *        block has room for no more when that makes the pool smaller,
+     *        and a longer message takes one of kLongMessageBlocks
+     *        full-size blocks.
      */
     MessagePool(size_t message_blocks, size_t event_blocks,
                 size_t max_payload_size = BaseMessage::kMaxPayloadSize)
-        : messages_(message_blocks, BaseMessage::BlockBytes(max_payload_size)),
+        : messages_(message_blocks,
+                    MessageBlockBytes(message_blocks, max_payload_size)),
+          long_messages_(messages_.GetBlockBytes() < sizeof(BaseMessage)
+                             ? kLongMessageBlocks
+                             : 0),
           events_(event_blocks) {}
 
     /**
@@ -62,10 +76,16 @@ class MessagePool {
     /**
      * @brief Move a message into a free block
      *
+     * A message longer than a message block takes a full-size block.
+     *
      * @param message Message to move
      * @return MessagePtr Owner of the message, empty when no block is free
      */
     MessagePtr MakeMessage(BaseMessage&& message) {
+        if (message.GetPayload().size() > GetMaxPayloadSize()) {
+            // Longer than the packet limit of the node
+            return long_messages_.Make(std::move(message));
+        }
         return messages_.MakeWith([&message](void* block, size_t block_bytes) {
             return BaseMessage::ConstructInBlock(block, block_bytes,
                                                  std::move(message));
@@ -73,7 +93,7 @@ class MessagePool {
     }
 
     /**
-     * @brief Largest payload a message of the pool can hold
+     * @brief Largest payload a message block of the pool can hold
      *
      * @return size_t Payload bytes of one message block
      */
@@ -103,14 +123,29 @@ class MessagePool {
     MessagePoolStats GetStats() const {
         MessagePoolStats stats;
         stats.messages = messages_.GetStats();
+        stats.long_messages = long_messages_.GetStats();
         stats.events = events_.GetStats();
-        stats.storage_bytes =
-            messages_.GetStorageBytes() + events_.GetStorageBytes();
+        stats.storage_bytes = messages_.GetStorageBytes() +
+                              long_messages_.GetStorageBytes() +
+                              events_.GetStorageBytes();
         return stats;
     }
 
    private:
+    /// Bytes of a message block: short when the bytes that saves over all
+    /// blocks are more than the full-size blocks cost, else full size
+    static size_t MessageBlockBytes(size_t message_blocks,
+                                    size_t max_payload_size) {
+        const size_t short_bytes = BaseMessage::BlockBytes(max_payload_size);
+        const size_t saved =
+            message_blocks * (sizeof(BaseMessage) - short_bytes);
+        return saved > kLongMessageBlocks * sizeof(BaseMessage)
+                   ? short_bytes
+                   : sizeof(BaseMessage);
+    }
+
     utils::FixedPool<BaseMessage> messages_;
+    utils::FixedPool<BaseMessage> long_messages_;
     utils::FixedPool<radio::RadioEvent> events_;
 };
 

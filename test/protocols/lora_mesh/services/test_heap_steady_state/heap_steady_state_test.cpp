@@ -406,8 +406,8 @@ TEST_F(HeapNetworkChangeTests, FormationAfterStartAllocatesNothing) {
 
 /**
  * A node whose packets are short takes a smaller pool. A longer frame of a
- * neighbour that allows more does not fit one of its blocks: it is refused
- * and counted, and the frames that fit keep arriving.
+ * neighbour that allows more does not fit one of its message blocks: it
+ * takes one of the full-size blocks of the pool and is delivered.
  */
 TEST_F(HeapNetworkChangeTests, AShortPacketLimitMakesASmallerPool) {
     TestNode& wide =
@@ -440,26 +440,31 @@ TEST_F(HeapNetworkChangeTests, AShortPacketLimitMakesASmallerPool) {
     }
     ASSERT_TRUE(formed);
     const uint32_t superframe_ms = GetSuperframeDuration(wide);
-    EXPECT_EQ(narrow.protocol->GetMessagePoolStats().messages.oversize_count,
-              0u);
+    EXPECT_EQ(
+        narrow.protocol->GetMessagePoolStats().long_messages.high_water_mark,
+        0u);
 
-    // 100 bytes of payload fit the wide node's packets, not a narrow block
+    // 100 bytes of payload fit the wide node's packets, not a message block
+    // of the narrow node
     narrow.received_messages.clear();
     ASSERT_TRUE(wide.protocol->SendData(narrow.address,
                                         std::vector<uint8_t>(100, 0x5A)));
     for (int i = 0; i < 3; i++) {
         AdvanceTime(superframe_ms, 0, kStepMs);
     }
-    EXPECT_TRUE(narrow.received_messages.empty());
-    EXPECT_GE(narrow.protocol->GetMessagePoolStats().messages.oversize_count,
-              1u);
+    ASSERT_EQ(narrow.received_messages.size(), 1u);
+    EXPECT_EQ(narrow.received_messages[0].GetPayload().size(), 100u);
+    MessagePoolStats after_long = narrow.protocol->GetMessagePoolStats();
+    EXPECT_GE(after_long.long_messages.high_water_mark, 1u);
+    EXPECT_EQ(after_long.long_messages.exhausted_count, 0u);
+    EXPECT_EQ(after_long.long_messages.in_use, 0u);
 
     ASSERT_TRUE(wide.protocol->SendData(narrow.address,
                                         std::vector<uint8_t>(20, 0x5A)));
     for (int i = 0; i < 3; i++) {
         AdvanceTime(superframe_ms, 0, kStepMs);
     }
-    EXPECT_EQ(narrow.received_messages.size(), 1u);
+    EXPECT_EQ(narrow.received_messages.size(), 2u);
     EXPECT_EQ(narrow.protocol->GetMessagePoolStats().messages.in_use, 0u);
 }
 

@@ -83,9 +83,14 @@ TEST(MessagePoolTest, BlocksAreSizedForTheLargestPayload) {
     MessagePool small(8, 2, max_payload);
     EXPECT_EQ(full.GetMaxPayloadSize(), BaseMessage::kMaxPayloadSize);
     EXPECT_EQ(small.GetMaxPayloadSize(), max_payload);
-    // Each block is shorter by the payload bytes it leaves out
+    // Each block is shorter by the payload bytes it leaves out, and the
+    // pool has its full-size blocks for longer messages
     EXPECT_LE(small.GetStats().storage_bytes + 8 * 200,
-              full.GetStats().storage_bytes);
+              full.GetStats().storage_bytes +
+                  MessagePool::kLongMessageBlocks * (sizeof(BaseMessage) + 40));
+    EXPECT_EQ(small.GetStats().long_messages.capacity,
+              MessagePool::kLongMessageBlocks);
+    EXPECT_EQ(full.GetStats().long_messages.capacity, 0u);
 
     std::vector<uint8_t> payload(max_payload);
     for (size_t i = 0; i < payload.size(); i++) {
@@ -117,28 +122,57 @@ TEST(MessagePoolTest, BlocksAreSizedForTheLargestPayload) {
     }
 }
 
-TEST(MessagePoolTest, AMessageLargerThanABlockIsRefusedAndCounted) {
-    MessagePool pool(2, 1, 45);
-    const std::vector<uint8_t> large(46, 0x11);
-    BaseMessage frame(0x0002, 0x0001, MessageType::DATA, large);
+TEST(MessagePoolTest, AMessageLongerThanABlockTakesAFullSizeBlock) {
+    MessagePool pool(8, 1, 45);
+    std::vector<uint8_t> large(BaseMessage::kMaxPayloadSize);
+    for (size_t i = 0; i < large.size(); i++) {
+        large[i] = static_cast<uint8_t>(i);
+    }
+    const BaseMessage frame(0x0002, 0x0001, MessageType::DATA, large);
 
     AllocationCounter allocations;
-    MessagePtr refused = NewMessage(&pool, frame);
-    EXPECT_FALSE(refused);
+    MessagePtr first = NewMessage(&pool, frame);
+    MessagePtr second = NewMessage(&pool, frame);
+    // The full-size blocks are few: the third long message is refused
+    MessagePtr third = NewMessage(&pool, frame);
     EXPECT_EQ(allocations.Count(), 0u);
-    MessagePoolStats stats = pool.GetStats();
-    EXPECT_EQ(stats.messages.oversize_count, 1u);
-    EXPECT_EQ(stats.messages.exhausted_count, 0u);
-    EXPECT_EQ(stats.messages.in_use, 0u);
+    ASSERT_TRUE(first);
+    ASSERT_TRUE(second);
+    EXPECT_FALSE(third);
+    EXPECT_EQ(*first->Serialize(), *frame.Serialize());
+    EXPECT_EQ(*second->Serialize(), *frame.Serialize());
 
-    // The pool still serves messages that fit
+    MessagePoolStats stats = pool.GetStats();
+    EXPECT_EQ(stats.long_messages.capacity, MessagePool::kLongMessageBlocks);
+    EXPECT_EQ(stats.long_messages.in_use, 2u);
+    EXPECT_EQ(stats.long_messages.exhausted_count, 1u);
+    EXPECT_EQ(stats.messages.in_use, 0u);
+    EXPECT_EQ(stats.messages.exhausted_count, 0u);
+    EXPECT_EQ(stats.messages.oversize_count, 0u);
+
+    // The pool still serves messages that fit, from its message blocks
     const std::vector<uint8_t> fits(45, 0x22);
-    BaseMessage ok(0x0002, 0x0001, MessageType::DATA, fits);
-    EXPECT_TRUE(NewMessage(&pool, ok));
+    MessagePtr ok =
+        NewMessage(&pool, BaseMessage(0x0002, 0x0001, MessageType::DATA, fits));
+    ASSERT_TRUE(ok);
+    EXPECT_EQ(pool.GetStats().messages.in_use, 1u);
+
+    // A full-size block that came back serves the next long message
+    first.reset();
+    EXPECT_TRUE(NewMessage(&pool, frame));
+}
+
+TEST(MessagePoolTest, FullSizeBlocksOnlyWhereShortBlocksSaveMemory) {
+    // Blocks one byte short would save less than the full-size blocks cost
+    MessagePool nearly_full(8, 1, BaseMessage::kMaxPayloadSize - 1);
+    EXPECT_EQ(nearly_full.GetMaxPayloadSize(), BaseMessage::kMaxPayloadSize);
+    EXPECT_EQ(nearly_full.GetStats().long_messages.capacity, 0u);
+    EXPECT_EQ(nearly_full.GetStats().storage_bytes,
+              MessagePool(8, 1).GetStats().storage_bytes);
 }
 
 TEST(MessagePoolTest, AMessageInABlockRefusesALargerPayloadLater) {
-    MessagePool pool(1, 1, 10);
+    MessagePool pool(8, 1, 10);
     const std::vector<uint8_t> small(4, 0x01);
     MessagePtr message = NewMessage(
         &pool, BaseMessage(0x0002, 0x0001, MessageType::DATA, small));

@@ -211,11 +211,11 @@ Other changes:
   full queues) and `LoRaMeshProtocol::GetMessagePoolStats()` reports use,
   high-water mark and refused frames. A block is as large as the largest
   packet the node allows (`max_packet_size` after the cap of the spreading
-  factor), so on ESP32 the pool takes about 15.6 KB at SF7 and SF8, 8.5 KB
-  at SF9 and 4.9 KB at SF10 to SF12 or with a 51 byte limit. A received
-  frame longer than the node's own limit is dropped and counted
-  (`oversize_count`). The frames on the air do not change. Not measured on
-  hardware yet.
+  factor), so on ESP32 the pool takes about 16.2 KB at SF7 and SF8, 9.0 KB
+  at SF9 and 5.5 KB at SF10 to SF12 or with a 51 byte limit. Two full-size
+  blocks take the frames that are longer than the node's own limit
+  (`long_messages` in the stats). The frames on the air do not change. Not
+  measured on hardware yet.
 - The node reserves its working memory at `Start()` (copies of the routing
   table, the routing slice, the list of pending join requests), marks the
   network manager in the routing table in place and looks for another next
