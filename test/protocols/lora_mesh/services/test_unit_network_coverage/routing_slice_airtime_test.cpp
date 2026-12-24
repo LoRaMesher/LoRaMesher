@@ -119,7 +119,6 @@ TEST_F(RoutingSliceAirtimeTest, SliceLeavesAirtimeForTheTag) {
         cfg.guard_time_ms = kGuardMs;
         cfg.slots.default_data_slots = 1;
         cfg.slots.max_network_nodes = 30;
-        cfg.versioned_beacon = overhead != 0;
         cfg.frame_overhead = static_cast<uint8_t>(overhead);
         ASSERT_TRUE(service.Configure(cfg));
 

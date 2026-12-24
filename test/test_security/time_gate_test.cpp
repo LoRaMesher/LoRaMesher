@@ -5,7 +5,10 @@
 
 #include <gtest/gtest.h>
 
+#include "security/build_options.hpp"
 #include "security/time_gate.hpp"
+
+#if LORAMESHER_ENABLE_AUTHENTICATED_MODE
 
 namespace loramesher {
 namespace security {
@@ -307,3 +310,5 @@ TEST(TimeGateFlags, ExportsItsBits) {
 }  // namespace
 }  // namespace security
 }  // namespace loramesher
+
+#endif  // LORAMESHER_ENABLE_AUTHENTICATED_MODE

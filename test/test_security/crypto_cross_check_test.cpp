@@ -12,12 +12,15 @@
 #include <algorithm>
 #include <vector>
 
+#include "security/build_options.hpp"
 #include "security/crypto_backend.hpp"
 
 #if LORAMESHER_SECURITY_USE_MBEDTLS
 #include <mbedtls/cipher.h>
 #include <mbedtls/cmac.h>
 #endif
+
+#if LORAMESHER_ENABLE_AUTHENTICATED_MODE
 
 namespace loramesher {
 namespace security {
@@ -172,3 +175,5 @@ TEST(CryptoCrossCheckTest, PortableAndMbedTlsBackendsAgree) {
 }  // namespace
 }  // namespace security
 }  // namespace loramesher
+
+#endif  // LORAMESHER_ENABLE_AUTHENTICATED_MODE

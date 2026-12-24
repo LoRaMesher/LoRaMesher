@@ -5,9 +5,12 @@
 
 #include <gtest/gtest.h>
 
+#include "security/build_options.hpp"
 #include "security/fail_counter.hpp"
 #include "security/memory_security_store.hpp"
 #include "security/security_store.hpp"
+
+#if LORAMESHER_ENABLE_AUTHENTICATED_MODE
 
 namespace loramesher {
 namespace security {
@@ -117,3 +120,5 @@ TEST(FailCounterTest, SaturatesAtTheTop) {
 }  // namespace
 }  // namespace security
 }  // namespace loramesher
+
+#endif  // LORAMESHER_ENABLE_AUTHENTICATED_MODE

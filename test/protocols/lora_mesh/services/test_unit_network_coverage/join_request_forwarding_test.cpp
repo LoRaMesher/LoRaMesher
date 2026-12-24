@@ -12,6 +12,7 @@
 #include "protocols/lora_mesh/services/message_queue_service.hpp"
 #include "protocols/lora_mesh/services/network_service.hpp"
 #include "protocols/lora_mesh/services/superframe_service.hpp"
+#include "security/build_options.hpp"
 #include "security/memory_security_store.hpp"
 #include "security/security_engine.hpp"
 #include "types/messages/loramesher/join_request_message.hpp"
@@ -73,8 +74,8 @@ class JoinRequestForwardingTest : public ::testing::Test {
         cfg.max_packet_size = 255;
         cfg.slots.default_data_slots = 2;
         cfg.slots.max_network_nodes = 20;
-        cfg.versioned_beacon = authenticated;
         ASSERT_TRUE(service_->Configure(cfg));
+#if LORAMESHER_ENABLE_AUTHENTICATED_MODE
         if (authenticated) {
             constexpr security::Key128 key = {
                 0x00, 0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07,
@@ -84,6 +85,7 @@ class JoinRequestForwardingTest : public ::testing::Test {
             ASSERT_TRUE(engine->Init(key));
             service_->SetSecurityEngine(engine);
         }
+#endif
 
         ASSERT_TRUE(superframe_->StartSuperframe());
         ASSERT_TRUE(service_->StartDiscovery(5000));
@@ -159,6 +161,7 @@ TEST_F(JoinRequestForwardingTest, ModeOffForwardsNoBytesAfterTheFields) {
     EXPECT_EQ(with_extra, without_extra);
 }
 
+#if LORAMESHER_ENABLE_AUTHENTICATED_MODE
 /**
  * Authenticated mode. The 4 bytes of the challenge travel with the request.
  */
@@ -170,6 +173,7 @@ TEST_F(JoinRequestForwardingTest, AuthenticatedModeForwardsTheChallenge) {
     EXPECT_EQ(std::vector<uint8_t>(forwarded.end() - 4, forwarded.end()),
               (std::vector<uint8_t>{0xAA, 0xBB, 0xCC, 0xDD}));
 }
+#endif  // LORAMESHER_ENABLE_AUTHENTICATED_MODE
 
 }  // namespace test
 }  // namespace lora_mesh

@@ -12,6 +12,7 @@
 #include "protocols/lora_mesh/services/message_queue_service.hpp"
 #include "protocols/lora_mesh/services/network_service.hpp"
 #include "protocols/lora_mesh/services/superframe_service.hpp"
+#include "security/build_options.hpp"
 #include "security/memory_security_store.hpp"
 #include "security/security_engine.hpp"
 #include "types/messages/loramesher/sync_beacon_message.hpp"
@@ -26,6 +27,8 @@ TEST(AuthenticatedTwoManagersTest, SkipOnArduino) {
 #else
 
 #include "os/rtos_mock.hpp"
+
+#if LORAMESHER_ENABLE_AUTHENTICATED_MODE
 
 namespace loramesher {
 namespace protocols {
@@ -66,7 +69,6 @@ class AuthenticatedTwoManagersTest : public ::testing::Test {
         config_.max_packet_size = 255;
         config_.slots.default_data_slots = 2;
         config_.slots.max_network_nodes = 20;
-        config_.versioned_beacon = true;
         config_.frame_overhead = security::kTagSize;
         ASSERT_TRUE(service_->Configure(config_));
 
@@ -261,5 +263,7 @@ TEST_F(AuthenticatedTwoManagersTest, OwnBeaconAndPlainBeaconChangeNothing) {
 }  // namespace lora_mesh
 }  // namespace protocols
 }  // namespace loramesher
+
+#endif  // LORAMESHER_ENABLE_AUTHENTICATED_MODE
 
 #endif  // ARDUINO

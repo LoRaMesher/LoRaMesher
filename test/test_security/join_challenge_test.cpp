@@ -7,8 +7,11 @@
 
 #include <set>
 
+#include "security/build_options.hpp"
 #include "security/join_challenge.hpp"
 #include "security/memory_security_store.hpp"
+
+#if LORAMESHER_ENABLE_AUTHENTICATED_MODE
 
 namespace loramesher {
 namespace security {
@@ -157,3 +160,5 @@ TEST(SponsorTableTest, NewRequestOfAJoinerReplacesItsChallenge) {
 }  // namespace
 }  // namespace security
 }  // namespace loramesher
+
+#endif  // LORAMESHER_ENABLE_AUTHENTICATED_MODE

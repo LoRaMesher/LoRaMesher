@@ -8,9 +8,12 @@
 #include <memory>
 #include <vector>
 
+#include "security/build_options.hpp"
 #include "security/crypto_backend.hpp"
 #include "security/frame_tag.hpp"
 #include "security_test_util.hpp"
+
+#if LORAMESHER_ENABLE_AUTHENTICATED_MODE
 
 namespace loramesher {
 namespace security {
@@ -249,3 +252,5 @@ TEST(FrameTagKey, EveryTagComputationIsCounted) {
 }  // namespace
 }  // namespace security
 }  // namespace loramesher
+
+#endif  // LORAMESHER_ENABLE_AUTHENTICATED_MODE

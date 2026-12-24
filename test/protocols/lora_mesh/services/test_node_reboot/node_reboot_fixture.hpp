@@ -25,6 +25,7 @@
 #include "../test_routing/routing_test_fixture.hpp"
 #include "os/rtos_mock.hpp"
 #include "protocols/lora_mesh/services/network_service.hpp"
+#include "security/build_options.hpp"
 #include "security/memory_security_store.hpp"
 #include "types/storage/memory_state_store.hpp"
 
@@ -166,10 +167,12 @@ class NodeRebootFixture : public RoutingTestFixture {
             if (spec.with_store) {
                 stores_[address] = std::make_shared<LimitedStateStore>();
             }
+#if LORAMESHER_ENABLE_AUTHENTICATED_MODE
             if (spec.authenticated) {
                 security_stores_[address] =
                     std::make_shared<security::MemorySecurityStore>();
             }
+#endif
             TestNode& node =
                 CreateNode("Node" + std::to_string(i), address, role,
                            PinConfig(), RadioConfig(), MakeCustomizer(address));
@@ -254,12 +257,13 @@ class NodeRebootFixture : public RoutingTestFixture {
             if (it != stores_.end()) {
                 config.setStateStore(it->second);
             }
+#if LORAMESHER_ENABLE_AUTHENTICATED_MODE
             auto security_it = security_stores_.find(address);
             if (security_it != security_stores_.end()) {
-                config.setSecurityMode(security::SecurityMode::kAuthenticated);
                 config.setNetworkKey(kTestNetworkKey);
                 config.setSecurityStore(security_it->second);
             }
+#endif
         };
     }
 
@@ -739,12 +743,14 @@ class NodeRebootFixture : public RoutingTestFixture {
     std::map<AddressType, std::shared_ptr<LimitedStateStore>> stores_;
     /// Flash record of the authenticated mode of every node, kept across
     /// its reboots
+#if LORAMESHER_ENABLE_AUTHENTICATED_MODE
     std::map<AddressType, std::shared_ptr<security::MemorySecurityStore>>
         security_stores_;
     /// Network key of the nodes in authenticated mode
     static constexpr security::Key128 kTestNetworkKey = {
         0x00, 0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07,
         0x08, 0x09, 0x0A, 0x0B, 0x0C, 0x0D, 0x0E, 0x0F};
+#endif
     uint32_t superframe_ms_ = 0;
     uint32_t discovery_timeout_ms_ = 0;
     uint16_t formed_network_id_ = 0;

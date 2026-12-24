@@ -10,7 +10,10 @@
 #include <vector>
 
 #include "crypto_test_vectors.hpp"
+#include "security/build_options.hpp"
 #include "security/crypto_backend.hpp"
+
+#if LORAMESHER_ENABLE_AUTHENTICATED_MODE
 
 namespace loramesher {
 namespace security {
@@ -258,3 +261,5 @@ TYPED_TEST(CryptoBackendTest, CtrCounterCarriesAcrossTheWholeBlock) {
 }  // namespace
 }  // namespace security
 }  // namespace loramesher
+
+#endif  // LORAMESHER_ENABLE_AUTHENTICATED_MODE
