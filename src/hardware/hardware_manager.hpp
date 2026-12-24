@@ -202,6 +202,18 @@ class HardwareManager : public IHardwareManager {
 
     void SetMessagePool(std::shared_ptr<MessagePool> pool) override;
 
+    void SetInterruptDrivenTransmit(bool enabled) override {
+        interrupt_driven_transmit_ = enabled;
+    }
+
+    bool IsTransmitting() override {
+        return radio_ && radio_->IsTransmitting();
+    }
+
+    radio::TransmitStats GetTransmitStats() const override {
+        return radio_ ? radio_->GetTransmitStats() : radio::TransmitStats{};
+    }
+
     /**
      * @brief Update the radio configuration
      * 
@@ -240,6 +252,15 @@ class HardwareManager : public IHardwareManager {
      */
     Result ValidateConfiguration() const;
 
+    /**
+     * @brief Starts the transmission of a message and returns while it is
+     *        in the air
+     *
+     * @param message Message to send
+     * @return Result Success if the transmission started
+     */
+    Result StartMessage(const BaseMessage& message);
+
     // Hardware components
     std::unique_ptr<hal::IHal> hal_;  ///< Pointer to HAL interface
     std::unique_ptr<radio::IRadio>
@@ -260,6 +281,8 @@ class HardwareManager : public IHardwareManager {
 
     /// Pool of the node, nullptr while messages and events use the heap
     std::shared_ptr<MessagePool> message_pool_;
+    /// True when SendMessage() returns while the frame is in the air
+    bool interrupt_driven_transmit_ = false;
 
     /// Serialized frame handed to the radio
     std::array<uint8_t, BaseHeader::Size() + BaseMessage::kMaxPayloadSize>

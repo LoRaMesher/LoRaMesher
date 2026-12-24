@@ -276,6 +276,33 @@ class IHardwareManager {
     }
 
     /**
+     * @brief Choose how SendMessage() transmits
+     *
+     * Off, the default: SendMessage() returns when the frame has left the
+     * radio and has delivered the kTransmitted event. On: SendMessage()
+     * returns when the transmission has started, and the radio delivers
+     * kTransmitted, or kTransmittedTimeout, when it has ended.
+     *
+     * @param enabled True to return while the frame is in the air
+     */
+    virtual void SetInterruptDrivenTransmit(bool enabled) { (void)enabled; }
+
+    /**
+     * @brief Whether a frame is in the air
+     *
+     * @return bool True from the start of a transmission to its end
+     */
+    virtual bool IsTransmitting() { return false; }
+
+    /**
+     * @brief Counters of the transmissions that returned while the frame was
+     *        in the air
+     *
+     * @return radio::TransmitStats Started, completed and timed out
+     */
+    virtual radio::TransmitStats GetTransmitStats() const { return {}; }
+
+    /**
      * @brief Get the configured LoRa spreading factor
      *
      * Non-pure to keep test mocks minimal: returns a sensible default (SF7)
