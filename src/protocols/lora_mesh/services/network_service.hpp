@@ -474,6 +474,19 @@ class NetworkService : public INetworkService {
     }
 
     /**
+     * @brief Whether the slot table follows the beacon of this superframe
+     *
+     * True for the Network Manager, which announces the values itself, and
+     * for a member in NORMAL_OPERATION that received the sync beacon of the
+     * current superframe.
+     */
+    bool HasSyncBeaconForSuperframe() const {
+        return state_ == ProtocolState::NETWORK_MANAGER ||
+               (state_ == ProtocolState::NORMAL_OPERATION &&
+                no_received_sync_beacon_count_ == 0);
+    }
+
+    /**
      * @brief Number of control slots allocated in the slot table.
      */
     uint8_t GetAllocatedControlSlots() const {

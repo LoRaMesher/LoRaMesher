@@ -1253,6 +1253,14 @@ void LoRaMeshProtocol::ProtocolTaskFunction(void* parameters) {
     gate.WaitForDeletion();
 }
 
+void LoRaMeshProtocol::DrainRadioEvents() {
+    const size_t pending =
+        GetRTOS().getQueueMessagesWaiting(radio_event_queue_);
+    for (size_t i = 0; i < pending; ++i) {
+        ProcessRadioEvents();
+    }
+}
+
 void LoRaMeshProtocol::ProcessRadioEvents() {
     radio::RadioEvent* raw_event_ptr = nullptr;
 
@@ -1413,6 +1421,16 @@ Result LoRaMeshProtocol::TrySendGuardedMessage(
     SlotAllocation::SlotType slot_type) {
     uint32_t guard_time_ms = config_.getGuardTime();
 
+    if (config_.getLateTxDequeue()) {
+        if (guard_time_ms > 0) {
+            GetRTOS().delay(guard_time_ms);
+        }
+        // Frames whose reception ended during the wait reach the TX queue
+        // before the message of this slot is chosen
+        DrainRadioEvents();
+        guard_time_ms = 0;
+    }
+
     auto message = message_queue_service_->ExtractMessageOfType(slot_type);
     if (!message)
         return Result::Success();
@@ -1557,6 +1575,13 @@ void LoRaMeshProtocol::ProcessSlotMessages(SlotAllocation::SlotType slot_type) {
             [[fallthrough]];
         }
         case SlotAllocation::SlotType::TX: {
+            if (slot_type == SlotAllocation::SlotType::TX &&
+                config_.getDataTxRequiresSyncBeacon() &&
+                !network_service_->HasSyncBeaconForSuperframe()) {
+                data_slots_given_up_.fetch_add(1, std::memory_order_relaxed);
+                LOG_DEBUG("Data slot given up: no sync beacon this superframe");
+                break;
+            }
             result = TrySendGuardedMessage(slot_type);
             if (!result) {
                 LOG_ERROR("Failed to send message: %s",
