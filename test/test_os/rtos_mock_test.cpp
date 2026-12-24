@@ -1098,7 +1098,7 @@ TEST_F(RTOSMockTest, ReceiveFromQueueTaskDeletionTest) {
         auto* testParams = static_cast<TestParams*>(param);
         testParams->taskStarted.store(true);
 
-        try {
+        {
             while (!GetRTOS().ShouldStopOrPause() &&
                    !testParams->shouldExit.load()) {
                 // Signal that we're about to enter ReceiveFromQueue
@@ -1130,10 +1130,6 @@ TEST_F(RTOSMockTest, ReceiveFromQueueTaskDeletionTest) {
                 // Small delay to prevent tight loop on timeout
                 std::this_thread::sleep_for(std::chrono::milliseconds(10));
             }
-        } catch (const std::exception& e) {
-            // Task should exit cleanly when deleted
-            std::cout << "Task caught exception (expected): " << e.what()
-                      << std::endl;
         }
 
         // Signal that the task has completely finished
@@ -1249,7 +1245,7 @@ TEST_F(RTOSMockTest, ReceiveFromQueueTaskSuspended) {
         testParams->taskStarted.store(true);
         uint8_t loops_num = 0;
 
-        try {
+        {
             while (!GetRTOS().ShouldStopOrPause() &&
                    !testParams->shouldExit.load()) {
                 // Signal that we're about to enter ReceiveFromQueue
@@ -1285,10 +1281,6 @@ TEST_F(RTOSMockTest, ReceiveFromQueueTaskSuspended) {
                 // Small delay to prevent tight loop on timeout
                 std::this_thread::sleep_for(std::chrono::milliseconds(10));
             }
-        } catch (const std::exception& e) {
-            // Task should exit cleanly when deleted
-            std::cout << "Task caught exception (expected): " << e.what()
-                      << std::endl;
         }
 
         // Signal that the task has completely finished
@@ -1926,7 +1918,7 @@ TEST_F(RTOSMockTest, TriggerISR) {
 TEST_F(RTOSMockTest, NotifyTaskFromISRNullHandle) {
     // Should not crash; no assertion on side-effects since main thread is not
     // a registered RTOS task (notification_pending flag has no target)
-    EXPECT_NO_THROW(rtosInstance->NotifyTaskFromISR(nullptr));
+    rtosInstance->NotifyTaskFromISR(nullptr);
 }
 
 /**
@@ -2041,7 +2033,7 @@ TEST_F(RTOSMockTest, DeleteTaskNonExistentHandle) {
     // Casting an integer to void* gives us a sentinel value.
     TaskHandle_t fakeHandle =
         reinterpret_cast<TaskHandle_t>(static_cast<uintptr_t>(0xDEADBEEF));
-    EXPECT_NO_THROW(rtosInstance->DeleteTask(fakeHandle));
+    rtosInstance->DeleteTask(fakeHandle);
 }
 
 // ===================== GetCurrentTaskNodeAddress with address set COVERAGE =====================

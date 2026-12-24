@@ -222,7 +222,7 @@ TEST(RTOSCoverageTest, GetTaskStateOfOwnThread) {
  * (covers lines 1088-1090 in rtos_mock.hpp).
  */
 TEST(RTOSCoverageTest, StartScheduler) {
-    EXPECT_NO_THROW(GetRTOS().StartScheduler());
+    GetRTOS().StartScheduler();
 }
 
 // ---------------------------------------------------------------------------
@@ -233,7 +233,7 @@ TEST(RTOSCoverageTest, StartScheduler) {
  * @brief DeleteSystemSemaphore(nullptr) is a no-op (covers line 1617-1618).
  */
 TEST(RTOSCoverageTest, DeleteSystemSemaphoreNullHandle) {
-    EXPECT_NO_THROW(GetRTOS().DeleteSystemSemaphore(nullptr));
+    GetRTOS().DeleteSystemSemaphore(nullptr);
 }
 
 /**
@@ -245,7 +245,7 @@ TEST(RTOSCoverageTest, DeleteSystemSemaphoreWhenUnlocked) {
     ASSERT_NE(sem, nullptr);
     // The semaphore is unlocked (timed_mutex starts unlocked).
     // DeleteSystemSemaphore should lock, unlock, then delete without crash.
-    EXPECT_NO_THROW(GetRTOS().DeleteSystemSemaphore(sem));
+    GetRTOS().DeleteSystemSemaphore(sem);
 }
 
 /**
@@ -261,13 +261,13 @@ TEST(RTOSCoverageTest, DeleteSystemSemaphoreWhenLocked) {
     ASSERT_TRUE(taken);
 
     // Should print the "locked, skipping deletion" message and NOT delete
-    EXPECT_NO_THROW(GetRTOS().DeleteSystemSemaphore(sem));
+    GetRTOS().DeleteSystemSemaphore(sem);
 
     // Release the semaphore manually (the mutex was not deleted above)
     GetRTOS().GiveSystemSemaphore(sem);
 
     // Now we can properly delete it
-    EXPECT_NO_THROW(GetRTOS().DeleteSystemSemaphore(sem));
+    GetRTOS().DeleteSystemSemaphore(sem);
 }
 
 // ---------------------------------------------------------------------------
@@ -745,12 +745,17 @@ TEST(RTOSCoverageTest, DelayInterruptedByDeletion) {
     auto task_fn = [](void* param) {
         auto* s = static_cast<std::atomic<bool>*>(param);
         s->store(true);
+#if LORAMESHER_HAS_EXCEPTIONS
         try {
             GetRTOS().delay(
                 10000);  // Long delay – will be interrupted by delete
         } catch (const os::TaskTerminationException&) {
             // Expected when task is deleted mid-delay
         }
+#else
+        // Long delay – returns early when the task is deleted
+        GetRTOS().delay(10000);
+#endif
     };
 
     TaskHandle_t handle;

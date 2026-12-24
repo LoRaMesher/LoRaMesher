@@ -21,15 +21,15 @@ TEST(ByteSerializerBoundsTest, WriteThatDoesNotFitWritesNothing) {
 
     serializer.WriteUint16(0x1122);
     EXPECT_FALSE(serializer.HasOverflowed());
-    EXPECT_NO_THROW(serializer.WriteUint32(0x33445566));
+    serializer.WriteUint32(0x33445566);
     EXPECT_TRUE(serializer.HasOverflowed());
     EXPECT_EQ(serializer.getOffset(), 2u);
 
     // A later write that would fit on its own is refused too
-    EXPECT_NO_THROW(serializer.WriteUint8(0x77));
-    EXPECT_NO_THROW(serializer.WriteUint16(0x8899));
+    serializer.WriteUint8(0x77);
+    serializer.WriteUint16(0x8899);
     const std::array<uint8_t, 4> more{1, 2, 3, 4};
-    EXPECT_NO_THROW(serializer.WriteBytes(more.data(), more.size()));
+    serializer.WriteBytes(more.data(), more.size());
     EXPECT_EQ(serializer.getOffset(), 2u);
 
     const std::array<uint8_t, 8> expected{0x22, 0x11, 0xAA, 0xAA,

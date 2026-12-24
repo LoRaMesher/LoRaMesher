@@ -481,12 +481,12 @@ TEST_F(HardwareManagerTest, SetLocalAddressWithNoRadioDoesNotCrash) {
     hardware_manager_ =
         std::make_unique<HardwareManager>(pin_config_, radio_config_);
     // Radio is null before initialization — should not crash
-    EXPECT_NO_THROW(hardware_manager_->SetLocalAddress(0x1234));
+    hardware_manager_->SetLocalAddress(0x1234);
 }
 
 TEST_F(HardwareManagerTest, SetLocalAddressAfterInitialize) {
     CreateAndInitialize();
-    EXPECT_NO_THROW(hardware_manager_->SetLocalAddress(0xABCD));
+    hardware_manager_->SetLocalAddress(0xABCD);
 }
 
 // =============================================================================

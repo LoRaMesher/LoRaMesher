@@ -365,6 +365,7 @@ class RTOSMock : public RTOS {
                     std::memory_order_relaxed);
             }
 
+#if LORAMESHER_HAS_EXCEPTIONS
             try {
                 // Call the user's task function with the captured parameters
                 taskFunction(*shared_params);
@@ -374,6 +375,10 @@ class RTOSMock : public RTOS {
             } catch (...) {
                 LOG_ERROR("Unknown exception in task '%s'", task_name.c_str());
             }
+#else
+            (void)task_name;
+            taskFunction(*shared_params);
+#endif
             if (TaskInfo* my_info = GetThreadLocalTaskInfo()) {
                 my_info->exited.store(true, std::memory_order_release);
             }
@@ -1114,6 +1119,20 @@ class RTOSMock : public RTOS {
      * 
      * @param ms Number of milliseconds to delay
      */
+    /**
+     * @brief Ends a delay that a stop or an interrupt request cut short
+     *
+     * With exceptions enabled it throws TaskTerminationException, which
+     * unwinds the task function. Without them it returns, delay() returns at
+     * once and the task function ends on its own next ShouldStopOrPause()
+     * test.
+     */
+    static void EndInterruptedDelay() {
+#if LORAMESHER_HAS_EXCEPTIONS
+        throw TaskTerminationException();
+#endif
+    }
+
     void delay(uint32_t ms) override {
         // Find the current task's TaskInfo (needed for both real-time and virtual time modes)
         TaskInfo* task_info = GetThreadLocalTaskInfo();
@@ -1131,7 +1150,8 @@ class RTOSMock : public RTOS {
             std::lock_guard<std::mutex> lock(task_info->mutex);
             if (task_info->stop_requested.load(std::memory_order_relaxed) ||
                 task_info->delay_interrupted.load(std::memory_order_acquire)) {
-                throw TaskTerminationException();  // Terminate task execution
+                EndInterruptedDelay();
+                return;
             }
         }
 
@@ -1149,7 +1169,8 @@ class RTOSMock : public RTOS {
             // After wait returns, check if we were interrupted
             if (task_info->stop_requested.load(std::memory_order_relaxed) ||
                 task_info->delay_interrupted.load(std::memory_order_acquire)) {
-                throw TaskTerminationException();
+                EndInterruptedDelay();
+                return;
             }
             return;
         }
@@ -1185,7 +1206,8 @@ class RTOSMock : public RTOS {
                 // Release M1 before acquiring M2 (timeMutex_) to maintain lock order.
                 lock.unlock();
                 unregisterWait(wait_id);
-                throw TaskTerminationException();  // Terminate task execution
+                EndInterruptedDelay();
+                return;
             }
         }
 
@@ -1271,6 +1293,7 @@ class RTOSMock : public RTOS {
      *
      * The task never returns, like a real deep sleep: it stays parked until
      * the test powers the node off (deleting the task ends the park).
+     * In a build without exceptions the call returns at that moment.
      * TakeDeepSleepRequests() hands the request to the test.
      */
     void DeepSleep(uint32_t ms) override {
@@ -1279,9 +1302,30 @@ class RTOSMock : public RTOS {
             deep_sleep_requests_.push_back(
                 {GetCurrentTaskNodeAddress(), getVirtualTime() + ms});
         }
+#if LORAMESHER_HAS_EXCEPTIONS
         while (true) {
             delay(kDeepSleepParkMs);
         }
+#else
+        // Without exceptions the park ends when the task is stopped or
+        // powered off, and the call returns like a deep sleep that the
+        // platform does not support.
+        while (!IsCurrentTaskAskedToStop()) {
+            delay(kDeepSleepParkMs);
+        }
+#endif
+    }
+
+    /**
+     * @brief Whether the calling task was deleted or powered off
+     *
+     * @return false for a thread that is not a task
+     */
+    bool IsCurrentTaskAskedToStop() {
+        TaskInfo* task_info = GetThreadLocalTaskInfo();
+        return task_info != nullptr &&
+               (task_info->stop_requested.load(std::memory_order_acquire) ||
+                task_info->delay_interrupted.load(std::memory_order_acquire));
     }
 
     /**

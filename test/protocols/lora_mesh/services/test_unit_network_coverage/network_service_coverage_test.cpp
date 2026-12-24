@@ -110,8 +110,7 @@ class NetworkServiceCoverageTest : public ::testing::Test {
 
 TEST(NetworkServiceConstructorTest, NullMessageQueueServiceLogsError) {
     // Should not crash; just logs an error internally
-    EXPECT_NO_THROW(
-        { NetworkService svc(0x0001, nullptr, nullptr, nullptr, nullptr); });
+    { NetworkService svc(0x0001, nullptr, nullptr, nullptr, nullptr); }
 }
 
 // ============================================================================
@@ -312,7 +311,7 @@ TEST_F(NetworkServiceCoverageTest, ScheduleRoutingMessageExpectationsNoCrash) {
 
     // ScheduleRoutingMessageExpectations calls UpdateLinkStatistics which
     // calls ExpectRoutingMessage on each node
-    EXPECT_NO_THROW(service_->ScheduleRoutingMessageExpectations());
+    service_->ScheduleRoutingMessageExpectations();
 
     // Now calling CalculateLinkStability indirectly via CalculateLinkQuality
     uint8_t quality = service_->CalculateLinkQuality(kOtherNode);
@@ -713,11 +712,11 @@ TEST_F(NetworkServiceCoverageTest, GetHopDistanceToNMWithRouteToNM) {
 // ============================================================================
 
 TEST_F(NetworkServiceCoverageTest, SetNumberOfSlotsPerSuperframe) {
-    EXPECT_NO_THROW(service_->SetNumberOfSlotsPerSuperframe(32));
+    service_->SetNumberOfSlotsPerSuperframe(32);
 }
 
 TEST_F(NetworkServiceCoverageTest, SetMaxHopCount) {
-    EXPECT_NO_THROW(service_->SetMaxHopCount(3));
+    service_->SetMaxHopCount(3);
 }
 
 // ============================================================================
@@ -934,7 +933,7 @@ TEST_F(NetworkServiceCoverageTest, StateChangeCallbackIsCalled) {
 // ============================================================================
 
 TEST_F(NetworkServiceCoverageTest, SetBeaconNodeCountNocrash) {
-    EXPECT_NO_THROW(service_->SetBeaconNodeCount(5));
+    service_->SetBeaconNodeCount(5);
 }
 
 // ============================================================================
