@@ -2,6 +2,7 @@
 #pragma once
 
 #include <atomic>
+#include <cinttypes>
 #include <cstdarg>
 #include <memory>
 

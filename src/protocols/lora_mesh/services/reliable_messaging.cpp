@@ -505,7 +505,8 @@ reliability::MessageId ReliableMessaging::SendReliable(
         return kInvalidId;
     }
 
-    LOG_INFO("Sending reliable DATA to 0x%04X (seq=%u, timeout=%u, retries=%u)",
+    LOG_INFO("Sending reliable DATA to 0x%04X (seq=%u, timeout=%" PRIu32
+             ", retries=%u)",
              destination, id.seq, policy.timeout_ms, max_retries);
     return id;
 }
@@ -585,8 +586,8 @@ reliability::MessageId ReliableMessaging::SendGroupReliable(
         return kInvalidId;
     }
 
-    LOG_INFO("Sending reliable GROUP to 0x%04X (seq=%u, window=%u)", group,
-             id.seq, window_ms);
+    LOG_INFO("Sending reliable GROUP to 0x%04X (seq=%u, window=%" PRIu32 ")",
+             group, id.seq, window_ms);
     return id;
 }
 

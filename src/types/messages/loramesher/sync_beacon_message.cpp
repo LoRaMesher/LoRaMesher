@@ -253,7 +253,7 @@ void SyncBeaconMessage::Print() const {
     LOG_DEBUG("  Slot Duration: {%d}", GetSlotDuration());
     LOG_DEBUG("  Network Manager: {0x%04X}", GetNetworkManager());
     LOG_DEBUG("  Hop Count: {%d}", GetHopCount());
-    LOG_DEBUG("  Propagation Delay: {%u}", GetPropagationDelay());
+    LOG_DEBUG("  Propagation Delay: {%" PRIu32 "}", GetPropagationDelay());
     LOG_DEBUG("  Max Hops: {%d}", GetMaxHops());
     LOG_DEBUG("  Node Count: {%d}", GetNodeCount());
 }

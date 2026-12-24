@@ -112,7 +112,8 @@ void ReliableDelivery::Attempt(PendingEntry& entry, uint32_t now,
                                    ? entry.policy.requeue_delay_ms
                                    : entry.current_timeout_ms;
         LOG_WARNING(
-            "Reliable seq=%u attempt not queued (%s); retrying in %u ms",
+            "Reliable seq=%u attempt not queued (%s); retrying in %" PRIu32
+            " ms",
             entry.id.seq, sent.GetErrorMessage().c_str(), delay);
         entry.next_deadline_ms = now + delay;
         entry.requeue = true;

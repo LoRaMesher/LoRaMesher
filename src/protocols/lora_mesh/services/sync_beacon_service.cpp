@@ -38,7 +38,8 @@ void SyncBeaconService::SetSyncBeaconPreSendCallback(BaseMessage& base_msg) {
         }
         std::memcpy(payload.data() + kOffset, &actual_time, sizeof(uint32_t));
 
-        LOG_DEBUG("Pre-send callback: updated propagation_delay to %u ms",
+        LOG_DEBUG("Pre-send callback: updated propagation_delay to %" PRIu32
+                  " ms",
                   actual_time);
     });
 }

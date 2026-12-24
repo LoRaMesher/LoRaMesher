@@ -164,7 +164,7 @@ void RadioLibRadio::CheckTimeOnAirConsistency() const {
         if (measured + allowed < expected) {
             LOG_WARNING(
                 "Time-on-air looks wrong for %u bytes (LDRO mismatch?): "
-                "driver=%u ms expected>=%u ms (SF%u BW%.0f)",
+                "driver=%" PRIu32 " ms expected>=%" PRIu32 " ms (SF%u BW%.0f)",
                 size, measured, expected, current_config_.getSpreadingFactor(),
                 current_config_.getBandwidth());
         }
