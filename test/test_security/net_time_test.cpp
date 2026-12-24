@@ -104,11 +104,20 @@ TEST(NetTimeVerdict, LowerTimeIsRefused) {
               BeaconVerdict::kRefuse);
 }
 
+// Rule B2. A beacon of the network time the member follows already gives
+// nothing, whoever sends it and whenever. Lean: a beacon of an older or the
+// same network time can never count as early (fixed_earlier_beacon_resets
+// needs a fresh time).
+TEST(NetTimeVerdict, BeaconOfTheTimeAlreadyFollowedIsRefused) {
+    EXPECT_EQ(JudgeBeacon(Member(), kSeen, kNetwork, kOwner, kSeen),
+              BeaconVerdict::kRefuse);
+    EXPECT_EQ(JudgeBeacon(Member(), kSeen + 1, kNetwork, kOwner, kSeen),
+              BeaconVerdict::kRefuse);
+}
+
 // Rule B2, third row. Lean: safe_ordinary_beacon_followed.
 TEST(NetTimeVerdict, OwnersNextBeaconIsFollowed) {
-    // The beacon of the superframe in progress and of the next one
-    EXPECT_EQ(JudgeBeacon(Member(), kSeen, kNetwork, kOwner, kSeen),
-              BeaconVerdict::kFollow);
+    // The beacon of the next superframe
     EXPECT_EQ(JudgeBeacon(Member(), kSeen, kNetwork, kOwner, kSeen + 1),
               BeaconVerdict::kFollow);
     // After missed beacons the clock ran on
@@ -188,7 +197,7 @@ TEST(NetTimeVerdict, StepIntoTheNextTermIsAnOrdinaryStep) {
 // The clock at the top of the range does not wrap the comparison
 TEST(NetTimeVerdict, TopOfTheRangeDoesNotWrap) {
     MemberTime member = Member();
-    member.seen = 0xFFFFFFFFu;
+    member.seen = 0xFFFFFFFEu;
     EXPECT_EQ(JudgeBeacon(member, 0xFFFFFFFFu, kNetwork, kOwner, 0xFFFFFFFFu),
               BeaconVerdict::kFollow);
     EXPECT_EQ(JudgeBeacon(member, 0xFFFFFFFFu, kNetwork, kOwner, 0),

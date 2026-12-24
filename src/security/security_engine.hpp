@@ -23,6 +23,7 @@
 #include "security/security_store.hpp"
 #include "security/tag_context.hpp"
 #include "security/time_gate.hpp"
+#include "security/timing_bound.hpp"
 #include "types/error_codes/result.hpp"
 #include "types/messages/base_header.hpp"
 #include "utils/compat/span.hpp"
@@ -58,7 +59,7 @@ enum class OpenStatus : uint8_t {
 };
 
 /// Size of the engine's part of a resume snapshot, in bytes
-constexpr size_t kEngineSnapshotSize = 31;
+constexpr size_t kEngineSnapshotSize = 39;
 
 /// Superframe timing of a node as the engine needs it
 struct EngineSchedule {
@@ -110,9 +111,14 @@ class SecurityEngine {
      * A record that cannot be decoded gives kSecurityRecordCorrupt. With
      * @p replace_corrupt_record it is replaced by a record that has no
      * term left: the node works as a member and does not take the manager
-     * role under this key, because the terms it used are not known.
+     * role under this key, because the terms it used are not known. The
+     * join challenges it used are not known either, so the new record
+     * starts its boot number at the low 24 bits of @p recovery_random.
+     *
+     * @param recovery_random Value of the platform's random source
      */
-    Result Init(const Key128& network_key, bool replace_corrupt_record = false);
+    Result Init(const Key128& network_key, bool replace_corrupt_record = false,
+                uint32_t recovery_random = 0);
 
     /// Init() replaced a record that could not be decoded
     bool RecordWasReplaced() const { return record_replaced_; }
@@ -150,6 +156,11 @@ class SecurityEngine {
 
     bool IsManager() const { return is_manager_; }
 
+    /// A term is left for this node to become manager under this key
+    bool HasTermLeft() const;
+    /// Raises kTermSpaceExhausted, once until a term is started
+    void ReportNoTermLeft();
+
     // --- Members ---------------------------------------------------------
 
     /**
@@ -158,11 +169,39 @@ class SecurityEngine {
      * A node that is not joined takes the beacon as its tentative context.
      * A joined node follows, confirms, holds or refuses it.
      *
+     * With @p timing a joined member also checks where the beacon puts the
+     * superframe. A beacon that puts it later than the timing budget
+     * allows is refused. A beacon that puts it earlier is followed at any
+     * distance. When the budget is used up, the next beacon of the manager
+     * gives kChallenge and the node joins again.
+     *
+     * @param timing Where the beacon puts its superframe, null for a
+     * manager that hears another manager
      * @return kFollow or kConfirm when the caller takes the beacon's timing
-     * and then calls AnchorToBeacon()
+     * and then calls TimingTaken() and AnchorToBeacon()
      */
     BeaconVerdict OnBeacon(uint16_t network_id, uint16_t owner,
-                           uint32_t net_time, uint32_t now_ms);
+                           uint32_t net_time, uint32_t now_ms,
+                           const BeaconTiming* timing = nullptr);
+    /**
+     * @brief Books the correction of the beacon that was just followed
+     *
+     * @param schedule_moved The node moved its schedule to the beacon. A
+     * correction too small to be worth a move leaves the schedule as it is.
+     */
+    void TimingTaken(bool schedule_moved);
+
+    /// Corrections and drift since the last join
+    const TimingState& timing() const { return timing_; }
+
+    /// Adds honest clock error that no beacon accounted for, before a sleep
+    void AddTimingDrift(uint32_t drift_ms) { timing_.drift_ms += drift_ms; }
+
+    /// A joined node should renew its timing budget: it sends a join
+    /// request under a new challenge and stays in its network meanwhile
+    bool TimingRenewalDue(uint32_t slot_ms) const {
+        return gate_.joined() && security::TimingRenewalDue(timing_, slot_ms);
+    }
 
     /**
      * @brief Ties the network time of a followed beacon to the schedule
@@ -246,14 +285,16 @@ class SecurityEngine {
     /// Highest network time the node has seen in a beacon it followed
     uint32_t SeenNetTime() const { return gate_.seen(); }
 
-    /// The node follows a beacon of the current or the last superframe.
-    /// False after a resume and after two missed beacons, until the next
-    /// beacon is followed.
+    /// The node has a network time it may seal with. False from a resume
+    /// until the next beacon is followed, after the node left its network,
+    /// and for a manager that could not store its next term. Missed
+    /// beacons do not clear it.
     bool InStep() const { return gate_.synced() && !gate_.locked(); }
 
     const MemberTime& member() const { return member_; }
 
-    uint32_t beacon_fwd_high() const { return beacon_fwd_high_; }
+    /// Highest network time forwarded for the manager the node follows
+    uint32_t beacon_fwd_high() const { return forward_marks_[0].high; }
 
     uint32_t fail_count() const { return fail_counter_.count(); }
 
@@ -297,7 +338,24 @@ class SecurityEngine {
     SecurityEventCallback event_callback_;
 
     std::optional<uint32_t> pending_challenge_;
-    uint32_t beacon_fwd_high_ = 0;
+
+    /// Highest network time of a forwarded beacon, per owner. Entry 0
+    /// belongs to the manager the node follows, entry 1 to another one
+    /// whose beacon is held.
+    struct ForwardMark {
+        bool valid = false;
+        uint16_t owner = 0;
+        uint32_t high = 0;
+    };
+
+    ForwardMark& ForwardMarkOf(uint16_t owner);
+    ForwardMark forward_marks_[2];
+    /// Highest network time this node sealed in a beacon of its own
+    uint32_t own_beacon_high_ = 0;
+    TimingState timing_;
+    int64_t pending_offset_ms_ = 0;
+    uint32_t pending_drift_ms_ = 0;
+    bool no_term_reported_ = false;
     /// Highest network time the node followed as a joined member
     uint32_t followed_high_ = 0;
     uint32_t join_timeout_superframes_ = 13;
@@ -347,10 +405,23 @@ class SecurityEngine {
         return NotBuilt();
     }
 
+    bool HasTermLeft() const { return false; }
+
+    void ReportNoTermLeft() {}
+
     BeaconVerdict OnBeacon(uint16_t /*network_id*/, uint16_t /*owner*/,
-                           uint32_t /*net_time*/, uint32_t /*now_ms*/) {
+                           uint32_t /*net_time*/, uint32_t /*now_ms*/,
+                           const BeaconTiming* /*timing*/ = nullptr) {
         return BeaconVerdict::kRefuse;
     }
+
+    void TimingTaken(bool /*schedule_moved*/) {}
+
+    void AddTimingDrift(uint32_t /*drift_ms*/) {}
+
+    bool TimingRenewalDue(uint32_t /*slot_ms*/) const { return false; }
+
+    TimingState timing() const { return TimingState{}; }
 
     void AnchorToBeacon(uint32_t /*net_time*/, uint32_t /*rx_ms*/,
                         const Schedule& /*schedule*/) {}

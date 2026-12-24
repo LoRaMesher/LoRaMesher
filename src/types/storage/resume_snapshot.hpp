@@ -221,7 +221,7 @@ struct ResumeSnapshot {
     std::vector<uint8_t> security;
 
     /// Size of the state of the authenticated mode, in bytes
-    static constexpr size_t kSecurityStateSize = 31;
+    static constexpr size_t kSecurityStateSize = 39;
 };
 
 }  // namespace storage

@@ -33,6 +33,9 @@ enum class SecurityEvent : uint8_t {
     kTimeJumpNeedsRejoin,  ///< A beacon far ahead of the node's time, it rejoins
     kSnapshotSecurityMismatch,  ///< Resume snapshot of another key or mode
     kSecurityRecordReplaced,  ///< Record not decodable, replaced: no term left
+    /// The timing budget since the last join is used up: the node joins
+    /// again. The value is the lateness bound it had reached, in ms.
+    kTimingBudgetRenewal,
 };
 
 /// Counters of the authenticated mode, all since the node was configured
@@ -48,6 +51,12 @@ struct SecurityStats {
     uint32_t rx_protected_dropped = 0;  ///< Tagged frames dropped, mode off
     uint32_t beacon_held = 0;     ///< Beacons kept as candidate, not followed
     uint32_t beacon_refused = 0;  ///< Beacons that verified and were refused
+    /// Beacons that put the superframe later than the timing budget allows
+    uint32_t beacon_late = 0;
+    /// Renewals of the timing budget by a member that stayed in its network
+    uint32_t timing_renewals = 0;
+    /// Times the timing budget was used up and the node joined again
+    uint32_t timing_rejoins = 0;
     uint32_t join_no_challenge = 0;  ///< Join answers dropped, no challenge
     uint32_t fail_count = 0;  ///< Failed tag checks under this key, persistent
     uint32_t terms_used = 0;  ///< Term of the node's network time

@@ -743,11 +743,11 @@ TEST(ResumeSnapshotCodecTest, CraftedOpenMessageIsChecked) {
 }
 
 /**
- * A snapshot of a node in authenticated mode carries 31 more bytes and the
+ * A snapshot of a node in authenticated mode carries 39 more bytes and the
  * format version 7. Without that state the bytes and the version 6 are as
  * before. Lean: cost_snapshot_bytes.
  */
-TEST(ResumeSnapshotCodecTest, SecurityStateAdds31BytesAndItsOwnVersion) {
+TEST(ResumeSnapshotCodecTest, SecurityStateAdds39BytesAndItsOwnVersion) {
     constexpr size_t kVersionOffset = 4;
     ResumeSnapshot snapshot = MakeSnapshot();
     const auto plain = EncodeOrFail(snapshot);
@@ -759,7 +759,7 @@ TEST(ResumeSnapshotCodecTest, SecurityStateAdds31BytesAndItsOwnVersion) {
         snapshot.security[i] = static_cast<uint8_t>(0xA0 + i);
     }
     const auto blob = EncodeOrFail(snapshot);
-    EXPECT_EQ(blob.size(), plain.size() + 31);
+    EXPECT_EQ(blob.size(), plain.size() + 39);
     EXPECT_EQ(ResumeSnapshotCodec::EncodedSize(snapshot), blob.size());
     EXPECT_EQ(blob[kVersionOffset],
               ResumeSnapshotCodec::kFormatVersionAuthenticated);

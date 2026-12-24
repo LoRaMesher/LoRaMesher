@@ -86,7 +86,8 @@ SecurityEngine::SecurityEngine(AddressType node_address,
       tagger_(std::move(backend)) {}
 
 Result SecurityEngine::Init(const Key128& network_key,
-                            bool replace_corrupt_record) {
+                            bool replace_corrupt_record,
+                            uint32_t recovery_random) {
     if (!store_) {
         return Result(LoraMesherErrorCode::kInvalidState, "No security store");
     }
@@ -111,6 +112,9 @@ Result SecurityEngine::Init(const Key128& network_key,
         record = SecurityRecord{};
         record.key_check = tagger_.KeyCheck();
         record.reserved_term = kTermMax;
+        // The challenges this node used are not known either. A random
+        // start makes a repeat of an earlier one unlikely.
+        record.boot_number = recovery_random & 0x00FFFFFFu;
         Result stored = store_->Store(record);
         if (!stored) {
             return stored;
@@ -269,12 +273,25 @@ uint32_t SecurityEngine::ClockAt(uint32_t time_ms) const {
 
 // --- Manager --------------------------------------------------------------
 
+bool SecurityEngine::HasTermLeft() const {
+    return NextManagerTerm(record_.reserved_term,
+                           TermOf(std::max(followed_high_, gate_.seen())))
+        .has_value();
+}
+
+void SecurityEngine::ReportNoTermLeft() {
+    if (!no_term_reported_) {
+        no_term_reported_ = true;
+        Raise(SecurityEvent::kTermSpaceExhausted, kTermMax);
+    }
+}
+
 Result SecurityEngine::StartTerm(uint16_t network_id, const Schedule& schedule,
                                  uint32_t now_ms) {
     const std::optional<uint32_t> term = NextManagerTerm(
         record_.reserved_term, TermOf(std::max(followed_high_, gate_.seen())));
     if (!term) {
-        Raise(SecurityEvent::kTermSpaceExhausted, kTermMax);
+        ReportNoTermLeft();
         return Result(LoraMesherErrorCode::kInvalidState,
                       "No term left under this network key");
     }
@@ -298,6 +315,10 @@ Result SecurityEngine::StartTerm(uint16_t network_id, const Schedule& schedule,
     gate_.set_tentative(false);
     pending_challenge_.reset();
     is_manager_ = true;
+    no_term_reported_ = false;
+    timing_ = TimingState{};
+    forward_marks_[0] = ForwardMark{};
+    forward_marks_[1] = ForwardMark{};
     SetAnchor(net_time, schedule);
     NoteTerm(*term, now_ms);
     return Result::Success();
@@ -371,7 +392,8 @@ void SecurityEngine::AdoptTentative(uint16_t network_id, uint16_t owner,
 }
 
 BeaconVerdict SecurityEngine::OnBeacon(uint16_t network_id, uint16_t owner,
-                                       uint32_t net_time, uint32_t now_ms) {
+                                       uint32_t net_time, uint32_t now_ms,
+                                       const BeaconTiming* timing) {
     if (!gate_.joined()) {
         // The first beacon gives the tentative context. Later ones of the
         // same network move it forward, never back.
@@ -389,8 +411,65 @@ BeaconVerdict SecurityEngine::OnBeacon(uint16_t network_id, uint16_t owner,
     const std::optional<int64_t> raw_time = RawTimeAt(now_ms, nullptr);
     const uint64_t own_time =
         raw_time && *raw_time > 0 ? static_cast<uint64_t>(*raw_time) : 0;
-    const BeaconVerdict verdict = JudgeBeacon(
-        member_, ClockAt(now_ms), network_id, owner, net_time, own_time);
+    BeaconVerdict verdict = JudgeBeacon(member_, ClockAt(now_ms), network_id,
+                                        owner, net_time, own_time);
+    if (timing && anchor_.valid &&
+        (verdict == BeaconVerdict::kFollow ||
+         verdict == BeaconVerdict::kConfirm)) {
+        const int64_t elapsed = static_cast<int32_t>(
+            timing->start_ms - anchor_.schedule.superframe_start_ms);
+        const uint32_t own_duration = anchor_.schedule.Duration();
+        bool in_budget = true;
+        int64_t offset = 0;
+        if (verdict == BeaconVerdict::kFollow) {
+            if (TimingBudgetSpent(timing_, timing->drift_ms, timing->slot_ms)) {
+                // Only a join answer under a new challenge renews the
+                // budget
+                const uint64_t bound =
+                    LatenessBoundMs(timing_, timing->slot_ms, timing->guard_ms);
+                timing_.spent = true;
+                Count(&SecurityStats::timing_rejoins);
+                Raise(SecurityEvent::kTimingBudgetRenewal,
+                      static_cast<uint32_t>(
+                          std::min<uint64_t>(bound, UINT32_MAX)));
+                AdoptTentative(network_id, owner, net_time);
+                return BeaconVerdict::kChallenge;
+            }
+            // Where the node's own clock puts the superframe of the beacon,
+            // counted in whole superframes from the anchor
+            offset = TimingOffsetMs(elapsed,
+                                    static_cast<int64_t>(net_time) -
+                                        static_cast<int64_t>(anchor_.net_time),
+                                    own_duration, timing->duration_ms);
+            in_budget = TimingInBudget(timing_, offset, *timing);
+        } else {
+            // Another manager counts from another start, so its beacon is
+            // compared with the nearest superframe start of the node
+            const int64_t duration = own_duration;
+            offset = elapsed % duration;
+            if (offset > duration / 2) {
+                offset -= duration;
+            } else if (offset < -duration / 2) {
+                offset += duration;
+            }
+            in_budget = timing->duration_ms == own_duration &&
+                        TimingInBudget(timing_, offset, *timing);
+        }
+        if (!in_budget) {
+            Count(&SecurityStats::beacon_late);
+            if (verdict == BeaconVerdict::kConfirm && timing->manager_lost) {
+                // The schedule of a new manager is taken with a join
+                AdoptTentative(network_id, owner, net_time);
+                return BeaconVerdict::kChallenge;
+            }
+            return BeaconVerdict::kRefuse;
+        }
+        pending_offset_ms_ = offset;
+        pending_drift_ms_ = timing->drift_ms;
+    } else {
+        pending_offset_ms_ = 0;
+        pending_drift_ms_ = 0;
+    }
     switch (verdict) {
         case BeaconVerdict::kFollow:
         case BeaconVerdict::kConfirm:
@@ -403,7 +482,12 @@ BeaconVerdict SecurityEngine::OnBeacon(uint16_t network_id, uint16_t owner,
             NoteTerm(TermOf(net_time), now_ms);
             break;
         case BeaconVerdict::kHold:
-            member_.candidate = BeaconCandidate{true, owner, net_time};
+            // A beacon of the candidate's owner that is not later than
+            // the candidate leaves it as it is
+            if (!member_.candidate.valid || member_.candidate.owner != owner ||
+                net_time > member_.candidate.net_time) {
+                member_.candidate = BeaconCandidate{true, owner, net_time};
+            }
             Count(&SecurityStats::beacon_held);
             break;
         case BeaconVerdict::kChallenge:
@@ -418,6 +502,28 @@ BeaconVerdict SecurityEngine::OnBeacon(uint16_t network_id, uint16_t owner,
             break;
     }
     return verdict;
+}
+
+void SecurityEngine::TimingTaken(bool schedule_moved) {
+    if (schedule_moved) {
+        timing_.shift_ms += pending_offset_ms_;
+    }
+    timing_.drift_ms += pending_drift_ms_;
+    pending_offset_ms_ = 0;
+    pending_drift_ms_ = 0;
+}
+
+SecurityEngine::ForwardMark& SecurityEngine::ForwardMarkOf(uint16_t owner) {
+    const size_t index = owner == member_.owner ? 0 : 1;
+    ForwardMark& mark = forward_marks_[index];
+    if (!mark.valid || mark.owner != owner) {
+        // A manager that was held and is followed now keeps its mark
+        const ForwardMark& other = forward_marks_[1 - index];
+        const uint32_t high =
+            other.valid && other.owner == owner ? other.high : 0;
+        mark = ForwardMark{true, owner, high};
+    }
+    return mark;
 }
 
 void SecurityEngine::AnchorToBeacon(uint32_t net_time, uint32_t rx_ms,
@@ -485,8 +591,12 @@ SealStatus SecurityEngine::SealBeacon(std::vector<uint8_t>& frame,
         WriteUint32(frame, kBeaconNetTimeOffset, stamp->net_time);
     }
     const uint32_t net_time = ReadUint32(frame, kBeaconNetTimeOffset);
-    if (net_time <= beacon_fwd_high_) {
-        // One beacon per network time leaves this node
+    // One beacon per network time and owner. A manager's own beacons have
+    // their own mark, a forwarded beacon the mark of its owner.
+    const bool own_beacon = is_manager_ && owner == node_address_;
+    uint32_t& sent_high =
+        own_beacon ? own_beacon_high_ : ForwardMarkOf(owner).high;
+    if (sent_high != 0 && net_time <= sent_high) {
         return SealStatus::kDropped;
     }
     TagContext context;
@@ -498,7 +608,7 @@ SealStatus SecurityEngine::SealBeacon(std::vector<uint8_t>& frame,
         Count(&SecurityStats::tx_seal_refused);
         return SealStatus::kRefused;
     }
-    beacon_fwd_high_ = net_time;
+    sent_high = net_time;
     Count(&SecurityStats::tx_sealed);
     return SealStatus::kSealed;
 }
@@ -619,8 +729,9 @@ OpenStatus SecurityEngine::OpenBeacon(std::vector<uint8_t>& frame,
 OpenStatus SecurityEngine::OpenFinalJoinResponse(std::vector<uint8_t>& frame,
                                                  uint32_t rx_start_ms,
                                                  uint8_t check_cap) {
-    if (ReadUint16(frame, 0) != node_address_ || !pending_challenge_ ||
-        gate_.joined()) {
+    // A joined node has a challenge open only while it renews its timing
+    // budget
+    if (ReadUint16(frame, 0) != node_address_ || !pending_challenge_) {
         return OpenStatus::kIgnored;
     }
     if (!gate_.HasCheckLeft(check_cap)) {
@@ -648,7 +759,14 @@ OpenStatus SecurityEngine::OpenFinalJoinResponse(std::vector<uint8_t>& frame,
     }
 
     pending_challenge_.reset();
-    if (frame[kJoinResponseStatusOffset] == kJoinStatusAccepted) {
+    if (frame[kJoinResponseStatusOffset] == kJoinStatusAccepted &&
+        gate_.joined()) {
+        // A member that stayed in its network keeps its floor and its
+        // marks. The answer was made after the challenge, so the timing
+        // budget starts again.
+        timing_ = TimingState{};
+        Count(&SecurityStats::timing_renewals);
+    } else if (frame[kJoinResponseStatusOffset] == kJoinStatusAccepted) {
         const uint64_t floor =
             static_cast<uint64_t>(stamp->net_time) + kTimeWindow + 1;
         gate_.set_floor(static_cast<uint32_t>(std::min<uint64_t>(
@@ -656,6 +774,9 @@ OpenStatus SecurityEngine::OpenFinalJoinResponse(std::vector<uint8_t>& frame,
         gate_.set_joined(true);
         gate_.set_tentative(false);
         followed_high_ = std::max(followed_high_, gate_.seen());
+        // The answer was made after the challenge: the timing budget
+        // starts again from here
+        timing_ = TimingState{};
     }
     StripTag(frame);
     Count(&SecurityStats::rx_accepted);
@@ -761,9 +882,14 @@ std::array<uint8_t, SecurityEngine::kSnapshotSize> SecurityEngine::Capture() {
     put32(gate_.seen());
     put32(gate_.floor());
     put16(member_.owner);
-    put32(beacon_fwd_high_);
+    put32(forward_marks_[0].high);
     put32(fail_counter_.count());
     bytes[offset++] = gate_.ExportFlags();
+    // The timing budget goes on through the sleep
+    put32(static_cast<uint32_t>(static_cast<int32_t>(
+        std::clamp<int64_t>(timing_.shift_ms, INT32_MIN, INT32_MAX))));
+    put32(static_cast<uint32_t>(
+        std::min<uint64_t>(timing_.drift_ms, UINT32_MAX)));
     return bytes;
 }
 
@@ -800,6 +926,8 @@ bool SecurityEngine::Restore(std::span<const uint8_t> snapshot,
     const uint32_t beacon_fwd_high = get32();
     const uint32_t fail_count = get32();
     const uint8_t flags = snapshot[offset++];
+    const int32_t timing_shift = static_cast<int32_t>(get32());
+    const uint32_t timing_drift = get32();
 
     gate_.RestoreMarks(seal_mark, recv_mark);
     gate_.set_seen(seen);
@@ -810,7 +938,11 @@ bool SecurityEngine::Restore(std::span<const uint8_t> snapshot,
     member_.owner = owner;
     member_.seen = seen;
     member_.candidate = BeaconCandidate{};
-    beacon_fwd_high_ = beacon_fwd_high;
+    forward_marks_[0] = ForwardMark{true, owner, beacon_fwd_high};
+    forward_marks_[1] = ForwardMark{};
+    timing_ = TimingState{};
+    timing_.shift_ms = timing_shift;
+    timing_.drift_ms = timing_drift;
     followed_high_ = std::max(followed_high_, seen);
     // The count in RAM is exact across a sleep, the one in flash lags
     fail_counter_.Reset(std::max(fail_count, record_.fail_stored));
