@@ -121,7 +121,7 @@ The 16-bit `AddressType` is partitioned:
 | `0x8000 – 0xFFFE` | Group / multicast addresses |
 | `0xFFFF` | Broadcast |
 
-Node addresses are generated into the unicast range so a node never self-assigns a group or broadcast address, and configuration validation rejects a configured node address outside it (`0` still requests auto-assignment). Reliable (acknowledged) unicast accepts only unicast destinations. Group membership is local state and is not propagated across the mesh.
+Node addresses are generated into the unicast range so a node never self-assigns a group or broadcast address, and configuration validation rejects a configured node address outside it (`0` still requests auto-assignment). A received frame whose source is not a unicast address is dropped before any handler sees it. Reliable (acknowledged) unicast accepts only unicast destinations. Group membership is local state and is not propagated across the mesh.
 
 ### 1.3 Protocol Stack
 

@@ -1180,6 +1180,15 @@ Result NetworkService::ProcessReceivedMessage(const BaseMessage& message,
         message.GetDestination(), static_cast<int>(state_.load()),
         reception_timestamp);
 
+    // Only a unicast address identifies a node: a frame from any other
+    // source leaves no trace in the routing, delivery or duplicate state
+    if (!IsUnicastAddress(message.GetSource())) {
+        LOG_WARNING("Dropping frame type 0x%02X from non-unicast source 0x%04X",
+                    static_cast<int>(message.GetType()), message.GetSource());
+        return Result(LoraMesherErrorCode::kInvalidParameter,
+                      "Frame source is not a unicast address");
+    }
+
     // Route message to appropriate handler based on type
     switch (message.GetType()) {
         case MessageType::ROUTE_TABLE:
