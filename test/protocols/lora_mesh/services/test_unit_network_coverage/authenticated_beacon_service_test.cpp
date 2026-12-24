@@ -233,6 +233,64 @@ TEST_F(AuthenticatedBeaconServiceTest,
     EXPECT_TRUE(service_->ReceivedSyncBeaconWithin(0));
 }
 
+/**
+ * Rule B2 at the service. A beacon that the engine refuses changes nothing:
+ * it is not counted as received, gives no timing and is not forwarded.
+ */
+TEST_F(AuthenticatedBeaconServiceTest, RefusedBeaconChangesNothing) {
+    NextSuperframeWithBeacon();
+    NextSuperframeWithBeacon();
+    // One superframe without a beacon, so the member listens everywhere
+    NextSuperframe();
+    NextSuperframe();
+    mock_->advanceTime(kInBandMs);
+    const uint32_t start = SuperframeStart();
+    const uint32_t seen = engine_->SeenNetTime();
+    const uint32_t refused = engine_->GetStats().beacon_refused;
+    const size_t queued =
+        message_queue_->GetQueueSize(SlotType::SYNC_BEACON_TX);
+
+    // A beacon with a lower time than the last one followed
+    ASSERT_TRUE(Receive(Beacon(seen - 1)));
+    EXPECT_EQ(engine_->GetStats().beacon_refused, refused + 1);
+    EXPECT_FALSE(service_->ReceivedSyncBeaconWithin(0));
+    EXPECT_EQ(SuperframeStart(), start);
+    EXPECT_EQ(engine_->SeenNetTime(), seen);
+    EXPECT_EQ(message_queue_->GetQueueSize(SlotType::SYNC_BEACON_TX), queued);
+    EXPECT_EQ(service_->GetState(), ProtocolState::NORMAL_OPERATION);
+
+    // A beacon of the time the node's clock expects from a node that is
+    // not the manager it follows
+    ASSERT_TRUE(Receive(Beacon(TimeNow(), kOtherManager)));
+    EXPECT_EQ(engine_->GetStats().beacon_refused, refused + 2);
+    EXPECT_FALSE(service_->ReceivedSyncBeaconWithin(0));
+    EXPECT_EQ(SuperframeStart(), start);
+    EXPECT_EQ(service_->GetNetworkManagerAddress(), kManager);
+}
+
+/**
+ * Rule B2 at the service. The first beacon of another manager with a later
+ * time is held: the member keeps its manager, its time and its timing, and
+ * the beacon does not count as received.
+ */
+TEST_F(AuthenticatedBeaconServiceTest, HeldBeaconChangesNothing) {
+    NextSuperframeWithBeacon();
+    NextSuperframe();
+    NextSuperframe();
+    mock_->advanceTime(kInBandMs);
+    const uint32_t start = SuperframeStart();
+    const uint32_t seen = engine_->SeenNetTime();
+    const uint32_t held = engine_->GetStats().beacon_held;
+
+    ASSERT_TRUE(Receive(Beacon(TimeNow() + 4096, kOtherManager)));
+    EXPECT_EQ(engine_->GetStats().beacon_held, held + 1);
+    EXPECT_FALSE(service_->ReceivedSyncBeaconWithin(0));
+    EXPECT_EQ(SuperframeStart(), start);
+    EXPECT_EQ(engine_->SeenNetTime(), seen);
+    EXPECT_EQ(service_->GetNetworkManagerAddress(), kManager);
+    EXPECT_EQ(service_->GetState(), ProtocolState::NORMAL_OPERATION);
+}
+
 }  // namespace test
 }  // namespace lora_mesh
 }  // namespace protocols
