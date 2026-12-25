@@ -1648,6 +1648,15 @@ void LoRaMeshProtocol::ProcessSlotMessages(SlotAllocation::SlotType slot_type) {
             [[fallthrough]];
         }
         case SlotAllocation::SlotType::TX: {
+            if (slot_type == SlotAllocation::SlotType::TX &&
+                !network_service_->MayTransmitInDataSlots()) {
+                // Queued messages wait for the next superframe
+                data_slots_held_back_.fetch_add(1, std::memory_order_relaxed);
+                LOG_DEBUG(
+                    "Data slot unused: layout in motion and no sync "
+                    "beacon in this superframe");
+                break;
+            }
             result = TrySendGuardedMessage(slot_type);
             if (!result) {
                 LOG_ERROR("Failed to send message: %s",
