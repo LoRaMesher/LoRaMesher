@@ -12,8 +12,11 @@
 namespace loramesher {
 namespace security {
 
-/// Bytes of tag at the end of every protected frame
+/// Bytes of tag at the end of every protected frame but the sync beacon
 constexpr size_t kTagSize = 4;
+/// Bytes of tag at the end of a sync beacon. A beacon is accepted in any
+/// slot and at any later time, so its tag is the longer one.
+constexpr size_t kBeaconTagSize = 8;
 /// Bytes of context in front of the frame in the tag input
 constexpr size_t kContextSize = 13;
 /// Bit of the type byte that marks a protected frame
@@ -44,8 +47,10 @@ constexpr uint32_t kFailKeyChange = 1u << 20;
 /// Terms within kTermRatePeriodMs that raise an event
 constexpr uint32_t kTermRateLimit = 16;
 constexpr uint32_t kTermRatePeriodMs = 24u * 60u * 60u * 1000u;
-/// Join challenges a node remembers for the answers it sends
-constexpr size_t kSponsorChallenges = 3;
+/// Join challenges a node remembers for the answers it sends. After a
+/// change of manager every member joins again, many of them through the
+/// same node, so the table holds a small network at once.
+constexpr size_t kSponsorChallenges = 8;
 
 /// Builds a network time from a term and a superframe number
 constexpr uint32_t MakeNetTime(uint32_t term, uint32_t sf) {

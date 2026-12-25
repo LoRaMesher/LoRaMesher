@@ -151,33 +151,34 @@ TEST(JoinChallengeTest, RestartOfTheGeneratorWritesAgain) {
 // Rule J3
 TEST(SponsorTableTest, RemembersUntilTheExpiry) {
     SponsorTable table;
-    table.Remember(0x0A05, {0x11, 0, 0}, 100);
+    table.Remember(0x0A05, {0x11, 0, 0}, 100, 0);
     EXPECT_EQ(table.Find(0x0A05, 99)->challenge, 0x11u);
     EXPECT_EQ(table.Find(0x0A05, 100)->challenge, 0x11u);
     EXPECT_FALSE(table.Find(0x0A05, 101).has_value());
     EXPECT_FALSE(table.Find(0x0A06, 50).has_value());
 }
 
-// Rule J3: the oldest entry is replaced when the table is full
-TEST(SponsorTableTest, HoldsThreeAndReplacesTheOldest) {
-    EXPECT_EQ(kSponsorChallenges, 3u);
+// Rule J3: the oldest entry is replaced when the table is full of
+// requests whose time is not over
+TEST(SponsorTableTest, ReplacesTheOldestWhenFull) {
     SponsorTable table;
-    table.Remember(1, {0x11, 0, 0}, 100);
-    table.Remember(2, {0x22, 0, 0}, 100);
-    table.Remember(3, {0x33, 0, 0}, 100);
-    table.Remember(4, {0x44, 0, 0}, 100);
+    for (uint16_t i = 1; i <= kSponsorChallenges; ++i) {
+        table.Remember(i, {0x10u + i, 0, 0}, 100, 0);
+    }
+    table.Remember(0x99, {0x99, 0, 0}, 100, 0);
     EXPECT_FALSE(table.Find(1, 0).has_value());
-    EXPECT_EQ(table.Find(2, 0)->challenge, 0x22u);
-    EXPECT_EQ(table.Find(3, 0)->challenge, 0x33u);
-    EXPECT_EQ(table.Find(4, 0)->challenge, 0x44u);
+    for (uint16_t i = 2; i <= kSponsorChallenges; ++i) {
+        EXPECT_EQ(table.Find(i, 0)->challenge, 0x10u + i);
+    }
+    EXPECT_EQ(table.Find(0x99, 0)->challenge, 0x99u);
 }
 
 // A new request of the same joiner replaces its challenge
 TEST(SponsorTableTest, NewRequestOfAJoinerReplacesItsChallenge) {
     SponsorTable table;
-    table.Remember(1, {0x11, 0, 0}, 100);
-    table.Remember(2, {0x22, 0, 0}, 100);
-    table.Remember(1, {0x12, 0, 0}, 120);
+    table.Remember(1, {0x11, 0, 0}, 100, 0);
+    table.Remember(2, {0x22, 0, 0}, 100, 0);
+    table.Remember(1, {0x12, 0, 0}, 120, 0);
     EXPECT_EQ(table.Find(1, 110)->challenge, 0x12u);
     EXPECT_EQ(table.Find(2, 0)->challenge, 0x22u);
     table.Clear();

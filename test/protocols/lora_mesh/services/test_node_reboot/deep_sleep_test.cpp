@@ -478,6 +478,73 @@ TEST_P(DeepSleepTest, SleepingMemberRenewsItsTimingProof) {
     EXPECT_EQ(ExpectDataFlows(manager, farthest, 3), 3u);
     EXPECT_EQ(ExpectDataFlows(farthest, manager, 3), 3u);
 }
+
+// Authenticated mode, rule B7 across a deep sleep. The time a member was
+// awake since its last beacon is booked against its timing budget when it
+// goes to sleep, so the state it resumes from holds it. Over twenty
+// superframes of sleeping and waking the booked clock error is at least
+// the awake time at the awake rate, less the superframe in progress.
+TEST_P(DeepSleepTest, AwakeTimeBeforeADeepSleepCountsAgainstTheBudget) {
+    if (!GetParam().authenticated) {
+        GTEST_SKIP() << "Only authenticated mode has a timing budget";
+    }
+    auto nodes = FormNetwork(GetParam());
+    ASSERT_FALSE(HasFatalFailure());
+    TestNode& member = *nodes.back();
+    ASSERT_TRUE(WaitForResumes(nodes, 2)) << DescribeNetwork(nodes);
+
+    // A budget that lasts 80 superframes of awake time: no renewal falls
+    // into the test. The rate is in use from the next wake-up of a node.
+    const uint32_t total_slots =
+        nodes.front()->protocol->GetSuperframeServiceForTest()->GetTotalSlots();
+    const uint32_t ppm = 500000u / (80 * total_slots);
+    ASSERT_GT(ppm, 0u);
+    member_awake_clock_ppm_ = ppm;
+    const size_t sleeps_at_start = CountOf(resumed_boots_, member.address);
+
+    bool counting = false;
+    uint64_t awake_ms = 0;
+    uint32_t first_drift_us = 0;
+    uint32_t last_drift_us = 0;
+    uint32_t renewals = 0;
+    for (uint32_t elapsed = 0; elapsed < 22 * superframe_ms_;
+         elapsed += kStepMs) {
+        AdvanceTime(kStepMs);
+        if (IsSleeping(member) || member.protocol == nullptr) {
+            continue;
+        }
+        if (CountOf(resumed_boots_, member.address) <= sleeps_at_start) {
+            continue;
+        }
+        const security::SecurityStats stats =
+            member.protocol->GetSecurityStats();
+        ASSERT_EQ(member.protocol->GetState(), ProtocolState::NORMAL_OPERATION);
+        if (!counting) {
+            counting = true;
+            first_drift_us = stats.timing_drift_us;
+            renewals = stats.timing_renewals;
+            continue;
+        }
+        ASSERT_EQ(stats.timing_renewals, renewals);
+        ASSERT_GE(stats.timing_drift_us, last_drift_us)
+            << "the booked clock error went down without a timing proof";
+        awake_ms += kStepMs;
+        last_drift_us = stats.timing_drift_us;
+    }
+    ASSERT_TRUE(counting);
+    ASSERT_GT(awake_ms, 4 * superframe_ms_) << "the member hardly woke";
+    const uint64_t booked_us = last_drift_us - first_drift_us;
+    const uint64_t awake_us = awake_ms * ppm / 1000;
+    const uint64_t one_superframe_us =
+        static_cast<uint64_t>(superframe_ms_) * ppm / 1000;
+    std::cout << "[ BUDGET   ] awake " << awake_ms << " ms of "
+              << 22 * superframe_ms_ << " ms, booked " << booked_us
+              << " us, awake time at " << ppm << " ppm is " << awake_us
+              << " us, one superframe " << one_superframe_us << " us"
+              << std::endl;
+    EXPECT_GE(booked_us + one_superframe_us, awake_us);
+    sleeps_without_beacon_.clear();
+}
 #endif  // LORAMESHER_ENABLE_AUTHENTICATED_MODE
 
 TEST_P(DeepSleepTest, ResumeAfterTheBeaconWaitsForTheNextBeacon) {

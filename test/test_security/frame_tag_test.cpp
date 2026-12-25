@@ -37,15 +37,23 @@ void CheckVectors(std::shared_ptr<const ICryptoBackend> backend) {
         const std::vector<uint8_t> extra = Hex(vector.extra);
         const std::vector<uint8_t> on_air = Hex(vector.on_air);
 
+        // A beacon has the long tag, every other frame the short one
+        const size_t tag_size = test::VectorTagSize(vector);
+
         std::vector<uint8_t> frame = Hex(vector.plain);
-        ASSERT_TRUE(tagger.Seal(VectorContext(vector), frame, extra));
+        ASSERT_TRUE(tagger.Seal(VectorContext(vector), frame, extra, tag_size));
         EXPECT_EQ(frame, on_air);
 
-        EXPECT_TRUE(tagger.Verify(VectorContext(vector), on_air, extra));
+        EXPECT_TRUE(
+            tagger.Verify(VectorContext(vector), on_air, extra, tag_size));
+        // The tag of the other length does not verify
+        EXPECT_FALSE(
+            tagger.Verify(VectorContext(vector), on_air, extra,
+                          tag_size == kTagSize ? kBeaconTagSize : kTagSize));
         EXPECT_EQ(ClassifyFrame(on_air), FrameShape::kProtected);
 
         std::vector<uint8_t> stripped = on_air;
-        ASSERT_TRUE(StripTag(stripped));
+        ASSERT_TRUE(StripTag(stripped, tag_size));
         EXPECT_EQ(stripped, Hex(vector.plain));
     }
 }
@@ -283,11 +291,13 @@ TEST(AuthenticatedModeCost, AirtimeOfTheTagAndTheTimingProof) {
         EXPECT_EQ(most, range.most_us) << static_cast<int>(range.sf);
     }
 
-    // Sync beacon: 21 bytes plain, 29 with the network time and the tag
+    // Sync beacon: 21 bytes plain, 33 with the network time and its tag of
+    // 8 bytes
+    EXPECT_EQ(21u + 4u + kBeaconTagSize, 33u);
     EXPECT_EQ(airtime_us(7, 21), 56576u);
-    EXPECT_EQ(airtime_us(7, 29), 66816u);
+    EXPECT_EQ(airtime_us(7, 33), 71936u);
     EXPECT_EQ(airtime_us(10, 21), 370688u);
-    EXPECT_EQ(airtime_us(10, 29), 411648u);
+    EXPECT_EQ(airtime_us(10, 33), 452608u);
     // Join request: 16 bytes plain, 20 with the challenge
     EXPECT_EQ(airtime_us(7, 16), 51456u);
     EXPECT_EQ(airtime_us(7, 20), 56576u);

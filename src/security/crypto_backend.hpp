@@ -19,7 +19,7 @@ namespace security {
 /**
  * @brief ICryptoBackend over one AES-128 block implementation
  *
- * The CTR and CMAC code is the same for every block implementation, so a
+ * The CMAC code is the same for every block implementation, so a
  * platform only supplies the block encryption. The block object, with its
  * key schedule, is built once per key and kept until another key is used or
  * the backend is destroyed. A backend object is used from one task.
@@ -30,13 +30,17 @@ namespace security {
 template <typename Block>
 class BlockCryptoBackend final : public ICryptoBackend {
    public:
-    CryptoStatus Cmac(const Aes128Key& key, std::span<const uint8_t> message,
-                      std::span<uint8_t> mac) const override {
+    CryptoStatus CmacParts(const Aes128Key& key,
+                           std::span<const std::span<const uint8_t>> parts,
+                           std::span<uint8_t> mac) const override {
         if (!IsCmacTagSize(mac.size())) {
             return CryptoStatus::kInvalidArgument;
         }
         AesBlock full_mac{};
-        const CryptoStatus status = FullCmac(key, message, full_mac);
+        Block& block = BlockFor(key);
+        security::Cmac(block, parts, full_mac);
+        const CryptoStatus status =
+            block.IsHealthy() ? CryptoStatus::kOk : CryptoStatus::kBackendError;
         if (status == CryptoStatus::kOk) {
             std::memcpy(mac.data(), full_mac.data(), mac.size());
         } else {
@@ -44,34 +48,6 @@ class BlockCryptoBackend final : public ICryptoBackend {
         }
         SecureZero(full_mac);
         return status;
-    }
-
-    CryptoStatus CmacVerify(const Aes128Key& key,
-                            std::span<const uint8_t> message,
-                            std::span<const uint8_t> tag) const override {
-        if (!IsCmacTagSize(tag.size())) {
-            return CryptoStatus::kInvalidArgument;
-        }
-        AesBlock full_mac{};
-        CryptoStatus status = FullCmac(key, message, full_mac);
-        if (status == CryptoStatus::kOk &&
-            !ConstantTimeEqual(
-                std::span<const uint8_t>(full_mac.data(), tag.size()), tag)) {
-            status = CryptoStatus::kAuthFailed;
-        }
-        SecureZero(full_mac);
-        return status;
-    }
-
-    CryptoStatus CtrCrypt(const Aes128Key& key, const AesBlock& initial_counter,
-                          std::span<uint8_t> data) const override {
-        Block& block = BlockFor(key);
-        security::CtrCrypt(block, initial_counter, data);
-        if (!block.IsHealthy()) {
-            SecureZero(data);
-            return CryptoStatus::kBackendError;
-        }
-        return CryptoStatus::kOk;
     }
 
     CryptoStatus EncryptBlock(const Aes128Key& key, const AesBlock& input,
@@ -93,15 +69,6 @@ class BlockCryptoBackend final : public ICryptoBackend {
    private:
     static bool IsCmacTagSize(size_t size) {
         return size >= kCmacMinTagSize && size <= kCmacMaxTagSize;
-    }
-
-    CryptoStatus FullCmac(const Aes128Key& key,
-                          std::span<const uint8_t> message,
-                          AesBlock& mac) const {
-        Block& block = BlockFor(key);
-        security::Cmac(block, message, mac);
-        return block.IsHealthy() ? CryptoStatus::kOk
-                                 : CryptoStatus::kBackendError;
     }
 
     /**

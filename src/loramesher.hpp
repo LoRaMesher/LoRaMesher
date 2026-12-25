@@ -6,6 +6,7 @@
 
 #include <functional>
 #include <memory>
+#include <new>
 #include <optional>
 #include <vector>
 
@@ -354,7 +355,13 @@ class LoraMesher {
      * The callback runs in the protocol task and gets the event and one
      * value that belongs to it (a count or a network time). A node with the
      * mode off gets kProtectedNetworkOnChannel when tagged frames are heard
-     * in three superframes in a row. Set it before Start().
+     * in three superframes in a row.
+     *
+     * Set it before Start(): the protocol task reads the callback without
+     * a lock, so setting it while the node runs is not safe. The callback
+     * runs inside the handling of a beacon or a frame. Keep it short and
+     * light on stack: set a flag or post to a queue, and do the work in a
+     * task of the application.
      *
      * @param callback Function to call, or nullptr to remove it
      */
@@ -864,8 +871,8 @@ class LoraMesher::Builder {
     /**
      * @brief Turn on the authenticated mode with a 16-byte network key
      *
-     * Every frame then carries a 4-byte tag made with the key. Install the
-     * same key on every node of the network. Payloads stay readable by
+     * Every frame then carries a tag made with the key: 4 bytes, and 8 on a
+     * sync beacon. Install the same key on every node of the network. Payloads stay readable by
      * anyone, and any holder of the key can make frames that are accepted.
      * On a native build a store must be set with withSecurityStore(). Must
      * follow withLoRaMeshProtocol().
@@ -1030,15 +1037,19 @@ class LoraMesher::Builder {
     /**
      * @brief Build the LoraMesher instance
      *
-     * @return std::unique_ptr<LoraMesher> The created instance
-     * @throws std::invalid_argument If configuration is invalid
+     * An invalid configuration gives no instance: the reasons are written
+     * to the log as an error. The caller must test the pointer before use.
+     *
+     * @return std::unique_ptr<LoraMesher> The created instance, or nullptr
+     *         when the configuration is invalid or memory ran out
      */
     [[nodiscard]] std::unique_ptr<LoraMesher> Build() {
         if (!config_.IsValid()) {
-            throw std::invalid_argument("Invalid configuration: " +
-                                        config_.Validate());
+            LOG_ERROR("Invalid configuration: %s", config_.Validate().c_str());
+            return nullptr;
         }
-        return std::unique_ptr<LoraMesher>(new LoraMesher(config_));
+        return std::unique_ptr<LoraMesher>(new (std::nothrow)
+                                               LoraMesher(config_));
     }
 
    private:

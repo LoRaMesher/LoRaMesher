@@ -66,19 +66,6 @@ Result LoraMesher::InitializeProtocol() {
     active_protocol_ = protocol_manager_->CreateProtocolWithConfig(
         protocol_config, hardware_manager_);
 
-    // The protocol holds what it derived from the network key. The copies
-    // of the key in the configuration are erased.
-    if (protocol_config.getProtocolType() ==
-        protocols::ProtocolType::kLoraMesh) {
-        LoRaMeshProtocolConfig mesh_config =
-            protocol_config.getLoRaMeshConfig();
-        if (mesh_config.hasNetworkKey()) {
-            mesh_config.clearNetworkKey();
-            protocol_config.setLoRaMeshConfig(mesh_config);
-            config_.setProtocolConfig(protocol_config);
-        }
-    }
-
     if (!active_protocol_) {
         // An incomplete setup of the authenticated mode is reported as such
         const Result& last_error = protocol_manager_->GetLastError();
@@ -92,6 +79,21 @@ Result LoraMesher::InitializeProtocol() {
         }
         return Result(LoraMesherErrorCode::kConfigurationError,
                       "Failed to create protocol with configuration");
+    }
+
+    // The protocol holds what it derived from the network key. The copies
+    // of the key in the configuration are erased. The configuration still
+    // says that the node runs with a key, so a later initialization
+    // without the key fails and never builds a node without the mode.
+    if (protocol_config.getProtocolType() ==
+        protocols::ProtocolType::kLoraMesh) {
+        LoRaMeshProtocolConfig mesh_config =
+            protocol_config.getLoRaMeshConfig();
+        if (mesh_config.hasNetworkKey()) {
+            mesh_config.clearNetworkKey();
+            protocol_config.setLoRaMeshConfig(mesh_config);
+            config_.setProtocolConfig(protocol_config);
+        }
     }
 
     if (security_event_callback_) {

@@ -138,7 +138,7 @@ uint8_t AuthenticatedMaxPacketSize(
     const std::function<uint32_t(uint8_t)>& time_on_air_ms) {
     // Sync beacon with its network time and tag, and a routing table frame
     // with one entry and its tag
-    static constexpr uint8_t kBeaconSize = 29;
+    static constexpr uint8_t kBeaconSize = 33;
     static constexpr uint8_t kRoutingFrameSize = 27;
     uint8_t size = configured_size;
     while (size < size_cap &&

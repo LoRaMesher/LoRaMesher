@@ -63,14 +63,8 @@ constexpr CmacVector kRfc4493Vectors[] = {
     {64, "51f0bebf7e3b9d92fc49741779363cfe"},
 };
 
-/// NIST SP 800-38A F.5.1 CTR-AES128. The key and the plaintext are those of
-/// RFC 4493. F.1.1 gives the ECB encryption of the first plaintext block.
-constexpr char kSp80038aCounter[] = "f0f1f2f3f4f5f6f7f8f9fafbfcfdfeff";
-constexpr char kSp80038aCtrCiphertext[] =
-    "874d6191b620e3261bef6864990db6ce"
-    "9806f66b7970fdff8617187bb9fffdff"
-    "5ae4df3edbd5d35e5b4f09020db03eab"
-    "1e031dda2fbe03d1792170a0f3009cee";
+/// NIST SP 800-38A F.1.1: ECB encryption of the first block of the
+/// RFC 4493 message under the RFC 4493 key
 constexpr char kSp80038aEcbFirstBlock[] = "3ad77bb40d7a3660a89ecaf32466ef97";
 
 /// FIPS 197 appendix C.1 AES-128 block example

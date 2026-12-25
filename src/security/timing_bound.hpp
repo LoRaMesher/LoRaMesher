@@ -49,8 +49,6 @@ struct BeaconTiming {
     /// Honest clock error since the last beacon the node followed, in
     /// microseconds
     uint32_t drift_us = 0;
-    /// The node lost its manager and looks for one
-    bool manager_lost = false;
 };
 
 /// What the node keeps between beacons
@@ -62,8 +60,12 @@ struct TimingState {
     uint64_t drift_us = 0;
     /// The budget is used up: the next beacon makes the node join again
     bool spent = false;
-    /// Beacons of the followed manager in a row that were too late
+    /// Network times in a row whose beacon of the followed manager was
+    /// too late
     uint8_t late_in_a_row = 0;
+    /// A late beacon was counted, and late_net_time is its network time
+    bool late_counted = false;
+    uint32_t late_net_time = 0;
 };
 
 /**
@@ -161,6 +163,12 @@ constexpr bool TimingInBudget(const TimingState& state, int64_t offset_ms,
         static_cast<int64_t>(TimingAllowanceMs(timing.guard_ms)) * 1000 +
         static_cast<int64_t>(state.drift_us) + timing.drift_us;
     return (state.shift_ms + offset_ms) * 1000 <= allowance_us;
+}
+
+/// Half of the budget is used: the node gets ready for the renewal
+constexpr bool TimingRenewalNear(const TimingState& state, uint32_t slot_ms) {
+    return !state.spent &&
+           8 * state.drift_us > 2000u * static_cast<uint64_t>(slot_ms);
 }
 
 /// Offset of a beacon and whether it is known exactly

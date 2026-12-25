@@ -15,6 +15,7 @@
 #include <iterator>
 #include <map>
 #include <memory>
+#include <set>
 #include <string>
 #include <utility>
 #include <vector>
@@ -25,6 +26,9 @@
 #include "security/memory_security_store.hpp"
 #include "security/security_events.hpp"
 #include "types/messages/loramesher/data_header.hpp"
+#include "types/messages/loramesher/data_message.hpp"
+#include "types/messages/loramesher/join_request_message.hpp"
+#include "types/messages/loramesher/routing_table_message.hpp"
 
 #if LORAMESHER_ENABLE_AUTHENTICATED_MODE
 
@@ -156,6 +160,86 @@ class AuthenticatedModeNetworkTests : public LoRaMeshTestFixture {
         return count;
     }
 
+    /// Sync beacons @p node sent, as they went on the air
+    std::vector<std::vector<uint8_t>> BeaconsOf(const TestNode& node) {
+        std::vector<std::vector<uint8_t>> beacons;
+        for (const auto& frame :
+             virtual_network_.GetSentMessages(node.address)) {
+            if (frame.size() == 33 && frame[4] == 0xC1) {
+                beacons.push_back(frame);
+            }
+        }
+        return beacons;
+    }
+
+    void Step(uint32_t ms) {
+        AdvanceTime(ms, ms, ms, 0, []() { return false; });
+    }
+
+    /// Waits for the next beacon of @p manager, lets it end, and sends it
+    /// again from @p repeater @p copies times
+    bool RepeatNextBeacon(TestNode& manager, const TestNode& repeater,
+                          int copies) {
+        const size_t count = BeaconsOf(manager).size();
+        const uint32_t limit = GetSuperframeDuration(manager) * 2;
+        uint32_t waited = 0;
+        while (BeaconsOf(manager).size() == count && waited < limit) {
+            Step(1);
+            waited += 1;
+        }
+        if (BeaconsOf(manager).size() == count) {
+            return false;
+        }
+        const std::vector<uint8_t> recorded = BeaconsOf(manager).back();
+        const uint32_t airtime = GetTimeOnAirOverhead(33);
+        // It has to be heard in full before it can be sent again
+        Step(airtime + 2);
+        for (int copy = 0; copy < copies; ++copy) {
+            virtual_network_.TransmitMessage(repeater.address, recorded);
+            Step(airtime + 4);
+        }
+        return true;
+    }
+
+    /// The first slot of the given type in the table of @p node, -1 if none
+    int FirstSlotOfType(
+        const TestNode& node,
+        types::protocols::lora_mesh::SlotAllocation::SlotType type) {
+        const auto table = node.protocol->GetSlotTable();
+        for (size_t i = 0; i < table.size(); ++i) {
+            if (table[i].type == type) {
+                return static_cast<int>(i);
+            }
+        }
+        return -1;
+    }
+
+    /// Steps to the next start of @p slot in the schedule of @p node
+    bool WaitForSlotStart(TestNode& node, int slot) {
+        const uint32_t limit = GetSuperframeDuration(node) * 2;
+        uint32_t waited = 0;
+        while (node.protocol->GetCurrentSlot() == slot && waited < limit) {
+            Step(2);
+            waited += 2;
+        }
+        while (node.protocol->GetCurrentSlot() != slot && waited < limit) {
+            Step(2);
+            waited += 2;
+        }
+        return node.protocol->GetCurrentSlot() == slot;
+    }
+
+    /// The frame as a node in the mode would send it, with a tag that is
+    /// not the right one
+    static std::vector<uint8_t> WithWrongTag(std::vector<uint8_t> plain) {
+        plain[4] |= 0x80;
+        plain[5] = static_cast<uint8_t>(plain[5] + 4);
+        for (const uint8_t byte : {0xDE, 0xAD, 0xBE, 0xEF}) {
+            plain.push_back(byte);
+        }
+        return plain;
+    }
+
     std::map<AddressType, std::shared_ptr<security::MemorySecurityStore>>
         stores_;
     std::mutex events_mutex_;
@@ -195,16 +279,16 @@ TEST_F(AuthenticatedModeNetworkTests, LineNetworkFormsAndDelivers) {
         EXPECT_GT(tagged, 0u) << node->name;
         EXPECT_EQ(plain, 0u) << node->name;
     }
-    // Beacons are the 29-byte protected layout, from manager and relay
+    // Beacons are the 33-byte protected layout, from manager and relay
     for (const TestNode* node : {&manager, &relay}) {
         size_t beacons = 0;
         for (const auto& frame :
              virtual_network_.GetSentMessages(node->address)) {
             if (frame.size() > 6 && frame[4] == 0xC1) {
                 ++beacons;
-                EXPECT_EQ(frame.size(), 29u);
-                EXPECT_EQ(frame[5], 23);
-                EXPECT_EQ(frame[6] & 0x1F, 0x02);
+                EXPECT_EQ(frame.size(), 33u);
+                EXPECT_EQ(frame[5], 27);
+                EXPECT_EQ(frame[6] & 0x1F, 0x06);
             }
         }
         EXPECT_GT(beacons, 0u) << node->name;
@@ -236,7 +320,9 @@ TEST_F(AuthenticatedModeNetworkTests, LineNetworkFormsAndDelivers) {
         EXPECT_EQ(stats.rx_auth_failed, 0u) << node->name;
         EXPECT_EQ(stats.rx_plain_dropped, 0u) << node->name;
         EXPECT_EQ(stats.fail_count, 0u) << node->name;
-        EXPECT_EQ(stats.terms_used, 1u) << node->name;
+        EXPECT_EQ(stats.terms_used,
+                  manager.protocol->GetSecurityStats().terms_used)
+            << node->name;
     }
 }
 
@@ -263,6 +349,31 @@ TEST_F(AuthenticatedModeNetworkTests, PlainAndAuthenticatedNodesStayApart) {
 
     const uint32_t more = GetSuperframeDuration(plain_manager) * 6;
     AdvanceTime(more, more, 15, 0, []() { return false; });
+
+    // The two schedules keep their distance, so whether the plain manager
+    // listens while the other network sends is a matter of where they
+    // started. A beacon of the node's network is put into a slot in which
+    // the plain manager listens.
+    {
+        using SlotType = types::protocols::lora_mesh::SlotAllocation::SlotType;
+        int listen_slot =
+            FirstSlotOfType(plain_manager, SlotType::DISCOVERY_RX);
+        if (listen_slot < 0) {
+            listen_slot = FirstSlotOfType(plain_manager, SlotType::CONTROL_RX);
+        }
+        ASSERT_GE(listen_slot, 0) << "the plain manager never listens";
+        const std::vector<std::vector<uint8_t>> beacons = BeaconsOf(node);
+        ASSERT_FALSE(beacons.empty());
+        // The event comes after frames of the other kind in several
+        // superframes in a row
+        for (int superframe = 0; superframe < 5; ++superframe) {
+            ASSERT_TRUE(WaitForSlotStart(plain_manager, listen_slot));
+            Step(12);
+            virtual_network_.TransmitMessage(node.address, beacons.back());
+            Step(GetTimeOnAirOverhead(33) + 12);
+        }
+        Step(GetSuperframeDuration(plain_manager));
+    }
 
     const security::SecurityStats node_stats =
         node.protocol->GetSecurityStats();
@@ -563,7 +674,9 @@ TEST_F(AuthenticatedModeNetworkTests, ManagerRestartStartsANewTerm) {
     ASSERT_TRUE(StartNode(node));
     ASSERT_TRUE(WaitUntilJoined(node, manager));
     ExpectDelivery(node, manager);
-    EXPECT_EQ(manager.protocol->GetSecurityStats().terms_used, 1u);
+    // The first term of a manager with a new record lies at a random place
+    const uint32_t first_term = manager.protocol->GetSecurityStats().terms_used;
+    EXPECT_GT(first_term, 0u);
 
     ShutdownNode(manager);
     ASSERT_TRUE(BootNode(manager));
@@ -572,7 +685,7 @@ TEST_F(AuthenticatedModeNetworkTests, ManagerRestartStartsANewTerm) {
     ASSERT_TRUE(AdvanceTime(timeout, timeout, 15, 0, [&]() {
         return manager.protocol->GetState() == ProtocolState::NETWORK_MANAGER;
     }));
-    EXPECT_EQ(manager.protocol->GetSecurityStats().terms_used, 2u);
+    EXPECT_EQ(manager.protocol->GetSecurityStats().terms_used, first_term + 1);
 
     // The member joins the network of the restarted manager
     const uint32_t rejoin_timeout =
@@ -586,13 +699,13 @@ TEST_F(AuthenticatedModeNetworkTests, ManagerRestartStartsANewTerm) {
     AdvanceTime(settle, settle, 15, 0, []() { return false; });
     ExpectDelivery(node, manager);
     ExpectDelivery(manager, node);
-    EXPECT_EQ(node.protocol->GetSecurityStats().terms_used, 2u);
+    EXPECT_EQ(node.protocol->GetSecurityStats().terms_used, first_term + 1);
 
     // No beacon time was sent twice
     std::vector<uint32_t> times;
     for (const auto& frame :
          virtual_network_.GetSentMessages(manager.address)) {
-        if (frame.size() == 29 && frame[4] == 0xC1) {
+        if (frame.size() == 33 && frame[4] == 0xC1) {
             times.push_back(static_cast<uint32_t>(frame[21]) |
                             (static_cast<uint32_t>(frame[22]) << 8) |
                             (static_cast<uint32_t>(frame[23]) << 16) |
@@ -629,7 +742,8 @@ TEST_F(AuthenticatedModeNetworkTests, ElectionGivesANewManagerAndANewTerm) {
     ASSERT_TRUE(StartNode(third));
     ASSERT_TRUE(WaitUntilJoined(third, first));
     ExpectDelivery(second, third);
-    EXPECT_EQ(second.protocol->GetSecurityStats().terms_used, 1u);
+    const uint32_t first_term = first.protocol->GetSecurityStats().terms_used;
+    EXPECT_EQ(second.protocol->GetSecurityStats().terms_used, first_term);
 
     // A node takes part in an election from the 17th superframe after its
     // join
@@ -637,6 +751,9 @@ TEST_F(AuthenticatedModeNetworkTests, ElectionGivesANewManagerAndANewTerm) {
     AdvanceTime(age, age, 15, 0, []() { return false; });
     const size_t claims_before =
         CountSentOfType(second, 0xC7) + CountSentOfType(third, 0xC7);
+    const uint32_t rejoins_before =
+        second.protocol->GetSecurityStats().late_beacon_rejoins +
+        third.protocol->GetSecurityStats().late_beacon_rejoins;
 
     ShutdownNode(first);
     const uint32_t timeout = GetSuperframeDuration(second) * 60;
@@ -660,13 +777,18 @@ TEST_F(AuthenticatedModeNetworkTests, ElectionGivesANewManagerAndANewTerm) {
     EXPECT_GT(CountSentOfType(second, 0xC7) + CountSentOfType(third, 0xC7),
               claims_before);
     EXPECT_EQ(CountSentOfType(second, 0x47) + CountSentOfType(third, 0x47), 0u);
-    EXPECT_EQ(winner.protocol->GetSecurityStats().terms_used, 2u);
+    // The next term of the network, whatever random place the winner's
+    // own record would give a network it creates
+    EXPECT_EQ(winner.protocol->GetSecurityStats().terms_used, first_term + 1);
+    EXPECT_EQ(second.protocol->GetSecurityStats().late_beacon_rejoins +
+                  third.protocol->GetSecurityStats().late_beacon_rejoins,
+              rejoins_before);
 
     const uint32_t settle = GetSuperframeDuration(winner) * 4;
     AdvanceTime(settle, settle, 15, 0, []() { return false; });
     ExpectDelivery(member, winner);
     ExpectDelivery(winner, member);
-    EXPECT_EQ(member.protocol->GetSecurityStats().terms_used, 2u);
+    EXPECT_EQ(member.protocol->GetSecurityStats().terms_used, first_term + 1);
 
     // Every frame the two heard from each other verified
     EXPECT_EQ(winner.protocol->GetSecurityStats().rx_auth_failed, 0u);
@@ -875,7 +997,7 @@ TEST_F(AuthenticatedModeNetworkTests, ForgedAndRecordedBeaconsMoveNothing) {
         std::vector<uint8_t> beacon;
         for (const auto& frame :
              virtual_network_.GetSentMessages(manager.address)) {
-            if (frame.size() == 29 && frame[4] == 0xC1) {
+            if (frame.size() == 33 && frame[4] == 0xC1) {
                 beacon = frame;
             }
         }
@@ -909,7 +1031,7 @@ TEST_F(AuthenticatedModeNetworkTests, ForgedAndRecordedBeaconsMoveNothing) {
     ASSERT_TRUE(wait_for_slot(static_cast<uint16_t>(listen_slot)));
     SetLinkStatus(manager, node, false);
     const std::vector<uint8_t> recorded = last_beacon();
-    ASSERT_EQ(recorded.size(), 29u);
+    ASSERT_EQ(recorded.size(), 33u);
     const auto slots_before = layout();
     const uint32_t start_before = superframe->GetSlotStartTime(0);
     const uint32_t slot_ms_before = GetSlotDuration(node);
@@ -920,7 +1042,7 @@ TEST_F(AuthenticatedModeNetworkTests, ForgedAndRecordedBeaconsMoveNothing) {
     forged[10] = static_cast<uint8_t>(forged[10] * 2);
     forged[12] = static_cast<uint8_t>(forged[12] + 40);
     forged[21] = static_cast<uint8_t>(forged[21] + 1);
-    const uint32_t gap = GetTimeOnAirOverhead(29) + 6;
+    const uint32_t gap = GetTimeOnAirOverhead(33) + 6;
     virtual_network_.TransmitMessage(forger.address, forged);
     step(gap);
     security::SecurityStats after = node.protocol->GetSecurityStats();
@@ -954,6 +1076,444 @@ TEST_F(AuthenticatedModeNetworkTests, ForgedAndRecordedBeaconsMoveNothing) {
     // The member is still in its network
     ExpectDelivery(node, manager);
     EXPECT_EQ(layout(), slots_before);
+}
+
+/**
+ * @brief Rule B7 over two hops. Manager, relay and leaf in a line. A
+ * transmitter without the key hears the manager and is heard by the leaf.
+ * It sends the manager's beacon of every superframe to the leaf twice,
+ * before the relay forwards it: a beacon the leaf has not seen yet, with a
+ * valid tag, at a time no schedule allows. Each superframe that is one
+ * late beacon, however often it is heard, and the relay's true copy ends
+ * the row. The leaf stays in its network and data crosses both hops.
+ * Lean: not modelled.
+ */
+TEST_F(AuthenticatedModeNetworkTests, RepeatedBeaconOfTheManagerKeepsTheLeaf) {
+    auto& manager =
+        CreateAuthenticatedNode("Manager", 0x1001, NodeRole::NETWORK_MANAGER);
+    auto& relay = CreateAuthenticatedNode("Relay", 0x1002, NodeRole::NODE_ONLY);
+    auto& leaf = CreateAuthenticatedNode("Leaf", 0x1003, NodeRole::NODE_ONLY);
+    auto& repeater = CreateNode("Repeater", 0x1009, NodeRole::NODE_ONLY);
+    SetLinkStatus(manager, relay, true);
+    SetLinkStatus(relay, leaf, true);
+    SetLinkStatus(manager, leaf, false);
+    SetLinkStatus(repeater, leaf, true);
+    SetLinkStatus(repeater, manager, false);
+    SetLinkStatus(repeater, relay, false);
+
+    StartUntilManager(manager);
+    ASSERT_TRUE(StartNode(relay));
+    ASSERT_TRUE(WaitUntilJoined(relay, manager)) << "relay did not join";
+    ASSERT_TRUE(StartNode(leaf));
+    ASSERT_TRUE(WaitUntilJoined(leaf, manager, 6)) << "leaf did not join";
+    ExpectDelivery(leaf, manager);
+    Step(GetSuperframeDuration(manager) * 3);
+    ASSERT_EQ(leaf.protocol->GetState(), ProtocolState::NORMAL_OPERATION);
+
+    const security::SecurityStats before = leaf.protocol->GetSecurityStats();
+    constexpr int kRounds = 8;
+    for (int round = 0; round < kRounds; ++round) {
+        SCOPED_TRACE(round);
+        ASSERT_TRUE(RepeatNextBeacon(manager, repeater, 2));
+        ASSERT_EQ(leaf.protocol->GetState(), ProtocolState::NORMAL_OPERATION);
+    }
+    Step(GetSuperframeDuration(manager));
+    const security::SecurityStats after = leaf.protocol->GetSecurityStats();
+    EXPECT_EQ(leaf.protocol->GetState(), ProtocolState::NORMAL_OPERATION);
+    EXPECT_EQ(after.late_beacon_rejoins, before.late_beacon_rejoins);
+    EXPECT_EQ(CountEvents(leaf, SecurityEvent::kBeaconsTooLate), 0u);
+    // The copies reached the leaf and were judged: one late beacon for
+    // each superframe, not two
+    EXPECT_GE(after.beacon_late - before.beacon_late,
+              static_cast<uint32_t>(kRounds - 1));
+    EXPECT_LE(after.beacon_late - before.beacon_late,
+              static_cast<uint32_t>(kRounds));
+    EXPECT_EQ(after.rx_auth_failed, before.rx_auth_failed);
+
+    // The leaf still takes the true frames of its network
+    ExpectDelivery(leaf, manager);
+    ExpectDelivery(manager, leaf);
+}
+
+/**
+ * @brief The same transmitter for 120 superframes, against a leaf that may
+ * become manager. The leaf is in normal operation in every one of them,
+ * under its manager, and claims no network.
+ * Lean: not modelled.
+ */
+TEST_F(AuthenticatedModeNetworkTests, RepeatedBeaconsForManySuperframes) {
+    auto& manager =
+        CreateAuthenticatedNode("Manager", 0x1001, NodeRole::NETWORK_MANAGER);
+    auto& relay = CreateAuthenticatedNode("Relay", 0x1002, NodeRole::NODE_ONLY);
+    auto& leaf = CreateAuthenticatedNode("Leaf", 0x1003, NodeRole::AUTO);
+    auto& repeater = CreateNode("Repeater", 0x1009, NodeRole::NODE_ONLY);
+    SetLinkStatus(manager, relay, true);
+    SetLinkStatus(relay, leaf, true);
+    SetLinkStatus(manager, leaf, false);
+    SetLinkStatus(repeater, leaf, true);
+    SetLinkStatus(repeater, manager, false);
+    SetLinkStatus(repeater, relay, false);
+
+    StartUntilManager(manager);
+    ASSERT_TRUE(StartNode(relay));
+    ASSERT_TRUE(WaitUntilJoined(relay, manager)) << "relay did not join";
+    ASSERT_TRUE(StartNode(leaf));
+    ASSERT_TRUE(WaitUntilJoined(leaf, manager, 6)) << "leaf did not join";
+    ExpectDelivery(leaf, manager);
+    Step(GetSuperframeDuration(manager) * 3);
+    ASSERT_EQ(leaf.protocol->GetState(), ProtocolState::NORMAL_OPERATION);
+
+    const security::SecurityStats before = leaf.protocol->GetSecurityStats();
+    constexpr int kRounds = 120;
+    int normal = 0;
+    for (int round = 0; round < kRounds; ++round) {
+        ASSERT_TRUE(RepeatNextBeacon(manager, repeater, 2));
+        // Look at the leaf in the middle of the superframe
+        Step(GetSuperframeDuration(manager) / 2);
+        if (leaf.protocol->GetState() == ProtocolState::NORMAL_OPERATION &&
+            leaf.protocol->GetNetworkManager() == manager.address) {
+            ++normal;
+        }
+    }
+    const security::SecurityStats after = leaf.protocol->GetSecurityStats();
+    EXPECT_EQ(normal, kRounds);
+    EXPECT_EQ(after.late_beacon_rejoins, before.late_beacon_rejoins);
+    EXPECT_GT(after.beacon_late, before.beacon_late);
+    EXPECT_EQ(CountSentOfType(leaf, 0xC7), 0u);
+    EXPECT_EQ(relay.protocol->GetSecurityStats().join_no_challenge, 0u);
+    ExpectDelivery(leaf, manager);
+}
+
+/**
+ * @brief A node that is in no network yet, behind a relay, with the same
+ * transmitter at its side from the start. The first beacon it hears is the
+ * repeated one of the manager, which names a sender the node cannot reach.
+ * A round through that sender gets no answer. The node then passes its
+ * beacons over, asks the relay, and joins.
+ * Lean: not modelled.
+ */
+TEST_F(AuthenticatedModeNetworkTests, JoinerBesideARepeaterStillJoins) {
+    auto& manager =
+        CreateAuthenticatedNode("Manager", 0x1001, NodeRole::NETWORK_MANAGER);
+    auto& relay = CreateAuthenticatedNode("Relay", 0x1002, NodeRole::NODE_ONLY);
+    auto& leaf = CreateAuthenticatedNode("Leaf", 0x1003, NodeRole::NODE_ONLY);
+    auto& repeater = CreateNode("Repeater", 0x1009, NodeRole::NODE_ONLY);
+    SetLinkStatus(manager, relay, true);
+    SetLinkStatus(relay, leaf, true);
+    SetLinkStatus(manager, leaf, false);
+    SetLinkStatus(repeater, leaf, true);
+    SetLinkStatus(repeater, manager, false);
+    SetLinkStatus(repeater, relay, false);
+
+    StartUntilManager(manager);
+    ASSERT_TRUE(StartNode(relay));
+    ASSERT_TRUE(WaitUntilJoined(relay, manager)) << "relay did not join";
+    Step(GetSuperframeDuration(manager) * 3);
+
+    ASSERT_TRUE(StartNode(leaf));
+    constexpr int kRounds = 90;
+    int joined_after = -1;
+    for (int round = 0; round < kRounds && joined_after < 0; ++round) {
+        ASSERT_TRUE(RepeatNextBeacon(manager, repeater, 1));
+        Step(GetSuperframeDuration(manager) / 2);
+        if (leaf.protocol->GetState() == ProtocolState::NORMAL_OPERATION &&
+            leaf.protocol->GetNetworkManager() == manager.address) {
+            joined_after = round;
+        }
+    }
+    std::cout << "[ JOINER   ] leaf joined after " << joined_after
+              << " superframes beside the repeater" << std::endl;
+    ASSERT_GE(joined_after, 0) << "the leaf never joined";
+    // And it stays, with the repeater still at work
+    for (int round = 0; round < 10; ++round) {
+        ASSERT_TRUE(RepeatNextBeacon(manager, repeater, 1));
+        ASSERT_EQ(leaf.protocol->GetState(), ProtocolState::NORMAL_OPERATION);
+    }
+    ExpectDelivery(leaf, manager);
+}
+
+/**
+ * @brief Section 5.1 at the level of the protocol. A manager whose store is
+ * empty takes a boot number and a first term from the random source of the
+ * platform. The same node with its store erased starts at other places, so
+ * the frames of its first life are not those of its second.
+ * Lean: not modelled.
+ */
+TEST_F(AuthenticatedModeNetworkTests, ErasedStoreStartsAtOtherPlaces) {
+    auto& manager =
+        CreateAuthenticatedNode("Manager", 0x1001, NodeRole::NETWORK_MANAGER);
+    StartUntilManager(manager);
+    security::SecurityRecord first;
+    ASSERT_TRUE(stores_[manager.address]->Load(first));
+    const uint32_t first_term = manager.protocol->GetSecurityStats().terms_used;
+    EXPECT_EQ(first.reserved_term, first_term);
+    EXPECT_GT(first_term, 1u);
+    EXPECT_LE(first_term, (security::kTermMax >> 1) + 1);
+    EXPECT_GT(first.boot_number, 0u);
+    EXPECT_LE(first.boot_number, 0x007FFFFFu);
+    Step(GetSuperframeDuration(manager) * 2);
+    const std::vector<std::vector<uint8_t>> first_beacons = BeaconsOf(manager);
+    ASSERT_FALSE(first_beacons.empty());
+
+    // The store loses its record, as after an erase of the flash
+    ShutdownNode(manager);
+    *stores_[manager.address] = security::MemorySecurityStore();
+    ASSERT_TRUE(BootNode(manager));
+    WatchEvents(manager);
+    const uint32_t timeout = GetDiscoveryTimeout(manager) * 2 + 500;
+    ASSERT_TRUE(AdvanceTime(timeout, timeout, 15, 0, [&]() {
+        return manager.protocol->GetState() == ProtocolState::NETWORK_MANAGER;
+    }));
+    security::SecurityRecord second;
+    ASSERT_TRUE(stores_[manager.address]->Load(second));
+    EXPECT_NE(second.reserved_term, first.reserved_term);
+    EXPECT_NE(second.boot_number, first.boot_number);
+    Step(GetSuperframeDuration(manager) * 2);
+    // No beacon of the second life carries a network time of the first
+    std::set<uint32_t> first_times;
+    const auto time_of = [](const std::vector<uint8_t>& frame) {
+        return static_cast<uint32_t>(frame[21]) |
+               (static_cast<uint32_t>(frame[22]) << 8) |
+               (static_cast<uint32_t>(frame[23]) << 16) |
+               (static_cast<uint32_t>(frame[24]) << 24);
+    };
+    for (const auto& frame : first_beacons) {
+        first_times.insert(time_of(frame));
+    }
+    const std::vector<std::vector<uint8_t>> all = BeaconsOf(manager);
+    ASSERT_GT(all.size(), first_beacons.size());
+    for (size_t i = first_beacons.size(); i < all.size(); ++i) {
+        EXPECT_EQ(first_times.count(time_of(all[i])), 0u) << i;
+    }
+}
+
+/**
+ * @brief Rule B8, the sponsor table, in a network. Five nodes join at the
+ * same time. Four of them hear the manager and ask it. The relay hears all
+ * four requests, which name another sponsor. The fifth node hears only the
+ * relay, and its request is the one the relay keeps: the answer leaves the
+ * relay with the timing proof and the node joins.
+ * Lean: not modelled.
+ */
+TEST_F(AuthenticatedModeNetworkTests,
+       OverheardRequestsDoNotCostTheSponsorItsOwn) {
+    auto& manager =
+        CreateAuthenticatedNode("Manager", 0x1001, NodeRole::NETWORK_MANAGER);
+    auto& relay = CreateAuthenticatedNode("Relay", 0x1002, NodeRole::NODE_ONLY);
+    auto& leaf = CreateAuthenticatedNode("Leaf", 0x1003, NodeRole::NODE_ONLY);
+    std::vector<TestNode*> crowd;
+    for (uint16_t i = 0; i < 4; ++i) {
+        crowd.push_back(&CreateAuthenticatedNode(
+            "Crowd" + std::to_string(i), static_cast<AddressType>(0x1010 + i),
+            NodeRole::NODE_ONLY));
+    }
+    SetLinkStatus(manager, relay, true);
+    SetLinkStatus(relay, leaf, true);
+    SetLinkStatus(manager, leaf, false);
+    for (TestNode* node : crowd) {
+        SetLinkStatus(manager, *node, true);
+        SetLinkStatus(relay, *node, true);
+        SetLinkStatus(leaf, *node, false);
+        for (TestNode* other : crowd) {
+            if (other != node) {
+                SetLinkStatus(*node, *other, true);
+            }
+        }
+    }
+
+    StartUntilManager(manager);
+    ASSERT_TRUE(StartNode(relay));
+    ASSERT_TRUE(WaitUntilJoined(relay, manager)) << "relay did not join";
+    Step(GetSuperframeDuration(manager) * 3);
+
+    ASSERT_TRUE(StartNode(leaf));
+    for (TestNode* node : crowd) {
+        ASSERT_TRUE(StartNode(*node));
+    }
+    const uint32_t timeout = GetSuperframeDuration(manager) * 80;
+    EXPECT_TRUE(AdvanceTime(timeout, timeout, 15, 0, [&]() {
+        const auto joined = [&](const TestNode& node) {
+            return node.protocol->GetState() ==
+                       ProtocolState::NORMAL_OPERATION &&
+                   node.protocol->GetNetworkManager() == manager.address;
+        };
+        return joined(leaf) &&
+               std::all_of(crowd.begin(), crowd.end(),
+                           [&](TestNode* node) { return joined(*node); });
+    })) << "not every node joined";
+    // No answer left the relay or the manager without its timing proof
+    EXPECT_EQ(relay.protocol->GetSecurityStats().join_no_challenge, 0u);
+    EXPECT_EQ(manager.protocol->GetSecurityStats().join_no_challenge, 0u);
+    EXPECT_EQ(leaf.protocol->GetSecurityStats().timing_proof_refused, 0u);
+}
+
+/**
+ * @brief The two properties every later change of the send and receive
+ * paths must keep, checked on the radio and at the application only.
+ *
+ * First: every frame a node with a key puts on the air is a tagged one.
+ * The frame types seen include beacon, routing table, join request, join
+ * response and data, so no path to the radio goes around the seal.
+ */
+TEST_F(AuthenticatedModeNetworkTests, GuardEveryFrameOfAKeyedNodeIsTagged) {
+    auto& manager =
+        CreateAuthenticatedNode("Manager", 0x1001, NodeRole::NETWORK_MANAGER);
+    auto& relay = CreateAuthenticatedNode("Relay", 0x1002, NodeRole::NODE_ONLY);
+    auto& leaf = CreateAuthenticatedNode("Leaf", 0x1003, NodeRole::NODE_ONLY);
+    SetLinkStatus(manager, relay, true);
+    SetLinkStatus(relay, leaf, true);
+    SetLinkStatus(manager, leaf, false);
+
+    StartUntilManager(manager);
+    ASSERT_TRUE(StartNode(relay));
+    ASSERT_TRUE(WaitUntilJoined(relay, manager)) << "relay did not join";
+    ASSERT_TRUE(StartNode(leaf));
+    ASSERT_TRUE(WaitUntilJoined(leaf, manager, 6)) << "leaf did not join";
+    ExpectDelivery(leaf, manager);
+    ExpectDelivery(manager, leaf);
+    Step(GetSuperframeDuration(manager) * 4);
+
+    std::set<uint8_t> types;
+    for (const TestNode* node : {&manager, &relay, &leaf}) {
+        size_t frames = 0;
+        for (const auto& frame :
+             virtual_network_.GetSentMessages(node->address)) {
+            ++frames;
+            // Header of 6 bytes and at least the 4-byte tag
+            ASSERT_GE(frame.size(), 10u) << node->name;
+            ASSERT_NE(frame[4] & 0x80, 0)
+                << node->name << " sent a frame without a tag, type 0x"
+                << std::hex << static_cast<int>(frame[4]);
+            // The size field counts the tag
+            ASSERT_EQ(frame.size(), 6u + frame[5]) << node->name;
+            ASSERT_GE(frame[5], frame[4] == 0xC1 ? 8 : 4) << node->name;
+            types.insert(frame[4] & 0x7F);
+        }
+        EXPECT_GT(frames, 10u) << node->name;
+    }
+    for (const uint8_t type : {0x41, 0x42, 0x43}) {
+        EXPECT_EQ(types.count(type), 1u)
+            << "no frame of type 0x" << std::hex << static_cast<int>(type);
+    }
+    // Data and routing frames
+    EXPECT_GE(types.size(), 5u);
+    // What a node took from the air verified: a seal the receiver cannot
+    // check would show here
+    for (const TestNode* node : {&manager, &relay, &leaf}) {
+        const security::SecurityStats stats =
+            node->protocol->GetSecurityStats();
+        EXPECT_GT(stats.rx_accepted, 10u) << node->name;
+        EXPECT_EQ(stats.rx_auth_failed, 0u) << node->name;
+    }
+}
+
+/**
+ * @brief Second: no frame without a valid tag reaches the services of a
+ * node with a key. A transmitter without the key sends well-formed data,
+ * routing and join frames to a member while it listens, each once in plain
+ * and once with the tagged layout and a wrong tag. The application gets no
+ * data, the routing table gets no route, no join request is passed on and
+ * none is answered.
+ */
+TEST_F(AuthenticatedModeNetworkTests, GuardNoFrameWithoutAValidTagIsUsed) {
+    using SlotType = types::protocols::lora_mesh::SlotAllocation::SlotType;
+    auto& manager =
+        CreateAuthenticatedNode("Manager", 0x1001, NodeRole::NETWORK_MANAGER);
+    auto& node = CreateAuthenticatedNode("Node", 0x1002, NodeRole::NODE_ONLY);
+    auto& forger = CreateNode("Forger", 0x1009, NodeRole::NODE_ONLY);
+    SetLinkStatus(manager, node, true);
+    SetLinkStatus(forger, node, true);
+    SetLinkStatus(forger, manager, false);
+
+    StartUntilManager(manager);
+    ASSERT_TRUE(StartNode(node));
+    ASSERT_TRUE(WaitUntilJoined(node, manager));
+    ExpectDelivery(node, manager);
+    ExpectDelivery(manager, node);
+    Step(GetSuperframeDuration(manager) * 2);
+
+    // Frames a plain node would take: data from the manager, a routing
+    // table of the forger that offers a route to a new node, and a join
+    // request that names the member as sponsor
+    std::vector<std::vector<uint8_t>> plain_frames;
+    auto data = DataMessage::Create(node.address, manager.address, node.address,
+                                    {0xF0, 0x0D, 0xF0, 0x0D});
+    ASSERT_TRUE(data.has_value());
+    plain_frames.push_back(*data->ToBaseMessage().Serialize());
+    auto forged_origin = DataMessage::Create(node.address, forger.address,
+                                             node.address, {0xBA, 0xD0});
+    ASSERT_TRUE(forged_origin.has_value());
+    plain_frames.push_back(*forged_origin->ToBaseMessage().Serialize());
+    auto routes =
+        RoutingTableMessage::Create(0xFFFF, forger.address, manager.address, 1,
+                                    {RoutingTableEntry(0x1077, 1, 255, 1)});
+    ASSERT_TRUE(routes.has_value());
+    plain_frames.push_back(*routes->ToBaseMessage().Serialize());
+    auto request = JoinRequestMessage::Create(
+        manager.address, forger.address, 1, {}, node.address, node.address);
+    ASSERT_TRUE(request.has_value());
+    plain_frames.push_back(*request->ToBaseMessage().Serialize());
+
+    std::vector<std::vector<uint8_t>> frames;
+    for (const auto& plain : plain_frames) {
+        ASSERT_GT(plain.size(), 6u);
+        ASSERT_EQ(plain[4] & 0x80, 0);
+        frames.push_back(plain);
+        frames.push_back(WithWrongTag(plain));
+    }
+
+    const int listen_slot = FirstSlotOfType(node, SlotType::CONTROL_RX);
+    ASSERT_GE(listen_slot, 0) << "the member has no control receive slot";
+    const size_t requests_before = CountSentOfType(node, 0xC2);
+    const size_t answers_before =
+        CountSentOfType(node, 0xC3) + CountSentOfType(manager, 0xC3);
+    node.received_messages.clear();
+    const security::SecurityStats before = node.protocol->GetSecurityStats();
+
+    // One frame in each listening slot, with only the forger in range
+    for (const auto& frame : frames) {
+        ASSERT_TRUE(WaitForSlotStart(node, listen_slot));
+        SetLinkStatus(manager, node, false);
+        const uint32_t accepted = node.protocol->GetSecurityStats().rx_accepted;
+        Step(12);
+        virtual_network_.TransmitMessage(forger.address, frame);
+        Step(GetTimeOnAirOverhead(static_cast<uint8_t>(frame.size())) + 12);
+        ASSERT_EQ(node.protocol->GetCurrentSlot(), listen_slot)
+            << "the frame ran into the next slot";
+        EXPECT_EQ(node.protocol->GetSecurityStats().rx_accepted, accepted);
+        SetLinkStatus(manager, node, true);
+    }
+    Step(GetSuperframeDuration(manager) * 3);
+
+    // Nothing of it was used
+    EXPECT_TRUE(node.received_messages.empty())
+        << "the application got data that carried no valid tag";
+    EXPECT_FALSE(node.protocol->IsReadyToSend(0x1077));
+    EXPECT_FALSE(node.protocol->IsReadyToSend(forger.address));
+    for (const auto& route : node.protocol->GetNetworkNodes()) {
+        EXPECT_NE(route.GetAddress(), 0x1077);
+        EXPECT_NE(route.GetAddress(), forger.address);
+    }
+    for (const auto& route : manager.protocol->GetNetworkNodes()) {
+        EXPECT_NE(route.GetAddress(), 0x1077);
+        EXPECT_NE(route.GetAddress(), forger.address);
+    }
+    EXPECT_EQ(CountSentOfType(node, 0xC2), requests_before);
+    EXPECT_EQ(CountSentOfType(node, 0xC3) + CountSentOfType(manager, 0xC3),
+              answers_before);
+    const security::SecurityStats after = node.protocol->GetSecurityStats();
+    // Each of the four plain frames was counted as dropped, and each of
+    // the four tagged ones was refused, at the tag check or before it
+    EXPECT_EQ(after.rx_plain_dropped - before.rx_plain_dropped, 4u);
+    EXPECT_GE(after.rx_auth_failed - before.rx_auth_failed, 1u);
+    EXPECT_EQ((after.rx_auth_failed - before.rx_auth_failed) +
+                  (after.rx_gate_refused - before.rx_gate_refused) +
+                  (after.rx_malformed - before.rx_malformed),
+              4u);
+
+    // The member still works with its manager
+    ExpectDelivery(node, manager);
+    ExpectDelivery(manager, node);
 }
 
 /**
@@ -1099,14 +1659,15 @@ TEST_F(AuthenticatedModeNetworkTests, MemberRestartJoinsAgain) {
     ASSERT_TRUE(WaitUntilJoined(node, manager));
     security::SecurityRecord first;
     ASSERT_TRUE(stores_[node.address]->Load(first));
-    EXPECT_EQ(first.boot_number, 1u);
+    // The count of a new record starts at a random place
+    EXPECT_GT(first.boot_number, 0u);
 
     ShutdownNode(node);
     ASSERT_TRUE(BootNode(node));
     ASSERT_TRUE(WaitUntilJoined(node, manager, 20));
     security::SecurityRecord second;
     ASSERT_TRUE(stores_[node.address]->Load(second));
-    EXPECT_EQ(second.boot_number, 2u);
+    EXPECT_EQ(second.boot_number, first.boot_number + 1);
     ExpectDelivery(node, manager);
 }
 
@@ -1168,6 +1729,7 @@ TEST_F(AuthenticatedModeNetworkTests, BudgetRenewalKeepsSlotsAndRoutes) {
     const uint32_t total_slots = superframe->GetTotalSlots();
     relay.protocol->GetNetworkServiceForTest()->SetAwakeClockTolerancePpm(
         500000u / (8 * total_slots));
+    const uint32_t writes_before = stores_[relay.address]->store_count();
     const size_t requests_before = CountSentOfType(relay, 0xC2);
 
     // One message a superframe in each direction across the relay
@@ -1212,6 +1774,12 @@ TEST_F(AuthenticatedModeNetworkTests, BudgetRenewalKeepsSlotsAndRoutes) {
     // Three or more renewals in 34 superframes, each with one request
     EXPECT_GE(stats.timing_renewals, 3u);
     EXPECT_EQ(requests, stats.timing_renewals);
+    // Every renewal was asked for, and at most one request is still open
+    EXPECT_GE(stats.timing_renewals_asked, stats.timing_renewals);
+    EXPECT_LE(stats.timing_renewals_asked, stats.timing_renewals + 1);
+    // A renewal of a node that stayed awake writes nothing to flash: its
+    // challenges come from the boot number it wrote at its start
+    EXPECT_EQ(stores_[relay.address]->store_count(), writes_before);
     EXPECT_EQ(stats.timing_rejoins, 0u);
     EXPECT_EQ(CountEvents(relay, SecurityEvent::kTimingBudgetRenewal), 0u);
     EXPECT_EQ(stats.beacon_late, 0u);

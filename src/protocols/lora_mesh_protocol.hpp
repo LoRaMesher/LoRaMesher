@@ -933,7 +933,7 @@ class LoRaMeshProtocol : public Protocol {
     /// Sends a message taken from the queue of @p slot_type. In
     /// authenticated mode the frame is sealed first. A frame that may not be
     /// sealed now goes back to the front of its queue.
-    Result SendQueuedMessage(
+    Result SendOrKeepQueued(
         types::protocols::lora_mesh::SlotAllocation::SlotType slot_type,
         std::unique_ptr<BaseMessage> message);
 
@@ -945,6 +945,20 @@ class LoRaMeshProtocol : public Protocol {
 
     /// Tag checks allowed in a slot of type @p slot_type
     uint8_t TagCheckCap(
+        types::protocols::lora_mesh::SlotAllocation::SlotType slot_type) const;
+
+    /**
+     * @brief Latest start of a frame after the start of a slot of a type
+     *
+     * In a data or control slot one node sends. It waits one guard time
+     * after the slot start and may start up to kTxStartLatencyBudgetMs
+     * later. A frame that starts later than two guard times, that budget
+     * and the node's lateness bound is refused there. Slots with subslots
+     * have no limit, and neither has a slot that ends before the limit.
+     *
+     * @return The limit in ms, 0 for no limit
+     */
+    uint32_t StartLimitMs(
         types::protocols::lora_mesh::SlotAllocation::SlotType slot_type) const;
 
     /// Raises the events for frames of the other kind on the channel
@@ -1013,6 +1027,9 @@ class LoRaMeshProtocol : public Protocol {
     security::SecurityEventCallback security_event_callback_;
     /// Tag checks allowed in the slot in progress
     uint8_t tag_check_cap_ = 2;
+    /// Latest start of a frame after the start of the current slot, in
+    /// ms, 0 when the slot has no such limit
+    uint32_t start_limit_ms_ = 0;
     /// Frames of the other kind dropped until the last superframe start
     uint32_t other_kind_drops_seen_ = 0;
     /// The stored security record was replaced when the node was configured

@@ -1,6 +1,6 @@
 /**
  * @file aes_modes.cpp
- * @brief CTR and CMAC built on any AES-128 block encryption
+ * @brief CMAC built on any AES-128 block encryption
  */
 
 #include "security/build_options.hpp"
@@ -44,53 +44,29 @@ void SecureZero(std::span<uint8_t> buffer) {
     }
 }
 
-void CtrCrypt(IAes128Block& cipher, const AesBlock& initial_counter,
-              std::span<uint8_t> data) {
-    AesBlock counter = initial_counter;
-    AesBlock key_stream;
-    for (size_t offset = 0; offset < data.size(); offset += kAesBlockSize) {
-        cipher.EncryptBlock(counter.data(), key_stream.data());
-        const size_t chunk_size = (data.size() - offset < kAesBlockSize)
-                                      ? data.size() - offset
-                                      : kAesBlockSize;
-        for (size_t i = 0; i < chunk_size; ++i) {
-            data[offset + i] ^= key_stream[i];
-        }
-        // Add one to the big-endian counter, with carry
-        for (size_t i = kAesBlockSize; i-- > 0;) {
-            if (++counter[i] != 0) {
-                break;
-            }
-        }
-    }
-    SecureZero(key_stream);
-}
-
-void Cmac(IAes128Block& cipher, std::span<const uint8_t> message,
+void Cmac(IAes128Block& cipher, std::span<const std::span<const uint8_t>> parts,
           AesBlock& mac) {
     AesBlock subkey{};
     cipher.EncryptBlock(subkey.data(), subkey.data());
     DoubleBlock(subkey);
 
-    // Every block but the last goes through plain CBC-MAC
-    const size_t last_size =
-        message.empty() ? 0 : ((message.size() - 1) % kAesBlockSize) + 1;
-    const size_t head_size = message.size() - last_size;
-
+    // The state holds the bytes of the block that is being filled. A full
+    // block is encrypted only when one more byte follows, so the last
+    // block, full or not, stays for the final step.
     AesBlock state{};
-    for (size_t offset = 0; offset < head_size; offset += kAesBlockSize) {
-        for (size_t i = 0; i < kAesBlockSize; ++i) {
-            state[i] ^= message[offset + i];
+    size_t filled = 0;
+    for (const std::span<const uint8_t> part : parts) {
+        for (const uint8_t byte : part) {
+            if (filled == kAesBlockSize) {
+                cipher.EncryptBlock(state.data(), state.data());
+                filled = 0;
+            }
+            state[filled++] ^= byte;
         }
-        cipher.EncryptBlock(state.data(), state.data());
     }
-
-    for (size_t i = 0; i < last_size; ++i) {
-        state[i] ^= message[head_size + i];
-    }
-    if (last_size != kAesBlockSize) {
+    if (filled != kAesBlockSize) {
         // An incomplete last block takes the padding and the second subkey
-        state[last_size] ^= 0x80;
+        state[filled] ^= 0x80;
         DoubleBlock(subkey);
     }
     for (size_t i = 0; i < kAesBlockSize; ++i) {
@@ -99,6 +75,12 @@ void Cmac(IAes128Block& cipher, std::span<const uint8_t> message,
     cipher.EncryptBlock(state.data(), mac.data());
     SecureZero(subkey);
     SecureZero(state);
+}
+
+void Cmac(IAes128Block& cipher, std::span<const uint8_t> message,
+          AesBlock& mac) {
+    const std::span<const uint8_t> parts[1] = {message};
+    Cmac(cipher, parts, mac);
 }
 
 }  // namespace security

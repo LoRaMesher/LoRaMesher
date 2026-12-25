@@ -48,7 +48,7 @@ uint32_t ReadTag(std::span<const uint8_t> frame);
  *
  * @return false when the buffer is not a protected frame
  */
-bool StripTag(std::vector<uint8_t>& frame);
+bool StripTag(std::vector<uint8_t>& frame, size_t tag_size = kTagSize);
 
 /**
  * @brief Computes and checks the tags of one network key
@@ -78,31 +78,35 @@ class FrameTagger {
     uint32_t KeyCheck() const { return key_check_; }
 
     /**
-     * @brief Tag of a frame: first 4 bytes of CMAC(context, frame, extra)
+     * @brief Tag of a frame: first bytes of CMAC(context, frame, extra)
      *
      * @param frame Every byte on air before the tag, payload_size final
      * @param extra Bytes covered and not sent, empty for most frames
+     * @param tag Receives the tag. Its size is the tag length, kTagSize or
+     *        kBeaconTagSize.
      * @return false when no key is set, the input is too long or AES failed
      */
     bool ComputeTag(const TagContext& context, std::span<const uint8_t> frame,
                     std::span<const uint8_t> extra,
-                    std::array<uint8_t, kTagSize>& tag) const;
+                    std::span<uint8_t> tag) const;
 
     /**
      * @brief Turns a plain frame into its protected form
      *
      * Sets the protected bit, adds the tag size to payload_size and appends
-     * the tag. The buffer is unchanged when the call fails.
+     * the tag of @p tag_size bytes. The buffer is unchanged when the call
+     * fails.
      */
     bool Seal(const TagContext& context, std::vector<uint8_t>& frame,
-              std::span<const uint8_t> extra) const;
+              std::span<const uint8_t> extra, size_t tag_size = kTagSize) const;
 
     /**
      * @brief Checks the tag of a protected frame in constant time
      * @param frame The frame as received, tag included
      */
     bool Verify(const TagContext& context, std::span<const uint8_t> frame,
-                std::span<const uint8_t> extra) const;
+                std::span<const uint8_t> extra,
+                size_t tag_size = kTagSize) const;
 
     /// Tag computations of all taggers since the process started
     static uint32_t TotalCmacCalls();

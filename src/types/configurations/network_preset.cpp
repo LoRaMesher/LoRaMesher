@@ -210,7 +210,7 @@ SlotPlan PlanFor(const RadioConfig& radio,
         input.control_slots, slots.default_data_slots,
         EffectiveMaxPacketSize(radio, protocol),
         [&radio](uint8_t size) { return TimeOnAirMs(radio, size); },
-        frame_overhead != 0 ? wire::kBeaconNetTimeSize + frame_overhead : 0,
+        frame_overhead != 0 ? wire::kAuthenticatedBeaconExtra : 0,
         frame_overhead);
     return ComputeSlotPlan(input);
 }
@@ -350,11 +350,6 @@ std::string NetworkPresetConfig::Validate() const {
     if (max_packet_size < kOneEntryRoutingFrameSize) {
         return "Maximum packet size too small for a routing table entry "
                "(minimum 23 bytes)";
-    }
-    if (FrameOverhead(protocol) != 0 &&
-        max_packet_size < LoRaMeshProtocolConfig::kMinAuthenticatedPacketSize) {
-        return "Maximum packet size too small for the authenticated mode "
-               "(minimum 29 bytes)";
     }
     const uint32_t slot_duration_ms = ComputeSlotDurationMs(
         TimeOnAirMs(radio, max_packet_size), protocol.getGuardTime());

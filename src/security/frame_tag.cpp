@@ -10,7 +10,6 @@
 #include "security/frame_tag.hpp"
 
 #include <atomic>
-#include <cstring>
 
 #include "security/aes_modes.hpp"
 #include "security/crypto_backend.hpp"
@@ -60,15 +59,16 @@ uint32_t ReadTag(std::span<const uint8_t> frame) {
            (static_cast<uint32_t>(tag[3]) << 24);
 }
 
-bool StripTag(std::vector<uint8_t>& frame) {
-    if (ClassifyFrame(frame) != FrameShape::kProtected) {
+bool StripTag(std::vector<uint8_t>& frame, size_t tag_size) {
+    if (ClassifyFrame(frame) != FrameShape::kProtected ||
+        frame[kFramePayloadSizeOffset] < tag_size) {
         return false;
     }
-    frame.resize(frame.size() - kTagSize);
+    frame.resize(frame.size() - tag_size);
     frame[kFrameTypeOffset] =
         static_cast<uint8_t>(frame[kFrameTypeOffset] & ~kProtectedTypeBit);
     frame[kFramePayloadSizeOffset] =
-        static_cast<uint8_t>(frame[kFramePayloadSizeOffset] - kTagSize);
+        static_cast<uint8_t>(frame[kFramePayloadSizeOffset] - tag_size);
     return true;
 }
 
@@ -107,34 +107,25 @@ bool FrameTagger::SetNetworkKey(const Key128& network_key) {
 bool FrameTagger::ComputeTag(const TagContext& context,
                              std::span<const uint8_t> frame,
                              std::span<const uint8_t> extra,
-                             std::array<uint8_t, kTagSize>& tag) const {
+                             std::span<uint8_t> tag) const {
     if (!has_key_ || frame.size() > kMaxFrameSize ||
+        (tag.size() != kTagSize && tag.size() != kBeaconTagSize) ||
         extra.size() > kMaxExtraSize) {
         return false;
     }
-    std::array<uint8_t, kContextSize + kMaxFrameSize + kMaxExtraSize> input;
+    // The tag input is the context, the frame and the extra bytes, fed to
+    // the CMAC one after the other
     const auto encoded = EncodeContext(context);
-    size_t length = 0;
-    std::memcpy(input.data(), encoded.data(), encoded.size());
-    length += encoded.size();
-    if (!frame.empty()) {
-        std::memcpy(input.data() + length, frame.data(), frame.size());
-        length += frame.size();
-    }
-    if (!extra.empty()) {
-        std::memcpy(input.data() + length, extra.data(), extra.size());
-        length += extra.size();
-    }
+    const std::span<const uint8_t> parts[3] = {encoded, frame, extra};
     g_cmac_calls.fetch_add(1, std::memory_order_relaxed);
-    return backend_->Cmac(tag_key_,
-                          std::span<const uint8_t>(input.data(), length),
-                          tag) == CryptoStatus::kOk;
+    return backend_->CmacParts(tag_key_, parts, tag) == CryptoStatus::kOk;
 }
 
 bool FrameTagger::Seal(const TagContext& context, std::vector<uint8_t>& frame,
-                       std::span<const uint8_t> extra) const {
+                       std::span<const uint8_t> extra, size_t tag_size) const {
     if (frame.size() < kFrameHeaderSize ||
-        frame.size() + kTagSize > kMaxFrameSize ||
+        (tag_size != kTagSize && tag_size != kBeaconTagSize) ||
+        frame.size() + tag_size > kMaxFrameSize ||
         (frame[kFrameTypeOffset] & (kProtectedTypeBit | kReservedTypeBit)) !=
             0 ||
         frame.size() != kFrameHeaderSize + frame[kFramePayloadSizeOffset]) {
@@ -145,9 +136,10 @@ bool FrameTagger::Seal(const TagContext& context, std::vector<uint8_t>& frame,
     frame[kFrameTypeOffset] =
         static_cast<uint8_t>(plain_type | kProtectedTypeBit);
     frame[kFramePayloadSizeOffset] =
-        static_cast<uint8_t>(plain_size + kTagSize);
+        static_cast<uint8_t>(plain_size + tag_size);
 
-    std::array<uint8_t, kTagSize> tag{};
+    std::array<uint8_t, kBeaconTagSize> buffer{};
+    const std::span<uint8_t> tag(buffer.data(), tag_size);
     if (!ComputeTag(context, frame, extra, tag)) {
         frame[kFrameTypeOffset] = plain_type;
         frame[kFramePayloadSizeOffset] = plain_size;
@@ -159,16 +151,20 @@ bool FrameTagger::Seal(const TagContext& context, std::vector<uint8_t>& frame,
 
 bool FrameTagger::Verify(const TagContext& context,
                          std::span<const uint8_t> frame,
-                         std::span<const uint8_t> extra) const {
-    if (ClassifyFrame(frame) != FrameShape::kProtected) {
+                         std::span<const uint8_t> extra,
+                         size_t tag_size) const {
+    if (ClassifyFrame(frame) != FrameShape::kProtected ||
+        (tag_size != kTagSize && tag_size != kBeaconTagSize) ||
+        frame[kFramePayloadSizeOffset] < tag_size) {
         return false;
     }
-    std::array<uint8_t, kTagSize> expected{};
-    if (!ComputeTag(context, frame.first(frame.size() - kTagSize), extra,
+    std::array<uint8_t, kBeaconTagSize> buffer{};
+    const std::span<uint8_t> expected(buffer.data(), tag_size);
+    if (!ComputeTag(context, frame.first(frame.size() - tag_size), extra,
                     expected)) {
         return false;
     }
-    return ConstantTimeEqual(expected, frame.last(kTagSize));
+    return ConstantTimeEqual(expected, frame.last(tag_size));
 }
 
 uint32_t FrameTagger::TotalCmacCalls() {

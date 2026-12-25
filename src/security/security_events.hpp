@@ -15,7 +15,7 @@ namespace security {
 /// Frame protection of a node. Every node of a network uses the same mode.
 enum class SecurityMode : uint8_t {
     kDisabled = 0,       ///< Plain frames, no tag
-    kAuthenticated = 1,  ///< A 4-byte tag on every frame, payloads readable
+    kAuthenticated = 1,  ///< A tag on every frame, payloads readable
 };
 
 /// A 16-byte network key
@@ -58,10 +58,27 @@ struct SecurityStats {
     uint32_t rx_protected_dropped = 0;  ///< Tagged frames dropped, mode off
     uint32_t beacon_held = 0;     ///< Beacons kept as candidate, not followed
     uint32_t beacon_refused = 0;  ///< Beacons that verified and were refused
-    /// Beacons that put the superframe later than the timing budget allows
+    /// Network times whose beacon put the superframe later than the timing
+    /// budget allows. Copies of such a beacon are not counted again.
     uint32_t beacon_late = 0;
+    /// Copies of the followed beacon that put the superframe earlier and
+    /// whose timing was taken
+    uint32_t beacon_earlier = 0;
+    /// Frames that started too long after the start of a slot with one
+    /// sender, refused before the tag check
+    uint32_t rx_late_start = 0;
     /// Renewals of the timing budget by a member that stayed in its network
     uint32_t timing_renewals = 0;
+    /// Renewal requests the member sent
+    uint32_t timing_renewals_asked = 0;
+    /// Writes of the security record done in a quiet slot
+    uint32_t deferred_writes = 0;
+    /// Least free stack of the task that seals and checks, in bytes, since
+    /// it started. 0 where the platform does not report it.
+    uint32_t seal_task_stack_free = 0;
+    /// Clock error booked against the timing budget since the last timing
+    /// proof, in microseconds. Twice this value may not pass one slot.
+    uint32_t timing_drift_us = 0;
     /// Times the timing budget was used up and the node joined again
     uint32_t timing_rejoins = 0;
     /// Times two late beacons in a row made the node join again

@@ -7,6 +7,7 @@
 #pragma once
 
 #include <array>
+#include <atomic>
 #include <cstddef>
 #include <cstdint>
 #include <memory>
@@ -115,19 +116,35 @@ class SecurityEngine {
      * @brief Derives the tag key and loads the security record
      *
      * A record that belongs to another key is replaced by a fresh one that
-     * keeps only the boot number.
+     * keeps only the boot number. A store with no record gets a fresh one
+     * whose boot number starts at @p random_boot, cut to the lower half of
+     * its range. A node whose record holds no term and that creates a
+     * network starts its first term above @p random_term, cut to the lower
+     * half of the term range. So a node whose record was erased repeats
+     * the challenges and terms of an earlier life under the same key only
+     * by chance.
      *
      * A record that cannot be decoded gives kSecurityRecordCorrupt. With
      * @p replace_corrupt_record it is replaced by a record that has no
      * term left: the node works as a member and does not take the manager
-     * role under this key, because the terms it used are not known. The
-     * join challenges it used are not known either, so the new record
-     * starts its boot number at the low 24 bits of @p recovery_random.
+     * role under this key, because the terms it used are not known. Its
+     * boot number starts at @p random_boot as well.
      *
-     * @param recovery_random Value of the platform's random source
+     * @param random_boot Value of the platform's random source
+     * @param random_term Another value of the platform's random source
      */
     Result Init(const Key128& network_key, bool replace_corrupt_record = false,
-                uint32_t recovery_random = 0);
+                uint32_t random_boot = 0, uint32_t random_term = 0);
+
+    /// Bits of a random value a new record takes as its boot number: the
+    /// lower half of the 24-bit range
+    static constexpr uint32_t kRandomBootMask = 0x007FFFFFu;
+    /// Bits of a random value a new record takes as its reserved term: the
+    /// lower half of the term range
+    static constexpr uint32_t kRandomTermMask = kTermMax >> 1;
+
+    /// Counts a renewal request the node sent
+    void CountRenewalAsked() { Count(&SecurityStats::timing_renewals_asked); }
 
     /// Init() replaced a record that could not be decoded
     bool RecordWasReplaced() const { return record_replaced_; }
@@ -158,10 +175,47 @@ class SecurityEngine {
     /**
      * @brief Advances the network time of a manager at a superframe start
      *
-     * Reserves the next term when the superframe number wraps. On failure
-     * the node stops sealing.
+     * Moves to the next term when the superframe number wraps. That term
+     * is in the store already when RunDeferredWrites() ran in the last
+     * kTermAheadSuperframes superframes of the term, and is written here
+     * otherwise. On failure the node stops sealing.
      */
     Result ManagerSuperframeStart(const Schedule& schedule, uint32_t now_ms);
+
+    /// Superframes before the end of a term from which the next term is
+    /// written ahead
+    static constexpr uint32_t kTermAheadSuperframes = 16;
+
+    /**
+     * @brief Whether a write of the security record waits for a quiet slot
+     *
+     * @param slot_ms Slot duration of the node's schedule
+     */
+    bool HasDeferredWrite(uint32_t slot_ms) const;
+
+    /**
+     * @brief Does one waiting write of the security record
+     *
+     * The caller runs this in a slot in which the node neither sends nor
+     * listens, so the time a flash write takes costs no frame. Three
+     * writes wait for it: the count of failed checks, every 1,024 of
+     * them. The next term of a manager, from kTermAheadSuperframes before
+     * its first use. The boot number of a member's next challenge, from
+     * half the timing budget on and when few sequence numbers are left.
+     * Each is written before its first use here or, when no quiet slot
+     * came in time, at the use itself.
+     */
+    void RunDeferredWrites(uint32_t slot_ms);
+
+    /**
+     * @brief Writes the boot number of the next challenge now
+     *
+     * For a node that starts looking for a network: its first join request
+     * then needs no write while a beacon is handled.
+     *
+     * @return false when the write failed or no boot number is left
+     */
+    bool PrepareChallenge();
 
     bool IsManager() const { return is_manager_; }
 
@@ -185,16 +239,34 @@ class SecurityEngine {
      * distance. When the budget is used up, the next beacon of the manager
      * gives kChallenge. The second beacon of another manager or term gives
      * kChallenge as well: its schedule is taken with a timing proof. On
-     * kChallenge the node joins again.
+     * kChallenge the node joins again. A late beacon counts once per
+     * network time. A copy of the beacon the node follows that puts the
+     * superframe earlier by half the guard time or more gives kEarlier.
      *
      * @param timing Where the beacon puts its superframe, null for a
      * manager that hears another manager
-     * @return kFollow or kConfirm when the caller takes the beacon's timing
-     * and then calls TimingTaken() and AnchorToBeacon()
+     * @return kFollow, kConfirm or kEarlier when the caller takes the
+     * beacon's timing and then calls TimingTaken() and AnchorToBeacon()
      */
     BeaconVerdict OnBeacon(uint16_t network_id, uint16_t owner,
                            uint32_t net_time, uint32_t now_ms,
                            const BeaconTiming* timing = nullptr);
+
+    /**
+     * @brief Whether a beacon is a copy of the one the node follows that
+     * puts the superframe earlier
+     *
+     * True for a joined node in step, a beacon of its network, manager
+     * and current network time, and a start that lies earlier than the
+     * node's own by half the guard time or more. The service of a manager
+     * does not ask: a manager takes no timing from a beacon.
+     */
+    bool IsEarlierCopy(uint16_t network_id, uint16_t owner, uint32_t net_time,
+                       const BeaconTiming& timing) const;
+
+    /// Whether a node without a network refused a verified beacon of a
+    /// network other than its tentative one since the last call
+    bool TakeOtherNetworkHeard();
     /**
      * @brief Books the correction of the beacon that was just followed
      *
@@ -208,7 +280,10 @@ class SecurityEngine {
 
     /// Adds honest clock error that no beacon accounted for, before a
     /// sleep, in microseconds
-    void AddTimingDrift(uint32_t drift_us) { timing_.drift_us += drift_us; }
+    void AddTimingDrift(uint32_t drift_us) {
+        timing_.drift_us += drift_us;
+        MirrorTimingDrift();
+    }
 
     /// Adds clock error of a sleep between a join request and its answer,
     /// in microseconds
@@ -283,9 +358,14 @@ class SecurityEngine {
      * @param rx_end_ms Tick at which the reception ended
      * @param airtime_ms Time on air of the received length
      * @param check_cap Tag checks allowed in the current slot
+     * @param start_limit_ms Latest start of a frame after the start of its
+     * slot, for a slot in which one node sends at the slot start. 0 for a
+     * slot with subslots, where no limit applies. Beacons and final join
+     * answers are not limited.
      */
     OpenStatus Open(std::vector<uint8_t>& frame, uint32_t rx_end_ms,
-                    uint32_t airtime_ms, uint8_t check_cap);
+                    uint32_t airtime_ms, uint8_t check_cap,
+                    uint32_t start_limit_ms = 0);
 
     /// A new slot began: the per-slot count of tag checks starts again
     void StartSlot() { gate_.StartSlot(); }
@@ -336,6 +416,9 @@ class SecurityEngine {
     /// beacons do not clear it.
     bool InStep() const { return gate_.synced() && !gate_.locked(); }
 
+    /// Whether the node is a member or the manager of a network
+    bool IsJoined() const { return gate_.joined(); }
+
     const MemberTime& member() const { return member_; }
 
     /// Highest network time forwarded for the manager the node follows
@@ -358,6 +441,11 @@ class SecurityEngine {
     };
 
     void SetAnchor(uint32_t net_time, const Schedule& schedule);
+    /// Counts a late beacon of the manager the node follows, once per
+    /// network time. The second in a row makes the node tentative and
+    /// gives kChallenge, every other one kRefuse.
+    BeaconVerdict LateBeacon(uint16_t network_id, uint16_t owner,
+                             uint32_t net_time, int64_t late_ms);
     /// Network time at a tick without the end-of-term stop, nothing if unknown
     std::optional<int64_t> RawTimeAt(uint32_t time_ms, uint16_t* slot) const;
     void CountFailure();
@@ -399,6 +487,8 @@ class SecurityEngine {
     std::optional<ProvenTiming> proof_;
     uint8_t distance_ = kUnknownDistance;
     bool challenges_reported_ = false;
+    /// The count of failed checks waits to be written
+    bool fail_flush_due_ = false;
 
     /// Offset of a tick in the slot that holds it, 0 without a schedule
     uint32_t SlotOffsetAt(uint32_t time_ms) const;
@@ -416,8 +506,17 @@ class SecurityEngine {
     ForwardMark forward_marks_[2];
     /// Highest network time this node sealed in a beacon of its own
     uint32_t own_beacon_high_ = 0;
+    /// Random place below the first term of a node that creates a network
+    /// with a record that holds no term
+    uint32_t first_term_base_ = 0;
     TimingState timing_;
+    /// Copy of timing_.drift_us for GetStats(), which any task may call
+    std::atomic<uint32_t> timing_drift_mirror_us_{0};
+    /// Brings that copy up to date
+    void MirrorTimingDrift();
     int64_t pending_booked_ms_ = 0;
+    /// A tentative node refused a verified beacon of another network
+    bool other_network_heard_ = false;
     uint32_t pending_drift_us_ = 0;
     bool no_term_reported_ = false;
     /// Highest network time the node followed as a joined member
@@ -475,6 +574,14 @@ class SecurityEngine {
 
     bool HasTermLeft() const { return false; }
 
+    bool HasDeferredWrite(uint32_t /*slot_ms*/) const { return false; }
+
+    void RunDeferredWrites(uint32_t /*slot_ms*/) {}
+
+    bool PrepareChallenge() { return false; }
+
+    void CountRenewalAsked() {}
+
     void ReportNoTermLeft() {}
 
     BeaconVerdict OnBeacon(uint16_t /*network_id*/, uint16_t /*owner*/,
@@ -482,6 +589,14 @@ class SecurityEngine {
                            const BeaconTiming* /*timing*/ = nullptr) {
         return BeaconVerdict::kRefuse;
     }
+
+    bool IsEarlierCopy(uint16_t /*network_id*/, uint16_t /*owner*/,
+                       uint32_t /*net_time*/,
+                       const BeaconTiming& /*timing*/) const {
+        return false;
+    }
+
+    bool TakeOtherNetworkHeard() { return false; }
 
     void TimingTaken(bool /*schedule_moved*/) {}
 
@@ -514,7 +629,8 @@ class SecurityEngine {
     }
 
     OpenStatus Open(std::vector<uint8_t>& /*frame*/, uint32_t /*rx_end_ms*/,
-                    uint32_t /*airtime_ms*/, uint8_t /*check_cap*/) {
+                    uint32_t /*airtime_ms*/, uint8_t /*check_cap*/,
+                    uint32_t /*start_limit_ms*/ = 0) {
         return OpenStatus::kMalformed;
     }
 
@@ -535,6 +651,8 @@ class SecurityEngine {
     uint32_t SeenNetTime() const { return 0; }
 
     bool InStep() const { return false; }
+
+    bool IsJoined() const { return false; }
 
     uint32_t ClockAt(uint32_t) const { return 0; }
 

@@ -39,6 +39,9 @@ enum class BeaconVerdict : uint8_t {
     kChallenge,    ///< Too far ahead: the node joins again
     kConfirm,      ///< Second beacon of a new owner or time: the node switches
     kHold,         ///< First beacon of a new owner or time: kept as candidate
+    /// Copy of the beacon the node follows that puts the superframe
+    /// earlier: only its timing is taken
+    kEarlier,
 };
 
 /// A beacon kept until the next one confirms it
@@ -62,7 +65,10 @@ struct MemberTime {
  * A node never goes back in time, and a beacon of the time it already
  * follows gives it nothing. Its own clock runs on while it sleeps or misses
  * beacons, and a beacon more than one superframe behind that clock is
- * refused, whoever sent it.
+ * refused, whoever sent it. The clock the node stamps frames with stops at
+ * the end of a term. Its count of superframes goes on, and a beacon of its
+ * own manager at most one ahead of that count is followed into the next
+ * term.
  *
  * @param member The node's view of the network time
  * @param clock The node's own network time now, which stops at the end of
@@ -90,6 +96,12 @@ constexpr BeaconVerdict JudgeBeacon(const MemberTime& member, uint32_t clock,
     if (net_time <= next) {
         return owner == member.owner ? BeaconVerdict::kFollow
                                      : BeaconVerdict::kRefuse;
+    }
+    if (owner == member.owner && net_time <= running + 1) {
+        // The node's own count of superframes reaches this time, across
+        // the end of a term as well: the beacon of its manager that it
+        // expects next
+        return BeaconVerdict::kFollow;
     }
     if (net_time > next + kJumpMax) {
         return BeaconVerdict::kChallenge;

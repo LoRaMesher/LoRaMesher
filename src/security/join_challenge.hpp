@@ -63,6 +63,31 @@ class JoinChallenge {
      */
     std::optional<uint32_t> Next(SecurityRecord& record, ISecurityStore& store);
 
+    /**
+     * @brief Takes and writes the boot number of the next challenges now
+     *
+     * Next() then makes a challenge without a write. With @p renew a boot
+     * number in use is replaced as well.
+     *
+     * @return false when the write failed or no boot number is left
+     */
+    bool Prepare(SecurityRecord& record, ISecurityStore& store,
+                 bool renew = false);
+
+    /// A boot number is written and has sequence numbers left
+    bool Ready() const {
+        return boot_written_ && next_sequence_ <= kLastSequence;
+    }
+
+    /// Fewer than kSequenceReserve sequence numbers are left
+    bool NearlyUsedUp() const {
+        return boot_written_ &&
+               next_sequence_ + kSequenceReserve > kLastSequence;
+    }
+
+    /// Sequence numbers left at which a new boot number is written ahead
+    static constexpr uint8_t kSequenceReserve = 8;
+
     /// The last boot number is used up: no challenge is left under this key
     bool Exhausted() const { return exhausted_; }
 
@@ -81,8 +106,10 @@ class JoinChallenge {
  *
  * The node that sends the last hop of a join answer looks the challenge up
  * here, with the reception of the request, which it reports in the answer.
- * An entry lives until a given network time. With the table full the oldest
- * entry is replaced. Only a request whose tag verified makes an entry.
+ * An entry lives until a given network time. With the table full an entry
+ * whose time is over is replaced, and the oldest one when all are alive.
+ * Only a request whose tag verified and that names this node as the
+ * sender of the final answer makes an entry.
  */
 class SponsorTable {
    public:
@@ -93,8 +120,10 @@ class SponsorTable {
         uint16_t rx_offset_ms = 0;  ///< Its offset in the slot of its stamp
     };
 
-    /// Remembers the request of a joiner until @p expiry (network time)
-    void Remember(AddressType joiner, const Request& request, uint64_t expiry);
+    /// Remembers the request of a joiner until @p expiry (network time).
+    /// @p now is the network time of the request.
+    void Remember(AddressType joiner, const Request& request, uint64_t expiry,
+                  uint32_t now);
 
     /// Request stored for a joiner and still alive at @p now
     std::optional<Request> Find(AddressType joiner, uint32_t now) const;

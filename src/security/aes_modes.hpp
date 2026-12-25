@@ -1,6 +1,6 @@
 /**
  * @file aes_modes.hpp
- * @brief CTR and CMAC built on any AES-128 block encryption
+ * @brief CMAC built on any AES-128 block encryption
  */
 
 #pragma once
@@ -42,25 +42,19 @@ bool ConstantTimeEqual(std::span<const uint8_t> a, std::span<const uint8_t> b);
 void SecureZero(std::span<uint8_t> buffer);
 
 /**
- * @brief CTR mode over a keyed block cipher (NIST SP 800-38A)
+ * @brief CMAC over a keyed block cipher (RFC 4493), message given in parts
  *
- * The counter block is one 128-bit big-endian number that grows by one per
- * block and wraps to zero after its highest value.
+ * The MAC is the one of the parts joined in their order. No copy of the
+ * message is made.
  *
- * @param cipher Keyed block cipher
- * @param initial_counter Counter block of the first 16 bytes of data
- * @param data Data to encrypt or decrypt in place, of any length
+ * @param cipher Block cipher keyed with the MAC key
+ * @param parts Parts of the message, any of them may be empty
+ * @param mac Receives the full 16-byte MAC
  */
-void CtrCrypt(IAes128Block& cipher, const AesBlock& initial_counter,
-              std::span<uint8_t> data);
+void Cmac(IAes128Block& cipher, std::span<const std::span<const uint8_t>> parts,
+          AesBlock& mac);
 
-/**
- * @brief CMAC over a keyed block cipher (RFC 4493)
- *
- * @param cipher Keyed block cipher
- * @param message Message to authenticate, may be empty
- * @param mac Receives the 16-byte MAC
- */
+/// CMAC of a message in one piece
 void Cmac(IAes128Block& cipher, std::span<const uint8_t> message,
           AesBlock& mac);
 

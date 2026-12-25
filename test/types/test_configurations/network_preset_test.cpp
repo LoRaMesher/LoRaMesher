@@ -12,6 +12,7 @@
 #include "protocols/lora_mesh/services/slot_plan.hpp"
 #include "security/build_options.hpp"
 #include "types/configurations/network_preset.hpp"
+#include "types/messages/wire_version.hpp"
 #include "utils/lora_airtime.hpp"
 
 namespace loramesher {
@@ -239,10 +240,13 @@ TEST(NetworkPresetTest, AuthenticatedModeCountsTheTagAndTheNetworkTime) {
 
             const NetworkFigures plain_figures = plain.Estimate(8, 2, 2);
             const NetworkFigures figures = authenticated.Estimate(8, 2, 2);
-            const bool raised = preset == NetworkPreset::LONG_RANGE && sf == 12;
+            // A packet below the 33-byte beacon of the mode is raised to it
+            const bool raised =
+                plain_figures.max_packet_size <
+                LoRaMeshProtocolConfig::kMinAuthenticatedPacketSize;
+            EXPECT_EQ(raised, preset == NetworkPreset::LONG_RANGE && sf >= 11);
             if (raised) {
-                EXPECT_EQ(plain_figures.max_packet_size, 30);
-                EXPECT_EQ(figures.max_packet_size, 31);
+                EXPECT_EQ(figures.max_packet_size, 33);
                 EXPECT_GT(figures.slot_duration_ms,
                           plain_figures.slot_duration_ms);
             } else {
@@ -253,7 +257,7 @@ TEST(NetworkPresetTest, AuthenticatedModeCountsTheTagAndTheNetworkTime) {
                 EXPECT_EQ(figures.max_payload_bytes + 4,
                           plain_figures.max_payload_bytes);
             }
-            // The smallest preset packet holds the 29-byte beacon
+            // The smallest preset packet holds the 33-byte beacon
             EXPECT_GE(figures.max_packet_size,
                       LoRaMeshProtocolConfig::kMinAuthenticatedPacketSize);
 
@@ -268,7 +272,7 @@ TEST(NetworkPresetTest, AuthenticatedModeCountsTheTagAndTheNetworkTime) {
                 [&plain](uint8_t size) {
                     return TimeOnAirMs(plain.radio, size);
                 },
-                8, 4);
+                wire::kAuthenticatedBeaconExtra, 4);
             const SlotPlan plan = ComputeSlotPlan(input);
             EXPECT_EQ(figures.superframe_slots, plan.total_superframe_slots);
             EXPECT_FLOAT_EQ(figures.manager_duty_cycle,
@@ -290,8 +294,7 @@ TEST(NetworkPresetTest, AuthenticatedModeCountsTheTagAndTheNetworkTime) {
 #if LORAMESHER_ENABLE_AUTHENTICATED_MODE
 TEST(NetworkPresetTest, AuthenticatedModeNeedsRoomForItsBeacon) {
     // LONG_RANGE at SF12 has a 30-byte packet. With a key the library uses
-    // 31 bytes: one byte more gives the slot the next symbol group, which
-    // holds the tag of the routing table frame.
+    // 33 bytes, the size of the beacon of the mode.
     NetworkPresetConfig long_range =
         NetworkPresetConfig::Create(NetworkPreset::LONG_RANGE, 12);
     ASSERT_EQ(long_range.protocol.getMaxPacketSize(), 30);
@@ -300,25 +303,26 @@ TEST(NetworkPresetTest, AuthenticatedModeNeedsRoomForItsBeacon) {
     long_range.protocol.setNetworkKey(kPresetTestKey);
     EXPECT_EQ(long_range.Validate(), "");
     const NetworkFigures figures = long_range.Estimate(5, 2, 2);
-    EXPECT_EQ(figures.max_packet_size, 31);
-    EXPECT_EQ(figures.max_payload_bytes, 31 - 10 - 4);
+    EXPECT_EQ(figures.max_packet_size, 33);
+    EXPECT_EQ(figures.max_payload_bytes, 33 - 10 - 4);
     EXPECT_GT(figures.slot_duration_ms, plain_slot_ms);
 
     // A size that is enough is used as it is
     NetworkPresetConfig config =
-        NetworkPresetConfig::Create(NetworkPreset::LONG_RANGE, 11);
+        NetworkPresetConfig::Create(NetworkPreset::LONG_RANGE, 10);
     config.protocol.setNetworkKey(kPresetTestKey);
-    ASSERT_EQ(config.protocol.getMaxPacketSize(), 31);
+    const uint8_t enough = config.protocol.getMaxPacketSize();
+    ASSERT_GE(enough, 33);
     EXPECT_EQ(config.Validate(), "");
-    EXPECT_EQ(config.Estimate(5, 2, 2).max_packet_size, 31);
+    EXPECT_EQ(config.Estimate(5, 2, 2).max_packet_size, enough);
 
-    // A size set below the beacon of the mode is refused
+    // A size set below the beacon of the mode is raised to it
     config.protocol.setMaxPacketSize(28);
-    EXPECT_NE(config.Validate().find("minimum 29 bytes"), std::string::npos)
-        << config.Validate();
+    EXPECT_EQ(config.Validate(), "");
+    EXPECT_EQ(config.Estimate(5, 2, 2).max_packet_size, 33);
 
     // With the mode off a packet of 28 bytes stays 28 bytes
-    config.protocol.clearNetworkKey();
+    config = NetworkPresetConfig::Create(NetworkPreset::LONG_RANGE, 10);
     config.protocol.setMaxPacketSize(28);
     EXPECT_EQ(config.Validate(), "");
     EXPECT_EQ(config.Estimate(5, 2, 2).max_packet_size, 28);

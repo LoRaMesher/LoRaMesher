@@ -87,7 +87,8 @@ void SyncBeaconHeader::SetVersioned(uint8_t ver_flags, uint8_t config_hash) {
 void SyncBeaconHeader::SetNetTime(uint32_t net_time) {
     has_net_time_ = true;
     net_time_ = net_time;
-    ver_flags_ = static_cast<uint8_t>(ver_flags_ | wire::kLayoutFlagProtected);
+    ver_flags_ =
+        static_cast<uint8_t>(ver_flags_ | wire::kAuthenticatedLayoutFlags);
     BaseHeader::SetHeader(GetDestination(), GetSource(),
                           MessageType::SYNC_BEACON,
                           static_cast<uint8_t>(SyncBeaconFieldsSize() +

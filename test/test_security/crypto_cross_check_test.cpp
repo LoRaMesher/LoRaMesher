@@ -78,7 +78,7 @@ TEST(CryptoCrossCheckTest, PortableAndMbedTlsBackendsAgreeOnCmac) {
     }
 }
 
-TEST(CryptoCrossCheckTest, PortableAndMbedTlsBackendsAgreeOnCtrAndBlock) {
+TEST(CryptoCrossCheckTest, PortableAndMbedTlsBackendsAgreeOnTheBlock) {
     const PortableCryptoBackend portable;
     const MbedTlsCryptoBackend mbedtls;
     ByteSource source;
@@ -91,34 +91,6 @@ TEST(CryptoCrossCheckTest, PortableAndMbedTlsBackendsAgreeOnCtrAndBlock) {
             // Force carries through the low counter bytes
             std::fill(counter.begin() + 4 + index % 12, counter.end(), 0xFF);
         }
-
-        std::vector<uint8_t> portable_data = frame.plaintext;
-        std::vector<uint8_t> mbedtls_data = frame.plaintext;
-        ASSERT_EQ(CryptoStatus::kOk,
-                  portable.CtrCrypt(frame.key, counter, portable_data));
-        ASSERT_EQ(CryptoStatus::kOk,
-                  mbedtls.CtrCrypt(frame.key, counter, mbedtls_data));
-        ASSERT_EQ(portable_data, mbedtls_data);
-
-#if defined(MBEDTLS_CIPHER_MODE_CTR)
-        // The mbedTLS CTR function is a third, independent implementation
-        mbedtls_aes_context context;
-        mbedtls_aes_init(&context);
-        ASSERT_EQ(0, mbedtls_aes_setkey_enc(&context, frame.key.data(), 128));
-        std::vector<uint8_t> reference(frame.plaintext.size() + 1);
-        size_t stream_offset = 0;
-        AesBlock running_counter = counter;
-        AesBlock stream_block{};
-        ASSERT_EQ(0, mbedtls_aes_crypt_ctr(
-                         &context, frame.plaintext.size(), &stream_offset,
-                         running_counter.data(), stream_block.data(),
-                         frame.plaintext.empty() ? reference.data()
-                                                 : frame.plaintext.data(),
-                         reference.data()));
-        mbedtls_aes_free(&context);
-        reference.resize(frame.plaintext.size());
-        ASSERT_EQ(reference, portable_data);
-#endif  // MBEDTLS_CIPHER_MODE_CTR
 
         AesBlock portable_block{};
         AesBlock mbedtls_block{};

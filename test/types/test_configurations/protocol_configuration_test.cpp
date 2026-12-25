@@ -725,7 +725,8 @@ TEST_F(LoRaMeshConfigTest,
     EXPECT_NE(refused.find("join again every few superframes"),
               std::string::npos)
         << refused;
-    EXPECT_NE(refused.find("is planned"), std::string::npos) << refused;
+    // The text says what to set, and nothing about later versions
+    EXPECT_EQ(refused.find("planned"), std::string::npos) << refused;
 
     // Both figures of the policy count: the calibrated one is used once
     // the clock is calibrated

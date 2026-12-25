@@ -88,8 +88,12 @@ TEST(NetTimeVerdict, BeaconBehindTheRunningClockIsRefused) {
     EXPECT_EQ(JudgeBeacon(member, term_end, kNetwork, kOwner, term_end,
                           static_cast<uint64_t>(term_end) + 5),
               BeaconVerdict::kRefuse);
-    // The beacon of the next term at the time the node expects is held
+    // The beacon of the next term at the time the node's count reached is
+    // followed. One further ahead than the count allows is held.
     EXPECT_EQ(JudgeBeacon(member, term_end, kNetwork, kOwner, term_end + 5,
+                          static_cast<uint64_t>(term_end) + 5),
+              BeaconVerdict::kFollow);
+    EXPECT_EQ(JudgeBeacon(member, term_end, kNetwork, kOwner, term_end + 7,
                           static_cast<uint64_t>(term_end) + 5),
               BeaconVerdict::kHold);
 }

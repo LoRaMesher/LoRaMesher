@@ -21,6 +21,7 @@ namespace security {
 namespace {
 
 /// Offsets inside a JOIN_REQUEST and a JOIN_RESPONSE, tag excluded
+constexpr size_t kJoinRequestSponsorOffset = 9;
 constexpr size_t kJoinRequestHopCountOffset = 11;
 constexpr size_t kJoinRequestChallengeOffset = 12;
 constexpr size_t kJoinRequestPlainSize = 16;
@@ -78,7 +79,16 @@ bool IsFinalJoinResponse(const std::vector<uint8_t>& frame) {
 
 }  // namespace
 
+static_assert(kBeaconTagSize == wire::kBeaconTagSize &&
+                  kTagSize == wire::kFrameTagSize,
+              "the tag sizes of the engine are the ones of the wire format");
+
 size_t SealedFrameSize(std::span<const uint8_t> plain_frame) {
+    if (plain_frame.size() > kFrameTypeOffset &&
+        static_cast<MessageType>(plain_frame[kFrameTypeOffset]) ==
+            MessageType::SYNC_BEACON) {
+        return plain_frame.size() + kBeaconTagSize;
+    }
     size_t size = plain_frame.size() + kTagSize;
     if (plain_frame.size() == kJoinResponsePlainSize &&
         static_cast<MessageType>(plain_frame[kFrameTypeOffset]) ==
@@ -104,8 +114,8 @@ SecurityEngine::SecurityEngine(AddressType node_address,
       tagger_(std::move(backend)) {}
 
 Result SecurityEngine::Init(const Key128& network_key,
-                            bool replace_corrupt_record,
-                            uint32_t recovery_random) {
+                            bool replace_corrupt_record, uint32_t random_boot,
+                            uint32_t random_term) {
     if (!store_) {
         return Result(LoraMesherErrorCode::kInvalidState, "No security store");
     }
@@ -134,7 +144,7 @@ Result SecurityEngine::Init(const Key128& network_key,
         // start makes a repeat of an earlier one unlikely.
         // The lower half of the range leaves 8 million starts before the
         // last boot number.
-        record.boot_number = recovery_random & 0x007FFFFFu;
+        record.boot_number = random_boot & kRandomBootMask;
         Result stored = store_->Store(record);
         if (!stored) {
             return stored;
@@ -143,13 +153,18 @@ Result SecurityEngine::Init(const Key128& network_key,
         key_changed_ = true;
     }
     if (record.key_check != tagger_.KeyCheck()) {
-        // A record of another key, or no record yet: only the boot number
-        // carries over
+        // A record of another key, or no record yet
         key_changed_ = record.key_check != 0 || record.reserved_term != 0 ||
                        record.fail_stored != 0;
+        const bool blank = !key_changed_ && record.boot_number == 0;
         SecurityRecord fresh;
         fresh.key_check = tagger_.KeyCheck();
-        fresh.boot_number = record.boot_number;
+        // The boot number of another key's record carries over. A store
+        // with no record may have lost one, so the challenges of an earlier
+        // life under this key are not known: the count starts at a random
+        // place in the lower half of its range.
+        fresh.boot_number =
+            blank ? random_boot & kRandomBootMask : record.boot_number;
         Result stored = store_->Store(fresh);
         if (!stored) {
             return stored;
@@ -157,6 +172,7 @@ Result SecurityEngine::Init(const Key128& network_key,
         record = fresh;
     }
     record_ = record;
+    first_term_base_ = random_term & kRandomTermMask;
     fail_counter_.Reset(record_.fail_stored);
     join_challenge_.Restart();
     return Result::Success();
@@ -168,7 +184,14 @@ void SecurityEngine::SetEventCallback(SecurityEventCallback callback) {
 
 SecurityStats SecurityEngine::GetStats() const {
     std::lock_guard<std::mutex> lock(stats_mutex_);
-    return stats_;
+    SecurityStats stats = stats_;
+    stats.timing_drift_us = timing_drift_mirror_us_.load();
+    return stats;
+}
+
+void SecurityEngine::MirrorTimingDrift() {
+    timing_drift_mirror_us_.store(static_cast<uint32_t>(
+        std::min<uint64_t>(timing_.drift_us, UINT32_MAX)));
 }
 
 void SecurityEngine::Count(uint32_t SecurityStats::* counter) {
@@ -197,11 +220,8 @@ void SecurityEngine::CountFailure() {
         stats_.fail_count = fail_counter_.count();
     }
     if (step.flush) {
-        SecurityRecord updated = record_;
-        updated.fail_stored = fail_counter_.count();
-        if (store_->Store(updated)) {
-            record_ = updated;
-        }
+        // Written in a quiet slot, not while a frame is handled
+        fail_flush_due_ = true;
     }
     if (step.event) {
         Raise(*step.event, fail_counter_.count());
@@ -322,8 +342,16 @@ void SecurityEngine::ReportNoTermLeft() {
 
 Result SecurityEngine::StartTerm(uint16_t network_id, const Schedule& schedule,
                                  uint32_t now_ms) {
+    // A record without a term may be one that was lost: the terms of an
+    // earlier life under this key are not known. A node that creates a
+    // network then starts at a random place in the lower half of the
+    // range. A member that takes over the network it is in goes on with
+    // the next term of that network, which its members follow at once.
+    const uint32_t reserved = record_.reserved_term == 0 && !gate_.joined()
+                                  ? first_term_base_
+                                  : record_.reserved_term;
     const std::optional<uint32_t> term = NextManagerTerm(
-        record_.reserved_term, TermOf(std::max(followed_high_, gate_.seen())));
+        reserved, TermOf(std::max(followed_high_, gate_.seen())));
     if (!term) {
         ReportNoTermLeft();
         return Result(LoraMesherErrorCode::kInvalidState,
@@ -351,6 +379,7 @@ Result SecurityEngine::StartTerm(uint16_t network_id, const Schedule& schedule,
     is_manager_ = true;
     no_term_reported_ = false;
     timing_ = TimingState{};
+    MirrorTimingDrift();
     distance_ = 0;
     proof_.reset();
     forward_marks_[0] = ForwardMark{};
@@ -384,13 +413,18 @@ Result SecurityEngine::ManagerSuperframeStart(const Schedule& schedule,
     if (TermOf(static_cast<uint32_t>(std::min<uint64_t>(
             net_time, UINT32_MAX))) != TermOf(anchor_.net_time) ||
         net_time > UINT32_MAX) {
+        // The next term is in the store already when it was written ahead
+        const bool written_ahead =
+            record_.reserved_term > TermOf(anchor_.net_time);
         const std::optional<uint32_t> term =
-            NextManagerTerm(record_.reserved_term, TermOf(anchor_.net_time));
+            written_ahead ? std::optional<uint32_t>(record_.reserved_term)
+                          : NextManagerTerm(record_.reserved_term,
+                                            TermOf(anchor_.net_time));
         SecurityRecord updated = record_;
         if (term) {
             updated.reserved_term = *term;
         }
-        if (!term || !store_->Store(updated)) {
+        if (!term || (!written_ahead && !store_->Store(updated))) {
             // Without a reserved term the node is silent
             gate_.set_synced(false);
             if (!term) {
@@ -410,6 +444,58 @@ Result SecurityEngine::ManagerSuperframeStart(const Schedule& schedule,
     gate_.set_synced(true);
     SetAnchor(time, schedule);
     return Result::Success();
+}
+
+bool SecurityEngine::HasDeferredWrite(uint32_t slot_ms) const {
+    if (fail_flush_due_) {
+        return true;
+    }
+    if (is_manager_) {
+        return gate_.synced() &&
+               record_.reserved_term == TermOf(gate_.seen()) &&
+               SfOf(gate_.seen()) + kTermAheadSuperframes >= kSfMax &&
+               NextManagerTerm(record_.reserved_term, TermOf(gate_.seen()))
+                   .has_value();
+    }
+    if (!gate_.joined() || join_challenge_.Exhausted()) {
+        return false;
+    }
+    return join_challenge_.NearlyUsedUp() ||
+           (!join_challenge_.Ready() && TimingRenewalNear(timing_, slot_ms));
+}
+
+void SecurityEngine::RunDeferredWrites(uint32_t slot_ms) {
+    if (!HasDeferredWrite(slot_ms)) {
+        return;
+    }
+    // One write per call
+    Count(&SecurityStats::deferred_writes);
+    if (fail_flush_due_) {
+        fail_flush_due_ = false;
+        SecurityRecord updated = record_;
+        updated.fail_stored = fail_counter_.count();
+        if (store_->Store(updated)) {
+            record_ = updated;
+        }
+        return;
+    }
+    if (is_manager_) {
+        // The term after this one, some superframes before its first use
+        const std::optional<uint32_t> term =
+            NextManagerTerm(record_.reserved_term, TermOf(gate_.seen()));
+        SecurityRecord updated = record_;
+        updated.reserved_term = *term;
+        if (store_->Store(updated)) {
+            record_ = updated;
+        }
+        return;
+    }
+    // The boot number of the next challenge, before the renewal asks for it
+    join_challenge_.Prepare(record_, *store_, join_challenge_.NearlyUsedUp());
+}
+
+bool SecurityEngine::PrepareChallenge() {
+    return join_challenge_.Prepare(record_, *store_);
 }
 
 // --- Members --------------------------------------------------------------
@@ -432,9 +518,13 @@ BeaconVerdict SecurityEngine::OnBeacon(uint16_t network_id, uint16_t owner,
                                        const BeaconTiming* timing) {
     if (!gate_.joined()) {
         // The first beacon gives the tentative context. Later ones of the
-        // same network move it forward, never back.
+        // same network move it forward. A beacon of another network, of a
+        // lower time or of the time already taken changes nothing.
         if (gate_.tentative() &&
-            (network_id != member_.network_id || net_time < member_.seen)) {
+            (network_id != member_.network_id || net_time <= member_.seen)) {
+            if (network_id != member_.network_id) {
+                other_network_heard_ = true;
+            }
             return BeaconVerdict::kRefuse;
         }
         AdoptTentative(network_id, owner, net_time);
@@ -449,6 +539,32 @@ BeaconVerdict SecurityEngine::OnBeacon(uint16_t network_id, uint16_t owner,
         raw_time && *raw_time > 0 ? static_cast<uint64_t>(*raw_time) : 0;
     BeaconVerdict verdict = JudgeBeacon(member_, ClockAt(now_ms), network_id,
                                         owner, net_time, own_time);
+    if (verdict == BeaconVerdict::kRefuse && timing &&
+        IsEarlierCopy(network_id, owner, net_time, *timing)) {
+        // The beacon the node follows, heard again where it puts the
+        // superframe earlier: the correction is exact, and the count of
+        // late beacons starts again
+        pending_booked_ms_ = static_cast<int32_t>(
+            timing->start_ms - anchor_.schedule.superframe_start_ms);
+        pending_drift_us_ = 0;
+        timing_.late_in_a_row = 0;
+        Count(&SecurityStats::beacon_earlier);
+        return BeaconVerdict::kEarlier;
+    }
+    if (verdict == BeaconVerdict::kRefuse && timing && !is_manager_ &&
+        owner == member_.owner && net_time > member_.seen) {
+        // A beacon of the node's manager that the node has not seen and
+        // that is behind the node's own count of superframes: the count
+        // ran ahead, as after a missed change of the superframe length.
+        // It is a late beacon, by whole superframes.
+        const int64_t behind_ms =
+            (static_cast<int64_t>(own_time) - static_cast<int64_t>(net_time)) *
+            static_cast<int64_t>(timing->duration_ms);
+        if (LateBeacon(network_id, owner, net_time, behind_ms) ==
+            BeaconVerdict::kChallenge) {
+            return BeaconVerdict::kChallenge;
+        }
+    }
     if (timing && anchor_.valid &&
         (verdict == BeaconVerdict::kFollow ||
          verdict == BeaconVerdict::kConfirm)) {
@@ -482,19 +598,7 @@ BeaconVerdict SecurityEngine::OnBeacon(uint16_t network_id, uint16_t owner,
                                static_cast<int64_t>(anchor_.net_time),
                            own_duration, timing->duration_ms);
         if (!TimingInBudget(timing_, offset.offset_ms, *timing)) {
-            Count(&SecurityStats::beacon_late);
-            if (++timing_.late_in_a_row >= kLateBeaconsBeforeProof) {
-                // The manager is there and its beacons do not fit the
-                // budget: the node asks for a new timing proof
-                timing_.late_in_a_row = 0;
-                Count(&SecurityStats::late_beacon_rejoins);
-                Raise(SecurityEvent::kBeaconsTooLate,
-                      static_cast<uint32_t>(std::clamp<int64_t>(
-                          offset.offset_ms, 0, UINT32_MAX)));
-                AdoptTentative(network_id, owner, net_time);
-                return BeaconVerdict::kChallenge;
-            }
-            return BeaconVerdict::kRefuse;
+            return LateBeacon(network_id, owner, net_time, offset.offset_ms);
         }
         timing_.late_in_a_row = 0;
         pending_booked_ms_ = TimingBooked(offset);
@@ -537,11 +641,59 @@ BeaconVerdict SecurityEngine::OnBeacon(uint16_t network_id, uint16_t owner,
     return verdict;
 }
 
+BeaconVerdict SecurityEngine::LateBeacon(uint16_t network_id, uint16_t owner,
+                                         uint32_t net_time, int64_t late_ms) {
+    if (timing_.late_counted && timing_.late_net_time == net_time) {
+        // A late beacon counts once per network time, however often it is
+        // heard
+        return BeaconVerdict::kRefuse;
+    }
+    timing_.late_counted = true;
+    timing_.late_net_time = net_time;
+    Count(&SecurityStats::beacon_late);
+    if (++timing_.late_in_a_row < kLateBeaconsBeforeProof) {
+        return BeaconVerdict::kRefuse;
+    }
+    // The manager is there and its beacons do not fit the node's schedule:
+    // the node asks for a new timing proof
+    timing_.late_in_a_row = 0;
+    Count(&SecurityStats::late_beacon_rejoins);
+    Raise(SecurityEvent::kBeaconsTooLate,
+          static_cast<uint32_t>(std::clamp<int64_t>(late_ms, 0, UINT32_MAX)));
+    AdoptTentative(network_id, owner, net_time);
+    return BeaconVerdict::kChallenge;
+}
+
+bool SecurityEngine::IsEarlierCopy(uint16_t network_id, uint16_t owner,
+                                   uint32_t net_time,
+                                   const BeaconTiming& timing) const {
+    if (!gate_.joined() || !gate_.synced() || gate_.locked() ||
+        !anchor_.valid || network_id != member_.network_id ||
+        owner != member_.owner || net_time != member_.seen ||
+        net_time != anchor_.net_time ||
+        timing.duration_ms != anchor_.schedule.Duration()) {
+        return false;
+    }
+    const int64_t elapsed = static_cast<int32_t>(
+        timing.start_ms - anchor_.schedule.superframe_start_ms);
+    // A correction below half the guard time moves no schedule
+    return elapsed < 0 &&
+           -2 * elapsed >= static_cast<int64_t>(timing.guard_ms) &&
+           -2 * elapsed < static_cast<int64_t>(timing.duration_ms);
+}
+
+bool SecurityEngine::TakeOtherNetworkHeard() {
+    const bool heard = other_network_heard_;
+    other_network_heard_ = false;
+    return heard;
+}
+
 void SecurityEngine::TimingTaken(bool schedule_moved) {
     if (schedule_moved) {
         timing_.shift_ms += pending_booked_ms_;
     }
     timing_.drift_us += pending_drift_us_;
+    MirrorTimingDrift();
     pending_booked_ms_ = 0;
     pending_drift_us_ = 0;
 }
@@ -621,6 +773,8 @@ void SecurityEngine::LeaveNetwork() {
     sponsors_.Clear();
     is_manager_ = false;
     anchor_.valid = false;
+    timing_.late_in_a_row = 0;
+    timing_.late_counted = false;
 }
 
 std::optional<uint32_t> SecurityEngine::NewJoinChallenge() {
@@ -641,7 +795,8 @@ std::optional<uint32_t> SecurityEngine::NewJoinChallenge() {
 SealStatus SecurityEngine::SealBeacon(std::vector<uint8_t>& frame,
                                       uint32_t tx_start_ms) {
     if (frame.size() != kBeaconPlainSize ||
-        (frame[kBeaconVerFlagsOffset] & wire::kLayoutFlagProtected) == 0) {
+        (frame[kBeaconVerFlagsOffset] & wire::kAuthenticatedLayoutFlags) !=
+            wire::kAuthenticatedLayoutFlags) {
         return SealStatus::kDropped;
     }
     if (gate_.locked() || !gate_.synced()) {
@@ -672,7 +827,7 @@ SealStatus SecurityEngine::SealBeacon(std::vector<uint8_t>& frame,
     context.network_id = ReadUint16(frame, kBeaconNetworkIdOffset);
     context.owner = owner;
     context.net_time = net_time;
-    if (!tagger_.Seal(context, frame, {})) {
+    if (!tagger_.Seal(context, frame, {}, kBeaconTagSize)) {
         Count(&SecurityStats::tx_seal_refused);
         return SealStatus::kRefused;
     }
@@ -767,6 +922,12 @@ SealStatus SecurityEngine::Seal(std::vector<uint8_t>& frame,
             frame[kFramePayloadSizeOffset] + kTimingEchoSize);
     }
     if (!tagger_.Seal(context, frame, extra)) {
+        if (answered) {
+            // The frame leaves this call as it came
+            frame.resize(frame.size() - kTimingEchoSize);
+            frame[kFramePayloadSizeOffset] = static_cast<uint8_t>(
+                frame[kFramePayloadSizeOffset] - kTimingEchoSize);
+        }
         Count(&SecurityStats::tx_seal_refused);
         return SealStatus::kRefused;
     }
@@ -782,19 +943,20 @@ SealStatus SecurityEngine::Seal(std::vector<uint8_t>& frame,
 
 OpenStatus SecurityEngine::OpenBeacon(std::vector<uint8_t>& frame,
                                       uint8_t check_cap) {
-    if (frame.size() != kBeaconPlainSize + kTagSize) {
+    if (frame.size() != kBeaconPlainSize + kBeaconTagSize) {
         Count(&SecurityStats::rx_malformed);
         return OpenStatus::kMalformed;
     }
     const uint8_t ver_flags = frame[kBeaconVerFlagsOffset];
     const uint8_t config_hash = frame[kBeaconConfigHashOffset];
-    // The layout must be the protected one, with no flag this firmware
-    // does not know
+    // The layout must be the protected one with the long beacon tag, with
+    // no flag this firmware does not know
     const uint8_t layout_flags = wire::GetLayoutFlags(ver_flags);
     const uint8_t known_flags =
-        wire::kSupportedLayoutFlags | wire::kLayoutFlagProtected;
+        wire::kSupportedLayoutFlags | wire::kAuthenticatedLayoutFlags;
     if (wire::GetWireVersion(ver_flags) != wire::kWireVersion ||
-        (layout_flags & wire::kLayoutFlagProtected) == 0 ||
+        (layout_flags & wire::kAuthenticatedLayoutFlags) !=
+            wire::kAuthenticatedLayoutFlags ||
         (layout_flags & ~known_flags) != 0 ||
         (config_hash != 0 && config_hash_ != 0 &&
          config_hash != config_hash_) ||
@@ -814,11 +976,11 @@ OpenStatus SecurityEngine::OpenBeacon(std::vector<uint8_t>& frame,
     context.network_id = ReadUint16(frame, kBeaconNetworkIdOffset);
     context.owner = ReadUint16(frame, kBeaconManagerOffset);
     context.net_time = ReadUint32(frame, kBeaconNetTimeOffset);
-    if (!tagger_.Verify(context, frame, {})) {
+    if (!tagger_.Verify(context, frame, {}, kBeaconTagSize)) {
         CountFailure();
         return OpenStatus::kAuthFailed;
     }
-    StripTag(frame);
+    StripTag(frame, kBeaconTagSize);
     Count(&SecurityStats::rx_accepted);
     return OpenStatus::kAccepted;
 }
@@ -865,8 +1027,6 @@ OpenStatus SecurityEngine::OpenFinalJoinResponse(std::vector<uint8_t>& frame,
     }
 
     const uint32_t answered_challenge = *pending_challenge_;
-    pending_challenge_.reset();
-    previous_challenge_.reset();
     const bool accepted =
         frame[kJoinResponseStatusOffset] == kJoinStatusAccepted;
     if (accepted) {
@@ -888,6 +1048,8 @@ OpenStatus SecurityEngine::OpenFinalJoinResponse(std::vector<uint8_t>& frame,
         // A member proves its timing against a node nearer to the manager
         const bool nearer = !gate_.joined() || echo.distance < distance_;
         if (!measured || !nearer) {
+            // The challenge stays open: another sponsor may still answer
+            // it with a proof that holds
             Count(&SecurityStats::timing_proof_refused);
             return OpenStatus::kGateRefused;
         }
@@ -912,6 +1074,7 @@ OpenStatus SecurityEngine::OpenFinalJoinResponse(std::vector<uint8_t>& frame,
         SetAnchor(stamp->net_time, proven);
         timing_ = TimingState{};
         timing_.drift_us = drift_us;
+        MirrorTimingDrift();
         proof_ = proof;
 
         if (gate_.joined()) {
@@ -928,6 +1091,8 @@ OpenStatus SecurityEngine::OpenFinalJoinResponse(std::vector<uint8_t>& frame,
             followed_high_ = std::max(followed_high_, gate_.seen());
         }
     }
+    pending_challenge_.reset();
+    previous_challenge_.reset();
     // The plain frame has neither the tag nor the echo
     StripTag(frame);
     frame.resize(kJoinResponsePlainSize);
@@ -938,7 +1103,8 @@ OpenStatus SecurityEngine::OpenFinalJoinResponse(std::vector<uint8_t>& frame,
 }
 
 OpenStatus SecurityEngine::Open(std::vector<uint8_t>& frame, uint32_t rx_end_ms,
-                                uint32_t airtime_ms, uint8_t check_cap) {
+                                uint32_t airtime_ms, uint8_t check_cap,
+                                uint32_t start_limit_ms) {
     switch (ClassifyFrame(frame)) {
         case FrameShape::kPlain:
             Count(&SecurityStats::rx_plain_dropped);
@@ -991,6 +1157,13 @@ OpenStatus SecurityEngine::Open(std::vector<uint8_t>& frame, uint32_t rx_end_ms,
     }
     const std::optional<Stamp> stamp = StampAt(rx_start_ms);
     const uint32_t tag = ReadTag(frame);
+    if (start_limit_ms != 0 && SlotOffsetAt(rx_start_ms) > start_limit_ms) {
+        // In a slot with one sender a frame starts near the slot start. A
+        // frame that starts later was not sent there by its sender.
+        Count(&SecurityStats::rx_late_start);
+        Count(&SecurityStats::rx_gate_refused);
+        return OpenStatus::kGateRefused;
+    }
     if (!stamp || gate_.CheckOpen(kind, *stamp, tag) != GateVerdict::kAllowed) {
         Count(&SecurityStats::rx_gate_refused);
         return OpenStatus::kGateRefused;
@@ -1008,9 +1181,16 @@ OpenStatus SecurityEngine::Open(std::vector<uint8_t>& frame, uint32_t rx_end_ms,
     }
     gate_.RecordOpen(*stamp, tag);
 
+    const uint16_t sponsor = type == MessageType::JOIN_REQUEST
+                                 ? ReadUint16(frame, kJoinRequestSponsorOffset)
+                                 : 0;
     if (type == MessageType::JOIN_REQUEST &&
-        frame[kJoinRequestHopCountOffset] == 0) {
-        // Heard on its first hop: the challenge is kept for the answer
+        frame[kJoinRequestHopCountOffset] == 0 &&
+        (sponsor == node_address_ ||
+         (sponsor == 0 && ReadUint16(frame, 0) == node_address_))) {
+        // Heard on its first hop by the node that will send the final
+        // answer: the challenge is kept for it. A request that names
+        // another sponsor takes no place in the table.
         SponsorTable::Request request;
         request.challenge =
             DecodeChallenge(&frame[kJoinRequestChallengeOffset]);
@@ -1019,7 +1199,8 @@ OpenStatus SecurityEngine::Open(std::vector<uint8_t>& frame, uint32_t rx_end_ms,
             std::min<uint32_t>(SlotOffsetAt(rx_start_ms), UINT16_MAX));
         sponsors_.Remember(
             ReadUint16(frame, 2), request,
-            static_cast<uint64_t>(stamp->net_time) + join_timeout_superframes_);
+            static_cast<uint64_t>(stamp->net_time) + join_timeout_superframes_,
+            stamp->net_time);
     }
     StripTag(frame);
     Count(&SecurityStats::rx_accepted);
@@ -1109,6 +1290,7 @@ bool SecurityEngine::Restore(std::span<const uint8_t> snapshot,
     timing_ = TimingState{};
     timing_.shift_ms = timing_shift;
     timing_.drift_us = timing_drift;
+    MirrorTimingDrift();
     followed_high_ = std::max(followed_high_, seen);
     // The count in RAM is exact across a sleep, the one in flash lags
     fail_counter_.Reset(std::max(fail_count, record_.fail_stored));

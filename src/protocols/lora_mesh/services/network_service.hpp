@@ -507,11 +507,14 @@ class NetworkService : public INetworkService {
      */
     void RenewTimingBudgetIfDue();
 
+#ifdef DEBUG
     /**
      * @brief Sets the rate at which two awake clocks are taken to drift
-     * apart. For tests that need a short timing budget.
+     * apart. For tests that need a short timing budget: only a build with
+     * DEBUG has it.
      */
     void SetAwakeClockTolerancePpm(uint32_t ppm) { awake_clock_ppm_ = ppm; }
+#endif
 
     /**
      * @brief Identifier of the network this node belongs to (0 = none)
@@ -1830,6 +1833,8 @@ class NetworkService : public INetworkService {
     uint32_t last_sync_beacon_received_ = 0;
     /// Hop count of the beacon whose timing the node took last, 0xFF if none
     uint8_t sync_beacon_hop_used_ = 0xFF;
+    /// Sender of the beacon whose timing the node took last, 0 if none
+    AddressType followed_beacon_source_ = 0;
     uint8_t table_version_;
     uint32_t discovery_start_time_;
     uint32_t joining_start_time_;
@@ -1922,8 +1927,57 @@ class NetworkService : public INetworkService {
      * network is given up: a NODE_ONLY node asks again once every
      * kJoinSuspendedSuperframes, any other node creates a network of its own
      * at its next discovery timeout.
+     *
+     * In authenticated mode a round during which a beacon of another
+     * network verified is not counted, up to kMaxJoinRounds times. After a
+     * round that got no answer the next round does not start from a beacon
+     * of the same sender while another sender may show up.
+     *
+     * @param answered The round ended with an answer that refused the node
      */
-    void NoteJoinRoundFailed();
+    void NoteJoinRoundFailed(bool answered);
+
+    /// Whether a beacon comes from the sender of the round that got no
+    /// answer and starts no round for that reason
+    bool IsAvoidedSponsor(const SyncBeaconMessage& sync_beacon);
+
+    /// Makes the engine of a node in discovery let go of the network it
+    /// heard and did not join
+    void DropTentativeNetwork();
+
+    /// Superframes another sender has to show up before the sender of a
+    /// round that got no answer starts the next round
+    static constexpr uint32_t kAvoidSponsorSuperframes = 2;
+    /// Rounds left out of the count of failed rounds (saturating)
+    uint8_t uncounted_join_rounds_ = 0;
+    /// Sender of the beacon that started the join round in progress
+    AddressType round_sponsor_ = 0;
+    /// Sender whose beacons start no round for now (0 = none)
+    AddressType avoid_sponsor_ = 0;
+    /// Tick count until which avoid_sponsor_ holds, set at its first beacon
+    std::optional<uint32_t> avoid_sponsor_until_ms_;
+
+    /// Bytes of tag a sync beacon carries on air, 0 without the
+    /// authenticated mode
+    size_t BeaconTagSize() const;
+
+    /**
+     * @brief Takes the timing of a copy of the followed beacon that puts
+     * the superframe earlier
+     *
+     * In authenticated mode the first copy of a beacon a member hears may
+     * be a late one. A later copy of the same network time that puts the
+     * superframe earlier by half the guard time or more is the truer one:
+     * the schedule moves to it and nothing else changes.
+     *
+     * @return true when the beacon was such a copy and is handled
+     */
+    bool TakeEarlierCopy(const SyncBeaconMessage& sync_beacon,
+                         uint32_t reception_timestamp);
+
+    /// Makes the engine leave a network whose join answer it accepted
+    /// while this service is in a state that does not use the answer
+    void DropUnusedJoin();
 
     /// True while a beacon of @p network_id must not start a join round
     bool IsJoinHeldOff(uint16_t network_id) const;

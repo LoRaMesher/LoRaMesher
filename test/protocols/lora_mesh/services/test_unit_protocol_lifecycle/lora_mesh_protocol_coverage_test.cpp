@@ -559,8 +559,9 @@ TEST_F(LoraMeshProtocolCoverageTest, NetworkKeyTurnsTheModeOn) {
     EXPECT_EQ(config.getSecurityMode(), security::SecurityMode::kDisabled);
     config.setNetworkKey(kLifecycleKey);
     EXPECT_EQ(config.getSecurityMode(), security::SecurityMode::kAuthenticated);
+    // Erasing the bytes of the key does not turn the mode off
     config.clearNetworkKey();
-    EXPECT_EQ(config.getSecurityMode(), security::SecurityMode::kDisabled);
+    EXPECT_EQ(config.getSecurityMode(), security::SecurityMode::kAuthenticated);
     EXPECT_FALSE(config.hasNetworkKey());
 }
 
@@ -664,9 +665,12 @@ TEST_F(LoraMeshProtocolCoverageTest, AuthenticatedModeLowersThePayloadLimit) {
     LoRaMeshProtocolConfig keyed_config(0x1001);
     keyed_config.setNetworkKey(kLifecycleKey);
     keyed_config.clearNetworkKey();
-    ASSERT_TRUE(keyed->Configure(keyed_config));
-    EXPECT_EQ(keyed->GetSecurityMode(), security::SecurityMode::kDisabled);
-    EXPECT_EQ(keyed->GetMaxDataPayloadSize(), plain_limit);
+    // A configuration that had a key and lost its bytes configures no
+    // protocol: the node never runs without the mode
+    const Result without_bytes = keyed->Configure(keyed_config);
+    EXPECT_FALSE(without_bytes);
+    EXPECT_EQ(without_bytes.getErrorCode(),
+              LoraMesherErrorCode::kSecurityNotConfigured);
 }
 
 /**

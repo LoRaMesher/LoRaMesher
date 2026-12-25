@@ -140,8 +140,8 @@ TEST(ProtectedFrameTest, ProtectedEntryParsesPlainFramesUnchanged) {
 
 /**
  * @brief Rule B1, section 3.2. The beacon of authenticated mode carries the
- * PROTECTED flag and 4 bytes of network time at the end: 19 bytes of payload,
- * 25 bytes before the tag and 29 bytes on the air.
+ * PROTECTED and BEACON_TAG8 flags and 4 bytes of network time at the end:
+ * 19 bytes of payload, 25 bytes before the tag and 33 bytes on the air.
  */
 TEST(ProtectedFrameTest, BeaconWithNetTimeIs25BytesBeforeTheTag) {
     const SyncBeaconHeader header = ProtectedBeaconHeader(0x00002005);
@@ -152,12 +152,14 @@ TEST(ProtectedFrameTest, BeaconWithNetTimeIs25BytesBeforeTheTag) {
     EXPECT_EQ(bytes[4], 0x41);
     EXPECT_EQ(bytes[5], 19);
     EXPECT_EQ(bytes[6], wire::MakeVerFlags(wire::kWireVersion,
-                                           wire::kLayoutFlagProtected));
+                                           wire::kAuthenticatedLayoutFlags));
+    EXPECT_EQ(wire::kAuthenticatedLayoutFlags,
+              wire::kLayoutFlagProtected | wire::kLayoutFlagBeaconTag8);
     EXPECT_EQ(bytes[21], 0x05);
     EXPECT_EQ(bytes[22], 0x20);
     EXPECT_EQ(bytes[23], 0x00);
     EXPECT_EQ(bytes[24], 0x00);
-    EXPECT_EQ(bytes.size() + 4, 29u);
+    EXPECT_EQ(bytes.size() + wire::kBeaconTagSize, 33u);
 
     auto message = SyncBeaconMessage::CreateFromSerialized(bytes);
     ASSERT_TRUE(message.has_value());
@@ -205,7 +207,7 @@ TEST(ProtectedFrameTest, BeaconLengthMustMatchTheProtectedFlag) {
     ASSERT_TRUE(without_time.has_value());
     EXPECT_FALSE(without_time->GetHeader().HasNetTime());
     EXPECT_EQ(without_time->GetHeader().GetLayoutFlags(),
-              wire::kLayoutFlagProtected);
+              wire::kAuthenticatedLayoutFlags);
     // Flag clear, network time present
     std::vector<uint8_t> unflagged = with_time;
     unflagged[6] = wire::MakeVerFlags(wire::kWireVersion, 0);
@@ -230,10 +232,13 @@ TEST(ProtectedFrameTest, BeaconWithoutTheFlagHasNoNetTime) {
 }
 
 /**
- * @brief Section 13 test 23. Airtime of the 29-byte beacon and of the
+ * @brief Section 13 test 23. Airtime of the 33-byte beacon and of the
  * 20-byte JOIN_REQUEST at 125 kHz, and the number of subslots of 5 that a
- * slot sized for the largest packet keeps for each.
- * Lean: cost_beacon_airtime, cost_sync_subslots, cost_discovery_subslots.
+ * slot sized for the largest packet keeps for each, next to what the plain
+ * 21-byte beacon keeps.
+ * Lean: cost_beacon_airtime, cost_sync_subslots and cost_discovery_subslots
+ * hold these figures for a 29-byte beacon. The 33-byte figures are not
+ * modelled.
  */
 TEST(ProtectedFrameTest, BeaconAndJoinRequestFitTheirSubslots) {
     struct Row {
@@ -241,17 +246,19 @@ TEST(ProtectedFrameTest, BeaconAndJoinRequestFitTheirSubslots) {
         uint8_t max_packet;
         uint32_t beacon_ms;
         uint8_t sync_kept;
+        uint8_t plain_sync_kept;
         uint8_t discovery_kept;
     };
 
     // Largest packet per spreading factor at 125 kHz
-    const std::array<Row, 3> rows = {
-        {{7, 242, 67, 4, 4}, {9, 115, 226, 2, 3}, {12, 51, 1647, 1, 1}}};
+    const std::array<Row, 3> rows = {{{7, 242, 72, 3, 4, 4},
+                                      {9, 115, 247, 2, 3, 3},
+                                      {12, 51, 1810, 1, 1, 1}}};
     constexpr uint32_t kGuardMs = 50;
     constexpr uint32_t kMarginMs = 50;
 
     for (const Row& row : rows) {
-        const uint32_t beacon_ms = Airtime(row.sf, 5, 29);
+        const uint32_t beacon_ms = Airtime(row.sf, 5, 33);
         const uint32_t join_ms = Airtime(row.sf, 5, 20);
         EXPECT_EQ(beacon_ms, row.beacon_ms) << "SF" << int(row.sf);
 
@@ -277,22 +284,27 @@ TEST(ProtectedFrameTest, BeaconAndJoinRequestFitTheirSubslots) {
             return static_cast<uint8_t>(highest + 1);
         };
         EXPECT_EQ(kept(beacon_ms), row.sync_kept) << "SF" << int(row.sf);
+        EXPECT_EQ(kept(Airtime(row.sf, 5, 21)), row.plain_sync_kept)
+            << "SF" << int(row.sf);
         EXPECT_EQ(kept(join_ms), row.discovery_kept) << "SF" << int(row.sf);
         if (row.sf == 7) {
-            // The beacon fills its window: one byte more loses a subslot
-            EXPECT_EQ(kept(Airtime(7, 5, 30)), 3);
+            // The 4 bytes more of the beacon tag cost one subslot here: a
+            // beacon of 29 bytes would keep 4
+            EXPECT_EQ(kept(Airtime(7, 5, 29)), 4);
         }
     }
 }
 
 /**
- * @brief Section 13 test 23. At SF7 and coding rate 4/5 the 29-byte beacon
- * uses the last byte of its airtime step: one byte more costs 5 symbols.
+ * @brief Section 13 test 23. Airtime steps of the beacon at SF7 and coding
+ * rate 4/5: 33 bytes are one step of 5 symbols above 29 bytes, and one
+ * more byte costs the next step.
  */
-TEST(ProtectedFrameTest, BeaconAtSf7HasNoSpareByte) {
+TEST(ProtectedFrameTest, BeaconAirtimeStepsAtSf7) {
     EXPECT_EQ(Airtime(7, 5, 29), 67u);
-    EXPECT_EQ(Airtime(7, 5, 28), 67u);
     EXPECT_EQ(Airtime(7, 5, 30), 72u);
+    EXPECT_EQ(Airtime(7, 5, 33), 72u);
+    EXPECT_EQ(Airtime(7, 5, 34), 77u);
 }
 
 }  // namespace test

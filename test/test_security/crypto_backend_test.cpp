@@ -83,55 +83,35 @@ TYPED_TEST(CryptoBackendTest, CmacTruncatesToEveryTagLength) {
         ASSERT_EQ(CryptoStatus::kOk, this->backend_.Cmac(key, message, tag));
         EXPECT_EQ(std::vector<uint8_t>(full.data(), full.data() + tag_size),
                   tag);
-        EXPECT_EQ(CryptoStatus::kOk,
-                  this->backend_.CmacVerify(key, message, tag));
     }
 }
 
-TYPED_TEST(CryptoBackendTest, CmacVerifyRejectsEveryFlippedTagBit) {
+// The MAC of a message given in parts is the MAC of the parts joined, at
+// every pair of cut points, block borders and empty parts included
+TYPED_TEST(CryptoBackendTest, CmacOfPartsIsTheCmacOfTheWholeMessage) {
     const auto key = ArrayFromHex<Aes128Key>(test_vectors::kRfc4493Key);
-    const auto message = FromHex(test_vectors::kRfc4493Message);
-    for (size_t tag_size = kCmacMinTagSize; tag_size <= kCmacMaxTagSize;
-         ++tag_size) {
-        SCOPED_TRACE(tag_size);
-        std::vector<uint8_t> tag(tag_size);
-        ASSERT_EQ(CryptoStatus::kOk, this->backend_.Cmac(key, message, tag));
-        for (size_t bit = 0; bit < 8 * tag_size; ++bit) {
-            tag[bit / 8] ^= static_cast<uint8_t>(1u << (bit % 8));
-            EXPECT_EQ(CryptoStatus::kAuthFailed,
-                      this->backend_.CmacVerify(key, message, tag))
-                << bit;
-            tag[bit / 8] ^= static_cast<uint8_t>(1u << (bit % 8));
-        }
+    std::vector<uint8_t> message(53);
+    for (size_t i = 0; i < message.size(); ++i) {
+        message[i] = static_cast<uint8_t>(0x35 + 7 * i);
     }
-}
-
-TYPED_TEST(CryptoBackendTest, CmacVerifyRejectsChangedMessageAndKey) {
-    const auto key = ArrayFromHex<Aes128Key>(test_vectors::kRfc4493Key);
-    std::vector<uint8_t> message = FromHex(test_vectors::kRfc4493Message);
-    for (const size_t tag_size :
-         {kCmacMinTagSize, size_t{4}, kCmacMaxTagSize}) {
-        SCOPED_TRACE(tag_size);
-        std::vector<uint8_t> tag(tag_size);
-        ASSERT_EQ(CryptoStatus::kOk, this->backend_.Cmac(key, message, tag));
-
-        for (size_t i = 0; i < message.size(); ++i) {
-            message[i] ^= 0x04;
-            EXPECT_EQ(CryptoStatus::kAuthFailed,
-                      this->backend_.CmacVerify(key, message, tag))
-                << i;
-            message[i] ^= 0x04;
+    for (const size_t size : {size_t{0}, size_t{1}, size_t{15}, size_t{16},
+                              size_t{17}, size_t{32}, size_t{53}}) {
+        SCOPED_TRACE(size);
+        const std::span<const uint8_t> whole(message.data(), size);
+        AesBlock reference{};
+        ASSERT_EQ(CryptoStatus::kOk,
+                  this->backend_.Cmac(key, whole, reference));
+        for (size_t first = 0; first <= size; ++first) {
+            for (size_t second = first; second <= size; ++second) {
+                const std::span<const uint8_t> parts[3] = {
+                    whole.first(first), whole.subspan(first, second - first),
+                    whole.subspan(second)};
+                AesBlock mac{};
+                ASSERT_EQ(CryptoStatus::kOk,
+                          this->backend_.CmacParts(key, parts, mac));
+                ASSERT_EQ(mac, reference) << first << " " << second;
+            }
         }
-
-        std::vector<uint8_t> shorter = message;
-        shorter.pop_back();
-        EXPECT_EQ(CryptoStatus::kAuthFailed,
-                  this->backend_.CmacVerify(key, shorter, tag));
-
-        Aes128Key other_key = key;
-        other_key[15] ^= 0x01;
-        EXPECT_EQ(CryptoStatus::kAuthFailed,
-                  this->backend_.CmacVerify(other_key, message, tag));
     }
 }
 
@@ -144,8 +124,6 @@ TYPED_TEST(CryptoBackendTest, CmacRejectsUnsupportedTagLengths) {
         EXPECT_EQ(CryptoStatus::kInvalidArgument,
                   this->backend_.Cmac(key, message, tag));
         EXPECT_EQ(std::vector<uint8_t>(tag_size, 0xEE), tag);
-        EXPECT_EQ(CryptoStatus::kInvalidArgument,
-                  this->backend_.CmacVerify(key, message, tag));
     }
 }
 
@@ -166,8 +144,6 @@ TYPED_TEST(CryptoBackendTest, KeyScheduleIsBuiltOncePerKey) {
     for (int i = 0; i < 20; ++i) {
         ASSERT_EQ(CryptoStatus::kOk, this->backend_.Cmac(key, message, tag));
         EXPECT_EQ(tag, first_tag);
-        EXPECT_EQ(CryptoStatus::kOk,
-                  this->backend_.CmacVerify(key, message, tag));
     }
     EXPECT_EQ(this->backend_.key_schedule_count(), 1u);
 
@@ -200,62 +176,6 @@ TYPED_TEST(CryptoBackendTest, EncryptBlockMatchesFips197AndSp80038a) {
             ArrayFromHex<Aes128Key>(test_vectors::kRfc4493Key), block, block));
     EXPECT_EQ(ArrayFromHex<AesBlock>(test_vectors::kSp80038aEcbFirstBlock),
               block);
-}
-
-TYPED_TEST(CryptoBackendTest, CtrMatchesSp80038aVector) {
-    const auto key = ArrayFromHex<Aes128Key>(test_vectors::kRfc4493Key);
-    const auto counter = ArrayFromHex<AesBlock>(test_vectors::kSp80038aCounter);
-    const auto plaintext = FromHex(test_vectors::kRfc4493Message);
-    const auto ciphertext = FromHex(test_vectors::kSp80038aCtrCiphertext);
-
-    // F.5.1 encrypt
-    std::vector<uint8_t> data = plaintext;
-    ASSERT_EQ(CryptoStatus::kOk, this->backend_.CtrCrypt(key, counter, data));
-    EXPECT_EQ(ciphertext, data);
-    // F.5.2 decrypt
-    ASSERT_EQ(CryptoStatus::kOk, this->backend_.CtrCrypt(key, counter, data));
-    EXPECT_EQ(plaintext, data);
-
-    // Every shorter length yields a prefix of the same key stream
-    for (size_t size = 0; size < plaintext.size(); ++size) {
-        std::vector<uint8_t> partial(plaintext.data(), plaintext.data() + size);
-        ASSERT_EQ(CryptoStatus::kOk,
-                  this->backend_.CtrCrypt(key, counter, partial));
-        EXPECT_EQ(
-            std::vector<uint8_t>(ciphertext.data(), ciphertext.data() + size),
-            partial)
-            << size;
-    }
-}
-
-TYPED_TEST(CryptoBackendTest, CtrCounterCarriesAcrossTheWholeBlock) {
-    const auto key = ArrayFromHex<Aes128Key>(test_vectors::kFips197Key);
-    // Key stream blocks expected for three counters around each carry
-    const char* const counters[][3] = {
-        {"000000000000000000000000ffffffff", "00000000000000000000000100000000",
-         "00000000000000000000000100000001"},
-        {"00000000000000ffffffffffffffffff", "00000000000001000000000000000000",
-         "00000000000001000000000000000001"},
-        {"ffffffffffffffffffffffffffffffff", "00000000000000000000000000000000",
-         "00000000000000000000000000000001"},
-    };
-    for (const auto& sequence : counters) {
-        SCOPED_TRACE(sequence[0]);
-        std::vector<uint8_t> expected;
-        for (const char* counter : sequence) {
-            AesBlock key_stream{};
-            ASSERT_EQ(CryptoStatus::kOk,
-                      this->backend_.EncryptBlock(
-                          key, ArrayFromHex<AesBlock>(counter), key_stream));
-            expected.insert(expected.end(), key_stream.begin(),
-                            key_stream.end());
-        }
-        std::vector<uint8_t> data(3 * kAesBlockSize, 0);
-        ASSERT_EQ(CryptoStatus::kOk,
-                  this->backend_.CtrCrypt(
-                      key, ArrayFromHex<AesBlock>(sequence[0]), data));
-        EXPECT_EQ(expected, data);
-    }
 }
 
 }  // namespace

@@ -31,10 +31,8 @@ void Config::setRadioConfig(const RadioConfig& config) {
 }
 
 void Config::setProtocolConfig(const ProtocolConfig& config) {
-    if (!config.IsValid()) {
-        throw std::invalid_argument("Invalid protocol configuration: " +
-                                    config.Validate());
-    }
+    // Stored as given. IsValid() and Validate() report what is wrong, and
+    // the builder gives no instance for an invalid configuration.
     protocolConfig_ = config;
 }
 

@@ -65,8 +65,8 @@ struct TestVector {
 /// V1 to V6 of the specification. V4 is the frame of V3 in the next slot.
 inline const TestVector kTestVectors[] = {
     {"V1 beacon", TagDomain::kBeacon, 0,
-     "ffff010a4113 225aefbe1400ee02010a0532000003 05200000", "",
-     "ffff010ac117225aefbe1400ee02010a053200000305200000e65e74e1"},
+     "ffff010a4113 265aefbe1400ee02010a0532000003 05200000", "",
+     "ffff010ac11b265aefbe1400ee02010a0532000003052000004f9e08bc61ecd8dd"},
     {"V2 NM_CLAIM", TagDomain::kOrdinary, 9, "ffff020a4704 0703efbe", "",
      "ffff020ac7080703efbe38afebbb"},
     {"V3 DATA", TagDomain::kOrdinary, 12, "010a030a1109 020a052a 68656c6c6f",
@@ -81,6 +81,11 @@ inline const TestVector kTestVectors[] = {
      "050a010a4309 efbe0100050a050a04", "03000000",
      "050a010ac30defbe0100050a050a040350927d"},
 };
+
+/// Bytes of tag of a test vector: the long one for a beacon
+inline size_t VectorTagSize(const TestVector& vector) {
+    return vector.domain == TagDomain::kBeacon ? kBeaconTagSize : kTagSize;
+}
 
 /// Context of a test vector
 inline TagContext VectorContext(const TestVector& vector) {

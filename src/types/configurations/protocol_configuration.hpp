@@ -123,13 +123,13 @@ class LoRaMeshProtocolConfig : public BaseProtocolConfig {
     /// largest frame a node must be able to send
     static constexpr uint8_t kMinPacketSize = 23;
 
-    /// Bytes the authenticated mode adds to every frame
-    static constexpr uint8_t kAuthenticationTagSize = 4;
+    /// Bytes the authenticated mode adds to every frame but the sync beacon
+    static constexpr uint8_t kAuthenticationTagSize = wire::kFrameTagSize;
 
-    /// Smallest max_packet_size in authenticated mode: the sync beacon with
-    /// its network time and tag, which is larger than a routing table frame
-    /// with one entry and its tag
-    static constexpr uint8_t kMinAuthenticatedPacketSize = 29;
+    /// Smallest max_packet_size in use in authenticated mode: the sync
+    /// beacon with its network time and its 8-byte tag. The protocol raises
+    /// a smaller size to this one.
+    static constexpr uint8_t kMinAuthenticatedPacketSize = 33;
 
     /// The protocol is the only reader of the network key
     friend class protocols::LoRaMeshProtocol;
@@ -611,7 +611,8 @@ class LoRaMeshProtocolConfig : public BaseProtocolConfig {
      * mode on
      *
      * A node with a key runs in authenticated mode: every frame carries a
-     * 4-byte tag made with the key, and payloads stay readable. The same
+     * tag made with the key (4 bytes, 8 on a sync beacon), and payloads stay
+     * readable. The same
      * key goes on every node of the network, out of band. There is no
      * default key. The function exists only in a build with
      * LORAMESHER_ENABLE_AUTHENTICATED_MODE=1.
@@ -636,13 +637,14 @@ class LoRaMeshProtocolConfig : public BaseProtocolConfig {
     bool hasNetworkKey() const { return network_key_.Has(); }
 
     /**
-     * @brief Erases the network key from this configuration object and
-     * turns the authenticated mode off
+     * @brief Erases the bytes of the network key from this configuration
+     * object
+     *
+     * The configuration stays one of a node in authenticated mode. A
+     * protocol built from it without the key does not start: a node that
+     * was given a key never runs without the mode.
      */
-    void clearNetworkKey() {
-        network_key_.Clear();
-        authenticated_ = false;
-    }
+    void clearNetworkKey() { network_key_.Clear(); }
 
     /**
      * @brief Frame protection of the node: kAuthenticated once a network
@@ -774,11 +776,6 @@ class LoRaMeshProtocolConfig : public BaseProtocolConfig {
         if (max_packet_size_ < kMinPacketSize) {
             return "Max packet size too small (minimum 23 bytes)";
         }
-        const bool authenticated = authenticated_;
-        if (authenticated && max_packet_size_ < kMinAuthenticatedPacketSize) {
-            return "Max packet size too small for the authenticated mode "
-                   "(minimum 29 bytes)";
-        }
         const std::string slot_error = ValidateSlotParameters();
         if (!slot_error.empty()) {
             return slot_error;
@@ -787,7 +784,7 @@ class LoRaMeshProtocolConfig : public BaseProtocolConfig {
         if (!sleep_error.empty()) {
             return sleep_error;
         }
-        return authenticated ? ValidateSleepClockForAuthenticatedMode() : "";
+        return authenticated_ ? ValidateSleepClockForAuthenticatedMode() : "";
     }
 
     /**
@@ -834,8 +831,7 @@ class LoRaMeshProtocolConfig : public BaseProtocolConfig {
                std::to_string(MaxSleepClockPpmForAuthenticatedMode()) +
                " ppm (clock_drift_ppm and calibrated_drift_ppm of the deep "
                "sleep policy): with a larger error the node would "
-               "join again every few superframes to prove its timing. A "
-               "renewal inside the control slot, without a join, is planned";
+               "join again every few superframes to prove its timing";
     }
 
     std::string ValidateSlotParameters() const {
