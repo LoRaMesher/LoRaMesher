@@ -12,6 +12,7 @@
 #include <memory>
 #include <optional>
 #include <set>
+#include <string>
 #include <utility>
 #include <vector>
 
@@ -2507,24 +2508,44 @@ TEST_F(SecurityEngineTest, SnapshotOfAnotherKeyIsRefused) {
 
 // --- Tick counter -----------------------------------------------------------
 
-/// A network whose millisecond tick counter wraps to 0 in the middle of
-/// superframe 3
-class SecurityEngineTickWrapTest : public SecurityEngineTest {
+/// A network whose millisecond tick counter passes the value of the
+/// parameter in the middle of superframe 3. With 0 the counter wraps there,
+/// after 49.7 days. With 0x80000000 its top bit changes there, after 24.86
+/// days: a difference of two ticks read as a signed number changes its
+/// sign at that distance.
+class SecurityEngineTickWrapTest
+    : public SecurityEngineTest,
+      public ::testing::WithParamInterface<uint32_t> {
    protected:
     void SetUp() override {
-        g_base_ms = 0u - (3 * kSuperframeMs + kSuperframeMs / 2);
+        g_base_ms = GetParam() - (3 * kSuperframeMs + kSuperframeMs / 2);
         SecurityEngineTest::SetUp();
     }
 
     void TearDown() override { g_base_ms = kBaseMs; }
+
+    /// Whether tick @p before lies before the passed value and @p after
+    /// lies after it
+    static bool Crosses(uint32_t before, uint32_t after) {
+        return before - GetParam() > after - GetParam();
+    }
 };
 
-// Rules S2 and R1 across the wrap of the 32-bit tick counter: manager and
-// members compute the same network time and slot before and after it.
-TEST_F(SecurityEngineTickWrapTest, NetworkRunsAcrossTheWrapOfTheTickCounter) {
+INSTANTIATE_TEST_SUITE_P(Ticks, SecurityEngineTickWrapTest,
+                         ::testing::Values(0u, 0x80000000u),
+                         [](const ::testing::TestParamInfo<uint32_t>& info) {
+                             return std::string(info.param == 0 ? "Wrap"
+                                                                : "SignChange");
+                         });
+
+// Rules S2 and R1 across the wrap of the 32-bit tick counter and across
+// the change of its top bit: manager and members compute the same network
+// time and slot before and after it.
+TEST_P(SecurityEngineTickWrapTest, NetworkRunsAcrossTheWrapOfTheTickCounter) {
     FormNetwork();
-    ASSERT_LT(SuperframeStart(4), SuperframeStart(3)) << "no wrap";
-    ASSERT_GT(At(3, 8), At(3, 12)) << "the wrap is not inside superframe 3";
+    ASSERT_TRUE(Crosses(SuperframeStart(3), SuperframeStart(4)));
+    ASSERT_TRUE(Crosses(At(3, 8), At(3, 12)))
+        << "the value is not passed inside superframe 3";
 
     // Superframe 3: slot 8 lies before the wrap, slot 12 after it
     const std::vector<uint8_t> beacon = NextSuperframe(3);
@@ -2563,10 +2584,11 @@ TEST_F(SecurityEngineTickWrapTest, NetworkRunsAcrossTheWrapOfTheTickCounter) {
 // Rules B7 and B8 across the wrap of the tick counter: the timing proof
 // and the lateness of a beacon are differences of ticks, so they are the
 // same before, across and after the wrap.
-TEST_F(SecurityEngineTickWrapTest, TimingBudgetAndProofCrossTheWrap) {
+TEST_P(SecurityEngineTickWrapTest, TimingBudgetAndProofCrossTheWrap) {
     FormNetwork();
-    ASSERT_LT(SuperframeStart(4), SuperframeStart(3)) << "no wrap";
-    ASSERT_GT(At(3, 8), At(3, 12)) << "the wrap is not inside superframe 3";
+    ASSERT_TRUE(Crosses(SuperframeStart(3), SuperframeStart(4)));
+    ASSERT_TRUE(Crosses(At(3, 8), At(3, 12)))
+        << "the value is not passed inside superframe 3";
     const std::vector<uint8_t> beacon3 = NextSuperframe(3);
 
     // A proof whose request leaves before the wrap and whose answer comes
