@@ -626,11 +626,11 @@ At INFO level a node also writes what its routing frames carry and what its rout
 [INFO] [0x1001] RT_TABLE n=2 p=1/1 why=change e=1000:1:1000:A:189:0:00:0,1002:1:1002:A:128:2:00:2
 ```
 
+The library sends each log line to the serial port with one write. An application that prints from its own tasks keeps its lines whole the same way: one `Serial.printf("...\n")` or one `Serial.write()` per line with the line end inside it, or a call to `LOG_INFO()`. A line built from several `Serial.print()` calls can be cut by a line of another task.
+
 At run time `loramesher::LOG.SetLogLevel(loramesher::LogLevel::kError)` raises the level further. It cannot bring back lines that were not compiled in. A line below the run-time level returns before its text is formatted.
 
 A log line holds up to 127 characters. Every `LOG_*` call is checked by the compiler as a `printf` format, so a mismatch between a format and its arguments is a build warning.
-
-The library sends each log line to the serial port with one write. An application that prints from its own tasks keeps its lines whole the same way: one `Serial.printf("...\n")` or one `Serial.write()` per line with the line end inside it, or a call to `LOG_INFO()`. A line built from several `Serial.print()` calls can be cut by a line of another task.
 
 ### Network presets
 
