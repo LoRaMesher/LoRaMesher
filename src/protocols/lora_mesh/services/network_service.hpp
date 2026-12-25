@@ -1685,6 +1685,10 @@ class NetworkService : public INetworkService {
         0;  ///< Current network depth from sync beacons/routing table
     SlotCount number_of_slots_per_superframe_ =
         0;  ///< Number of allocated slots x superframe, received from sync beacon
+    /// Hops to the manager by the last sync beacon accepted: the hop count
+    /// of the beacon plus one. 0 until a beacon was accepted.
+    std::atomic<uint8_t> beacon_hops_to_nm_{0};
+
     uint8_t no_received_sync_beacon_count_ =
         0;  ///< Consecutive superframes that ended without a sync beacon
     /// The running superframe has brought no sync beacon so far
