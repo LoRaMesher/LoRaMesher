@@ -7,6 +7,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+- Two members whose election claims left in the same subslot both became
+  manager of the network and stayed so: with the superframe phase of the
+  lost network each sent its beacon while the other sent its own. A node
+  that becomes manager through an election sends its first beacon and then
+  listens in the beacon slot in half of its next 32 superframes, in turns
+  given by its address bits. Two managers elected together hear each other
+  within 2 superframes per address bit up to the lowest bit in which they
+  differ, and the one with the higher address yields and joins the other.
+  During those 32
+  superframes the members of the new manager receive every second beacon
+  on average and never miss more than two in a row. A beacon that
+  announces another superframe layout is always sent.
+
 ## [3.0.0] - 2026-12-24
 
 ### BREAKING

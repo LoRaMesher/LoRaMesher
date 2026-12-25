@@ -2536,11 +2536,32 @@ receive slot open, so the repair time depends on the offset between the two supe
 table message names the sender's manager but carries no `network_id`, so it does not trigger this
 rule: a manager of another network in range must not be taken for a second manager of ours.
 
-**Limit**: two nodes that take over the same lost network keep its superframe phase, so both send
-their beacon in slot 0 at the same instant. Neither is listening then, and a node in range of both
-receives two overlapping frames. As long as the two schedules stay aligned no beacon of one manager
-reaches the other, directly or forwarded, and this rule has nothing to act on. The two managers that
-do get separated by it are those whose beacons travel different paths or start at different times:
+**Listening after an election**: two nodes that take over the same lost network keep its superframe
+phase, so both would send their beacon in slot 0 at the same instant, and neither would be listening
+then. A node that becomes manager through an election (NM_ELECTION to NETWORK_MANAGER) therefore
+sends the beacon of its first superframe, so that the nodes that lost the manager find the network
+at once, and then leaves out half of its beacons during the next `kManagerListenSuperframes = 32`
+superframes and listens in slot 0 in their place. The superframes are taken in pairs, one pair per bit of the
+16-bit address, starting with bit 0. A manager whose bit is 1 listens in the first superframe of
+the pair and sends its beacon in the second. A manager whose bit is 0 does the opposite. Two
+managers elected in the same superframe differ in at least one address bit, so within the pair of
+the lowest such bit each hears the beacon of the other once, and the one with the higher address
+yields by the rule above: at most `2 × (bit + 1) + 1` superframes after the election, 3 for
+adjacent addresses that differ in bit 0. A manager never leaves out more than two beacons in a row, which is below
+`kMaxNoReceivedSyncBeacons`, so its members stay synchronized. It also never leaves out the beacon
+of a superframe whose `total_slots`, `max_hops` or `node_count` differ from those of its last
+beacon: its members take the new layout from that beacon, and a member that kept the old superframe
+length would no longer find slot 0. That beacon is sent whatever the turn says, so a turn can be
+lost while nodes are joining. After the 33 superframes it sends every beacon. A node that creates a network at a discovery timeout does not listen this way: its
+network has a new `network_id`.
+
+**Limit**: the turns are counted from each manager's own election. Two managers elected in
+different superframes take their turns out of step, so they hear each other in most cases but
+without the bound above. Two managers that are out of each other's range never hear a direct
+beacon, and a forwarded copy arrives in a sync slot in which a manager does not listen. As long
+as no beacon of one manager reaches the other, directly or forwarded, the yield rule has nothing
+to act on. The two managers that do get separated by it without the listening turns are those
+whose beacons travel different paths or start at different times:
 a node that claimed the network before its relay had rejoined, and a node that created a network of
 its own after a link outage. The first of these takes a join timeout longer when the relay is
 still joining as the second manager appears: in the simulated case that join ran into the join
