@@ -2276,6 +2276,30 @@ TEST(SecurityEngineTerms, ManyTermsInADayRaiseAnEvent) {
     EXPECT_EQ(manager.engine->GetStats().terms_used, kTermRateLimit + 1);
 }
 
+// Rule T5: the terms of beacons a node hears while it has no network are
+// not counted. Lean: not modelled.
+TEST(SecurityEngineTerms, BeaconsHeardWithoutANetworkCountNoTerms) {
+    TestNode manager(kManager);
+    manager.Boot();
+    TestNode listener(kNodeA);
+    listener.Boot();
+    uint32_t judged = 0;
+    for (uint32_t i = 0; i < kTermRateLimit + 4; ++i) {
+        ASSERT_TRUE(manager.engine->StartTerm(kNetworkId, Sched(i),
+                                              SuperframeStart(i)));
+        const Heard heard = HearBeacon(listener, Beacon(manager, i), i);
+        ASSERT_EQ(heard.status, OpenStatus::kAccepted);
+        if (heard.verdict && *heard.verdict != BeaconVerdict::kRefuse) {
+            ++judged;
+        }
+    }
+    // The beacons were taken, each of a later term
+    EXPECT_GT(judged, kTermRateLimit);
+    EXPECT_FALSE(listener.engine->gate().joined());
+    EXPECT_EQ(listener.CountEvents(SecurityEvent::kTermsConsumedFast), 0u);
+    EXPECT_EQ(listener.engine->GetStats().terms_used, 0u);
+}
+
 // Rule T5: terms spread over more than a day raise nothing
 TEST(SecurityEngineTerms, SlowTermsRaiseNoEvent) {
     TestNode manager(kManager);

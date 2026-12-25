@@ -233,6 +233,11 @@ void SecurityEngine::CountFailure() {
 }
 
 void SecurityEngine::NoteTerm(uint32_t term, uint32_t now_ms) {
+    // The terms of a network count for its manager and its members. A node
+    // that looks for a network hears beacons of any term.
+    if (!is_manager_ && !gate_.joined()) {
+        return;
+    }
     {
         std::lock_guard<std::mutex> lock(stats_mutex_);
         stats_.terms_used = term;
