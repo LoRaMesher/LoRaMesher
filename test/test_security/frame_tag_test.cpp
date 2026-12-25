@@ -6,6 +6,7 @@
 #include <gtest/gtest.h>
 
 #include <algorithm>
+#include <array>
 #include <cstdint>
 #include <memory>
 #include <vector>
@@ -35,6 +36,7 @@ void CheckVectors(std::shared_ptr<const ICryptoBackend> backend) {
     for (const TestVector& vector : kTestVectors) {
         SCOPED_TRACE(vector.name);
         const std::vector<uint8_t> extra = Hex(vector.extra);
+        const std::vector<uint8_t> tagged = Hex(vector.tagged);
         const std::vector<uint8_t> on_air = Hex(vector.on_air);
 
         // A beacon has the long tag, every other frame the short one
@@ -42,19 +44,35 @@ void CheckVectors(std::shared_ptr<const ICryptoBackend> backend) {
 
         std::vector<uint8_t> frame = Hex(vector.plain);
         ASSERT_TRUE(tagger.Seal(VectorContext(vector), frame, extra, tag_size));
-        EXPECT_EQ(frame, on_air);
+        EXPECT_EQ(frame, tagged);
 
-        EXPECT_TRUE(
+        std::array<uint8_t, kKeystreamSeedSize> seed{};
+        ASSERT_TRUE(tagger.KeystreamSeed(
+            VectorContext(vector), tagged[kFrameTypeOffset],
+            tagged[kFramePayloadSizeOffset],
+            std::span<const uint8_t>(tagged).last(tag_size), seed));
+        EXPECT_EQ(std::vector<uint8_t>(seed.begin(), seed.end()),
+                  Hex(vector.seed));
+
+        ASSERT_TRUE(tagger.Crypt(VectorContext(vector), frame, tag_size));
+        EXPECT_EQ(frame, on_air);
+        EXPECT_EQ(ClassifyFrame(on_air), FrameShape::kProtected);
+        // The tag is the one of the frame before encryption
+        EXPECT_FALSE(
             tagger.Verify(VectorContext(vector), on_air, extra, tag_size));
+
+        // The same call decrypts
+        ASSERT_TRUE(tagger.Crypt(VectorContext(vector), frame, tag_size));
+        EXPECT_EQ(frame, tagged);
+        EXPECT_TRUE(
+            tagger.Verify(VectorContext(vector), frame, extra, tag_size));
         // The tag of the other length does not verify
         EXPECT_FALSE(
-            tagger.Verify(VectorContext(vector), on_air, extra,
+            tagger.Verify(VectorContext(vector), frame, extra,
                           tag_size == kTagSize ? kBeaconTagSize : kTagSize));
-        EXPECT_EQ(ClassifyFrame(on_air), FrameShape::kProtected);
 
-        std::vector<uint8_t> stripped = on_air;
-        ASSERT_TRUE(StripTag(stripped, tag_size));
-        EXPECT_EQ(stripped, Hex(vector.plain));
+        ASSERT_TRUE(StripTag(frame, tag_size));
+        EXPECT_EQ(frame, Hex(vector.plain));
     }
 }
 
@@ -108,7 +126,7 @@ TEST(FrameTagContext, EncodesLittleEndianFields) {
 TEST(FrameTagContext, FrameOfOneSlotFailsInTheNext) {
     FrameTagger tagger;
     ASSERT_TRUE(tagger.SetNetworkKey(test::kVectorNetworkKey));
-    const std::vector<uint8_t> v3 = Hex(kTestVectors[2].on_air);
+    const std::vector<uint8_t> v3 = Hex(kTestVectors[2].tagged);
     EXPECT_TRUE(tagger.Verify(VectorContext(kTestVectors[2]), v3, {}));
     // V4 is the context one slot later
     EXPECT_FALSE(tagger.Verify(VectorContext(kTestVectors[3]), v3, {}));
@@ -122,7 +140,7 @@ TEST(FrameTagContext, FrameOfOneSlotFailsInTheNext) {
 TEST(FrameTagContext, EveryContextFieldIsBound) {
     FrameTagger tagger;
     ASSERT_TRUE(tagger.SetNetworkKey(test::kVectorNetworkKey));
-    const std::vector<uint8_t> frame = Hex(kTestVectors[2].on_air);
+    const std::vector<uint8_t> frame = Hex(kTestVectors[2].tagged);
     const TagContext good = VectorContext(kTestVectors[2]);
 
     TagContext other = good;
@@ -145,7 +163,7 @@ TEST(FrameTagContext, EveryContextFieldIsBound) {
     EXPECT_FALSE(tagger.Verify(other, frame, {}));
 
     // The extra input is bound too
-    const std::vector<uint8_t> answer = Hex(kTestVectors[5].on_air);
+    const std::vector<uint8_t> answer = Hex(kTestVectors[5].tagged);
     EXPECT_TRUE(
         tagger.Verify(VectorContext(kTestVectors[5]), answer, Hex("03000000")));
     EXPECT_FALSE(
@@ -160,14 +178,28 @@ TEST(FrameTagBitFlips, EverySingleBitFlipIsRefused) {
     for (const TestVector& vector : kTestVectors) {
         SCOPED_TRACE(vector.name);
         const std::vector<uint8_t> extra = Hex(vector.extra);
+        const size_t tag_size = test::VectorTagSize(vector);
+        // A flip in the frame with its tag, nothing encrypted
+        const std::vector<uint8_t> tagged = Hex(vector.tagged);
+        for (size_t bit = 0; bit < tagged.size() * 8; ++bit) {
+            std::vector<uint8_t> flipped = tagged;
+            flipped[bit / 8] ^= static_cast<uint8_t>(1u << (bit % 8));
+            const bool accepted =
+                ClassifyFrame(flipped) == FrameShape::kProtected &&
+                tagger.Verify(VectorContext(vector), flipped, extra, tag_size);
+            EXPECT_FALSE(accepted) << "bit " << bit;
+        }
+        // A flip in the frame on the air: in a clear byte, in the
+        // ciphertext or in the tag
         const std::vector<uint8_t> on_air = Hex(vector.on_air);
         for (size_t bit = 0; bit < on_air.size() * 8; ++bit) {
             std::vector<uint8_t> flipped = on_air;
             flipped[bit / 8] ^= static_cast<uint8_t>(1u << (bit % 8));
             const bool accepted =
                 ClassifyFrame(flipped) == FrameShape::kProtected &&
-                tagger.Verify(VectorContext(vector), flipped, extra);
-            EXPECT_FALSE(accepted) << "bit " << bit;
+                tagger.Crypt(VectorContext(vector), flipped, tag_size) &&
+                tagger.Verify(VectorContext(vector), flipped, extra, tag_size);
+            EXPECT_FALSE(accepted) << "air bit " << bit;
         }
     }
 }
@@ -176,7 +208,7 @@ TEST(FrameTagBitFlips, EverySingleBitFlipIsRefused) {
 TEST(FrameTagBitFlips, WrongLengthIsMalformedBeforeAnyTagCheck) {
     for (const TestVector& vector : kTestVectors) {
         SCOPED_TRACE(vector.name);
-        const std::vector<uint8_t> on_air = Hex(vector.on_air);
+        const std::vector<uint8_t> on_air = Hex(vector.tagged);
         const uint32_t calls = FrameTagger::TotalCmacCalls();
 
         std::vector<uint8_t> shorter(on_air.begin(), on_air.end() - 1);
@@ -194,14 +226,18 @@ TEST(FrameTagShape, TypeBitsAndSizesDecideTheShape) {
     EXPECT_EQ(ClassifyFrame(Hex("010a030a1109 020a052a 68656c6c6f")),
               FrameShape::kPlain);
     // Shorter than a header
-    EXPECT_EQ(ClassifyFrame(Hex("010a030a91")), FrameShape::kMalformed);
-    // Reserved bit 3 of the type
-    EXPECT_EQ(ClassifyFrame(Hex("010a030a990d020a052a68656c6c6f5a322d0c")),
+    EXPECT_EQ(ClassifyFrame(Hex("010a030a99")), FrameShape::kMalformed);
+    // A tag and no encryption bit: the layout of firmware that only
+    // authenticates
+    EXPECT_EQ(ClassifyFrame(Hex("010a030a910d020a052a68656c6c6f5a322d0c")),
               FrameShape::kMalformed);
+    // The encryption bit without the tag bit is a plain type byte
+    EXPECT_EQ(ClassifyFrame(Hex("010a030a1909 020a052a 68656c6c6f")),
+              FrameShape::kPlain);
     // A payload too short to hold a tag
-    EXPECT_EQ(ClassifyFrame(Hex("010a030a9103aabbcc")), FrameShape::kMalformed);
+    EXPECT_EQ(ClassifyFrame(Hex("010a030a9903aabbcc")), FrameShape::kMalformed);
     // Exactly a tag
-    EXPECT_EQ(ClassifyFrame(Hex("010a030a9104aabbccdd")),
+    EXPECT_EQ(ClassifyFrame(Hex("010a030a9904aabbccdd")),
               FrameShape::kProtected);
 }
 
@@ -215,7 +251,7 @@ TEST(FrameTagShape, StripTagRefusesAPlainFrame) {
 TEST(FrameTagShape, SealRefusesAFrameThatIsAlreadyProtectedOrTooLong) {
     FrameTagger tagger;
     ASSERT_TRUE(tagger.SetNetworkKey(test::kVectorNetworkKey));
-    std::vector<uint8_t> sealed = Hex(kTestVectors[2].on_air);
+    std::vector<uint8_t> sealed = Hex(kTestVectors[2].tagged);
     EXPECT_FALSE(tagger.Seal(VectorContext(kTestVectors[2]), sealed, {}));
 
     // 6 header bytes and 252 payload bytes leave no room for a tag
@@ -230,8 +266,11 @@ TEST(FrameTagKey, WithoutAKeyNothingIsSealedOrVerified) {
     EXPECT_FALSE(tagger.HasKey());
     std::vector<uint8_t> frame = Hex(kTestVectors[2].plain);
     EXPECT_FALSE(tagger.Seal(VectorContext(kTestVectors[2]), frame, {}));
+    std::vector<uint8_t> on_air = Hex(kTestVectors[2].on_air);
+    EXPECT_FALSE(tagger.Crypt(VectorContext(kTestVectors[2]), on_air));
+    EXPECT_EQ(on_air, Hex(kTestVectors[2].on_air));
     EXPECT_FALSE(tagger.Verify(VectorContext(kTestVectors[2]),
-                               Hex(kTestVectors[2].on_air), {}));
+                               Hex(kTestVectors[2].tagged), {}));
 }
 
 TEST(FrameTagKey, KeyCheckIdentifiesTheKey) {
@@ -249,7 +288,7 @@ TEST(FrameTagKey, KeyCheckIdentifiesTheKey) {
 
     // A frame of one key fails under the other
     EXPECT_FALSE(other.Verify(VectorContext(kTestVectors[2]),
-                              Hex(kTestVectors[2].on_air), {}));
+                              Hex(kTestVectors[2].tagged), {}));
 }
 
 TEST(FrameTagKey, EveryTagComputationIsCounted) {
@@ -257,8 +296,213 @@ TEST(FrameTagKey, EveryTagComputationIsCounted) {
     ASSERT_TRUE(tagger.SetNetworkKey(test::kVectorNetworkKey));
     const uint32_t before = FrameTagger::TotalCmacCalls();
     EXPECT_TRUE(tagger.Verify(VectorContext(kTestVectors[2]),
-                              Hex(kTestVectors[2].on_air), {}));
+                              Hex(kTestVectors[2].tagged), {}));
     EXPECT_EQ(FrameTagger::TotalCmacCalls(), before + 1);
+}
+
+// The three keys are derived from the network key, each with its own
+// label: "LMT1" for the tag, "LMV1" for the seed and "LME1" for the
+// keystream. Lean: not modelled.
+TEST(FrameEncryption, EachKeyHasItsOwnLabel) {
+    PortableCryptoBackend backend;
+    Aes128Key network_key{};
+    std::copy(test::kVectorNetworkKey.begin(), test::kVectorNetworkKey.end(),
+              network_key.begin());
+
+    const struct {
+        const char* label;
+        const char* key;
+    } keys[] = {{"4c4d543100", test::kVectorTagKey},
+                {"4c4d563100", test::kVectorSeedKey},
+                {"4c4d453100", test::kVectorStreamKey}};
+
+    for (const auto& entry : keys) {
+        AesBlock derived{};
+        ASSERT_EQ(backend.Cmac(network_key, Hex(entry.label), derived),
+                  CryptoStatus::kOk);
+        EXPECT_EQ(std::vector<uint8_t>(derived.begin(), derived.end()),
+                  Hex(entry.key));
+    }
+    EXPECT_NE(Hex(test::kVectorTagKey), Hex(test::kVectorSeedKey));
+    EXPECT_NE(Hex(test::kVectorTagKey), Hex(test::kVectorStreamKey));
+    EXPECT_NE(Hex(test::kVectorSeedKey), Hex(test::kVectorStreamKey));
+}
+
+// A frame of the largest size uses 16 blocks of keystream. Lean: not
+// modelled.
+TEST(FrameEncryption, LargestFrameMatchesTheVector) {
+    FrameTagger tagger;
+    ASSERT_TRUE(tagger.SetNetworkKey(test::kVectorNetworkKey));
+    std::vector<uint8_t> frame = Hex("010a030a11f5");
+    for (size_t i = 0; i < 245; ++i) {
+        frame.push_back(static_cast<uint8_t>(7 * i + 3));
+    }
+    const std::vector<uint8_t> plain = frame;
+    const TagContext context = VectorContext(kTestVectors[2]);
+    ASSERT_TRUE(tagger.Seal(context, frame, {}));
+    ASSERT_TRUE(tagger.Crypt(context, frame));
+    ASSERT_EQ(frame.size(), 255u);
+    EXPECT_EQ(frame, Hex(test::kVectorLongOnAir));
+    ASSERT_TRUE(tagger.Crypt(context, frame));
+    EXPECT_TRUE(tagger.Verify(context, frame, {}));
+    ASSERT_TRUE(StripTag(frame));
+    EXPECT_EQ(frame, plain);
+}
+
+// On the air only the type byte, the size byte and the tag are those of
+// the frame before encryption, and in a beacon its version byte as well.
+// Lean: not modelled.
+TEST(FrameEncryption, OnlyTypeSizeAndTagStayClear) {
+    for (const TestVector& vector : kTestVectors) {
+        SCOPED_TRACE(vector.name);
+        const std::vector<uint8_t> tagged = Hex(vector.tagged);
+        const std::vector<uint8_t> on_air = Hex(vector.on_air);
+        const size_t tag_size = test::VectorTagSize(vector);
+        ASSERT_EQ(tagged.size(), on_air.size());
+        const size_t clear_after_header =
+            vector.domain == TagDomain::kBeacon ? 1 : 0;
+        size_t changed = 0;
+        size_t encrypted = 0;
+        for (size_t i = 0; i < on_air.size(); ++i) {
+            const bool clear = i == kFrameTypeOffset ||
+                               i == kFramePayloadSizeOffset ||
+                               (i >= kFrameHeaderSize &&
+                                i < kFrameHeaderSize + clear_after_header) ||
+                               i >= on_air.size() - tag_size;
+            if (clear) {
+                EXPECT_EQ(on_air[i], tagged[i]) << "byte " << i;
+            } else {
+                ++encrypted;
+                changed += on_air[i] != tagged[i] ? 1 : 0;
+            }
+        }
+        // A keystream byte is 0 once in 256 times
+        EXPECT_GE(changed + 1, encrypted);
+        // The destination and the source are not readable
+        EXPECT_NE(std::vector<uint8_t>(on_air.begin(), on_air.begin() + 4),
+                  std::vector<uint8_t>(tagged.begin(), tagged.begin() + 4));
+    }
+}
+
+// The same frame in two slots has two keystreams. Lean: not modelled.
+TEST(FrameEncryption, SameFrameInTwoSlotsHasTwoCiphertexts) {
+    const std::vector<uint8_t> first = Hex(kTestVectors[2].on_air);
+    const std::vector<uint8_t> second = Hex(kTestVectors[3].on_air);
+    ASSERT_EQ(Hex(kTestVectors[2].plain), Hex(kTestVectors[3].plain));
+    ASSERT_EQ(first.size(), second.size());
+    size_t same = 0;
+    for (size_t i = 0; i < first.size(); ++i) {
+        if (i != kFrameTypeOffset && i != kFramePayloadSizeOffset) {
+            same += first[i] == second[i] ? 1 : 0;
+        }
+    }
+    EXPECT_LE(same, 1u);
+    EXPECT_NE(Hex(kTestVectors[2].seed), Hex(kTestVectors[3].seed));
+}
+
+// Two frames in one context that differ in one byte have two tags and so
+// two keystreams: the XOR of the two ciphertexts is not the XOR of the two
+// frames. Lean: not modelled.
+TEST(FrameEncryption, TwoFramesInOneContextHaveTwoKeystreams) {
+    FrameTagger tagger;
+    ASSERT_TRUE(tagger.SetNetworkKey(test::kVectorNetworkKey));
+    const TagContext context = VectorContext(kTestVectors[2]);
+    std::vector<uint8_t> first = Hex(kTestVectors[2].plain);
+    std::vector<uint8_t> second = first;
+    second.back() ^= 0x01;
+    ASSERT_TRUE(tagger.Seal(context, first, {}));
+    ASSERT_TRUE(tagger.Seal(context, second, {}));
+    ASSERT_TRUE(tagger.Crypt(context, first));
+    ASSERT_TRUE(tagger.Crypt(context, second));
+    size_t same = 0;
+    for (size_t i = kFrameHeaderSize; i + kTagSize < first.size(); ++i) {
+        same += first[i] == second[i] ? 1 : 0;
+    }
+    EXPECT_LE(same, 1u);
+
+    // The same frame in the same context is the same bytes on the air
+    std::vector<uint8_t> again = Hex(kTestVectors[2].plain);
+    std::vector<uint8_t> once = again;
+    ASSERT_TRUE(tagger.Seal(context, again, {}));
+    ASSERT_TRUE(tagger.Crypt(context, again));
+    ASSERT_TRUE(tagger.Seal(context, once, {}));
+    ASSERT_TRUE(tagger.Crypt(context, once));
+    EXPECT_EQ(again, once);
+}
+
+// A beacon is decrypted with nothing but the key: the fields of its
+// context play no part in its keystream. Every other frame needs its
+// context. Lean: not modelled.
+TEST(FrameEncryption, BeaconNeedsNoContextAndOtherFramesDo) {
+    FrameTagger tagger;
+    ASSERT_TRUE(tagger.SetNetworkKey(test::kVectorNetworkKey));
+    std::vector<uint8_t> beacon = Hex(kTestVectors[0].on_air);
+    TagContext blank;
+    blank.domain = TagDomain::kBeacon;
+    ASSERT_TRUE(tagger.Crypt(blank, beacon, kBeaconTagSize));
+    EXPECT_EQ(beacon, Hex(kTestVectors[0].tagged));
+
+    std::vector<uint8_t> data = Hex(kTestVectors[2].on_air);
+    TagContext other = VectorContext(kTestVectors[2]);
+    ++other.slot;
+    ASSERT_TRUE(tagger.Crypt(other, data));
+    EXPECT_NE(data, Hex(kTestVectors[2].tagged));
+    EXPECT_FALSE(tagger.Verify(other, data, {}));
+    EXPECT_FALSE(tagger.Verify(VectorContext(kTestVectors[2]), data, {}));
+}
+
+// The keystream of a join answer does not depend on the challenge: the
+// answer is decrypted once and checked against more than one challenge.
+// Lean: not modelled.
+TEST(FrameEncryption, KeystreamDoesNotDependOnTheExtraInput) {
+    FrameTagger tagger;
+    ASSERT_TRUE(tagger.SetNetworkKey(test::kVectorNetworkKey));
+    std::vector<uint8_t> answer = Hex(kTestVectors[5].on_air);
+    ASSERT_TRUE(tagger.Crypt(VectorContext(kTestVectors[5]), answer));
+    EXPECT_TRUE(
+        tagger.Verify(VectorContext(kTestVectors[5]), answer, Hex("03000000")));
+    EXPECT_FALSE(
+        tagger.Verify(VectorContext(kTestVectors[5]), answer, Hex("04000000")));
+}
+
+// A frame of another key decrypts to bytes whose tag does not verify
+TEST(FrameEncryption, AnotherKeyReadsNothing) {
+    FrameTagger other;
+    Key128 other_key = test::kVectorNetworkKey;
+    other_key[0] ^= 0x80;
+    ASSERT_TRUE(other.SetNetworkKey(other_key));
+    std::vector<uint8_t> data = Hex(kTestVectors[2].on_air);
+    ASSERT_TRUE(other.Crypt(VectorContext(kTestVectors[2]), data));
+    EXPECT_NE(data, Hex(kTestVectors[2].tagged));
+    EXPECT_FALSE(other.Verify(VectorContext(kTestVectors[2]), data, {}));
+}
+
+// A frame that is not a protected one of the given tag size is left as it
+// is
+TEST(FrameEncryption, CryptRefusesOtherShapes) {
+    FrameTagger tagger;
+    ASSERT_TRUE(tagger.SetNetworkKey(test::kVectorNetworkKey));
+    std::vector<uint8_t> plain = Hex(kTestVectors[2].plain);
+    EXPECT_FALSE(tagger.Crypt(VectorContext(kTestVectors[2]), plain));
+    EXPECT_EQ(plain, Hex(kTestVectors[2].plain));
+    // A beacon needs its version byte and the long tag
+    std::vector<uint8_t> short_beacon = Hex("ffff010ac904aabbccdd");
+    TagContext beacon;
+    beacon.domain = TagDomain::kBeacon;
+    EXPECT_FALSE(tagger.Crypt(beacon, short_beacon, kBeaconTagSize));
+    std::vector<uint8_t> claim = Hex(kTestVectors[1].on_air);
+    EXPECT_FALSE(tagger.Crypt(VectorContext(kTestVectors[1]), claim, 5));
+    EXPECT_EQ(claim, Hex(kTestVectors[1].on_air));
+}
+
+// After a failed check nothing of the decrypted frame is left
+TEST(FrameEncryption, WipeLeavesTypeSizeAndTag) {
+    std::vector<uint8_t> frame = Hex(kTestVectors[2].tagged);
+    FrameTagger::WipeBody(frame);
+    EXPECT_EQ(frame, Hex("00000000990d000000000000000000ad2e16f8"));
+    std::vector<uint8_t> tiny = Hex("0102");
+    FrameTagger::WipeBody(tiny);
+    EXPECT_EQ(tiny, Hex("0102"));
 }
 
 // What the mode costs on the air, with the default radio settings: 125 kHz,

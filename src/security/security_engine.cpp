@@ -847,6 +847,12 @@ SealStatus SecurityEngine::SealBeacon(std::vector<uint8_t>& frame,
         Count(&SecurityStats::tx_seal_refused);
         return SealStatus::kRefused;
     }
+    if (!tagger_.Crypt(context, frame, kBeaconTagSize)) {
+        // Nothing leaves the node with a tag and a readable body
+        StripTag(frame, kBeaconTagSize);
+        Count(&SecurityStats::tx_seal_refused);
+        return SealStatus::kRefused;
+    }
     sent_high = net_time;
     Count(&SecurityStats::tx_sealed);
     return SealStatus::kSealed;
@@ -855,7 +861,7 @@ SealStatus SecurityEngine::SealBeacon(std::vector<uint8_t>& frame,
 SealStatus SecurityEngine::Seal(std::vector<uint8_t>& frame,
                                 uint32_t tx_start_ms, uint32_t airtime_ms) {
     if (frame.size() < kFrameHeaderSize ||
-        (frame[kFrameTypeOffset] & kProtectedTypeBit) != 0) {
+        (frame[kFrameTypeOffset] & kSealedTypeBits) != 0) {
         return SealStatus::kDropped;
     }
     const MessageType type = static_cast<MessageType>(frame[kFrameTypeOffset]);
@@ -937,7 +943,13 @@ SealStatus SecurityEngine::Seal(std::vector<uint8_t>& frame,
         frame[kFramePayloadSizeOffset] = static_cast<uint8_t>(
             frame[kFramePayloadSizeOffset] + kTimingEchoSize);
     }
-    if (!tagger_.Seal(context, frame, extra)) {
+    bool sealed = tagger_.Seal(context, frame, extra);
+    if (sealed && !tagger_.Crypt(context, frame)) {
+        // Nothing leaves the node with a tag and a readable body
+        StripTag(frame);
+        sealed = false;
+    }
+    if (!sealed) {
         if (answered) {
             // The frame leaves this call as it came
             frame.resize(frame.size() - kTimingEchoSize);
@@ -963,20 +975,17 @@ OpenStatus SecurityEngine::OpenBeacon(std::vector<uint8_t>& frame,
         Count(&SecurityStats::rx_malformed);
         return OpenStatus::kMalformed;
     }
+    // The version and the layout flags are the one field of a beacon that
+    // is not encrypted. The layout must be the protected and encrypted one
+    // with the long beacon tag, with no flag this firmware does not know.
     const uint8_t ver_flags = frame[kBeaconVerFlagsOffset];
-    const uint8_t config_hash = frame[kBeaconConfigHashOffset];
-    // The layout must be the protected one with the long beacon tag, with
-    // no flag this firmware does not know
     const uint8_t layout_flags = wire::GetLayoutFlags(ver_flags);
     const uint8_t known_flags =
         wire::kSupportedLayoutFlags | wire::kAuthenticatedLayoutFlags;
     if (wire::GetWireVersion(ver_flags) != wire::kWireVersion ||
         (layout_flags & wire::kAuthenticatedLayoutFlags) !=
             wire::kAuthenticatedLayoutFlags ||
-        (layout_flags & ~known_flags) != 0 ||
-        (config_hash != 0 && config_hash_ != 0 &&
-         config_hash != config_hash_) ||
-        gate_.locked()) {
+        (layout_flags & ~known_flags) != 0 || gate_.locked()) {
         Count(&SecurityStats::rx_gate_refused);
         return OpenStatus::kGateRefused;
     }
@@ -986,15 +995,29 @@ OpenStatus SecurityEngine::OpenBeacon(std::vector<uint8_t>& frame,
     }
     gate_.CountCheck();
 
-    // The context of a beacon is read from the beacon itself
+    // A beacon is decrypted from its own bytes alone, and the context of
+    // its tag is then read from the beacon itself. No field is used before
+    // the tag has verified.
     TagContext context;
     context.domain = TagDomain::kBeacon;
+    if (!tagger_.Crypt(context, frame, kBeaconTagSize)) {
+        CountFailure();
+        return OpenStatus::kAuthFailed;
+    }
     context.network_id = ReadUint16(frame, kBeaconNetworkIdOffset);
     context.owner = ReadUint16(frame, kBeaconManagerOffset);
     context.net_time = ReadUint32(frame, kBeaconNetTimeOffset);
     if (!tagger_.Verify(context, frame, {}, kBeaconTagSize)) {
+        FrameTagger::WipeBody(frame, kBeaconTagSize);
         CountFailure();
         return OpenStatus::kAuthFailed;
+    }
+    const uint8_t config_hash = frame[kBeaconConfigHashOffset];
+    if (config_hash != 0 && config_hash_ != 0 && config_hash != config_hash_) {
+        // A network of the same key with another shared configuration
+        FrameTagger::WipeBody(frame, kBeaconTagSize);
+        Count(&SecurityStats::rx_gate_refused);
+        return OpenStatus::kGateRefused;
     }
     StripTag(frame, kBeaconTagSize);
     Count(&SecurityStats::rx_accepted);
@@ -1005,8 +1028,9 @@ OpenStatus SecurityEngine::OpenFinalJoinResponse(std::vector<uint8_t>& frame,
                                                  uint32_t rx_start_ms,
                                                  uint8_t check_cap) {
     // A joined node has a challenge open only while it renews its timing
-    // budget
-    if (ReadUint16(frame, 0) != node_address_ || !pending_challenge_) {
+    // budget. Without an open challenge no final answer is for this node,
+    // and none is decrypted.
+    if (!pending_challenge_) {
         return OpenStatus::kIgnored;
     }
     if (!gate_.HasCheckLeft(check_cap)) {
@@ -1028,6 +1052,12 @@ OpenStatus SecurityEngine::OpenFinalJoinResponse(std::vector<uint8_t>& frame,
     context.net_time = stamp->net_time;
     context.slot = stamp->slot;
     const auto challenge = EncodeChallenge(*pending_challenge_);
+    // The keystream does not depend on the challenge, so the frame is
+    // decrypted once and its tag checked against both challenges
+    if (!tagger_.Crypt(context, frame)) {
+        CountFailure();
+        return OpenStatus::kAuthFailed;
+    }
     if (!tagger_.Verify(context, frame, challenge)) {
         if (previous_challenge_ &&
             tagger_.Verify(context, frame,
@@ -1035,11 +1065,24 @@ OpenStatus SecurityEngine::OpenFinalJoinResponse(std::vector<uint8_t>& frame,
             // The answer to the request before this one: true, and of no
             // use any more
             previous_challenge_.reset();
+            FrameTagger::WipeBody(frame);
             Count(&SecurityStats::join_stale);
             return OpenStatus::kIgnored;
         }
-        CountFailure();
-        return OpenStatus::kAuthFailed;
+        // The answer to another node's request carries a tag made with
+        // that node's challenge and cannot verify here. Nothing tells it
+        // from a forged frame, so it has a counter of its own and is no
+        // failed check.
+        FrameTagger::WipeBody(frame);
+        Count(&SecurityStats::join_other_answers);
+        return OpenStatus::kIgnored;
+    }
+    if (ReadUint16(frame, 0) != node_address_ || !IsFinalJoinResponse(frame)) {
+        // A key holder made a frame of this shape that is no final answer
+        // to this node
+        FrameTagger::WipeBody(frame);
+        Count(&SecurityStats::rx_malformed);
+        return OpenStatus::kMalformed;
     }
 
     const uint32_t answered_challenge = *pending_challenge_;
@@ -1133,7 +1176,7 @@ OpenStatus SecurityEngine::Open(std::vector<uint8_t>& frame, uint32_t rx_end_ms,
             break;
     }
     const MessageType type =
-        static_cast<MessageType>(frame[kFrameTypeOffset] & ~kProtectedTypeBit);
+        static_cast<MessageType>(frame[kFrameTypeOffset] & ~kSealedTypeBits);
     if (!HasProtectedForm(type)) {
         Count(&SecurityStats::rx_malformed);
         return OpenStatus::kMalformed;
@@ -1141,6 +1184,8 @@ OpenStatus SecurityEngine::Open(std::vector<uint8_t>& frame, uint32_t rx_end_ms,
     if (type == MessageType::SYNC_BEACON) {
         return OpenBeacon(frame, check_cap);
     }
+    // From here to the tag check only the type byte, the size and the tag
+    // of the frame are read. Every other byte is encrypted.
 
     const uint32_t rx_start_ms = rx_end_ms - airtime_ms;
     FrameKind kind = FrameKind::kOrdinary;
@@ -1154,10 +1199,7 @@ OpenStatus SecurityEngine::Open(std::vector<uint8_t>& frame, uint32_t rx_end_ms,
             Count(&SecurityStats::rx_malformed);
             return OpenStatus::kMalformed;
         }
-        if (IsFinalJoinResponse(frame) != with_echo) {
-            Count(&SecurityStats::rx_malformed);
-            return OpenStatus::kMalformed;
-        }
+        // The answer on its last hop is told by its length
         if (with_echo) {
             return OpenFinalJoinResponse(frame, rx_start_ms, check_cap);
         }
@@ -1191,11 +1233,22 @@ OpenStatus SecurityEngine::Open(std::vector<uint8_t>& frame, uint32_t rx_end_ms,
     context.owner = member_.owner;
     context.net_time = stamp->net_time;
     context.slot = stamp->slot;
+    if (!tagger_.Crypt(context, frame)) {
+        CountFailure();
+        return OpenStatus::kAuthFailed;
+    }
     if (!tagger_.Verify(context, frame, {})) {
+        FrameTagger::WipeBody(frame);
         CountFailure();
         return OpenStatus::kAuthFailed;
     }
     gate_.RecordOpen(*stamp, tag);
+    if (type == MessageType::JOIN_RESPONSE && IsFinalJoinResponse(frame)) {
+        // A last hop without the timing proof
+        FrameTagger::WipeBody(frame);
+        Count(&SecurityStats::rx_malformed);
+        return OpenStatus::kMalformed;
+    }
 
     const uint16_t sponsor = type == MessageType::JOIN_REQUEST
                                  ? ReadUint16(frame, kJoinRequestSponsorOffset)

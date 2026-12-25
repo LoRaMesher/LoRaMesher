@@ -21,8 +21,16 @@ constexpr size_t kBeaconTagSize = 8;
 constexpr size_t kContextSize = 13;
 /// Bit of the type byte that marks a protected frame
 constexpr uint8_t kProtectedTypeBit = 0x80;
-/// Bit of a protected type byte that is sent as 0
-constexpr uint8_t kReservedTypeBit = 0x08;
+/// Bit of a protected type byte that says the frame is encrypted. Every
+/// protected frame has it set. A protected frame without it has the layout
+/// of an earlier firmware and is refused.
+constexpr uint8_t kEncryptedTypeBit = 0x08;
+/// The two bits a plain type byte gains on the air
+constexpr uint8_t kSealedTypeBits = kProtectedTypeBit | kEncryptedTypeBit;
+/// Bytes at the start of a frame that are encrypted: destination and source
+constexpr size_t kEncryptedHeadSize = 4;
+/// Bytes of the value the keystream of a frame is made from
+constexpr size_t kKeystreamSeedSize = 16;
 
 /// Bits of the term and of the superframe number in the network time
 constexpr uint8_t kTermBits = 20;

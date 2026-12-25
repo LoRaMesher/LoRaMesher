@@ -1,6 +1,6 @@
 /**
  * @file frame_tag.cpp
- * @brief Seal and open of a frame as a byte buffer
+ * @brief Seal, open, encryption and decryption of a frame as a byte buffer
  */
 
 #include "security/build_options.hpp"
@@ -9,7 +9,9 @@
 
 #include "security/frame_tag.hpp"
 
+#include <algorithm>
 #include <atomic>
+#include <cstring>
 
 #include "security/aes_modes.hpp"
 #include "security/crypto_backend.hpp"
@@ -37,7 +39,7 @@ FrameShape ClassifyFrame(std::span<const uint8_t> frame) {
     if ((type & kProtectedTypeBit) == 0) {
         return FrameShape::kPlain;
     }
-    if ((type & kReservedTypeBit) != 0 || frame.size() < kFrameHeaderSize) {
+    if ((type & kEncryptedTypeBit) == 0 || frame.size() < kFrameHeaderSize) {
         return FrameShape::kMalformed;
     }
     const size_t payload_size = frame[kFramePayloadSizeOffset];
@@ -66,7 +68,7 @@ bool StripTag(std::vector<uint8_t>& frame, size_t tag_size) {
     }
     frame.resize(frame.size() - tag_size);
     frame[kFrameTypeOffset] =
-        static_cast<uint8_t>(frame[kFrameTypeOffset] & ~kProtectedTypeBit);
+        static_cast<uint8_t>(frame[kFrameTypeOffset] & ~kSealedTypeBits);
     frame[kFramePayloadSizeOffset] =
         static_cast<uint8_t>(frame[kFramePayloadSizeOffset] - tag_size);
     return true;
@@ -81,19 +83,30 @@ FrameTagger::FrameTagger(std::shared_ptr<const ICryptoBackend> backend)
 
 FrameTagger::~FrameTagger() {
     SecureZero(tag_key_);
+    SecureZero(seed_key_);
+    SecureZero(stream_key_);
 }
 
 bool FrameTagger::SetNetworkKey(const Key128& network_key) {
     has_key_ = false;
+    // One label per use, so no key serves two purposes
     if (DeriveKey(*backend_, network_key, "LMT1", 0, tag_key_) !=
-        CryptoStatus::kOk) {
+            CryptoStatus::kOk ||
+        DeriveKey(*backend_, network_key, "LMV1", 0, seed_key_) !=
+            CryptoStatus::kOk ||
+        DeriveKey(*backend_, network_key, "LME1", 0, stream_key_) !=
+            CryptoStatus::kOk) {
         SecureZero(tag_key_);
+        SecureZero(seed_key_);
+        SecureZero(stream_key_);
         return false;
     }
     static constexpr uint8_t kKeyCheckLabel[4] = {'L', 'M', 'K', 'C'};
     std::array<uint8_t, kTagSize> check{};
     if (backend_->Cmac(tag_key_, kKeyCheckLabel, check) != CryptoStatus::kOk) {
         SecureZero(tag_key_);
+        SecureZero(seed_key_);
+        SecureZero(stream_key_);
         return false;
     }
     key_check_ = static_cast<uint32_t>(check[0]) |
@@ -126,15 +139,14 @@ bool FrameTagger::Seal(const TagContext& context, std::vector<uint8_t>& frame,
     if (frame.size() < kFrameHeaderSize ||
         (tag_size != kTagSize && tag_size != kBeaconTagSize) ||
         frame.size() + tag_size > kMaxFrameSize ||
-        (frame[kFrameTypeOffset] & (kProtectedTypeBit | kReservedTypeBit)) !=
-            0 ||
+        (frame[kFrameTypeOffset] & kSealedTypeBits) != 0 ||
         frame.size() != kFrameHeaderSize + frame[kFramePayloadSizeOffset]) {
         return false;
     }
     const uint8_t plain_type = frame[kFrameTypeOffset];
     const uint8_t plain_size = frame[kFramePayloadSizeOffset];
     frame[kFrameTypeOffset] =
-        static_cast<uint8_t>(plain_type | kProtectedTypeBit);
+        static_cast<uint8_t>(plain_type | kSealedTypeBits);
     frame[kFramePayloadSizeOffset] =
         static_cast<uint8_t>(plain_size + tag_size);
 
@@ -165,6 +177,87 @@ bool FrameTagger::Verify(const TagContext& context,
         return false;
     }
     return ConstantTimeEqual(expected, frame.last(tag_size));
+}
+
+bool FrameTagger::KeystreamSeed(
+    const TagContext& context, uint8_t type, uint8_t size,
+    std::span<const uint8_t> tag,
+    std::array<uint8_t, kKeystreamSeedSize>& seed) const {
+    if (!has_key_ || (tag.size() != kTagSize && tag.size() != kBeaconTagSize)) {
+        return false;
+    }
+    TagContext seed_context = context;
+    if (context.domain == TagDomain::kBeacon) {
+        // A beacon is decrypted by nodes that know nothing of its network
+        seed_context = TagContext{};
+        seed_context.domain = TagDomain::kBeacon;
+    }
+    const auto encoded = EncodeContext(seed_context);
+    const uint8_t shape[2] = {type, size};
+    const std::span<const uint8_t> parts[3] = {encoded, shape, tag};
+    g_cmac_calls.fetch_add(1, std::memory_order_relaxed);
+    if (backend_->CmacParts(seed_key_, parts, seed) != CryptoStatus::kOk) {
+        return false;
+    }
+    seed[kKeystreamSeedSize - 1] = 0;
+    return true;
+}
+
+bool FrameTagger::Crypt(const TagContext& context, std::span<uint8_t> frame,
+                        size_t tag_size) const {
+    if (ClassifyFrame(frame) != FrameShape::kProtected ||
+        (tag_size != kTagSize && tag_size != kBeaconTagSize) ||
+        frame[kFramePayloadSizeOffset] < tag_size) {
+        return false;
+    }
+    const size_t body_end = frame.size() - tag_size;
+    // The version and layout flags of a beacon stay readable
+    const size_t body_start =
+        kFrameHeaderSize + (context.domain == TagDomain::kBeacon ? 1 : 0);
+    if (body_start > body_end) {
+        return false;
+    }
+    std::array<uint8_t, kKeystreamSeedSize> counter{};
+    if (!KeystreamSeed(context, frame[kFrameTypeOffset],
+                       frame[kFramePayloadSizeOffset], frame.last(tag_size),
+                       counter)) {
+        return false;
+    }
+    // The keystream covers the destination and the source first and then
+    // the body. It is made in full before a byte of the frame changes, in
+    // a buffer of the tagger, which keeps it off the stack of the task.
+    const size_t length = kEncryptedHeadSize + (body_end - body_start);
+    std::array<uint8_t, kMaxFrameSize>& stream = stream_;
+    bool ok = true;
+    for (size_t done = 0; done < length && ok; done += kAesBlockSize) {
+        AesBlock block{};
+        ok = backend_->EncryptBlock(stream_key_, counter, block) ==
+             CryptoStatus::kOk;
+        const size_t take = std::min(kAesBlockSize, length - done);
+        std::memcpy(stream.data() + done, block.data(), take);
+        SecureZero(block);
+        ++counter[kKeystreamSeedSize - 1];
+    }
+    if (ok) {
+        for (size_t i = 0; i < kEncryptedHeadSize; ++i) {
+            frame[i] ^= stream[i];
+        }
+        for (size_t i = body_start; i < body_end; ++i) {
+            frame[i] ^= stream[kEncryptedHeadSize + (i - body_start)];
+        }
+    }
+    SecureZero(stream);
+    SecureZero(counter);
+    return ok;
+}
+
+void FrameTagger::WipeBody(std::span<uint8_t> frame, size_t tag_size) {
+    if (frame.size() < kFrameHeaderSize + tag_size) {
+        return;
+    }
+    std::fill(frame.begin(), frame.begin() + kEncryptedHeadSize, uint8_t{0});
+    std::fill(frame.begin() + kFrameHeaderSize, frame.end() - tag_size,
+              uint8_t{0});
 }
 
 uint32_t FrameTagger::TotalCmacCalls() {

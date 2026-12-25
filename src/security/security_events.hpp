@@ -91,6 +91,10 @@ struct SecurityStats {
     /// Join answers to an earlier request of this node, ignored
     uint32_t join_stale = 0;
     uint32_t join_no_challenge = 0;  ///< Join answers dropped, no challenge
+    /// Last hops of join answers that did not verify with this node's
+    /// challenge. The answer to another node and a forged frame look the
+    /// same here, so neither counts as a failed check.
+    uint32_t join_other_answers = 0;
     uint32_t fail_count = 0;  ///< Failed tag checks under this key, persistent
     uint32_t terms_used = 0;  ///< Term of the node's network time
 };
