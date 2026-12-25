@@ -17,9 +17,24 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   33 bytes. The largest
   payload is 4 bytes smaller (`GetMaxDataPayloadSize()`). New:
   `SetSecurityEventCallback()`, `GetSecurityStats()`, `GetSecurityMode()`,
-  `withSecurityStore()`, `withSecurityRecordRecovery()`. The mode
-  authenticates frames and does not encrypt them. Its limits are listed in
-  the README.
+  `withSecurityStore()`, `withSecurityRecordRecovery()`. Its limits are
+  listed in the README.
+- Encryption in authenticated mode. With a network key every frame is
+  encrypted: sync beacons, data of every kind, routing, join, slot, claim
+  and acknowledgement frames. The type byte, the size byte and the tag stay
+  readable, and in a sync beacon the byte with the wire version and the
+  layout flags. Destination, source and everything else are encrypted with
+  AES-128 in counter mode. The keystream is made from the tag and from the
+  network, superframe and slot of the frame, under keys derived from the
+  network key with their own labels. No byte is added to a frame and there
+  is no setting. Every node with the key decrypts every frame, so the log
+  lines of a node keep the real addresses. An application that needs data
+  hidden between two nodes of a network encrypts its own payload.
+- `GetSecurityStats().join_other_answers`: join answers that did not verify
+  with the challenge of the node, which are answers to other nodes or
+  forged ones.
+- Log line `PKT_RX_REFUSED type=… size=… rssi=… snr=… status=…` for a frame
+  that a node with a key did not open.
 - Timing proof of the mode: the join answer on its last hop carries 6 more
   bytes (25 bytes on the air) that say where in its slot the sponsor heard
   the join request and how long ago. The joining node computes the
@@ -71,7 +86,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `deferred_writes`, `timing_drift_us` and `seal_task_stack_free`.
 - The code of authenticated mode is part of every build.
   `LORAMESHER_ENABLE_AUTHENTICATED_MODE=0` leaves it out and saves about
-  34 kB of flash. In such a build `withNetworkKey()` and `setNetworkKey()`
+  36 kB of flash. In such a build `withNetworkKey()` and `setNetworkKey()`
   do not compile, and the error names the flag.
 - Resume snapshots of a node in authenticated mode use format version 7
   and are 39 bytes longer. Snapshots of a node with the mode off stay at

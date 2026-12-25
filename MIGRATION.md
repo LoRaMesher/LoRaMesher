@@ -109,12 +109,31 @@ use. To try it:
   whose beacons arrive later than its timing limit twice in a row joins
   again too. Watch `GetSecurityStats().late_beacon_rejoins` and
   `timing_rejoins` during your first runs on hardware.
-- The code of the mode adds about 34 kB of flash to every build. A product
+- The code of the mode adds about 36 kB of flash to every build. A product
   that will never use a key can leave it out with
   `-DLORAMESHER_ENABLE_AUTHENTICATED_MODE=0`.
-- The mode does not encrypt, does not stop a node that holds the key, and
-  does not help against jamming or traffic analysis. The README lists its
-  limits.
+- With a key every frame is encrypted as well as tagged. There is no
+  setting for it and no extra byte on the air. A build of this branch from
+  before the encryption (frames with a tag and readable content, type
+  bytes 0x91, 0xC1 and so on) and a build with it (0x99, 0xC9) do not work
+  together, also with the same key: each refuses the frames of the other
+  by their type byte and counts them in `rx_malformed`, no node of one
+  sees the beacons of the other, and they form two networks on one
+  channel. Flash every node of a network in one window. The key and the
+  stored record stay as they are.
+- A tool that reads frames off the air sees only the type byte, the size
+  byte and the tag. The README says how to decode a frame with the key.
+  `PKT_TX` and `PKT_RX` lines in the log of a node keep the real
+  addresses. Their type byte has bits 7 and 3 set (0x99 for `DATA`). A
+  frame that is refused before it is decrypted is logged as
+  `PKT_RX_REFUSED` with its type and size.
+- A join answer that does not verify with the challenge of the node that
+  waits for one is counted in `join_other_answers` and no longer in
+  `rx_auth_failed`, because its destination is encrypted.
+- The mode does not hide data from a node that holds the key, does not
+  stop such a node, and does not help against jamming or traffic analysis.
+  An application that needs data hidden between two nodes encrypts its own
+  payload. The README lists the limits.
 
 See [CHANGELOG.md](CHANGELOG.md) for the full list of changes.
 
