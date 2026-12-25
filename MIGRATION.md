@@ -75,6 +75,32 @@ summary, see [CHANGELOG.md](CHANGELOG.md).
 - The upgrade window also covers the reliable prefix: a 2.0.0 node misreads
   a 3.0.0 reliable message, as it misreads the beacon.
 
+### Authenticated mode
+
+Authenticated mode is new and changes nothing for a node without a network
+key. To use it:
+
+- Call `withNetworkKey()` with the same 16-byte key on every node of the
+  network, and flash them in one window. A node with a key and a node
+  without one ignore each other, so a network cannot be moved node by node.
+- On a platform other than ESP32, pass a store for the 20-byte record of the
+  mode with `withSecurityStore()`.
+- The largest payload is 4 bytes smaller. Read it with
+  `GetMaxDataPayloadSize()`.
+- A node that sleeps needs a sleep clock of at most 41 ppm (a 32 kHz
+  crystal) with the default largest superframe. `Validate()` says so
+  otherwise.
+- Every member joins again after a change of network manager, and a member
+  whose beacons arrive later than its timing limit twice in a row joins
+  again too. Watch `GetSecurityStats().late_beacon_rejoins` and
+  `timing_rejoins` during your first runs on hardware.
+- The code of the mode adds about 29 kB of flash to every build. A product
+  that will never use a key can leave it out with
+  `-DLORAMESHER_ENABLE_AUTHENTICATED_MODE=0`.
+- The mode does not encrypt, does not stop a node that holds the key, and
+  does not help against jamming or traffic analysis. The README lists its
+  limits.
+
 See [CHANGELOG.md](CHANGELOG.md) for the full list of changes.
 
 ## 1.x → 2.0.0

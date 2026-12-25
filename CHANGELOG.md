@@ -8,33 +8,39 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
-- Authenticated mode, off by default. A network key turns it on
+- Authenticated mode. A network key turns it on
   (`Builder::withNetworkKey()` or `LoRaMeshProtocolConfig::setNetworkKey()`),
-  there is no second switch. Every frame carries a 4-byte AES-CMAC tag made
-  with a 16-byte network key and bound to the network, the manager, the
-  superframe and the slot. The sync beacon grows to 29 bytes and carries a
-  network time. The largest payload is 4 bytes smaller
-  (`GetMaxDataPayloadSize()`). New: `SetSecurityEventCallback()`,
-  `GetSecurityStats()`, `GetSecurityMode()`, `withSecurityStore()`,
-  `withSecurityRecordRecovery()`. The mode authenticates frames and does not
-  encrypt them. Its limits are listed in the README. With the mode off the
-  frames and the behaviour are unchanged.
+  there is no second switch, and a node without a key behaves as before.
+  Every frame carries a 4-byte AES-CMAC tag made with a 16-byte network key
+  and bound to the network, the manager, the superframe and the slot. The
+  sync beacon grows to 29 bytes and carries a network time. The largest
+  payload is 4 bytes smaller (`GetMaxDataPayloadSize()`). New:
+  `SetSecurityEventCallback()`, `GetSecurityStats()`, `GetSecurityMode()`,
+  `withSecurityStore()`, `withSecurityRecordRecovery()`. The mode
+  authenticates frames and does not encrypt them. Its limits are listed in
+  the README.
+- Timing proof of the mode: the join answer on its last hop carries 6 more
+  bytes (25 bytes on the air) that say where in its slot the sponsor heard
+  the join request and how long ago. The joining node computes the
+  sponsor's schedule from them on its own clock, so recorded beacons and a
+  late answer do not move it.
 - Replay limit of the mode: a recorded frame is accepted at most
-  `E0 + 2 × drift` late, with E0 the slot duration less the guard time and
-  drift 40 ppm of the time since the node last proved its timing. A member
-  renews that proof with one join request and one answer after three
-  quarters of 12,500 slot times and stays in the network meanwhile. A
-  beacon that would put the superframe later than the limit is refused, and
-  one that puts it earlier is always followed.
+  `guard time + 2 × drift` late, with drift 40 ppm of the time since the
+  node last proved its timing. A member renews that proof with one join
+  request and one answer after three quarters of 12,500 slot times and stays
+  in the network meanwhile. A beacon that would put the superframe later
+  than the limit is refused, and one that puts it earlier is always
+  followed. After two refused beacons in a row the node joins again
+  (`kBeaconsTooLate`). A member joins again after a change of manager.
 - `Validate()` refuses a network key on a node that sleeps unless its sleep
   clock is good enough for the timing renewal: at most 41 ppm with the
   default largest superframe (a 32 kHz crystal).
 - With a network key `LONG_RANGE` at SF12 uses a 31-byte packet (30 without
   a key), because its slot must hold a routing table frame with a tag.
-- The code of authenticated mode is compiled only with
-  `LORAMESHER_ENABLE_AUTHENTICATED_MODE=1` (default 0). In a build without
-  it `withNetworkKey()` and `setNetworkKey()` do not compile, and the error
-  names the flag.
+- The code of authenticated mode is part of every build.
+  `LORAMESHER_ENABLE_AUTHENTICATED_MODE=0` leaves it out and saves about
+  29 kB of flash. In such a build `withNetworkKey()` and `setNetworkKey()`
+  do not compile, and the error names the flag.
 - Resume snapshots of a node in authenticated mode use format version 7
   and are 39 bytes longer. Snapshots of a node with the mode off stay at
   version 6.

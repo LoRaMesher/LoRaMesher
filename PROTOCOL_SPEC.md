@@ -821,7 +821,7 @@ All messages use little-endian byte order and are serialized using the following
 
 ### 3.4 Authenticated Mode
 
-Authenticated mode adds a 4-byte authentication tag to every frame. The tag is made with a 16-byte network key that is installed on every node. The mode is off by default. With the mode off, the frames are the frames of the sections above, byte for byte, and no code of this section runs. The code of the mode is part of a build only when it is compiled with `LORAMESHER_ENABLE_AUTHENTICATED_MODE=1`. A node built without it that is configured for the mode does not start.
+Authenticated mode adds a 4-byte authentication tag to every frame. The tag is made with a 16-byte network key that is installed on every node. A node that has a network key runs in the mode. A node without one sends and accepts the frames of the sections above, byte for byte, and no code of this section runs. There is no other switch. The code of the mode is part of every build unless the library is compiled with `LORAMESHER_ENABLE_AUTHENTICATED_MODE=0`, which leaves it out to save flash. In such a build the functions that take a network key do not compile.
 
 The mode authenticates frames. It does not hide them: every header and every payload stays readable by anyone with a LoRa receiver. Section 3.4.9 lists what the mode does not do.
 
@@ -885,15 +885,15 @@ A receiver handles a beacon that verified as follows:
 |--------|--------|
 | `net_time` not above the last beacon the node followed | Refused. A beacon of a time the node followed already gives nothing, whoever sends it and whenever. |
 | `net_time` more than 1 superframe below the node's own clock | Refused |
-| Same manager, `net_time` at most 1 superframe above the node's own clock | Followed if its timing is inside the timing budget (Section 3.4.3.1): the node sets its time and its timing to it. Refused when it is too late. |
+| Same manager, `net_time` at most 1 superframe above the node's own clock | Followed if its timing is inside the timing budget (Section 3.4.3.1): the node sets its time and its timing to it. Refused when it is too late. After two such beacons in a row the node joins again with a new challenge. |
 | Same manager, 65,536 or more ahead | The node raises `kTimeJumpNeedsRejoin`, leaves and joins again |
 | Another manager or another term of the same network, first beacon | Held: nothing changes, the node waits |
 | The same candidate again with the same or a lower `net_time` | Held as before: a copy of the first beacon does not stand in for the second |
-| The same candidate again with a higher `net_time` | Followed if its timing is inside the timing budget. Outside it, a node that lost its manager joins the new one with a new challenge, and any other node refuses the beacon. |
+| The same candidate again with a higher `net_time` | The node takes the candidate as its manager and joins it with a new challenge (Section 3.4.6). A beacon cannot show where the schedule of another manager or term lies against the node's own, so that schedule is taken only with the timing proof of a join answer. |
 | Another `network_id` | Ignored |
 | Heard by a node that is in no network | Followed as a candidate. The node sends only its JOIN_REQUEST until the join answer verifies. |
 
-A change of manager therefore takes two beacons per hop.
+A change of manager therefore takes two beacons per hop and one join exchange per member.
 
 A manager judges the beacon of another manager of its own network (Section 5.9) by the same table before it looks at the addresses:
 
@@ -911,44 +911,67 @@ A member that heard the beacon of the current superframe handles no further beac
 
 The clock of a node runs on while it sleeps or misses beacons. A node never goes back in time: after 8 superframes of sleep it follows the beacon of the superframe its clock expects, and refuses a beacon that was recorded before or during the sleep.
 
-##### 3.4.3.1 Timing budget and replay limit
+##### 3.4.3.1 Timing proof, timing budget and replay limit
 
-A beacon with a valid tag and a new network time can still be a recorded copy that arrives late. A copy can only arrive later than the original. A joined node therefore follows a beacon that puts the superframe **earlier** than its own clock at any distance, and limits how much **later** beacons may put it, in total, since it last proved its timing.
+A beacon with a valid tag and a new network time can still be a recorded copy that arrives late. A copy can only arrive later than the original. A node therefore needs one measurement of its timing that a recorded frame cannot give, and a limit on what beacons may change after that measurement.
 
-The node keeps two numbers from its last join answer under a new challenge on:
+**Timing proof.** The measurement is the join exchange (Section 3.4.6). The node notes the tick at which its `JOIN_REQUEST` starts. The sponsor is the node that hears the request on its first hop. It notes at which offset in its own slot the request started. In the final `JOIN_RESPONSE` it reports that offset, the time that passed since then on its own clock, and its distance to the manager. The tag covers the three values and the challenge. The challenge is new, so the values belong to this request and to no earlier one.
 
-- `shift`: the sum of all corrections its schedule took from beacons (positive: later).
-- `drift`: the largest honest error of its clock. 40 ppm of the time awake (two crystals of 20 ppm), and for time asleep the error of the sleep clock from the deep sleep policy plus 20 ppm.
+From them the node computes where the sponsor's slots lie on its own tick counter:
+
+`sponsor slot start = request tick - rx_offset + floor((age + rx_offset) / slot duration) × slot duration`
+
+The slot number of the answer then gives the start of the sponsor's superframe. The node counts its network time and its slots from that schedule from then on.
+
+- Nothing the node heard between its request and the answer enters the result.
+- An answer that is delivered late gives the same result, because the sponsor measured the age and the arrival does not count.
+- A request that reaches the sponsor late makes the offset larger. The node then puts its schedule earlier than the sponsor's, never later.
+- A node sends each challenge once, so the tick it noted is the tick the sponsor measured.
+- An accepted answer whose age is longer than the time the node waited for it is refused and counted in `timing_proof_refused`.
+
+When the proven schedule is less than half a guard time from the node's own, the node keeps its schedule and books the difference as `shift`. Otherwise it moves its superframe to the proven one.
+
+**Timing budget.** After a proof the node keeps two numbers:
+
+- `shift`: the sum of all corrections its schedule took from beacons since the proof (positive: later). An earlier correction lowers it.
+- `drift`: the largest honest error of its clock since the proof, kept in microseconds. It holds 40 ppm of the time awake (two crystals of 20 ppm), for time asleep the error of the sleep clock from the deep sleep policy plus 20 ppm, 3 ms for the resolution of the proof, and 40 ppm of the wait between request and answer.
 
 The offset of a beacon is the start of the superframe by the beacon less the start by the node's own clock, counted in whole superframes from the last beacon it followed. A copy of a beacon the node missed is late by whole superframes.
 
-| Beacon of a new network time | Result |
+| Beacon of a new network time, same manager and term | Result |
 |--------|--------|
 | Offset zero or negative | Followed |
-| Offset positive and `shift + offset <= E0 + drift` | Followed |
+| Offset positive and `shift + offset <= guard time + drift` | Followed |
 | Offset positive and larger | Refused, counted in `beacon_late` |
+| The second such beacon in a row | The node raises `kBeaconsTooLate`, counts `late_beacon_rejoins` and joins again with a new challenge |
 
-`E0 = slot duration - guard time` is the timing error a join leaves: a `JOIN_REQUEST` is accepted only while it starts in the slot of its stamp, and the joiner sends it one guard time after its slot start.
+The guard time is the timing error that two nodes of a network tolerate between them anyway, so it is what beacons may move a schedule in total.
+
+Two late beacons in a row mean that the manager is there and that its beacons do not fit the budget of this node. That happens after a join request that reached the sponsor late, which put the node early, and with a sleep clock that is worse than the deep sleep policy says. The node does not wait for the end of its budget and starts no election. It joins again, which proves its timing anew. One late beacon between beacons that fit changes nothing.
+
+**Change of the superframe length.** The manager changes the superframe length only with the beacon that opens a superframe. For the beacon right after one the node followed, the node counts with its own length, and the offset is exact. After missed beacons the lengths in between are not known. The node then counts every missed superframe with the shorter of its own length and the announced one, which is the latest place the beacon can have, and an offset that comes out negative lowers no `shift`. A member that misses beacons around a change of the length can therefore see true beacons as late and join again.
 
 **Replay limit.** The schedule of a node is never later than
 
-`B = E0 + 2 × drift`
+`B = guard time + 2 × drift`
 
-behind the network. A recorded frame is accepted only in the slot of its stamp as the receiver counts slots, so B is how late a recorded frame can be accepted. With a 1 s slot and a 50 ms guard time E0 is 950 ms, and B stays below `Bmax = E0 + one slot` = 1,950 ms. With the 250 ms slots of `BALANCED` E0 is 200 ms and Bmax 450 ms. A limit below one slot needs the sponsor to report at what offset in the slot it heard the join request. This version does not have that field.
+behind the schedule its sponsor had at the proof. A recorded frame is accepted only in the slot of its stamp as the receiver counts slots, so B is how late a recorded frame can be accepted by a node whose sponsor is the manager. With a guard time of 50 ms B is 56 ms right after a proof. It grows with the drift, and the node proves its timing again before twice the drift passes one slot, so B stays below `Bmax = guard time + one slot`: 1,050 ms with a 1 s slot, 300 ms with the 250 ms slots of `BALANCED`.
 
-**Renewal.** Twice the drift reaches one slot after 12,500 slot times at 40 ppm. From three quarters of that time on a member sends a `JOIN_REQUEST` with a new challenge towards the manager, through its next hop, and stays a member. The final answer under that challenge (Section 3.4.6) sets `shift` and `drift` to zero. The member keeps its floor, its control slot, its data slots and its routes. It repeats the request every 4 superframes until it is answered. If twice the drift would pass one slot with no answer, the node raises `kTimingBudgetRenewal`, leaves and joins again.
+**Renewal.** Twice the drift reaches one slot after 12,500 slot times at 40 ppm. From three quarters of that time on a member sends a `JOIN_REQUEST` with a new challenge towards the manager, through its next hop, and stays a member. The final answer under that challenge is a new timing proof. A member takes it only from a sponsor that is nearer to the manager than itself (the `distance` of the answer is below its own, which is the hop count of the beacon it follows plus one). The member keeps its floor, its control slot, its data slots and its routes. It repeats the request every 4 superframes until it is answered, and stays awake for 2 superframes after each request. If twice the drift would pass one slot with no answer, the node raises `kTimingBudgetRenewal`, leaves and joins again.
 
-| Network | Slot | Time between renewals | Airtime of one renewal per hop |
+| Network | Slot | Time between renewals | Airtime of one renewal on the last hop |
 |--------|------|------|------|
-| `BALANCED`, SF7 | 250 ms | 39 minutes (34 superframes of 272 slots) | 0.11 s |
-| SF10, 44 slots | 900 ms | 2.3 hours (213 superframes) | 0.70 s |
-| `LONG_RANGE`, SF12 | 1,750 ms | 4.6 hours (22 superframes of 414 slots) | 2.6 s |
+| `BALANCED`, SF7 | 250 ms | 39 minutes (34 superframes of 272 slots) | 0.12 s |
+| SF10, 44 slots | 900 ms | 2.3 hours (213 superframes) | 0.78 s |
+| `LONG_RANGE`, SF12 | 1,750 ms | 4.6 hours (22 superframes of 414 slots) | 2.8 s |
 
-**Sleeping nodes.** A sleep clock of 3,000 ppm uses the budget up in 165 slot times. `Validate()` refuses a network key on a node that sleeps (deep sleep policy on, or a prepare-sleep callback) when the sleep clock uses the budget up in fewer than 16 of the largest superframes: `500,000 / ((sleep clock ppm + 20) × max_superframe_slots) < 16`. With 512 slots the sleep clock must be within 41 ppm, which a 32 kHz crystal is. The larger of `clock_drift_ppm` and `calibrated_drift_ppm` counts.
+**Sleeping nodes.** A sleep clock of 3,000 ppm uses the budget up in 165 slot times. `Validate()` refuses a network key on a node that sleeps (deep sleep policy on, or a prepare-sleep callback) when the sleep clock uses the budget up in fewer than 16 of the largest superframes: `500,000 / ((sleep clock ppm + 20) × max_superframe_slots) < 16`. With 512 slots the sleep clock must be within 41 ppm, which a 32 kHz crystal is. The larger of `clock_drift_ppm` and `calibrated_drift_ppm` counts. A sleep clock that is worse than its declared figure puts the true beacon outside the budget, and the node joins again after two such beacons.
+
+A sponsor must be awake in the discovery slots to hear a request. A member that deep-sleeps every superframe is not, so a node whose only neighbours towards the manager deep-sleep can neither join nor renew.
 
 **Listening.** The bound holds whatever the node hears, so a member needs no wider receive window than its sync band. A sleeping node wakes with its usual margin. It follows the first beacon of a new network time that passes the table, and the beacon it followed before the sleep gives it nothing.
 
-**Over several hops.** E0 is measured against the node that heard the join request first, and that node can be late by its own B. In the worst case the bounds add up along the hops. An earlier true beacon takes the lateness back at once.
+**Over several hops.** Each proof is taken against the sponsor, and a member renews only against a node nearer to the manager, so the proofs of a network form a chain that ends at the manager. While the routes stay as they are, a node h hops from the manager is at most `h × (guard time + 2 × drift)` behind it. An earlier true beacon takes lateness back at once. For a network whose routes change between renewals the sum is argued from the chain and is not tested.
 
 #### 3.4.4 What a node sends and accepts
 
@@ -969,15 +992,29 @@ A node that captured a snapshot and then stays awake erases it from the state st
 
 #### 3.4.6 Joining
 
-The `JOIN_REQUEST` of a node in authenticated mode carries a 4-byte challenge as additional information, so it is 20 bytes on the air. The challenge is a counter: 3 bytes of a boot number that is written to flash before the first join after each boot or resume, and 1 byte that counts requests. It never repeats under one key.
+The `JOIN_REQUEST` of a node in authenticated mode carries a 4-byte challenge as additional information, so it is 20 bytes on the air. The challenge is a counter: 3 bytes of a boot number that is written to flash before the first join after each boot or resume, and 1 byte that counts requests. It never repeats under one key. The boot number does not start again after 16,777,215: a node that reaches it makes no further challenge, raises `kJoinChallengesExhausted` and needs a new key to join.
 
-The tag of the final `JOIN_RESPONSE` (the one addressed to the joining node) uses context domain 0x03 and the challenge as `extra`. The joining node accepts the answer only with its own pending challenge. A recorded answer to an earlier request fails the check.
+A node sends each challenge in one frame, once. A request that was not sent in its slot is made again with a new challenge.
 
-A sponsor remembers the challenges of the 3 most recent requests it heard directly. It sends a final answer only for a challenge it holds.
+A sponsor remembers the 3 most recent requests it heard directly: the challenge, the tick at which the request started and its offset in the slot. It sends a final answer only for a request it holds. Only requests whose tag verified enter this table, and a new request of the same joiner replaces its entry.
+
+The final `JOIN_RESPONSE` (the one addressed to the joining node) carries the timing proof of Section 3.4.3.1:
+
+| Offset | Size | Field | Notes |
+|--------|------|-------|-------|
+| 0 | 15 | join response | Type 0xC3, `payload_size` 19 |
+| 15 | 2 | rx_offset_ms | Offset of the start of the request in the sponsor's slot |
+| 17 | 3 | age_ms | Time from the start of the request to the start of this answer, on the sponsor's clock |
+| 20 | 1 | distance | Hops from the sponsor to the manager, 0 for the manager itself |
+| 21 | 4 | tag | Context domain 0x03, the challenge as `extra` |
+
+It is 25 bytes on the air. A join answer on any earlier hop is an ordinary frame of 19 bytes. A sponsor drops the answer when the age does not fit its 3 bytes (4.6 hours). The discovery subslots are sized for the 25-byte answer.
+
+The joining node accepts the answer only with its own pending challenge. A recorded answer to an earlier request fails the check. An answer to the request just before the pending one is a true frame that came late: it is ignored, counted in `join_stale`, and does not count as a failed check. The node hands the answer to the protocol as the plain 15-byte frame.
 
 #### 3.4.7 Mixed networks
 
-A node in authenticated mode and a node with the mode off ignore each other. Neither joins the other's network. A node in authenticated mode that hears only a plain network creates its own network next to it after the discovery timeout.
+A node with a network key and a node without one ignore each other. Neither joins the other's network, and neither accepts a frame of the other. A node in authenticated mode that hears only a plain network creates its own network next to it after the discovery timeout.
 
 Each side reports the other once: `kPlainNetworkOnChannel` after plain frames in 3 superframes in a row, `kProtectedNetworkOnChannel` on a node with the mode off (only if a callback is set). Two networks with different keys count each other's frames as failed checks.
 
@@ -994,12 +1031,15 @@ A stored record that cannot be decoded (wrong size, magic, version or CRC) stops
 - One device cannot be removed. To exclude a device, a new key must be installed on all the others. There is no key change over the air.
 - The tag has 4 bytes. One forged frame is accepted with a chance of 1 in 4 billion per attempt. A node only counts the failed checks that it hears itself.
 - Jamming, traffic analysis (who sends, when, how much) and a relay that repeats a frame inside its own slot are outside the protection.
-- A recorded frame can be accepted up to `B = E0 + 2 × drift` late (Section 3.4.3.1): almost one slot after a join, and less than two slots at any time. Whoever keeps the true beacons away from a node can feed it recorded ones a little later each time inside that limit. Each frame is still accepted only once.
-- Over several hops the limit can add up, because each node proves its timing against its neighbour.
+- A node that holds the key and misbehaves is not detected. As a sponsor it can report any timing in a join answer.
+- A recorded frame can be accepted up to `B = guard time + 2 × drift` late (Section 3.4.3.1): one guard time and a few milliseconds after a timing proof, and less than one guard time and one slot at any time. Whoever keeps the true beacons away from a node can feed it recorded ones a little later each time inside that limit. Each frame is still accepted only once.
+- Over several hops the limits add up along the chain of sponsors. The sum is tested for one hop and argued for more.
+- The age of a timing proof is measured on the sponsor's clock. A sponsor that light-sleeps between the request and its answer adds the error of its sleep clock over that time.
+- After a change of manager every member joins again, in the discovery slots.
 - A node that powers up waits two superframes after joining before it exchanges data.
 - The key lives in the flash of the device. Protecting the flash is the job of the platform.
 - A key must not be installed a second time. The record of a node keeps the terms of one key only, so under an earlier key the terms start again at 1 and frames recorded under it carry valid times again.
-- A node that sleeps on a clock worse than the condition of Section 3.4.3.1 cannot use the mode. A renewal between neighbours in the control slot would allow it and is not in this version.
+- A node that sleeps on a clock worse than the condition of Section 3.4.3.1 cannot use the mode. A node behind neighbours that deep-sleep cannot join or renew.
 
 ---
 
