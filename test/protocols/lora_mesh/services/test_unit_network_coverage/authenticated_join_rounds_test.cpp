@@ -613,6 +613,22 @@ TEST_F(AuthenticatedJoinRoundsTest, TwoRecordedNetworksDoNotHideTheLiveOne) {
     EXPECT_EQ(dead_rounds, 2);
 }
 
+/**
+ * Rule B4. A round that ends without an answer leaves the engine with no
+ * network at once, before the protocol task starts discovery again. Until
+ * then the node seals nothing for the network that did not answer.
+ * Lean: not modelled.
+ */
+TEST_F(AuthenticatedJoinRoundsTest, UnansweredRoundLeavesNoContextAtOnce) {
+    HearBeacon(security::MakeNetTime(1, 0));
+    ASSERT_EQ(service_->GetState(), State::JOINING);
+    ASSERT_TRUE(engine_->gate().tentative());
+    mock_->advanceTime(service_->GetJoinTimeout() + 1);
+    ASSERT_TRUE(service_->PerformJoining(service_->GetJoinTimeout()));
+    ASSERT_EQ(service_->GetState(), State::FAULT_RECOVERY);
+    ExpectNoContext();
+}
+
 }  // namespace test
 }  // namespace lora_mesh
 }  // namespace protocols

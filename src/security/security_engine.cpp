@@ -174,6 +174,10 @@ Result SecurityEngine::Init(const Key128& network_key,
     record_ = record;
     first_term_base_ = random_term & kRandomTermMask;
     fail_counter_.Reset(record_.fail_stored);
+    {
+        std::lock_guard<std::mutex> lock(stats_mutex_);
+        stats_.fail_count = fail_counter_.count();
+    }
     join_challenge_.Restart();
     return Result::Success();
 }

@@ -1758,6 +1758,127 @@ TEST_F(AuthenticatedModeNetworkTests, SenderLateInItsSlotKeepsTheFrameQueued) {
 }
 
 /**
+ * @brief Rule B7, the start limit on the receiving side. A frame that
+ * starts on the air late in a data receive slot of the member is refused before
+ * its tag is checked and counted as a late start. The same frame at the
+ * start of the slot gets to the tag check.
+ * Lean: not modelled.
+ */
+TEST_F(AuthenticatedModeNetworkTests, FrameLateInAReceiveSlotIsRefused) {
+    using SlotType = types::protocols::lora_mesh::SlotAllocation::SlotType;
+    auto& manager =
+        CreateAuthenticatedNode("Manager", 0x1001, NodeRole::NETWORK_MANAGER);
+    auto& node = CreateAuthenticatedNode("Node", 0x1002, NodeRole::NODE_ONLY);
+    auto& forger = CreateNode("Forger", 0x1066, NodeRole::NODE_ONLY);
+    SetLinkStatus(manager, node, true);
+    SetLinkStatus(forger, node, true);
+    SetLinkStatus(forger, manager, false);
+    StartUntilManager(manager);
+    ASSERT_TRUE(StartNode(node));
+    ASSERT_TRUE(WaitUntilJoined(node, manager));
+    ExpectDelivery(node, manager);
+    ExpectDelivery(manager, node);
+    ASSERT_FALSE(HasFatalFailure());
+
+    const int rx_slot = FirstSlotOfType(node, SlotType::RX);
+    ASSERT_GE(rx_slot, 0) << "the member has no data receive slot";
+    auto data = DataMessage::Create(node.address, manager.address,
+                                    manager.address, {0x0D, 0x0E});
+    ASSERT_TRUE(data.has_value());
+    const std::vector<uint8_t> frame =
+        WithWrongTag(*data->ToBaseMessage().Serialize());
+    const uint32_t airtime =
+        GetTimeOnAirOverhead(static_cast<uint8_t>(frame.size()));
+    const uint32_t guard_ms = GetGuardTime(node);
+    const uint32_t slot_ms = node.protocol->GetSlotDuration();
+    // Later than two guard times and the latency budget of 100 ms, with
+    // room for the node's lateness bound, and it still ends in the slot
+    const uint32_t late_ms = 2 * guard_ms + 100 + 100;
+    ASSERT_LT(late_ms + airtime + 40, slot_ms) << "the slot is too short";
+
+    // At the start of the slot the frame gets to the tag check
+    ASSERT_TRUE(WaitForSlotStart(node, rx_slot));
+    security::SecurityStats before = node.protocol->GetSecurityStats();
+    Step(12);
+    virtual_network_.TransmitMessage(forger.address, frame);
+    Step(airtime + 12);
+    ASSERT_EQ(node.protocol->GetCurrentSlot(), rx_slot);
+    security::SecurityStats after = node.protocol->GetSecurityStats();
+    EXPECT_EQ(after.rx_late_start, before.rx_late_start);
+    EXPECT_EQ(after.rx_auth_failed, before.rx_auth_failed + 1);
+
+    // Late in the slot it is refused before that
+    ASSERT_TRUE(WaitForSlotStart(node, rx_slot));
+    before = node.protocol->GetSecurityStats();
+    Step(late_ms);
+    virtual_network_.TransmitMessage(forger.address, frame);
+    Step(airtime + 12);
+    ASSERT_EQ(node.protocol->GetCurrentSlot(), rx_slot);
+    after = node.protocol->GetSecurityStats();
+    EXPECT_EQ(after.rx_late_start, before.rx_late_start + 1);
+    EXPECT_EQ(after.rx_auth_failed, before.rx_auth_failed);
+}
+
+/**
+ * @brief Rule F2, the write of the failed check count. A member that has
+ * counted 1,023 failed checks sees one more. The count is written to its
+ * store in a sleep slot, by the protocol task, and counted as a deferred
+ * write.
+ * Lean: not modelled.
+ */
+TEST_F(AuthenticatedModeNetworkTests, FailedCheckCountIsWrittenInASleepSlot) {
+    using SlotType = types::protocols::lora_mesh::SlotAllocation::SlotType;
+    auto& manager =
+        CreateAuthenticatedNode("Manager", 0x1001, NodeRole::NETWORK_MANAGER);
+    auto& node = CreateAuthenticatedNode("Node", 0x1002, NodeRole::NODE_ONLY);
+    auto& forger = CreateNode("Forger", 0x1066, NodeRole::NODE_ONLY);
+    SetLinkStatus(manager, node, true);
+    SetLinkStatus(forger, node, true);
+    SetLinkStatus(forger, manager, false);
+    StartUntilManager(manager);
+    ASSERT_TRUE(StartNode(node));
+    ASSERT_TRUE(WaitUntilJoined(node, manager));
+
+    // The node restarts with 1,023 failed checks in its record
+    ShutdownNode(node);
+    security::SecurityRecord record;
+    ASSERT_TRUE(stores_[node.address]->Load(record));
+    record.fail_stored = 1023;
+    ASSERT_TRUE(stores_[node.address]->Store(record));
+    ASSERT_TRUE(BootNode(node));
+    ASSERT_TRUE(WaitUntilJoined(node, manager, 20));
+    ExpectDelivery(node, manager);
+    ExpectDelivery(manager, node);
+    ASSERT_FALSE(HasFatalFailure());
+    ASSERT_GE(FirstSlotOfType(node, SlotType::SLEEP), 0)
+        << "the member has no sleep slot";
+    const int listen_slot = FirstSlotOfType(node, SlotType::RX);
+    ASSERT_GE(listen_slot, 0) << "the member has no data receive slot";
+    ASSERT_EQ(node.protocol->GetSecurityStats().deferred_writes, 0u);
+    ASSERT_EQ(node.protocol->GetSecurityStats().fail_count, 1023u);
+
+    auto data = DataMessage::Create(node.address, manager.address,
+                                    manager.address, {0x0D, 0x0E});
+    ASSERT_TRUE(data.has_value());
+    const std::vector<uint8_t> frame =
+        WithWrongTag(*data->ToBaseMessage().Serialize());
+    ASSERT_TRUE(WaitForSlotStart(node, listen_slot));
+    Step(12);
+    virtual_network_.TransmitMessage(forger.address, frame);
+    Step(GetTimeOnAirOverhead(static_cast<uint8_t>(frame.size())) + 12);
+    ASSERT_EQ(node.protocol->GetCurrentSlot(), listen_slot);
+    // Not while the frame is handled
+    ASSERT_EQ(node.protocol->GetSecurityStats().fail_count, 1024u);
+    ASSERT_TRUE(stores_[node.address]->Load(record));
+    EXPECT_EQ(record.fail_stored, 1023u);
+
+    Step(GetSuperframeDuration(node) * 2);
+    EXPECT_EQ(node.protocol->GetSecurityStats().deferred_writes, 1u);
+    ASSERT_TRUE(stores_[node.address]->Load(record));
+    EXPECT_EQ(record.fail_stored, 1024u);
+}
+
+/**
  * @brief Rule B7, the renewal of the timing budget. A relay between the
  * manager and a leaf renews its budget several times while one message a
  * superframe crosses it in each direction. The relay never leaves normal
