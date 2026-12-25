@@ -60,6 +60,31 @@ enum class OpenStatus : uint8_t {
     kAuthFailed,    ///< The tag did not verify
 };
 
+/// A short word for a status, as the log prints it
+constexpr const char* OpenStatusName(OpenStatus status) {
+    switch (status) {
+        case OpenStatus::kAccepted:
+            return "accepted";
+        case OpenStatus::kPlain:
+            return "plain";
+        case OpenStatus::kMalformed:
+            return "malformed";
+        case OpenStatus::kIgnored:
+            return "not_for_node";
+        case OpenStatus::kCheckCap:
+            return "check_cap";
+        case OpenStatus::kGateRefused:
+            return "gate";
+        case OpenStatus::kAuthFailed:
+            return "bad_tag";
+    }
+    return "unknown";
+}
+
+/// Join answers that do not verify under one open challenge before the
+/// node reports them
+constexpr uint16_t kJoinAnswersNotVerifiedNotice = 64;
+
 /// Size of the engine's part of a resume snapshot, in bytes
 constexpr size_t kEngineSnapshotSize = 39;
 
@@ -500,6 +525,9 @@ class SecurityEngine {
     std::optional<ProvenTiming> proof_;
     uint8_t distance_ = kUnknownDistance;
     bool challenges_reported_ = false;
+    /// Last hops of join answers that did not verify under the challenge
+    /// that is open now
+    uint16_t answers_not_verified_ = 0;
     /// The count of failed checks waits to be written
     bool fail_flush_due_ = false;
 

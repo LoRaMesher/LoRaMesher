@@ -43,6 +43,11 @@ enum class SecurityEvent : uint8_t {
     /// No join challenge is left under this key: the node cannot join
     /// again until it gets a new network key
     kJoinChallengesExhausted,
+    /// 64 last hops of join answers did not verify while one challenge of
+    /// this node was open. Answers to other nodes count as well, so it is
+    /// normal while many nodes join and a sign of forged answers otherwise.
+    /// Counted in RAM. The value is the count.
+    kJoinAnswersNotVerified,
 };
 
 /// Counters of the authenticated mode, all since the node was configured

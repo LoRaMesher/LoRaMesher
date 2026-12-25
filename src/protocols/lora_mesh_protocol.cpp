@@ -681,10 +681,10 @@ void LoRaMeshProtocol::DispatchReceivedMessage(const BaseMessage& message,
         // line has its type byte and its size, and why it was not opened
         LOG_INFO(
             "PKT_RX_REFUSED type=0x%02X size=%u rssi=%.1f snr=%.1f "
-            "status=%u",
+            "reason=%s",
             air_type, static_cast<unsigned>(air_size),
             static_cast<double>(rssi), static_cast<double>(snr),
-            static_cast<unsigned>(status));
+            security::OpenStatusName(status));
         return;
     }
     auto plain = BaseMessage::CreateFromSerialized(*frame);

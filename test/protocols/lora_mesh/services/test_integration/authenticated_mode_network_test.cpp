@@ -2024,6 +2024,11 @@ TEST_F(AuthenticatedModeNetworkTests,
         EXPECT_EQ(line.find("src="), std::string::npos) << line;
         EXPECT_EQ(line.find("dst="), std::string::npos) << line;
         EXPECT_EQ(line.rfind("PKT_RX_REFUSED type=0x", 0), 0u) << line;
+        // The reason is a word
+        const size_t reason = line.find(" reason=");
+        ASSERT_NE(reason, std::string::npos) << line;
+        EXPECT_TRUE(std::isalpha(static_cast<unsigned char>(line[reason + 8])))
+            << line;
     }
     EXPECT_GT(refused, 0u);
 }

@@ -299,6 +299,18 @@ OpenStatus Receive(TestNode& node, const std::vector<uint8_t>& frame,
     return status;
 }
 
+/// Expects that a refused frame holds no decrypted byte: all zero but the
+/// type, the size and the tag
+void ExpectWiped(const std::vector<uint8_t>& left, size_t frame_size,
+                 size_t tag_size = kTagSize) {
+    ASSERT_EQ(left.size(), frame_size);
+    for (size_t i = 0; i + tag_size < left.size(); ++i) {
+        if (i != 4 && i != 5) {
+            EXPECT_EQ(left[i], 0u) << "byte " << i;
+        }
+    }
+}
+
 /// The manager's beacon of superframe @p index, sealed
 std::vector<uint8_t> Beacon(TestNode& manager, uint32_t index) {
     Sent sent =
@@ -631,12 +643,7 @@ TEST_F(SecurityEngineTest, AnswerForAnotherNodesChallengeIsRefused) {
     EXPECT_EQ(Receive(node_a_, answer.frame, 0, 4, 10, &left),
               OpenStatus::kIgnored);
     // Nothing of the decrypted answer is left in the buffer
-    ASSERT_EQ(left.size(), answer.frame.size());
-    for (size_t i = 0; i + kTagSize < left.size(); ++i) {
-        if (i != 4 && i != 5) {
-            EXPECT_EQ(left[i], 0u) << "byte " << i;
-        }
-    }
+    ExpectWiped(left, answer.frame.size());
     EXPECT_EQ(node_a_.engine->GetStats().join_other_answers, 1u);
     EXPECT_EQ(node_a_.engine->GetStats().rx_auth_failed, 0u);
     EXPECT_EQ(node_a_.engine->GetStats().fail_count, 0u);
@@ -690,7 +697,9 @@ TEST_F(SecurityEngineTest, AnswerWithThisChallengeForAnotherAddressIsRefused) {
             frame[1] = static_cast<uint8_t>(kNodeB >> 8);
         },
         challenge_bytes);
-    EXPECT_EQ(Receive(node_a_, for_b, 0, 4), OpenStatus::kMalformed);
+    std::vector<uint8_t> left;
+    EXPECT_EQ(Receive(node_a_, for_b, 0, 4, 10, &left), OpenStatus::kMalformed);
+    ExpectWiped(left, for_b.size());
     EXPECT_FALSE(node_a_.engine->gate().joined());
     EXPECT_EQ(node_a_.engine->GetStats().join_other_answers, 0u);
 
@@ -1116,7 +1125,10 @@ TEST_F(SecurityEngineTest, BeaconChecksComeBeforeTheTag) {
     // tag, since the hash is encrypted, and is no failed check
     const std::vector<uint8_t> other_hash = RemadeBeacon(
         beacon, [](std::vector<uint8_t>& frame) { frame[7] ^= 0x01; });
-    EXPECT_EQ(Receive(node_a_, other_hash, 0, 0), OpenStatus::kGateRefused);
+    std::vector<uint8_t> left;
+    EXPECT_EQ(Receive(node_a_, other_hash, 0, 0, 10, &left),
+              OpenStatus::kGateRefused);
+    ExpectWiped(left, other_hash.size(), kBeaconTagSize);
     EXPECT_EQ(node_a_.engine->GetStats().fail_count, 2u);
     EXPECT_EQ(Receive(node_a_, beacon, 0, 0), OpenStatus::kAccepted);
 }
@@ -1756,8 +1768,12 @@ TEST_F(SecurityEngineTest, AnswerOlderThanTheWaitIsRefused) {
     g_base_ms -= 500;
     ASSERT_EQ(HearBeacon(node_a_, beacon1, 1).verdict, BeaconVerdict::kFollow);
     const uint32_t calls = FrameTagger::TotalCmacCalls();
-    EXPECT_EQ(Receive(node_a_, answer.frame, 1, 4), OpenStatus::kGateRefused);
+    std::vector<uint8_t> left;
+    EXPECT_EQ(Receive(node_a_, answer.frame, 1, 4, 10, &left),
+              OpenStatus::kGateRefused);
     g_base_ms += 500;
+    // The answer verified and is refused: nothing decrypted is left
+    ExpectWiped(left, answer.frame.size());
     // The tag was checked and is good: the timing is what does not fit
     // One computation for the keystream and one for the tag
     EXPECT_EQ(FrameTagger::TotalCmacCalls(), calls + 2);
@@ -1806,7 +1822,10 @@ TEST_F(SecurityEngineTest, JoinAnswerWithTheWrongShapeIsRefused) {
                     });
     ASSERT_EQ(without_proof.size(), 19u);
     const uint32_t malformed = node_a_.engine->GetStats().rx_malformed;
-    EXPECT_EQ(Receive(node_a_, without_proof, 3, 8), OpenStatus::kMalformed);
+    std::vector<uint8_t> left;
+    EXPECT_EQ(Receive(node_a_, without_proof, 3, 8, 10, &left),
+              OpenStatus::kMalformed);
+    ExpectWiped(left, without_proof.size());
     EXPECT_EQ(node_a_.engine->GetStats().rx_malformed, malformed + 1);
     EXPECT_NE(Receive(joiner, without_proof, 3, 8), OpenStatus::kAccepted);
     EXPECT_FALSE(joiner.engine->gate().joined());
@@ -1949,7 +1968,10 @@ TEST_F(SecurityEngineTest, AnswerToTheRequestBeforeIsIgnoredWithoutAFailure) {
              PlainJoinRequest(kManager, kNodeA, kManager, 0, *challenge), 3, 7)
             .status,
         SealStatus::kSealed);
-    EXPECT_EQ(Receive(node_a_, answer.frame, 3, 9), OpenStatus::kIgnored);
+    std::vector<uint8_t> left;
+    EXPECT_EQ(Receive(node_a_, answer.frame, 3, 9, 10, &left),
+              OpenStatus::kIgnored);
+    ExpectWiped(left, answer.frame.size());
     EXPECT_EQ(node_a_.engine->GetStats().join_stale, 1u);
     EXPECT_EQ(node_a_.engine->GetStats().rx_auth_failed, 0u);
     EXPECT_EQ(node_a_.engine->fail_count(), 0u);
@@ -4569,6 +4591,103 @@ TEST_F(SecurityEngineTest, BeaconIsReadWithTheKeyAlone) {
         OpenStatus::kAuthFailed);
     for (size_t i = 7; i < copy.size() - kBeaconTagSize; ++i) {
         ASSERT_EQ(copy[i], 0) << "byte " << i;
+    }
+}
+
+// Rules E3 and R3: last hops of join answers use the checks of their slot.
+// A node with an open challenge decrypts each one it hears, so the cap is
+// what bounds that work. Lean: not modelled.
+TEST_F(SecurityEngineTest, JoinAnswersOverTheCheckCapAreNotDecrypted) {
+    const std::vector<uint8_t> beacon = NextSuperframe(0);
+    ASSERT_EQ(HearBeacon(node_a_, beacon, 0).verdict, BeaconVerdict::kFollow);
+    const std::optional<uint32_t> challenge =
+        node_a_.engine->NewJoinChallenge();
+    ASSERT_TRUE(challenge.has_value());
+    Sent request =
+        Send(node_a_,
+             PlainJoinRequest(kManager, kNodeA, kManager, 0, *challenge), 0, 3);
+    ASSERT_EQ(Receive(manager_, request.frame, 0, 3), OpenStatus::kAccepted);
+    Sent answer = Send(manager_, PlainJoinResponse(kNodeA, kManager, 0), 0, 4);
+    ASSERT_EQ(answer.status, SealStatus::kSealed);
+    ASSERT_EQ(answer.frame.size(), 25u);
+
+    // In one slot: as many frames of the shape of a last hop as the slot
+    // has checks, then the true answer
+    node_a_.engine->StartSlot();
+    for (uint8_t i = 0; i < kCap; ++i) {
+        std::vector<uint8_t> forged(25, static_cast<uint8_t>(0x40 + i));
+        forged[4] = answer.frame[4];
+        forged[5] = answer.frame[5];
+        ASSERT_EQ(node_a_.engine->Open(forged, At(0, 4) + kAirtimeMs,
+                                       kAirtimeMs, kCap),
+                  OpenStatus::kIgnored);
+    }
+    const uint32_t calls = FrameTagger::TotalCmacCalls();
+    std::vector<uint8_t> copy = answer.frame;
+    EXPECT_EQ(
+        node_a_.engine->Open(copy, At(0, 4) + kAirtimeMs, kAirtimeMs, kCap),
+        OpenStatus::kCheckCap);
+    EXPECT_EQ(FrameTagger::TotalCmacCalls(), calls);
+    EXPECT_EQ(copy, answer.frame);
+    EXPECT_FALSE(node_a_.engine->gate().joined());
+    const SecurityStats stats = node_a_.engine->GetStats();
+    EXPECT_EQ(stats.rx_check_cap, 1u);
+    EXPECT_EQ(stats.rx_auth_failed, 0u);
+    EXPECT_EQ(stats.join_other_answers, kCap);
+
+    // The answer is taken in a slot that has checks left
+    EXPECT_EQ(Receive(node_a_, answer.frame, 0, 4), OpenStatus::kAccepted);
+}
+
+// Rule E3: join answers that do not verify are no failed checks. After 64
+// of them under one open challenge the node says so once, and counts from
+// zero under the next challenge. Lean: not modelled.
+TEST_F(SecurityEngineTest, ManyUnverifiedJoinAnswersAreReportedOnce) {
+    const std::vector<uint8_t> beacon = NextSuperframe(0);
+    ASSERT_EQ(HearBeacon(node_a_, beacon, 0).verdict, BeaconVerdict::kFollow);
+    ASSERT_TRUE(node_a_.engine->NewJoinChallenge().has_value());
+    const auto offer = [&](uint32_t count) {
+        for (uint32_t i = 0; i < count; ++i) {
+            std::vector<uint8_t> forged(25, static_cast<uint8_t>(i * 7 + 1));
+            forged[4] = 0xCB;
+            forged[5] = 19;
+            forged[24] = static_cast<uint8_t>(i >> 8);
+            ASSERT_EQ(Receive(node_a_, forged, 0, 4), OpenStatus::kIgnored);
+        }
+    };
+    offer(kJoinAnswersNotVerifiedNotice - 1);
+    EXPECT_EQ(node_a_.CountEvents(SecurityEvent::kJoinAnswersNotVerified), 0u);
+    offer(1);
+    ASSERT_EQ(node_a_.CountEvents(SecurityEvent::kJoinAnswersNotVerified), 1u);
+    EXPECT_EQ(node_a_.events.back().second, kJoinAnswersNotVerifiedNotice);
+    offer(300);
+    EXPECT_EQ(node_a_.CountEvents(SecurityEvent::kJoinAnswersNotVerified), 1u);
+    const SecurityStats stats = node_a_.engine->GetStats();
+    EXPECT_EQ(stats.join_other_answers, 300u + kJoinAnswersNotVerifiedNotice);
+    EXPECT_EQ(stats.rx_auth_failed, 0u);
+    EXPECT_EQ(stats.fail_count, 0u);
+
+    // Under a new challenge the count starts again
+    ASSERT_TRUE(node_a_.engine->NewJoinChallenge().has_value());
+    offer(kJoinAnswersNotVerifiedNotice - 1);
+    EXPECT_EQ(node_a_.CountEvents(SecurityEvent::kJoinAnswersNotVerified), 1u);
+    offer(1);
+    EXPECT_EQ(node_a_.CountEvents(SecurityEvent::kJoinAnswersNotVerified), 2u);
+}
+
+// A plain type with bit 3 set has no protected form: sealing it would give
+// the type byte of another type. Lean: not modelled.
+TEST_F(SecurityEngineTest, PlainTypeWithBitThreeIsNotSealed) {
+    FormNetwork();
+    for (const uint8_t type : {0x19, 0x1A, 0x28, 0x3A, 0x49, 0x4F}) {
+        std::vector<uint8_t> frame = PlainData(kManager, kNodeA);
+        frame[4] = type;
+        const std::vector<uint8_t> before = frame;
+        node_a_.engine->StartSlot();
+        EXPECT_EQ(node_a_.engine->Seal(frame, At(5, 7), kAirtimeMs),
+                  SealStatus::kDropped)
+            << "type " << static_cast<int>(type);
+        EXPECT_EQ(frame, before);
     }
 }
 

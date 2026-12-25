@@ -799,6 +799,7 @@ std::optional<uint32_t> SecurityEngine::NewJoinChallenge() {
     if (challenge) {
         previous_challenge_ = pending_challenge_;
         pending_challenge_ = challenge;
+        answers_not_verified_ = 0;
     } else if (join_challenge_.Exhausted() && !challenges_reported_) {
         challenges_reported_ = true;
         Raise(SecurityEvent::kJoinChallengesExhausted, 0);
@@ -1075,6 +1076,11 @@ OpenStatus SecurityEngine::OpenFinalJoinResponse(std::vector<uint8_t>& frame,
         // failed check.
         FrameTagger::WipeBody(frame);
         Count(&SecurityStats::join_other_answers);
+        if (answers_not_verified_ < kJoinAnswersNotVerifiedNotice &&
+            ++answers_not_verified_ == kJoinAnswersNotVerifiedNotice) {
+            Raise(SecurityEvent::kJoinAnswersNotVerified,
+                  answers_not_verified_);
+        }
         return OpenStatus::kIgnored;
     }
     if (ReadUint16(frame, 0) != node_address_ || !IsFinalJoinResponse(frame)) {
@@ -1109,6 +1115,7 @@ OpenStatus SecurityEngine::OpenFinalJoinResponse(std::vector<uint8_t>& frame,
         if (!measured || !nearer) {
             // The challenge stays open: another sponsor may still answer
             // it with a proof that holds
+            FrameTagger::WipeBody(frame);
             Count(&SecurityStats::timing_proof_refused);
             return OpenStatus::kGateRefused;
         }
