@@ -3458,6 +3458,7 @@ void NetworkService::NoteJoinRoundFailed(bool answered) {
     // At most kMaxJoinRounds rounds are left out this way.
     bool other_network_heard =
         security_engine_ && security_engine_->TakeOtherNetworkHeard();
+    const bool another_network_waits = other_network_heard;
     if (other_network_heard && uncounted_join_rounds_ >= kMaxJoinRounds) {
         other_network_heard = false;
     }
@@ -3491,6 +3492,16 @@ void NetworkService::NoteJoinRoundFailed(bool answered) {
     join_holdoff_until_ms_ =
         GetRTOS().getTickCount() +
         static_cast<uint32_t>(std::min<uint64_t>(pause_ms, UINT32_MAX / 4));
+    if (another_network_waits) {
+        // The networks that were heard and not asked come first: this one
+        // starts no round for as many rounds as the list holds networks
+        const uint64_t round_ms = static_cast<uint64_t>(GetJoinTimeout()) +
+                                  join_refused_superframe_ms_;
+        PauseNetwork(network_id_,
+                     GetRTOS().getTickCount() +
+                         static_cast<uint32_t>(std::min<uint64_t>(
+                             kPausedNetworks * round_ms, UINT32_MAX / 4)));
+    }
     if (!given_up) {
         LOG_INFO(
             "Join round %u with network 0x%04X failed: next round in %" PRIu32
@@ -3509,13 +3520,52 @@ void NetworkService::NoteJoinRoundFailed(bool answered) {
     }
 }
 
+void NetworkService::PauseNetwork(uint16_t network_id, uint32_t until_ms) {
+    if (network_id == 0) {
+        return;
+    }
+    const uint32_t now = GetRTOS().getTickCount();
+    PausedNetwork* target = nullptr;
+    for (PausedNetwork& entry : paused_networks_) {
+        if (entry.network_id == network_id) {
+            target = &entry;
+            break;
+        }
+    }
+    if (!target) {
+        // A free entry or one whose pause is over, else the one that ends
+        // first
+        for (PausedNetwork& entry : paused_networks_) {
+            if (entry.network_id == 0 ||
+                utils::TimeReached(now, entry.until_ms)) {
+                target = &entry;
+                break;
+            }
+            if (!target ||
+                static_cast<int32_t>(entry.until_ms - target->until_ms) < 0) {
+                target = &entry;
+            }
+        }
+    }
+    target->network_id = network_id;
+    target->until_ms = until_ms;
+}
+
 bool NetworkService::IsJoinHeldOff(uint16_t network_id) const {
-    if (!join_holdoff_until_ms_ || network_id == 0 ||
-        network_id != join_refused_network_id_) {
+    if (network_id == 0) {
         return false;
     }
-    return !utils::TimeReached(GetRTOS().getTickCount(),
-                               *join_holdoff_until_ms_);
+    const uint32_t now = GetRTOS().getTickCount();
+    for (const PausedNetwork& entry : paused_networks_) {
+        if (entry.network_id == network_id &&
+            !utils::TimeReached(now, entry.until_ms)) {
+            return true;
+        }
+    }
+    if (!join_holdoff_until_ms_ || network_id != join_refused_network_id_) {
+        return false;
+    }
+    return !utils::TimeReached(now, *join_holdoff_until_ms_);
 }
 
 void NetworkService::ResetJoinRounds() {
@@ -3527,6 +3577,7 @@ void NetworkService::ResetJoinRounds() {
     join_refused_network_id_ = 0;
     join_refused_superframe_ms_ = 0;
     join_holdoff_until_ms_.reset();
+    paused_networks_ = {};
 }
 
 Result NetworkService::PerformJoining(uint32_t timeout_ms) {
@@ -3941,6 +3992,11 @@ Result NetworkService::ProcessSyncBeacon(const BaseMessage& message,
         current_time - last_sync_beacon_received_ <
             superframe_service_->GetSuperframeDuration() / 2) {
         LOG_DEBUG("Received sync beacon too soon after previous one, ignoring");
+        if (security_engine_) {
+            // The beacon verified. A node that waits for the answer of one
+            // network notes that another one is on the air.
+            security_engine_->NoteOtherNetwork(sync_beacon.GetNetworkId());
+        }
         return Result::Success();
     }
 

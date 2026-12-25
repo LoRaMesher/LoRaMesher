@@ -1919,6 +1919,22 @@ class NetworkService : public INetworkService {
     /// Tick count until which beacons of that network start no join round
     std::optional<uint32_t> join_holdoff_until_ms_;
 
+    /// A network that did not answer while another network was heard
+    struct PausedNetwork {
+        uint16_t network_id = 0;  ///< 0 = free entry
+        uint32_t until_ms = 0;    ///< Its beacons start no round before
+    };
+
+    /// Networks paused at the same time in authenticated mode
+    static constexpr size_t kPausedNetworks = 4;
+    /// Networks that got no answer while another network was on the air.
+    /// Each stays paused for kPausedNetworks join rounds, so that the
+    /// rounds that follow go to the networks not asked yet.
+    std::array<PausedNetwork, kPausedNetworks> paused_networks_{};
+
+    /// Puts a network into paused_networks_ until @p until_ms
+    void PauseNetwork(uint16_t network_id, uint32_t until_ms);
+
     /**
      * @brief Record a join round that ended without admission
      *
@@ -1931,7 +1947,10 @@ class NetworkService : public INetworkService {
      * In authenticated mode a round during which a beacon of another
      * network verified is not counted, up to kMaxJoinRounds times. After a
      * round that got no answer the next round does not start from a beacon
-     * of the same sender while another sender may show up.
+     * of the same sender while another sender may show up. A network
+     * that got no answer while another one was heard stays paused for
+     * kPausedNetworks join rounds, together with up to kPausedNetworks - 1
+     * others.
      *
      * @param answered The round ended with an answer that refused the node
      */

@@ -554,6 +554,65 @@ TEST_F(AuthenticatedJoinRoundsTest, DiscoveryTimeoutFreesTheEngine) {
     EXPECT_EQ(engine_->member().network_id, 0x5151);
 }
 
+/**
+ * Rule B4 for a node in no network, with recordings of two networks that
+ * are gone. They are sent in turn, each one second before the beacon of the
+ * live network, so the live beacon comes too soon after the last one to
+ * start a round. It is noted all the same. Each recorded network is asked
+ * once and then stays paused while the other is asked, and the third round
+ * goes to the live network. No round counts as failed before that.
+ * Lean: not modelled.
+ */
+TEST_F(AuthenticatedJoinRoundsTest, TwoRecordedNetworksDoNotHideTheLiveOne) {
+    uint32_t live_time = security::MakeNetTime(2, 40);
+    uint32_t dead_a = security::MakeNetTime(9, 300);
+    uint32_t dead_b = security::MakeNetTime(7, 100);
+    int live_rounds = 0;
+    int dead_rounds = 0;
+    int first_live_round = -1;
+    uint8_t failed_before_live = 0;
+    for (int round = 0; round < 10; ++round) {
+        dead_a += 1;
+        dead_b += 1;
+        live_time += 40;
+        if (round % 2 == 0) {
+            HearBeaconOf(dead_a, 0xDEAD, 0x0A77, 0x0A77);
+        } else {
+            HearBeaconOf(dead_b, 0xBEAD, 0x0A78, 0x0A78);
+        }
+        // The beacon of the live network, one second later
+        mock_->advanceTime(1000);
+        auto beacon = SyncBeaconMessage::CreateOriginal(
+            0xFFFF, kManager, kNetwork, 20, 1000, kManager, 0, 1, 2);
+        ASSERT_TRUE(beacon.has_value());
+        beacon->SetVersioned(wire::MakeVerFlags(wire::kWireVersion, 0),
+                             config_.slots.Sanitized().ConfigHash());
+        beacon->SetNetTime(live_time);
+        ASSERT_TRUE(service_->ProcessReceivedMessage(beacon->ToBaseMessage(),
+                                                     GetRTOS().getTickCount()));
+        if (service_->GetState() != State::JOINING) {
+            continue;
+        }
+        if (engine_->member().network_id == kNetwork) {
+            if (live_rounds == 0) {
+                first_live_round = round;
+                failed_before_live = service_->GetFailedJoinRounds();
+            }
+            ++live_rounds;
+        } else {
+            ++dead_rounds;
+        }
+        LetTheRoundTimeOut();
+        ASSERT_FALSE(HasFatalFailure());
+    }
+    // One round for each recording, then the live network
+    EXPECT_EQ(first_live_round, 2);
+    EXPECT_EQ(failed_before_live, 0u);
+    EXPECT_GE(live_rounds, 1);
+    // No recording was asked a second time while the other was paused
+    EXPECT_EQ(dead_rounds, 2);
+}
+
 }  // namespace test
 }  // namespace lora_mesh
 }  // namespace protocols

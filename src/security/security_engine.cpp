@@ -688,6 +688,13 @@ bool SecurityEngine::TakeOtherNetworkHeard() {
     return heard;
 }
 
+void SecurityEngine::NoteOtherNetwork(uint16_t network_id) {
+    if (!gate_.joined() && gate_.tentative() &&
+        network_id != member_.network_id) {
+        other_network_heard_ = true;
+    }
+}
+
 void SecurityEngine::TimingTaken(bool schedule_moved) {
     if (schedule_moved) {
         timing_.shift_ms += pending_booked_ms_;

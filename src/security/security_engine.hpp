@@ -267,6 +267,16 @@ class SecurityEngine {
     /// Whether a node without a network refused a verified beacon of a
     /// network other than its tentative one since the last call
     bool TakeOtherNetworkHeard();
+
+    /**
+     * @brief Notes a verified beacon of a network that the caller does
+     * not hand to OnBeacon()
+     *
+     * A node without a network that holds a tentative one remembers that
+     * another network is on the air, as OnBeacon() does for a beacon it
+     * refuses.
+     */
+    void NoteOtherNetwork(uint16_t network_id);
     /**
      * @brief Books the correction of the beacon that was just followed
      *
@@ -597,6 +607,8 @@ class SecurityEngine {
     }
 
     bool TakeOtherNetworkHeard() { return false; }
+
+    void NoteOtherNetwork(uint16_t /*network_id*/) {}
 
     void TimingTaken(bool /*schedule_moved*/) {}
 
