@@ -50,7 +50,7 @@ class RadioLibRadioTest : public ::testing::Test {
     static constexpr AddressType kDest = 0x1234;
     static constexpr AddressType kSrc = 0x5678;
 
-    std::unique_ptr<BaseMessage> msg_ptr;
+    MessagePtr msg_ptr;
 
     // SPI interface
     std::unique_ptr<SPIClass> spi_;
@@ -140,7 +140,7 @@ class RadioLibRadioTest : public ::testing::Test {
         auto opt_msg =
             BaseMessage::Create(kDest, kSrc, MessageType::DATA, kPayload);
         ASSERT_TRUE(opt_msg.has_value()) << "Failed to create test message";
-        msg_ptr = std::make_unique<BaseMessage>(*opt_msg);
+        msg_ptr = NewHeapMessage(*opt_msg);
     }
 
     void CreateMaxSizeMessage() {
@@ -153,7 +153,7 @@ class RadioLibRadioTest : public ::testing::Test {
         auto opt_msg =
             BaseMessage::Create(kDest, kSrc, MessageType::DATA, max_payload);
         ASSERT_TRUE(opt_msg.has_value()) << "Failed to create test message";
-        msg_ptr = std::make_unique<BaseMessage>(*opt_msg);
+        msg_ptr = NewHeapMessage(*opt_msg);
 
         // Double-check that the serialized message doesn't exceed 255 bytes
         auto serialized = msg_ptr->Serialize();
@@ -299,8 +299,7 @@ TEST_F(RadioLibRadioTest, SetActionReceive) {
     // Create a test callback
     bool callback_called = false;
     auto test_callback = [&callback_called, callback_semaphore, test_packet,
-                          kTestSNR,
-                          kTestRSSI](std::unique_ptr<RadioEvent> event) {
+                          kTestSNR, kTestRSSI](RadioEventPtr event) {
         LOG_DEBUG("Callback called");
         callback_called = true;
 
@@ -311,7 +310,7 @@ TEST_F(RadioLibRadioTest, SetActionReceive) {
         ASSERT_EQ(event->getRssi(), kTestRSSI);
 
         ASSERT_TRUE(event->HasMessage());
-        std::unique_ptr<BaseMessage> message = event->TakeMessage();
+        MessagePtr message = event->TakeMessage();
         ASSERT_NE(message, nullptr);
 
         std::optional<std::vector<uint8_t>> serialized_message =
@@ -382,7 +381,7 @@ TEST_F(RadioLibRadioTest, EmptyPacketHandling) {
 
     // Track if callback was called
     bool callback_called = false;
-    auto test_callback = [&callback_called](std::unique_ptr<RadioEvent> event) {
+    auto test_callback = [&callback_called](RadioEventPtr event) {
         // event should not be present
         ASSERT_EQ(event, nullptr);
 
@@ -463,8 +462,7 @@ TEST_F(RadioLibRadioTest, MaxSizePacketHandling) {
     // Create a test callback
     bool callback_called = false;
     auto test_callback = [&callback_called, callback_semaphore, &max_packet,
-                          kTestSNR,
-                          kTestRSSI](std::unique_ptr<RadioEvent> event) {
+                          kTestSNR, kTestRSSI](RadioEventPtr event) {
         callback_called = true;
 
         // Check the received event
@@ -474,7 +472,7 @@ TEST_F(RadioLibRadioTest, MaxSizePacketHandling) {
         ASSERT_EQ(event->getRssi(), kTestRSSI);
 
         ASSERT_TRUE(event->HasMessage());
-        std::unique_ptr<BaseMessage> message = event->TakeMessage();
+        MessagePtr message = event->TakeMessage();
         ASSERT_NE(message, nullptr);
 
         std::optional<std::vector<uint8_t>> serialized_message =
@@ -599,7 +597,7 @@ TEST_F(RadioLibRadioTest, RepeatedMaxSizePacketHandling) {
     // Create a test callback that will be called for each reception
     auto test_callback = [&callback_count, &all_packets_valid,
                           callback_semaphore, &max_packet, kTestRSSI,
-                          kTestSNR](std::unique_ptr<RadioEvent> event) {
+                          kTestSNR](RadioEventPtr event) {
         // Check the received event
         if (event == nullptr || event->getType() != RadioEventType::kReceived ||
             event->getSnr() != kTestSNR || event->getRssi() != kTestRSSI) {
@@ -609,7 +607,7 @@ TEST_F(RadioLibRadioTest, RepeatedMaxSizePacketHandling) {
         if (!event->HasMessage()) {
             all_packets_valid = false;
         } else {
-            std::unique_ptr<BaseMessage> message = event->TakeMessage();
+            MessagePtr message = event->TakeMessage();
             if (message == nullptr) {
                 all_packets_valid = false;
             } else {

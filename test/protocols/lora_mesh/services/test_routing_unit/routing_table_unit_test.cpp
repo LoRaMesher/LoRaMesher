@@ -2690,5 +2690,103 @@ TEST_F(RoutingTableUnitTest, RouteEntryLogLineDoesNotAllocate) {
     EXPECT_EQ(allocations, 0u);
 }
 
+namespace {
+
+constexpr AddressType kFlagLocal = 0x1000;
+
+/// A table with direct and remote nodes, one of them the manager so far
+std::unique_ptr<DistanceVectorRoutingTable> MakeFlagTable() {
+    auto table = std::make_unique<DistanceVectorRoutingTable>(kFlagLocal, 16);
+    table->UpdateRoute(0x1001, 0x1001, 1, 200, 2, 0x01, 1000);
+    table->UpdateRoute(0x1002, 0x1002, 1, 180, 1, 0x00, 1100);
+    table->UpdateRoute(0x1001, 0x2001, 2, 150, 3, 0x02, 1200);
+    table->UpdateRoute(0x1002, 0x2002, 3, 120, 0, 0x00, 1300);
+    table->UpdateNode(0x1001, true, 2, 0x01, 1400);
+    return table;
+}
+
+void ExpectSameNodes(const std::vector<NetworkNodeRoute>& a,
+                     const std::vector<NetworkNodeRoute>& b) {
+    ASSERT_EQ(a.size(), b.size());
+    for (size_t i = 0; i < a.size(); i++) {
+        SCOPED_TRACE(i);
+        EXPECT_EQ(a[i].routing_entry.destination,
+                  b[i].routing_entry.destination);
+        EXPECT_EQ(a[i].routing_entry.hop_count, b[i].routing_entry.hop_count);
+        EXPECT_EQ(a[i].routing_entry.link_quality,
+                  b[i].routing_entry.link_quality);
+        EXPECT_EQ(a[i].routing_entry.capabilities,
+                  b[i].routing_entry.capabilities);
+        EXPECT_EQ(a[i].GetAllocatedDataSlots(), b[i].GetAllocatedDataSlots());
+        EXPECT_EQ(a[i].next_hop, b[i].next_hop);
+        EXPECT_EQ(a[i].is_active, b[i].is_active);
+        EXPECT_EQ(a[i].is_network_manager, b[i].is_network_manager);
+        EXPECT_EQ(a[i].last_seen, b[i].last_seen);
+        EXPECT_EQ(a[i].last_updated, b[i].last_updated);
+    }
+}
+
+}  // namespace
+
+TEST(RoutingTableManagerFlagTest, InPlaceMarkEqualsOneUpdatePerNode) {
+    auto in_place = MakeFlagTable();
+    auto per_node = MakeFlagTable();
+    ExpectSameNodes(in_place->GetNodesCopy(), per_node->GetNodesCopy());
+
+    // The table's own implementation against the generic one of the
+    // interface, which copies the table and updates node by node
+    in_place->SetNetworkManagerFlag(0x2001, 5000);
+    per_node->IRoutingTable::SetNetworkManagerFlag(0x2001, 5000);
+
+    const auto nodes = in_place->GetNodesCopy();
+    ExpectSameNodes(nodes, per_node->GetNodesCopy());
+    size_t managers = 0;
+    for (const auto& node : nodes) {
+        if (node.is_network_manager) {
+            managers++;
+            EXPECT_EQ(node.routing_entry.destination, 0x2001);
+        }
+    }
+    EXPECT_EQ(managers, 1u);
+
+    // A manager that is not in the table leaves no node marked
+    in_place->SetNetworkManagerFlag(0x7777, 6000);
+    per_node->IRoutingTable::SetNetworkManagerFlag(0x7777, 6000);
+    ExpectSameNodes(in_place->GetNodesCopy(), per_node->GetNodesCopy());
+    for (const auto& node : in_place->GetNodesCopy()) {
+        EXPECT_FALSE(node.is_network_manager);
+    }
+}
+
+TEST(RoutingTableManagerFlagTest, MarkingTheManagerUsesNoHeap) {
+    auto table = MakeFlagTable();
+    AllocationCounter allocations;
+    table->SetNetworkManagerFlag(0x1002, 7000);
+    EXPECT_EQ(allocations.Count(), 0u);
+}
+
+TEST(RoutingTableManagerFlagTest, ReservedWorkingMemoryServesAFullTable) {
+    auto table = std::make_unique<DistanceVectorRoutingTable>(kFlagLocal, 16);
+    table->ReserveWorkingMemory();
+    std::vector<NetworkNodeRoute> copy;
+    table->CopyNodesInto(copy);
+    std::vector<RoutingTableEntry> slice;
+    slice.reserve(24);
+
+    // The table fills up after the reservation
+    for (uint16_t i = 0; i < 16; i++) {
+        table->UpdateRoute(static_cast<AddressType>(0x1001 + i),
+                           static_cast<AddressType>(0x1001 + i), 1, 200, 1,
+                           static_cast<uint8_t>(i % 2), 1000 + i);
+    }
+
+    AllocationCounter allocations;
+    table->CopyNodesInto(copy);
+    table->FillNextBroadcastSlice(0, 24, slice);
+    EXPECT_EQ(allocations.Count(), 0u);
+    EXPECT_EQ(copy.size(), 16u);
+    EXPECT_EQ(slice.size(), 16u);
+}
+
 }  // namespace test
 }  // namespace loramesher

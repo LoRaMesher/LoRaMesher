@@ -57,14 +57,14 @@ class ReliableGroupStreamTest : public ::testing::Test {
         };
         host.enqueue =
             [&node](types::protocols::lora_mesh::SlotAllocation::SlotType,
-                    std::unique_ptr<BaseMessage> message) {
+                    MessagePtr message) {
                 node.queued.push_back(*message);
                 return Result::Success();
             };
         host.find_next_hop = [](AddressType dest) {
             return dest;
         };
-        host.forward_data_message = [](const DataMessage&) {
+        host.forward_data_frame = [](const BaseMessage&) {
             return Result::Success();
         };
         host.deliver_to_app = [&node](AddressType, uint8_t seq, AddressType,

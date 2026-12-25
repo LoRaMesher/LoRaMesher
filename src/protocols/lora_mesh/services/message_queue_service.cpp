@@ -15,11 +15,38 @@ namespace protocols {
 namespace lora_mesh {
 
 MessageQueueService::MessageQueueService(size_t max_queue_size)
-    : max_queue_size_(max_queue_size) {}
+    : max_queue_size_(max_queue_size) {
+    ReserveQueues();
+}
+
+void MessageQueueService::ReserveQueues() {
+    if (max_queue_size_ == 0) {
+        return;
+    }
+    // One more than the limit: a message taken out and put back by
+    // RequeueMessage() may find the queue filled up again
+    for (auto& queue : message_queues_) {
+        queue.reserve(max_queue_size_ + 1);
+    }
+}
+
+void MessageQueueService::SetMessagePool(std::shared_ptr<MessagePool> pool) {
+    std::lock_guard<std::mutex> lock(queue_mutex_);
+    message_pool_ = std::move(pool);
+}
+
+MessagePtr MessageQueueService::NewMessage(BaseMessage&& message) {
+    std::shared_ptr<MessagePool> pool;
+    {
+        std::lock_guard<std::mutex> lock(queue_mutex_);
+        pool = message_pool_;
+    }
+    return loramesher::NewMessage(pool.get(), std::move(message));
+}
 
 Result MessageQueueService::AddMessageToQueue(
     types::protocols::lora_mesh::SlotAllocation::SlotType type,
-    std::unique_ptr<BaseMessage> message) {
+    MessagePtr message) {
 
     size_t idx = static_cast<size_t>(type);
     if (idx == 0 || idx >= kNumSlotTypes) {
@@ -29,6 +56,11 @@ Result MessageQueueService::AddMessageToQueue(
                 .c_str());
         return Result(LoraMesherErrorCode::kInvalidArgument,
                       "Invalid slot type");
+    }
+
+    // An empty pointer is a message that found no free block in the pool
+    if (!message) {
+        return Result::Error(LoraMesherErrorCode::kMemoryError);
     }
 
     std::lock_guard<std::mutex> lock(queue_mutex_);
@@ -57,7 +89,7 @@ Result MessageQueueService::AddMessageToQueue(
     return Result::Success();
 }
 
-std::unique_ptr<BaseMessage> MessageQueueService::ExtractMessageOfType(
+MessagePtr MessageQueueService::ExtractMessageOfType(
     types::protocols::lora_mesh::SlotAllocation::SlotType type) {
 
     size_t idx = static_cast<size_t>(type);
@@ -69,7 +101,7 @@ std::unique_ptr<BaseMessage> MessageQueueService::ExtractMessageOfType(
     auto& queue = message_queues_[idx];
 
     if (!queue.empty()) {
-        std::unique_ptr<BaseMessage> message = std::move(queue.front());
+        MessagePtr message = std::move(queue.front());
         queue.erase(queue.begin());
 
         LOG_DEBUG("Extracted message from queue type %d, new size: %zu",
@@ -83,12 +115,16 @@ std::unique_ptr<BaseMessage> MessageQueueService::ExtractMessageOfType(
 
 Result MessageQueueService::RequeueMessage(
     types::protocols::lora_mesh::SlotAllocation::SlotType type,
-    std::unique_ptr<BaseMessage> message) {
+    MessagePtr message) {
 
     size_t idx = static_cast<size_t>(type);
     if (idx == 0 || idx >= kNumSlotTypes) {
         return Result(LoraMesherErrorCode::kInvalidArgument,
                       "Invalid slot type");
+    }
+
+    if (!message) {
+        return Result::Error(LoraMesherErrorCode::kMemoryError);
     }
 
     std::lock_guard<std::mutex> lock(queue_mutex_);
@@ -134,6 +170,7 @@ void MessageQueueService::SetMaxQueueSize(size_t max_size) {
     std::lock_guard<std::mutex> lock(queue_mutex_);
 
     max_queue_size_ = max_size;
+    ReserveQueues();
 
     // If the new size is smaller than current queues, truncate them
     if (max_size > 0) {
@@ -205,10 +242,9 @@ bool MessageQueueService::HasMessage(MessageType type) const {
 bool MessageQueueService::RemoveMessage(MessageType type) {
     std::lock_guard<std::mutex> lock(queue_mutex_);
     for (auto& queue : message_queues_) {
-        auto it = std::find_if(queue.begin(), queue.end(),
-                               [type](const std::unique_ptr<BaseMessage>& msg) {
-                                   return msg->GetType() == type;
-                               });
+        auto it = std::find_if(
+            queue.begin(), queue.end(),
+            [type](const MessagePtr& msg) { return msg->GetType() == type; });
         if (it != queue.end()) {
             queue.erase(it);
             LOG_INFO("Removed message of type %d from queue",

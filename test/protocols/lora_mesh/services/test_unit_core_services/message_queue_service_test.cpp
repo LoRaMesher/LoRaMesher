@@ -9,6 +9,7 @@
 
 #include "protocols/lora_mesh/services/message_queue_service.hpp"
 #include "types/messages/base_message.hpp"
+#include "types/radio/message_pool.hpp"
 
 namespace loramesher {
 namespace protocols {
@@ -25,12 +26,11 @@ class MessageQueueServiceTest : public ::testing::Test {
     // max_queue_size = 5 for all tests
     MessageQueueServiceTest() : service_(5) {}
 
-    std::unique_ptr<BaseMessage> MakeMessage(
-        MessageType type = MessageType::ACK) {
+    MessagePtr MakeMessage(MessageType type = MessageType::ACK) {
         auto opt = BaseMessage::Create(kDst, kSrc, type,
                                        std::vector<uint8_t>{0x01, 0x02});
         EXPECT_TRUE(opt.has_value());
-        return std::make_unique<BaseMessage>(*opt);
+        return NewHeapMessage(*opt);
     }
 
     MessageQueueService service_;
@@ -398,6 +398,52 @@ TEST_F(MessageQueueServiceTest, PutBackRejectsInvalidSlotType) {
         service_.RequeueMessage(static_cast<SlotType>(0), MakeMessage());
     EXPECT_EQ(result.getErrorCode(), LoraMesherErrorCode::kInvalidArgument);
     EXPECT_EQ(service_.GetTotalMessageCount(), 0u);
+}
+
+// ---- Message pool ----
+
+TEST_F(MessageQueueServiceTest, AnEmptyMessageIsRefusedWithMemoryError) {
+    Result add = service_.AddMessageToQueue(SlotType::TX, MessagePtr());
+    EXPECT_EQ(add.getErrorCode(), LoraMesherErrorCode::kMemoryError);
+    Result put_back = service_.RequeueMessage(SlotType::TX, MessagePtr());
+    EXPECT_EQ(put_back.getErrorCode(), LoraMesherErrorCode::kMemoryError);
+    EXPECT_EQ(service_.GetTotalMessageCount(), 0u);
+}
+
+TEST_F(MessageQueueServiceTest, WithoutAPoolNewMessageUsesTheHeap) {
+    MessagePtr message = service_.NewMessage(*MakeMessage());
+    ASSERT_TRUE(message);
+    EXPECT_EQ(message.get_deleter().GetPool(), nullptr);
+}
+
+TEST_F(MessageQueueServiceTest, WithAPoolAFullPoolRefusesAndIsCounted) {
+    auto pool = std::make_shared<MessagePool>(2, 1);
+    service_.SetMessagePool(pool);
+
+    MessagePtr first = service_.NewMessage(*MakeMessage());
+    MessagePtr second = service_.NewMessage(*MakeMessage());
+    ASSERT_TRUE(first);
+    ASSERT_TRUE(second);
+    EXPECT_NE(first.get_deleter().GetPool(), nullptr);
+
+    // No block is left: the message is dropped, counted, and the queue
+    // reports the error without storing anything
+    MessagePtr third = service_.NewMessage(*MakeMessage());
+    EXPECT_FALSE(third);
+    Result refused = service_.AddMessageToQueue(SlotType::TX, std::move(third));
+    EXPECT_EQ(refused.getErrorCode(), LoraMesherErrorCode::kMemoryError);
+    EXPECT_EQ(service_.GetQueueSize(SlotType::TX), 0u);
+    EXPECT_EQ(pool->GetStats().messages.exhausted_count, 1u);
+
+    // A queued message keeps its block until it leaves the queue
+    EXPECT_TRUE(service_.AddMessageToQueue(SlotType::TX, std::move(first)));
+    EXPECT_EQ(pool->GetStats().messages.in_use, 2u);
+    MessagePtr extracted = service_.ExtractMessageOfType(SlotType::TX);
+    ASSERT_TRUE(extracted);
+    extracted.reset();
+    second.reset();
+    EXPECT_EQ(pool->GetStats().messages.in_use, 0u);
+    EXPECT_EQ(pool->GetStats().messages.invalid_release_count, 0u);
 }
 
 }  // namespace test

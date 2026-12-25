@@ -49,6 +49,8 @@ NetworkService::NetworkService(
       discovery_start_time_(0),
       joining_start_time_(0) {
 
+    delivery_buffer_.reserve(BaseMessage::kMaxPayloadSize);
+
     if (!message_queue_service_) {
         LOG_ERROR("Message queue service is required");
     }
@@ -108,15 +110,18 @@ ReliableMessaging::Host NetworkService::MakeReliableMessagingHost() {
     };
     host.enqueue =
         [this](types::protocols::lora_mesh::SlotAllocation::SlotType slot,
-               std::unique_ptr<BaseMessage> msg) {
+               MessagePtr msg) {
             return message_queue_service_->AddMessageToQueue(slot,
                                                              std::move(msg));
         };
+    host.new_message = [this](BaseMessage&& message) {
+        return message_queue_service_->NewMessage(std::move(message));
+    };
     host.find_next_hop = [this](AddressType dest) {
         return FindNextHop(dest);
     };
-    host.forward_data_message = [this](const DataMessage& msg) {
-        return ForwardDataMessage(msg);
+    host.forward_data_frame = [this](const BaseMessage& received) {
+        return ForwardDataFrame(received);
     };
     host.deliver_to_app = [this](AddressType src, uint8_t seq, AddressType dest,
                                  uint8_t ttl,
@@ -170,6 +175,9 @@ SlotScheduler::Host NetworkService::MakeSlotSchedulerHost() {
     SlotScheduler::Host host;
     host.get_routing_nodes = [this]() {
         return routing_table_->GetNodesCopy();
+    };
+    host.copy_routing_nodes = [this](std::vector<NetworkNodeRoute>& out) {
+        routing_table_->CopyNodesInto(out);
     };
     host.get_hop_distance_to_nm = [this]() {
         return GetHopDistanceToNM();
@@ -534,7 +542,24 @@ AddressType NetworkService::FindNextHop(AddressType destination) const {
     //     apply a unidirectional penalty to it)
     //   - the best fallback candidate with TDMA reachability and no
     //     unidirectional risk.
-    const auto nodes = routing_table_->GetNodesCopy();
+    // The table holds one entry per destination. The entries of this
+    // destination are copied out, a few at most, because the checks below
+    // call back into the routing table.
+    struct Matches {
+        AddressType destination = 0;
+        size_t count = 0;
+        std::array<NetworkNodeRoute, 4> nodes;
+    } matches;
+
+    matches.destination = destination;
+    routing_table_->ForEachNode([&matches](const NetworkNodeRoute& node) {
+        if (node.routing_entry.destination == matches.destination &&
+            node.is_active && matches.count < matches.nodes.size()) {
+            matches.nodes[matches.count++] = node;
+        }
+    });
+    const std::span<const NetworkNodeRoute> nodes(matches.nodes.data(),
+                                                  matches.count);
     uint16_t best_cost = UINT16_MAX;
     AddressType fallback = 0;
     uint16_t fallback_cost = UINT16_MAX;
@@ -1340,14 +1365,7 @@ void NetworkService::SetNetworkManager(AddressType manager_address) {
 
         // Update network manager status for nodes
         uint32_t current_time = GetRTOS().getTickCount();
-        for (const auto& node : routing_table_->GetNodesCopy()) {
-            bool is_manager =
-                (node.routing_entry.destination == manager_address);
-            routing_table_->UpdateNode(node.routing_entry.destination,
-                                       is_manager, node.GetAllocatedDataSlots(),
-                                       node.routing_entry.capabilities,
-                                       current_time);
-        }
+        routing_table_->SetNetworkManagerFlag(manager_address, current_time);
     }
 }
 
@@ -1437,8 +1455,7 @@ size_t NetworkService::ComputeRotationSteps() const {
     return (k == 0 || n == 0) ? 1 : (n + k - 1) / k;
 }
 
-std::unique_ptr<BaseMessage> NetworkService::CreateRoutingTableMessage(
-    AddressType destination) {
+MessagePtr NetworkService::CreateRoutingTableMessage(AddressType destination) {
     std::lock_guard<std::mutex> lock(network_mutex_);
 
     // Slice the routing table to fit within the current per-frame entry
@@ -1451,8 +1468,9 @@ std::unique_ptr<BaseMessage> NetworkService::CreateRoutingTableMessage(
             config_.max_packet_size);
         return nullptr;
     }
-    std::vector<RoutingTableEntry> entries =
-        routing_table_->GetNextBroadcastSlice(node_address_, slice_capacity);
+    std::vector<RoutingTableEntry>& entries = routing_slice_scratch_;
+    routing_table_->FillNextBroadcastSlice(node_address_, slice_capacity,
+                                           entries);
 
     // Increment table version
     table_version_ = (table_version_ + 1) % 256;
@@ -1471,7 +1489,11 @@ std::unique_ptr<BaseMessage> NetworkService::CreateRoutingTableMessage(
 
     RoutingTableMessage routing_msg = std::move(routing_msg_opt.value());
 
-    auto message = std::make_unique<BaseMessage>(routing_msg.ToBaseMessage());
+    auto message =
+        message_queue_service_->NewMessage(routing_msg.ToBaseMessage());
+    if (!message) {
+        return nullptr;
+    }
     message->SetPreSendCallback([this](BaseMessage&) {
         routing_table_->NotifyLocalRoutingBroadcast();
     });
@@ -1767,12 +1789,25 @@ Result NetworkService::PerformTimingSynchronization(
     return Result::Success();
 }
 
+void NetworkService::ReserveWorkingMemory() {
+    if (routing_table_) {
+        routing_table_->ReserveWorkingMemory();
+        routing_table_->CopyNodesInto(expectation_nodes_scratch_);
+    }
+    routing_slice_scratch_.reserve(RoutingTableMessage::kMaxRoutingEntries);
+    pending_joins_.reserve(kMaxPendingJoins);
+    if (slot_scheduler_) {
+        slot_scheduler_->ReserveWorkingMemory();
+    }
+}
+
 void NetworkService::ScheduleRoutingMessageExpectations() {
     // Delegate to routing table to update link statistics
     routing_table_->UpdateLinkStatistics();
 
     // Degrade routes through next_hops that are not TDMA-reachable.
-    auto nodes = routing_table_->GetNodesCopy();
+    std::vector<NetworkNodeRoute>& nodes = expectation_nodes_scratch_;
+    routing_table_->CopyNodesInto(nodes);
     for (const auto& node : nodes) {
         if (node.is_active && node.routing_entry.hop_count > 1 &&
             (!slot_scheduler_->IsTDMANeighbor(node.next_hop) ||
@@ -2385,25 +2420,25 @@ Result NetworkService::ProcessDataMessage(const BaseMessage& message,
                                           uint32_t /* reception_timestamp */,
                                           bool reliable) {
     // Deserialize the data message
-    auto data_msg_opt = DataMessage::CreateFromBaseMessage(message);
+    auto data_msg_opt = DataMessage::Parse(message);
     if (!data_msg_opt) {
         LOG_ERROR("Failed to deserialize DATA message");
         return Result(LoraMesherErrorCode::kSerializationError,
                       "Failed to deserialize data message");
     }
 
-    const DataMessage& data_msg = *data_msg_opt;
-    AddressType next_hop = data_msg.GetNextHop();
-    AddressType final_dest = data_msg.GetDestination();
-    AddressType original_src = data_msg.GetSource();
-    uint8_t seq_num = data_msg.GetSeqNum();
-    uint8_t ttl = data_msg.GetTTL();
+    const DataMessage::View& data_msg = *data_msg_opt;
+    AddressType next_hop = data_msg.next_hop;
+    AddressType final_dest = data_msg.destination;
+    AddressType original_src = data_msg.source;
+    uint8_t seq_num = data_msg.seq_num;
+    uint8_t ttl = data_msg.ttl;
 
     LOG_DEBUG(
         "DATA message: src=0x%04X, dest=0x%04X, next_hop=0x%04X, "
         "my_addr=0x%04X, ttl=%u, seq=%u, payload_size=%zu, reliable=%d",
         original_src, final_dest, next_hop, node_address_, ttl, seq_num,
-        data_msg.GetPayload().size(), reliable);
+        data_msg.payload.size(), reliable);
 
     // Ignore our own messages heard back
     if (original_src == node_address_) {
@@ -2420,7 +2455,7 @@ Result NetworkService::ProcessDataMessage(const BaseMessage& message,
     }
 
     if (final_dest == node_address_) {
-        std::span<const uint8_t> payload = data_msg.GetPayload();
+        std::span<const uint8_t> payload = data_msg.payload;
         // Best-effort data is de-duplicated on its link-layer sequence;
         // reliable data on the message sequence of the sender's stream, since
         // each attempt travels with its own link-layer sequence.
@@ -2484,7 +2519,7 @@ Result NetworkService::ProcessDataMessage(const BaseMessage& message,
     }
     LOG_INFO("Forwarding DATA: src=0x%04X, dest=0x%04X, seq=%u, ttl=%u",
              original_src, final_dest, seq_num, ttl);
-    Result forwarded = ForwardDataMessage(data_msg);
+    Result forwarded = ForwardDataFrame(message);
     // Only a packet that was actually queued counts as seen, so a copy that
     // could not be forwarded does not block a later copy of the same packet.
     if (forwarded.IsSuccess()) {
@@ -2493,30 +2528,35 @@ Result NetworkService::ProcessDataMessage(const BaseMessage& message,
     return forwarded;
 }
 
-Result NetworkService::ForwardDataMessage(const DataMessage& original_msg) {
+Result NetworkService::ForwardDataFrame(const BaseMessage& received) {
     // Find the next hop toward the final destination
-    AddressType new_next_hop = FindNextHop(original_msg.GetDestination());
+    const AddressType destination = received.GetDestination();
+    const AddressType source = received.GetSource();
+    AddressType new_next_hop = FindNextHop(destination);
+
+    auto view = DataMessage::Parse(received);
+    if (!view) {
+        return Result(LoraMesherErrorCode::kSerializationError,
+                      "Failed to deserialize data message");
+    }
 
     if (new_next_hop == 0) {
         LOG_ERROR("No route to dest=0x%04X for forwarding: src=0x%04X, seq=%u",
-                  original_msg.GetDestination(), original_msg.GetSource(),
-                  original_msg.GetSeqNum());
+                  destination, source, view->seq_num);
         return Result(LoraMesherErrorCode::kNoRoute,
                       "No route to destination for forwarding");
-    } else if (new_next_hop == original_msg.GetSource()) {
+    } else if (new_next_hop == source) {
         LOG_ERROR(
             "Next hop for forwarding is the original sender (0x%04X) - "
             "potential routing loop, dropping message: src=0x%04X, "
             "dest=0x%04X, seq=%u",
-            new_next_hop, original_msg.GetSource(),
-            original_msg.GetDestination(), original_msg.GetSeqNum());
+            new_next_hop, source, destination, view->seq_num);
         return Result(
             LoraMesherErrorCode::kNoRoute,
             "Next hop is the original sender, potential routing loop");
     }
 
-    auto forwarded_msg =
-        DataMessage::CreateForwarded(original_msg, new_next_hop);
+    auto forwarded_msg = DataMessage::BuildForwarded(received, new_next_hop);
     if (!forwarded_msg) {
         LOG_WARNING("DATA TTL expired during forwarding, dropping");
         return Result::Success();
@@ -2524,11 +2564,10 @@ Result NetworkService::ForwardDataMessage(const DataMessage& original_msg) {
 
     LOG_DEBUG(
         "Forwarding DATA: dest=0x%04X, src=0x%04X, next_hop=0x%04X, ttl=%u",
-        original_msg.GetDestination(), original_msg.GetSource(), new_next_hop,
-        forwarded_msg->GetTTL());
+        destination, source, new_next_hop, view->ttl - 1);
 
-    Result queue_result =
-        EnqueueForTransmission(SlotAllocation::SlotType::TX, *forwarded_msg);
+    Result queue_result = EnqueueForTransmission(SlotAllocation::SlotType::TX,
+                                                 std::move(*forwarded_msg));
     if (!queue_result) {
         LOG_ERROR("Failed to queue forwarded DATA: %s",
                   queue_result.GetErrorMessage().c_str());
@@ -2587,8 +2626,8 @@ Result NetworkService::SendData(AddressType destination,
             ? static_cast<uint8_t>(std::min(2u * config_.max_hops, 255u))
             : kDefaultTTL;
 
-    auto data_msg = DataMessage::Create(destination, node_address_, next_hop,
-                                        data, ttl, seq);
+    auto data_msg = DataMessage::Build(destination, node_address_, next_hop,
+                                       data, ttl, seq);
     if (!data_msg) {
         LOG_ERROR("Failed to create DATA message for 0x%04X", destination);
         return Result(LoraMesherErrorCode::kMemoryError,
@@ -2602,8 +2641,8 @@ Result NetworkService::SendData(AddressType destination,
         "Sending DATA to 0x%04X via 0x%04X (ttl=%u, seq=%u), payload_size=%zu",
         destination, next_hop, ttl, seq, data.size());
 
-    Result queue_result =
-        EnqueueForTransmission(SlotAllocation::SlotType::TX, *data_msg);
+    Result queue_result = EnqueueForTransmission(SlotAllocation::SlotType::TX,
+                                                 std::move(*data_msg));
     if (!queue_result) {
         LOG_ERROR("Failed to queue DATA for 0x%04X: %s", destination,
                   queue_result.GetErrorMessage().c_str());
@@ -2650,8 +2689,10 @@ void NetworkService::DeliverToApp(AddressType source, uint8_t seq,
                                   AddressType dest, uint8_t hops,
                                   std::span<const uint8_t> payload) {
     if (data_received_callback_) {
-        data_received_callback_(
-            source, std::vector<uint8_t>(payload.begin(), payload.end()));
+        // The buffer holds the largest payload from the start, so filling
+        // it allocates nothing
+        delivery_buffer_.assign(payload.begin(), payload.end());
+        data_received_callback_(source, delivery_buffer_);
     }
     if (data_received_ex_callback_) {
         data_received_ex_callback_(
@@ -2701,17 +2742,17 @@ reliability::MessageId NetworkService::SendGroupReliable(
 
 Result NetworkService::ProcessBroadcastMessage(
     const BaseMessage& message, uint32_t /* reception_timestamp */) {
-    auto bcast_opt = BroadcastMessage::CreateFromBaseMessage(message);
+    auto bcast_opt = BroadcastMessage::Parse(message);
     if (!bcast_opt) {
         LOG_ERROR("Failed to deserialize broadcast message");
         return Result(LoraMesherErrorCode::kSerializationError,
                       "Failed to deserialize broadcast message");
     }
 
-    const BroadcastMessage& bcast = *bcast_opt;
-    AddressType source = bcast.GetSource();
-    uint8_t seq_num = bcast.GetSeqNum();
-    uint8_t ttl = bcast.GetTTL();
+    const BroadcastMessage::View& bcast = *bcast_opt;
+    AddressType source = bcast.source;
+    uint8_t seq_num = bcast.seq_num;
+    uint8_t ttl = bcast.ttl;
 
     // Ignore our own broadcasts heard back
     if (source == node_address_) {
@@ -2728,14 +2769,14 @@ Result NetworkService::ProcessBroadcastMessage(
 
     // Deliver to application layer
     LOG_INFO("BROADCAST from 0x%04X (ttl=%u, seq=%u), payload_size=%zu", source,
-             ttl, seq_num, bcast.GetPayload().size());
+             ttl, seq_num, bcast.payload.size());
 
     DeliverToApp(source, seq_num, kBroadcastAddress, HopsFromTtl(ttl),
-                 bcast.GetPayload());
+                 bcast.payload);
 
     // Forward if TTL allows
     if (ttl > 1) {
-        return ForwardBroadcastMessage(bcast);
+        return ForwardBroadcastFrame(message);
     }
 
     return Result::Success();
@@ -2771,7 +2812,7 @@ Result NetworkService::SendBroadcast(std::span<const uint8_t> data) {
             ? static_cast<uint8_t>(std::min(2u * config_.max_hops, 255u))
             : kDefaultTTL;
 
-    auto bcast = BroadcastMessage::Create(node_address_, ttl, seq, data);
+    auto bcast = BroadcastMessage::Build(node_address_, ttl, seq, data);
     if (!bcast) {
         LOG_ERROR("Failed to create broadcast message");
         return Result(LoraMesherErrorCode::kMemoryError,
@@ -2785,7 +2826,7 @@ Result NetworkService::SendBroadcast(std::span<const uint8_t> data) {
              data.size());
 
     Result queue_result =
-        EnqueueForTransmission(SlotAllocation::SlotType::TX, *bcast);
+        EnqueueForTransmission(SlotAllocation::SlotType::TX, std::move(*bcast));
     if (!queue_result) {
         LOG_ERROR("Failed to queue BROADCAST: %s",
                   queue_result.GetErrorMessage().c_str());
@@ -2795,20 +2836,20 @@ Result NetworkService::SendBroadcast(std::span<const uint8_t> data) {
     return Result::Success();
 }
 
-Result NetworkService::ForwardBroadcastMessage(
-    const BroadcastMessage& original) {
-    auto forwarded = BroadcastMessage::CreateForwarded(original);
+Result NetworkService::ForwardBroadcastFrame(const BaseMessage& received) {
+    auto forwarded = BroadcastMessage::BuildForwarded(received);
     if (!forwarded) {
         LOG_DEBUG("Broadcast TTL expired, not forwarding");
         return Result::Success();
     }
 
-    LOG_DEBUG("Forwarding broadcast from 0x%04X (ttl=%u->%u, seq=%u)",
-              original.GetSource(), original.GetTTL(), forwarded->GetTTL(),
-              original.GetSeqNum());
+    if (auto view = BroadcastMessage::Parse(received)) {
+        LOG_DEBUG("Forwarding broadcast from 0x%04X (ttl=%u->%u, seq=%u)",
+                  view->source, view->ttl, view->ttl - 1, view->seq_num);
+    }
 
-    Result queue_result =
-        EnqueueForTransmission(SlotAllocation::SlotType::TX, *forwarded);
+    Result queue_result = EnqueueForTransmission(SlotAllocation::SlotType::TX,
+                                                 std::move(*forwarded));
     if (!queue_result) {
         LOG_ERROR("Failed to queue forwarded BROADCAST: %s",
                   queue_result.GetErrorMessage().c_str());
@@ -2990,7 +3031,7 @@ Result NetworkService::BroadcastSlotAllocation() {
 
     //     // Queue for transmission
     //     auto base_msg =
-    //         std::make_unique<BaseMessage>(slot_alloc->ToBaseMessage());
+    //         message_queue_service_->NewMessage(slot_alloc->ToBaseMessage());
     //     message_queue_service_->AddMessageToQueue(
     //         SlotAllocation::SlotType::CONTROL_TX, std::move(base_msg));
     // }
@@ -3259,18 +3300,25 @@ uint8_t NetworkService::GetAllocatedDataSlots() const {
     // Accumulate in a wider type and clamp to the configured budget so a single
     // out-of-range (e.g. corrupted) per-node count can never overflow uint8_t
     // and produce a bogus superframe size.
-    uint16_t total_allocated = 0;
-    bool is_self_active = false;
-    routing_table_->ForEachNode([&](const NetworkNodeRoute& node) {
+    // One pointer is captured, so that the visitor needs no heap
+    struct Sum {
+        uint16_t total_allocated = 0;
+        bool is_self_active = false;
+        AddressType self = 0;
+    } sum;
+
+    sum.self = node_address_;
+    routing_table_->ForEachNode([&sum](const NetworkNodeRoute& node) {
         if (!node.is_active) {
             return;
         }
-        total_allocated += node.GetAllocatedDataSlots();
-        if (node.GetAddress() == node_address_) {
-            is_self_active = true;
+        sum.total_allocated += node.GetAllocatedDataSlots();
+        if (node.GetAddress() == sum.self) {
+            sum.is_self_active = true;
         }
     });
-    if (!is_self_active) {
+    uint16_t total_allocated = sum.total_allocated;
+    if (!sum.is_self_active) {
         total_allocated += local_allocated_data_slots_;
     }
 
@@ -3625,13 +3673,24 @@ Result NetworkService::ProcessSyncBeacon(const BaseMessage& message,
     uint32_t slot_duration = sync_beacon.GetSlotDuration();
 
     // Perform timing synchronization with Network Manager
+    // The action captures one pointer, which std::function stores inline
+    struct ForwardAction {
+        NetworkService* service;
+        const SyncBeaconMessage* beacon;
+        uint32_t slot_duration;
+        bool should_forward;
+    };
+
+    const ForwardAction forward_action{this, &sync_beacon, slot_duration,
+                                       should_forward};
     Result sync_result = PerformTimingSynchronization(
-        sync_beacon, reception_timestamp, "Normal", [&]() {
+        sync_beacon, reception_timestamp, "Normal", [&forward_action]() {
             // Invoked after SynchronizeWith() but before StartSuperframe(),
             // so the update task cannot run yet — no race condition possible.
-            if (should_forward) {
+            if (forward_action.should_forward) {
                 Result forward_result =
-                    ForwardSyncBeacon(sync_beacon, slot_duration);
+                    forward_action.service->ForwardSyncBeacon(
+                        *forward_action.beacon, forward_action.slot_duration);
                 if (!forward_result.IsSuccess()) {
                     LOG_WARNING("Failed to forward sync beacon: %s",
                                 forward_result.GetErrorMessage().c_str());
@@ -3926,7 +3985,7 @@ Result NetworkService::ForwardJoinRequest(
     }
 
     auto base_msg =
-        std::make_unique<BaseMessage>(forwarded_request->ToBaseMessage());
+        message_queue_service_->NewMessage(forwarded_request->ToBaseMessage());
     Result queue_result = message_queue_service_->AddMessageToQueue(
         SlotAllocation::SlotType::DISCOVERY_TX, std::move(base_msg));
     if (!queue_result) {
@@ -4021,7 +4080,7 @@ Result NetworkService::ForwardJoinResponseToSponsoredNode(
     }
 
     auto base_msg =
-        std::make_unique<BaseMessage>(final_response->ToBaseMessage());
+        message_queue_service_->NewMessage(final_response->ToBaseMessage());
     Result queue_result = message_queue_service_->AddMessageToQueue(
         SlotAllocation::SlotType::DISCOVERY_TX, std::move(base_msg));
     if (!queue_result) {
@@ -4100,7 +4159,8 @@ Result NetworkService::ForwardJoinResponse(
                       "Failed to create forwarded join response");
     }
 
-    auto base_msg = std::make_unique<BaseMessage>(forwarded->ToBaseMessage());
+    auto base_msg =
+        message_queue_service_->NewMessage(forwarded->ToBaseMessage());
     Result queue_result = message_queue_service_->AddMessageToQueue(
         SlotAllocation::SlotType::DISCOVERY_TX, std::move(base_msg));
     if (!queue_result) {
@@ -4334,7 +4394,8 @@ Result NetworkService::SendNMClaim() {
         return Result::Error(LoraMesherErrorCode::kConfigurationError);
     }
 
-    auto base_msg = std::make_unique<BaseMessage>(claim_opt->ToBaseMessage());
+    auto base_msg =
+        message_queue_service_->NewMessage(claim_opt->ToBaseMessage());
     Result queue_result = message_queue_service_->AddMessageToQueue(
         types::protocols::lora_mesh::SlotAllocation::SlotType::DISCOVERY_TX,
         std::move(base_msg));

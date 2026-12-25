@@ -647,7 +647,7 @@ class LoraMesher {
      * 
      * @param event The radio event
      */
-    void OnRadioEvent(std::unique_ptr<radio::RadioEvent> event);
+    void OnRadioEvent(radio::RadioEventPtr event);
 
     // Core components
     std::shared_ptr<hardware::IHardwareManager> hardware_manager_;

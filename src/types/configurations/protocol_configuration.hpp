@@ -434,6 +434,49 @@ class LoRaMeshProtocolConfig : public BaseProtocolConfig {
         log_routing_capabilities_ = enable;
     }
 
+    /**
+     * @brief Whether the node takes its messages from a fixed pool
+     *
+     * @return bool True if the message pool is used
+     */
+    bool getMessagePoolEnabled() const { return message_pool_enabled_; }
+
+    /**
+     * @brief Take messages and radio events from a pool allocated at start
+     *
+     * On by default: the node allocates the storage for every received,
+     * queued and forwarded frame once, when it starts, and a frame that
+     * finds no free block is dropped and counted, see
+     * LoRaMeshProtocol::GetMessagePoolStats(). With false every frame is
+     * allocated from the heap and freed, as before the pool existed. The
+     * heap path is kept for one release and is planned to be removed. Read
+     * when the protocol starts for the first time.
+     *
+     * @param enable True to use the message pool, false for the heap
+     */
+    void setMessagePoolEnabled(bool enable) { message_pool_enabled_ = enable; }
+
+    /**
+     * @brief Number of messages the message pool holds
+     *
+     * @return uint16_t Configured number of blocks, 0 when the protocol
+     *         derives it from the queue sizes
+     */
+    uint16_t getMessagePoolBlocks() const { return message_pool_blocks_; }
+
+    /**
+     * @brief Set the number of messages the message pool holds
+     *
+     * With 0, the default, the pool holds as many messages as the receive
+     * queue and the transmit queues can hold together, so it cannot run
+     * out. A smaller pool uses less memory and may drop frames under load.
+     *
+     * @param blocks Number of message blocks, 0 to derive it
+     */
+    void setMessagePoolBlocks(uint16_t blocks) {
+        message_pool_blocks_ = blocks;
+    }
+
     /** @brief Get the churn margin (absolute extra slots, default 2) */
     uint8_t getChurnMarginSlots() const {
         return slot_config_.churn_margin_slots;
@@ -744,6 +787,10 @@ class LoRaMeshProtocolConfig : public BaseProtocolConfig {
         20;  ///< Guard time before slot boundary for MCU wake-up
     /// When true, RTENTRY log lines include capability/data-slot fields.
     bool log_routing_capabilities_ = false;
+    /// Messages and radio events come from a pool allocated at start
+    bool message_pool_enabled_ = true;
+    /// Message blocks of the pool, 0 to derive the number
+    uint16_t message_pool_blocks_ = 0;
     float link_quality_ewma_alpha_ =
         0.30f;  ///< EWMA smoothing factor for link quality
     uint8_t consecutive_missed_for_inactivation_ =

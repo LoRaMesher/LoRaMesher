@@ -111,7 +111,7 @@ TEST_F(RoutingSliceAirtimeTest, UnsentSliceIsBroadcastNextTime) {
     EXPECT_EQ(Destinations(*retried), skipped_routes);
 
     // Sent: the rotation moves on
-    ASSERT_TRUE(retried->InvokePreSendCallback());
+    ASSERT_TRUE(retried->ToBaseMessage().InvokePreSendCallback());
     auto next = service_->CreateRoutingTableMessage();
     ASSERT_NE(next, nullptr);
     EXPECT_NE(Destinations(*next), skipped_routes);

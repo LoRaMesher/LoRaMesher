@@ -50,8 +50,8 @@ class MockRadio : public IRadio {
 
     // Event Handling
     MOCK_METHOD(Result, setActionReceive, (void (*callback)(void)), (override));
-    MOCK_METHOD(Result, setActionReceive,
-                (std::function<void(std::unique_ptr<RadioEvent>)>), (override));
+    MOCK_METHOD(Result, setActionReceive, (std::function<void(RadioEventPtr)>),
+                (override));
     MOCK_METHOD(Result, setState, (RadioState state), (override));
     MOCK_METHOD(RadioState, getState, (), (override));
     MOCK_METHOD(Result, ClearActionReceive, (), (override));

@@ -244,7 +244,7 @@ class RadioLibRadio : public IRadio {
      * @param callback Function to call for each received message
      */
     Result setActionReceive(
-        std::function<void(std::unique_ptr<RadioEvent>)> callback) override;
+        std::function<void(RadioEventPtr)> callback) override;
 
     /**
      * @brief Set the current radio state
@@ -290,6 +290,8 @@ class RadioLibRadio : public IRadio {
     void SetLocalAddress(AddressType address) override {
         local_address_ = address;
     }
+
+    void SetMessagePool(std::shared_ptr<MessagePool> pool) override;
 
 #ifdef DEBUG
     /**
@@ -360,7 +362,7 @@ class RadioLibRadio : public IRadio {
 
     // Radio module and state
     std::unique_ptr<IRadio> current_module_;  ///< Current radio module
-    std::function<void(std::unique_ptr<RadioEvent>)>
+    std::function<void(RadioEventPtr)>
         receive_callback_;  ///< Callback for received data, this callback
                             ///< should move the event to a queue and
                             ///< process it in other tasks
@@ -375,6 +377,9 @@ class RadioLibRadio : public IRadio {
     os::QueueHandle_t receive_queue_{nullptr};  // Queue for radio events
     os::TaskHandle_t processing_task_{
         nullptr};  // Handle to the event processing task
+
+    /// Pool of the node, nullptr while messages and events use the heap
+    std::shared_ptr<MessagePool> message_pool_;
 
     /// Reusable receive buffer — eliminates per-packet heap allocation
     static constexpr size_t kRxBufferSize = 256;

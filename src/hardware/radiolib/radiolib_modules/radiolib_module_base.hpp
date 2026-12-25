@@ -312,7 +312,7 @@ class RadioLibModuleBase : public IRadio {
     }
 
     Result setActionReceive(
-        std::function<void(std::unique_ptr<RadioEvent>)> callback) override {
+        std::function<void(RadioEventPtr)> callback) override {
         (void)callback;
         throw Unsupported("setActionReceive");
     }
