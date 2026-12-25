@@ -471,8 +471,8 @@ TEST_F(RoutingTableMessageTest, InactiveRouteTakesLongerPathAfterTheHoldTime) {
     EXPECT_FALSE(Node(kX).is_active);
 
     // Four hops where this node has held two: one and a half route
-    // timeouts for each of the two hops more
-    const uint32_t hold_ms = 2 * 1500;
+    // timeouts without a route, however much longer the path is
+    const uint32_t hold_ms = 1500;
     Receive(kN2, {}, kT + 5000 + hold_ms - 1);
     table_->RemoveInactiveNodes(kT + 5000 + hold_ms - 1, 1000, 100000);
     EXPECT_FALSE(Receive(kN2, {Entry(kX, 3)}, kT + 5000 + hold_ms - 1));
@@ -490,6 +490,41 @@ TEST_F(RoutingTableMessageTest, InactiveRouteTakesLongerPathAfterTheHoldTime) {
     EXPECT_EQ(moved.routing_entry.hop_count, 4);
     EXPECT_EQ(moved.link_stats.recovery_counter, 0);
     EXPECT_EQ(moved.last_updated, kT + 5002 + hold_ms);
+}
+
+// A leaf behind a relay. The relay reached the destination directly for a
+// moment, so the leaf has held two hops. The relay is back on its own path
+// of three hops, and both neighbours of the leaf keep advertising the
+// destination at four hops for the leaf.
+TEST_F(RoutingTableMessageTest,
+       NodeWithoutARouteTakesTheLongerPathAfterOneHoldTime) {
+    Receive(kN1, {Entry(kX, 1)}, kT);
+    Receive(kN2, {}, kT + 1);
+    ASSERT_EQ(Node(kX).routing_entry.hop_count, 2);
+
+    // The longer path of the next hop does not keep the route
+    Receive(kN1, {Entry(kX, 3)}, kT + 600);
+    Receive(kN2, {Entry(kX, 3)}, kT + 600);
+    table_->RemoveInactiveNodes(kT + 1100, 1000, 100000);
+    ASSERT_FALSE(Node(kX).is_active);
+
+    // No route, and both neighbours offer one: refused during the hold
+    for (uint32_t at = kT + 1200; at < kT + 1100 + 1500; at += 400) {
+        EXPECT_FALSE(Receive(kN1, {Entry(kX, 3)}, at));
+        EXPECT_FALSE(Receive(kN2, {Entry(kX, 3)}, at));
+        table_->RemoveInactiveNodes(at, 1000, 100000);
+        EXPECT_FALSE(Node(kX).is_active);
+    }
+
+    // One hold time after the route was lost the offer is taken, two hops
+    // longer than any path held before
+    table_->RemoveInactiveNodes(kT + 1100 + 1500, 1000, 100000);
+    Receive(kN1, {Entry(kX, 3)}, kT + 2601);
+    Receive(kN1, {Entry(kX, 3)}, kT + 2602);
+    const auto taken = Node(kX);
+    EXPECT_TRUE(taken.is_active);
+    EXPECT_EQ(taken.next_hop, kN1);
+    EXPECT_EQ(taken.routing_entry.hop_count, 4);
 }
 
 TEST_F(RoutingTableMessageTest, ChangeOfManagerEndsTheRoutesThroughTheOldOne) {
@@ -988,8 +1023,8 @@ TEST_F(RoutingTableReplayTest, RandomOperationStreamReproducesRecordedDigest) {
                 static_cast<unsigned long long>(state_.Value()),
                 static_cast<unsigned long long>(log_.digest.Value()));
 
-    EXPECT_EQ(state_.Value(), 0x651096E5962F2DC5ull);
-    EXPECT_EQ(log_.digest.Value(), 0x268FE789B4C5544Bull);
+    EXPECT_EQ(state_.Value(), 0x5CFF1C5581D2BFBFull);
+    EXPECT_EQ(log_.digest.Value(), 0x2C7203E38938EEF1ull);
 }
 
 }  // namespace test

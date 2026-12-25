@@ -299,6 +299,61 @@ TEST_P(RoutingRingBench, WeaklyHeard80OneWay) {
     RunWeaklyHeard("weak80-oneway", 0.8f, 0.05f);
 }
 
+// The relay W hears the manager well, and now and then one frame of a
+// second cluster node that never hears W. The two nodes behind W have no
+// other way to the cluster than W. Counted: superframes in which such a node
+// has no route to a cluster node while W has one.
+TEST_P(RoutingRingBench, LeafBehindARelayKeepsItsRoutes) {
+    constexpr int kSuperframes = 200;
+    constexpr int kRarelyHeard = 3;
+    max_hops_ = 5;
+    std::vector<Edge> edges = Shape(0.02f, 0.02f);
+    AddLink(edges, kWeakHeard, kRarelyHeard, 1.0f);
+    loss_[{kRarelyHeard, kWeakHeard}] = 0.93f;
+    loss_[{kWeakHeard, kBehindA}] = loss_[{kBehindA, kWeakHeard}] = 0.02f;
+    loss_[{kWeakHeard, kBehindB}] = loss_[{kBehindB, kWeakHeard}] = 0.02f;
+    Build("leaf-behind-relay", kNodes, edges);
+    ASSERT_TRUE(FormNaturally(false)) << "network did not form";
+    RunSuperframes(10);
+    LoseFrames();
+
+    RingCount count;
+    std::map<std::pair<int, int>, int> run;  // leaf, destination
+    int without = 0;
+    int longest = 0;
+    int longest_leaf = -1;
+    int longest_dest = -1;
+    for (int round = 0; round < kSuperframes; round++) {
+        WaitForSlot(0);
+        SampleRings(count);
+        for (int leaf : {kBehindA, kBehindB}) {
+            for (int dest = 0; dest < kCluster; dest++) {
+                const AddressType address = net_[dest]->address;
+                const bool offered =
+                    GetNextHop(*net_[kWeakHeard], address) != 0;
+                const bool held = GetNextHop(*net_[leaf], address) != 0;
+                int& now = run[{leaf, dest}];
+                now = offered && !held ? now + 1 : 0;
+                without += offered && !held ? 1 : 0;
+                if (now > longest) {
+                    longest = now;
+                    longest_leaf = leaf;
+                    longest_dest = dest;
+                }
+            }
+        }
+    }
+    printf(
+        "[STARVE] scenario=leaf-behind-relay seed=%u superframes=%d "
+        "superframe_ms=%u without_route=%d longest_run=%d leaf=N%d dest=N%d "
+        "ring_superframes=%d rings=%d highest_hop_count=%d members=%d\n",
+        GetParam().seed, kSuperframes, SuperframeMs(), without, longest,
+        longest_leaf, longest_dest, count.superframes, count.rings,
+        count.highest_hop_count, MemberCount());
+    fflush(stdout);
+    EXPECT_EQ(ManagerCount(), 1);
+}
+
 // A ring of six. The link between nodes 1 and 2 is cut, so the way from the
 // manager to node 2 goes round the other side: four hops where it was two.
 TEST_P(RoutingRingBench, LinkLossWithALongerWayRound) {
