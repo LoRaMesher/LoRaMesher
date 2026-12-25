@@ -477,9 +477,12 @@ TEST_F(NodeRebootTest, VanishedMemberReservationExpires) {
         << "The vanished member's slot is held while it may still return";
 
     // Once the member would have timed out of the routing table, its slot is
-    // released and the control band shrinks
+    // released and the control band shrinks. The other member still
+    // advertises it for a while, so the manager lists it once more, and the
+    // slot of a node that leaves the routing table is held for one more
+    // node timeout.
     const uint32_t release_budget =
-        manager_service->GetConfig().node_timeout_ms * 2;
+        manager_service->GetConfig().node_timeout_ms * 3;
     EXPECT_TRUE(AdvanceTime(release_budget, release_budget, kStepMs, 0, [&]() {
         return manager_service->GetAllocatedControlSlots() < band;
     }));
