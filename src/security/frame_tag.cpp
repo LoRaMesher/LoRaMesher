@@ -82,6 +82,10 @@ FrameTagger::FrameTagger(std::shared_ptr<const ICryptoBackend> backend)
 }
 
 FrameTagger::~FrameTagger() {
+    // The backend may outlive the tagger
+    backend_->Forget(tag_key_);
+    backend_->Forget(seed_key_);
+    backend_->Forget(stream_key_);
     SecureZero(tag_key_);
     SecureZero(seed_key_);
     SecureZero(stream_key_);
@@ -90,20 +94,20 @@ FrameTagger::~FrameTagger() {
 bool FrameTagger::SetNetworkKey(const Key128& network_key) {
     has_key_ = false;
     // One label per use, so no key serves two purposes
-    if (DeriveKey(*backend_, network_key, "LMT1", 0, tag_key_) !=
-            CryptoStatus::kOk ||
-        DeriveKey(*backend_, network_key, "LMV1", 0, seed_key_) !=
-            CryptoStatus::kOk ||
-        DeriveKey(*backend_, network_key, "LME1", 0, stream_key_) !=
-            CryptoStatus::kOk) {
-        SecureZero(tag_key_);
-        SecureZero(seed_key_);
-        SecureZero(stream_key_);
-        return false;
-    }
+    bool derived = DeriveKey(*backend_, network_key, "LMT1", 0, tag_key_) ==
+                       CryptoStatus::kOk &&
+                   DeriveKey(*backend_, network_key, "LMV1", 0, seed_key_) ==
+                       CryptoStatus::kOk &&
+                   DeriveKey(*backend_, network_key, "LME1", 0, stream_key_) ==
+                       CryptoStatus::kOk;
+    // The network key is not used again: nothing of it stays in the backend
+    backend_->Forget(network_key);
     static constexpr uint8_t kKeyCheckLabel[4] = {'L', 'M', 'K', 'C'};
     std::array<uint8_t, kTagSize> check{};
-    if (backend_->Cmac(tag_key_, kKeyCheckLabel, check) != CryptoStatus::kOk) {
+    derived = derived && backend_->Cmac(tag_key_, kKeyCheckLabel, check) ==
+                             CryptoStatus::kOk;
+    if (!derived) {
+        backend_->Forget(tag_key_);
         SecureZero(tag_key_);
         SecureZero(seed_key_);
         SecureZero(stream_key_);
@@ -205,7 +209,14 @@ bool FrameTagger::KeystreamSeed(
 
 bool FrameTagger::Crypt(const TagContext& context, std::span<uint8_t> frame,
                         size_t tag_size) const {
+    // The keystream of the largest frame fits the buffer, and its 16
+    // blocks fit the one counter byte
+    static_assert(sizeof(stream_) >= kMaxFrameSize,
+                  "keystream buffer shorter than the largest frame");
+    static_assert(kMaxFrameSize <= 256 * kAesBlockSize,
+                  "block counter of one byte too short");
     if (ClassifyFrame(frame) != FrameShape::kProtected ||
+        frame.size() > kMaxFrameSize ||
         (tag_size != kTagSize && tag_size != kBeaconTagSize) ||
         frame[kFramePayloadSizeOffset] < tag_size) {
         return false;
@@ -227,7 +238,7 @@ bool FrameTagger::Crypt(const TagContext& context, std::span<uint8_t> frame,
     // the body. It is made in full before a byte of the frame changes, in
     // a buffer of the tagger, which keeps it off the stack of the task.
     const size_t length = kEncryptedHeadSize + (body_end - body_start);
-    std::array<uint8_t, kMaxFrameSize>& stream = stream_;
+    auto& stream = stream_;
     bool ok = true;
     for (size_t done = 0; done < length && ok; done += kAesBlockSize) {
         AesBlock block{};

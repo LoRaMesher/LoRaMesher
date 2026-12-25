@@ -57,7 +57,8 @@ bool StripTag(std::vector<uint8_t>& frame, size_t tag_size = kTagSize);
  *
  * Three keys are derived once from the network key, each with its own
  * label: one for the tags, one for the keystream seed and one for the
- * keystream. The network key itself is not stored.
+ * keystream. The network key itself is not stored, and the backend is
+ * told to forget it as soon as the three keys are made.
  *
  * The tag is the CMAC of the context, the frame with nothing encrypted and
  * the extra bytes. The keystream of a frame is AES in counter mode under

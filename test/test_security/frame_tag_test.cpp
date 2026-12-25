@@ -556,6 +556,96 @@ TEST(AuthenticatedModeCost, AirtimeOfTheTagAndTheTimingProof) {
     EXPECT_EQ(airtime_us(10, 25), 411648u);
 }
 
+// The network key is used to derive the three keys and is then gone: the
+// tagger does not store it and the backend is told to forget it.
+// Lean: not modelled.
+TEST(FrameEncryption, NetworkKeyDoesNotStayInTheBackend) {
+    auto backend = std::make_shared<PortableCryptoBackend>();
+    Aes128Key raw{};
+    std::copy(test::kVectorNetworkKey.begin(), test::kVectorNetworkKey.end(),
+              raw.begin());
+    AesBlock in{};
+    AesBlock out{};
+    {
+        FrameTagger tagger(backend);
+        ASSERT_TRUE(tagger.SetNetworkKey(test::kVectorNetworkKey));
+        // The network key and the tag key were built
+        const uint32_t built = backend->key_schedule_count();
+        EXPECT_EQ(built, 2u);
+        // A block under the network key builds its schedule again, so the
+        // backend did not hold it
+        ASSERT_EQ(backend->EncryptBlock(raw, in, out), CryptoStatus::kOk);
+        EXPECT_EQ(backend->key_schedule_count(), built + 1);
+        backend->Forget(raw);
+
+        // The three derived keys are kept across frames
+        std::vector<uint8_t> frame = Hex("010a030a1109020a052a68656c6c6f");
+        TagContext context;
+        context.network_id = 0xBEEF;
+        context.owner = 0x0A01;
+        context.net_time = 0x2005;
+        context.slot = 12;
+        ASSERT_TRUE(tagger.Seal(context, frame, {}));
+        ASSERT_TRUE(tagger.Crypt(context, frame));
+        const uint32_t with_three = backend->key_schedule_count();
+        EXPECT_EQ(with_three, built + 3);
+        ASSERT_TRUE(tagger.Crypt(context, frame));
+        ASSERT_TRUE(tagger.Verify(context, frame, {}));
+        EXPECT_EQ(backend->key_schedule_count(), with_three);
+    }
+    // A tagger that is gone leaves none of its keys in a backend that
+    // lives on
+    const uint32_t after = backend->key_schedule_count();
+    for (const char* hex :
+         {test::kVectorTagKey, test::kVectorSeedKey, test::kVectorStreamKey}) {
+        const std::vector<uint8_t> bytes = Hex(hex);
+        Aes128Key key{};
+        ASSERT_EQ(bytes.size(), key.size());
+        std::copy(bytes.begin(), bytes.end(), key.begin());
+        ASSERT_EQ(backend->EncryptBlock(key, in, out), CryptoStatus::kOk);
+    }
+    EXPECT_EQ(backend->key_schedule_count(), after + 3);
+}
+
+// Bit 3 of the type byte marks the encrypted layout, so a plain type that
+// has it set cannot be sealed. Lean: not modelled.
+TEST(FrameEncryption, PlainTypeWithBitThreeIsNotSealed) {
+    FrameTagger tagger;
+    ASSERT_TRUE(tagger.SetNetworkKey(test::kVectorNetworkKey));
+    TagContext context;
+    context.network_id = 0xBEEF;
+    context.owner = 0x0A01;
+    context.net_time = 0x2005;
+    context.slot = 12;
+    std::vector<uint8_t> frame = Hex("010a030a1909020a052a68656c6c6f");
+    const std::vector<uint8_t> before = frame;
+    EXPECT_FALSE(tagger.Seal(context, frame, {}));
+    EXPECT_EQ(frame, before);
+    frame[4] = 0x11;
+    EXPECT_TRUE(tagger.Seal(context, frame, {}));
+    EXPECT_EQ(frame[4], 0x99);
+}
+
+// A frame longer than the radio carries is not encrypted or decrypted: the
+// keystream buffer holds the keystream of 255 bytes. Lean: not modelled.
+TEST(FrameEncryption, FrameLongerThanTheRadioCarriesIsRefused) {
+    FrameTagger tagger;
+    ASSERT_TRUE(tagger.SetNetworkKey(test::kVectorNetworkKey));
+    TagContext context;
+    context.slot = 3;
+    // 6 bytes of header and 250 of payload: 256 bytes
+    std::vector<uint8_t> frame(256, 0x5A);
+    frame[4] = 0x99;
+    frame[5] = 250;
+    ASSERT_EQ(ClassifyFrame(frame), FrameShape::kProtected);
+    const std::vector<uint8_t> before = frame;
+    EXPECT_FALSE(tagger.Crypt(context, frame));
+    EXPECT_EQ(frame, before);
+    frame.pop_back();
+    frame[5] = 249;
+    EXPECT_TRUE(tagger.Crypt(context, frame));
+}
+
 }  // namespace
 }  // namespace security
 }  // namespace loramesher

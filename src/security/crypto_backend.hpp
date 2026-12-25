@@ -23,9 +23,9 @@ namespace security {
  * The CMAC code is the same for every block implementation, so a
  * platform only supplies the block encryption. The block object, with its
  * key schedule, is built once per key. The backend keeps the block objects
- * of the three keys used last, which are the three keys a node derives
- * from its network key, until the backend is destroyed. A backend object
- * is used from one task.
+ * and the CMAC subkeys of the three keys used last, which are the three
+ * keys a node derives from its network key, until the backend is destroyed
+ * or a key is forgotten. A backend object is used from one task.
  *
  * @tparam Block Block cipher constructible from an Aes128Key, derived from
  *         IAes128Block, with an IsHealthy() accessor
@@ -40,8 +40,14 @@ class BlockCryptoBackend final : public ICryptoBackend {
             return CryptoStatus::kInvalidArgument;
         }
         AesBlock full_mac{};
-        Block& block = BlockFor(key);
-        security::Cmac(block, parts, full_mac);
+        Kept& kept = KeptFor(key);
+        Block& block = *kept.block;
+        if (!kept.has_subkey) {
+            // The subkey depends on the key alone and is made once
+            CmacSubkey(block, kept.subkey);
+            kept.has_subkey = block.IsHealthy();
+        }
+        CmacWithSubkey(block, kept.subkey, parts, full_mac);
         const CryptoStatus status =
             block.IsHealthy() ? CryptoStatus::kOk : CryptoStatus::kBackendError;
         if (status == CryptoStatus::kOk) {
@@ -55,7 +61,7 @@ class BlockCryptoBackend final : public ICryptoBackend {
 
     CryptoStatus EncryptBlock(const Aes128Key& key, const AesBlock& input,
                               AesBlock& output) const override {
-        Block& block = BlockFor(key);
+        Block& block = *KeptFor(key).block;
         block.EncryptBlock(input.data(), output.data());
         if (!block.IsHealthy()) {
             SecureZero(output);
@@ -70,9 +76,17 @@ class BlockCryptoBackend final : public ICryptoBackend {
     /// Keys whose block objects are kept: tag, keystream seed and keystream
     static constexpr size_t kKeptKeys = 3;
 
+    void Forget(const Aes128Key& key) const override {
+        for (Kept& kept : kept_) {
+            if (kept.block && ConstantTimeEqual(kept.key, key)) {
+                kept.Clear();
+            }
+        }
+    }
+
     ~BlockCryptoBackend() override {
         for (Kept& kept : kept_) {
-            SecureZero(kept.key);
+            kept.Clear();
         }
     }
 
@@ -84,25 +98,44 @@ class BlockCryptoBackend final : public ICryptoBackend {
     struct Kept {
         std::optional<Block> block;
         Aes128Key key{};
+        AesBlock subkey{};  ///< First CMAC subkey of the key
+        bool has_subkey = false;
+
+        /// Overwrites the key, its subkey and its key schedule
+        void Clear() {
+            block.reset();
+            SecureZero(key);
+            SecureZero(subkey);
+            has_subkey = false;
+        }
     };
 
     /**
      * @brief The block cipher of a key, built once and kept until
-     * kKeptKeys other keys have been used
+     * kKeptKeys other keys have been used or the key is forgotten
      */
-    Block& BlockFor(const Aes128Key& key) const {
+    Kept& KeptFor(const Aes128Key& key) const {
+        Kept* free_place = nullptr;
         for (Kept& kept : kept_) {
-            if (kept.block && ConstantTimeEqual(kept.key, key)) {
-                return *kept.block;
+            if (!kept.block) {
+                if (free_place == nullptr) {
+                    free_place = &kept;
+                }
+            } else if (ConstantTimeEqual(kept.key, key)) {
+                return kept;
             }
         }
-        // The new key takes the place of the one that was built first
-        Kept& kept = kept_[next_];
-        next_ = (next_ + 1) % kKeptKeys;
-        kept.block.emplace(key);
-        kept.key = key;
+        Kept* place = free_place;
+        if (place == nullptr) {
+            // No place is free: the places are taken in turn
+            place = &kept_[next_];
+            next_ = (next_ + 1) % kKeptKeys;
+        }
+        place->Clear();
+        place->block.emplace(key);
+        place->key = key;
         ++key_schedule_count_;
-        return *kept.block;
+        return *place;
     }
 
     mutable std::array<Kept, kKeptKeys> kept_{};

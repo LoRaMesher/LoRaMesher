@@ -41,8 +41,8 @@ enum class CryptoStatus : uint8_t {
  *
  * Every call takes the key, so one backend serves any number of keys. Calls
  * work on caller buffers and do not allocate. A backend may keep the key
- * schedule of the key it used last, so one backend object is used from one
- * task.
+ * schedules of the keys it used last, so one backend object is used from
+ * one task.
  */
 class ICryptoBackend {
    public:
@@ -82,6 +82,17 @@ class ICryptoBackend {
     virtual CryptoStatus EncryptBlock(const Aes128Key& key,
                                       const AesBlock& input,
                                       AesBlock& output) const = 0;
+
+    /**
+     * @brief Drop everything the backend keeps of a key
+     *
+     * A backend that keeps key schedules or other values made from a key
+     * overwrites those of @p key. The next call with that key builds them
+     * again. A backend that keeps nothing has nothing to do.
+     *
+     * @param key Key that is not used again soon, or must not stay in memory
+     */
+    virtual void Forget(const Aes128Key& key) const { (void)key; }
 };
 
 }  // namespace security

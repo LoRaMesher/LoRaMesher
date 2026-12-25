@@ -198,6 +198,55 @@ TYPED_TEST(CryptoBackendTest, EncryptBlockMatchesFips197AndSp80038a) {
               block);
 }
 
+// A key that is forgotten leaves the backend: its next use builds the key
+// schedule again and gives the same result. The other keys stay.
+TYPED_TEST(CryptoBackendTest, ForgottenKeyIsBuiltAgain) {
+    const auto key = ArrayFromHex<Aes128Key>(test_vectors::kRfc4493Key);
+    Aes128Key other_key = key;
+    other_key[0] ^= 0x01;
+    const std::vector<uint8_t> message = FromHex("0011223344");
+    std::array<uint8_t, 8> first{};
+    std::array<uint8_t, 8> again{};
+    std::array<uint8_t, 8> other{};
+    ASSERT_EQ(CryptoStatus::kOk, this->backend_.Cmac(key, message, first));
+    ASSERT_EQ(CryptoStatus::kOk,
+              this->backend_.Cmac(other_key, message, other));
+    ASSERT_EQ(this->backend_.key_schedule_count(), 2u);
+
+    this->backend_.Forget(key);
+    ASSERT_EQ(CryptoStatus::kOk,
+              this->backend_.Cmac(other_key, message, again));
+    EXPECT_EQ(again, other);
+    EXPECT_EQ(this->backend_.key_schedule_count(), 2u);
+    ASSERT_EQ(CryptoStatus::kOk, this->backend_.Cmac(key, message, again));
+    EXPECT_EQ(again, first);
+    EXPECT_EQ(this->backend_.key_schedule_count(), 3u);
+
+    // Forgetting a key that is not kept changes nothing
+    Aes128Key unknown = key;
+    unknown[5] ^= 0x80;
+    this->backend_.Forget(unknown);
+    ASSERT_EQ(CryptoStatus::kOk, this->backend_.Cmac(key, message, again));
+    EXPECT_EQ(again, first);
+    EXPECT_EQ(this->backend_.key_schedule_count(), 3u);
+}
+
+// The CMAC subkey of a key is kept with the key, and the results are those
+// of a backend that has just been made
+TYPED_TEST(CryptoBackendTest, KeptSubkeyGivesTheSameMacs) {
+    const auto key = ArrayFromHex<Aes128Key>(test_vectors::kRfc4493Key);
+    for (size_t length : {0u, 1u, 15u, 16u, 17u, 40u, 64u}) {
+        const std::vector<uint8_t> message(length, 0xA5);
+        AesBlock kept{};
+        AesBlock expected{};
+        ASSERT_EQ(CryptoStatus::kOk, this->backend_.Cmac(key, message, kept));
+        TypeParam single;
+        ASSERT_EQ(CryptoStatus::kOk, single.Cmac(key, message, expected));
+        EXPECT_EQ(kept, expected) << "length " << length;
+    }
+    EXPECT_EQ(this->backend_.key_schedule_count(), 1u);
+}
+
 }  // namespace
 }  // namespace security
 }  // namespace loramesher
