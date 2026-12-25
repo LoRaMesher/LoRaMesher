@@ -7,6 +7,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- Routing log lines at INFO, on by default at that level: `RT_TX` and `RT_RX`
+  list every entry of a routing frame sent or received, and `RT_RX` adds what
+  the receiver did with each entry. `RT_TABLE` is the routing table, written
+  when its routes change and every 5 minutes. `NM_COUNTS` is written by the
+  manager when the counts of its sync beacon change. They are written after
+  the radio call and allocate nothing. `LORAMESHER_LOG_ROUTING=0` compiles
+  them out, `LoRaMeshProtocolConfig::setRoutingLog(false)` turns them off for
+  a node, and `setRoutingLogTableIntervalMs()` sets the dump interval. Format
+  and cost are in `docs/ROUTING_LOG.md`.
+
 ## [3.0.0] - 2026-12-24
 
 ### BREAKING

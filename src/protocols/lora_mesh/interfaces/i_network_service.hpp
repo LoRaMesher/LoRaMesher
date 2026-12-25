@@ -84,6 +84,13 @@ class INetworkService {
 
         /// When true, RTENTRY log lines include capability/data-slot fields.
         bool log_routing_capabilities = false;
+
+        /// When true, the node writes the RT_TX, RT_RX, RT_TABLE and
+        /// NM_COUNTS log lines (INFO).
+        bool routing_log = true;
+
+        /// Longest time between two RT_TABLE dumps, 0 for changes only.
+        uint32_t routing_log_table_interval_ms = 300000;
     };
 
     // Node management methods
