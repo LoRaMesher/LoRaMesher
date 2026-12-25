@@ -581,6 +581,37 @@ What it does and does not do:
 - The node also reserves its working memory at `Start()`: the copies of the routing table it works on, the routing slice it sends and the list of join requests. In host tests with the pool the library then takes nothing from the heap while a network forms, while a node joins, while a node leaves and under traffic.
 - Still on the heap after `Start()`: what a call of the application asks for (`GetRoutingTable()` and the other getters that return a copy, a new callback), a change of configuration, `Stop()` and a new `Start()`, and the application's own code.
 
+**Interrupt-driven transmit**
+
+The protocol task hands a frame to the radio and goes on. The radio's interrupt at the end of the frame returns the radio to receive or sleep. Before, the task waited inside the radio call until the frame had left: 453 ms for a 20-byte frame at SF10, for example.
+
+This is the default when the radio can do it. The four supported radio modules can (SX1276, SX1278, SX1262, SX1268: the interrupt line that reports a received frame also reports a sent one). A radio that cannot, such as a custom `IRadio` without `StartSend()`, keeps the blocking transmit without any setting.
+
+```cpp
+LoRaMeshProtocolConfig mesh_config;
+// Optional: force one mode whatever the radio reports
+// mesh_config.setInterruptDrivenTransmit(false);  // always wait in the radio call
+// mesh_config.setInterruptDrivenTransmit(true);   // always interrupt driven
+// mesh_config.setTransmitModeAuto();              // the default
+
+// Later, from the application:
+bool interrupt_driven = mesher->GetLoRaMeshProtocol()->IsTransmitInterruptDriven();
+auto tx = mesher->GetLoRaMeshProtocol()->GetInterruptTransmitStats();
+// tx.started    frames handed to the radio
+// tx.completed  frames the radio reported as sent
+// tx.timed_out  frames ended by the timeout: no interrupt came
+// tx.deferred   transmit turns passed because a frame was still in the air
+```
+
+What it does and does not do:
+- The frames on the air are the same bytes. In the host tests they also leave at the same times.
+- The frame starts one guard time after the slot start, counted from the slot start. The blocking transmit waits one guard time counted from the moment the slot handler reaches the wait, so its start is later by the time the handler took.
+- If the radio raises no interrupt within the time on air plus 100 ms, the transmission is ended, counted in `timed_out`, and the radio goes back to receive or sleep.
+- A frame is never cut short. Receive or sleep asked for while a frame is in the air is applied when it has left, and a frame whose turn comes meanwhile stays queued for the node's next slot (in a slot with subslots, only when the frame in the air ends at the subslot start or later). The MCU does not enter light or deep sleep while a frame is in the air.
+- The `PKT_TX` log line has the same text. It is written right after the frame starts (the blocking transmit writes it just before).
+- The frame is not loaded into the radio ahead of the slot. See `PROTOCOL_SPEC.md` §5.7.9.
+- Not measured on hardware yet.
+
 ---
 
 ### Deployment Tips

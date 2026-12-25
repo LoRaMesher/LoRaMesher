@@ -180,8 +180,9 @@ class RTOS {
                                    uint32_t value) = 0;
 
     /**
-     * @brief Wait for notification given a timeout
-     * @param task_handle Timeout
+     * @brief Wait for a notification of the calling task
+     * @param timeout Longest wait in milliseconds, MAX_DELAY for no limit
+     * @return kOk when notified, kTimeout when the time passed
      */
     virtual QueueResult WaitForNotify(uint32_t timeout) = 0;
 

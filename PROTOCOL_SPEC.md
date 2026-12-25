@@ -2193,6 +2193,25 @@ Where:
 
 A node acts on a slot only while that slot is the current one. When the protocol task reaches a slot transition after the slot has ended (after `Pause()` and `Resume()`, or after an application callback that ran past a slot boundary), it performs the superframe-start bookkeeping carried by that transition and skips the slot's radio action. Frames queued for the skipped slot stay queued for the node's next slot of that type.
 
+#### 5.7.9 Interrupt-Driven Transmit
+
+A transmission has three steps, and the protocol task does not wait for the time on air. This is the mode in use when the radio reports that it can end a transmission by interrupt (`IRadio::SupportsStartSend()`): the SX1276, SX1278, SX1262 and SX1268 modules do, with the interrupt line that also reports a received frame. With a radio that cannot, or with `setInterruptDrivenTransmit(false)`, a transmission is one blocking radio call: the protocol task waits in it for the time on air, then puts the radio in receive or sleep. `setInterruptDrivenTransmit(true)` forces the three steps whatever the radio reports. The mode is chosen when the protocol starts. The frames on the air are the same in both.
+
+1. **Start.** One guard time after the slot start, counted from the slot start, the protocol task hands the frame to the radio and returns. The radio state is "transmit". The blocking transmit starts its frame at the same instant: in both modes the time the slot handler has already used (a wake-up callback, for example) is part of the guard time and is not added to it. When more than the guard time has passed the frame starts at once, if it still fits the slot.
+2. **End.** The radio raises its interrupt when the frame has left (DIO0 on SX127x, DIO1 on SX126x). The radio task reads the "sent" flag, puts the radio in standby and delivers a "transmitted" event to the protocol task, which sets the radio to receive in a listening slot and to sleep otherwise.
+3. **Timeout.** If no interrupt comes within `ToA(frame) + 100 ms` (milliseconds, converted to RTOS ticks and rounded up), the radio task ends the transmission in the same way, counts it and delivers a "transmit timeout" event.
+
+Rules while a frame is in the air:
+- A second frame is refused by the radio. A transmit turn of the node that comes meanwhile is passed and its frame stays queued for the node's next slot of that type. In a slot with subslots the turn is passed only when the frame in the air, by its time on air, ends at the start of the node's subslot or later.
+- Receive or sleep asked for by a slot change is remembered and applied when the frame has left. The frame is not cut short.
+- The MCU does not enter light or deep sleep.
+
+**Times written into frames.** The sync beacon writes its time since the superframe start just before the frame is handed to the radio, at the same point in both modes, so a receiver computes the same superframe start from it. The send time of a reliable message (`send_timestamp`) is the time at which the attempt is built, not the time it goes on the air. A retransmission is built by the protocol task at its first pass after the retransmission timer is due, and the task makes a pass at least every 100 ms and whenever it is woken. The end of a transmission wakes it in the interrupt-driven mode, and the return of the radio call does in the blocking mode, so the same retransmission can carry a send time that differs by up to 100 ms between the two modes while it leaves in the same slot. The round-trip estimate, which is the only use of that time besides the ordering of a stream, already contains the wait for the slot.
+
+The per-message check of §5.7.7 is unchanged, so a frame that starts on time ends before its slot does. A frame is in the air at a slot change only when it started late or when the radio did not report its end.
+
+**Not done: loading the frame before the slot.** RadioLib 7.7.1 can write the frame into the radio in standby (`stageMode`) and start it later with one command (`launchMode`), on SX127x and on SX126x. This would move the SPI transfer of the frame out of the start of the slot. It is left out because the sync beacon writes its own send time into the frame just before it is sent, so a frame loaded early would carry a time that is no longer true, and because the radio must stay in standby between the two steps (the frame is lost in sleep).
+
 ### 5.8 Power-Aware Slot Allocation
 
 #### 5.8.1 Slot Types and Power States

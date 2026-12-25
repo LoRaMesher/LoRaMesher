@@ -519,6 +519,39 @@ class LoRaMeshProtocol : public Protocol {
     uint8_t GetDataSlotsPerSuperframe() const;
 
     /**
+     * @brief Counters of the interrupt-driven transmit
+     */
+    struct InterruptTransmitStats {
+        uint32_t started = 0;    ///< Transmissions started
+        uint32_t completed = 0;  ///< Ended by the interrupt of the radio
+        uint32_t timed_out = 0;  ///< Ended by the timeout, no interrupt came
+        /// Transmit turns passed because a frame was still in the air. A
+        /// frame waiting for such a turn stays queued.
+        uint32_t deferred = 0;
+    };
+
+    /**
+     * @brief Counters of the interrupt-driven transmit
+     *
+     * @return InterruptTransmitStats All zero while the transmit is not
+     *         interrupt driven, see IsTransmitInterruptDriven()
+     */
+    InterruptTransmitStats GetInterruptTransmitStats() const;
+
+    /**
+     * @brief Whether a transmission returns while the frame is in the air
+     *
+     * Decided when the protocol starts, from the configured TransmitMode
+     * and from what the radio can do.
+     *
+     * @return bool True if the transmit is interrupt driven, false if the
+     *         protocol task waits for the end of each frame
+     */
+    bool IsTransmitInterruptDriven() const {
+        return interrupt_driven_transmit_;
+    }
+
+    /**
      * @brief Counters of the message pool
      *
      * @return MessagePoolStats Blocks in use, high-water marks and refused
@@ -629,6 +662,19 @@ class LoRaMeshProtocol : public Protocol {
      */
     size_t GetRxQueueSize() const;
 
+    /**
+     * @brief Time to wait in a slot handler before a guarded frame starts
+     *
+     * @param guard_time_ms Guard time of the slot
+     * @param time_in_slot_ms Time since the slot started
+     * @return uint32_t Rest of the guard time, 0 when it has passed
+     */
+    static constexpr uint32_t GuardWaitMs(uint32_t guard_time_ms,
+                                          uint32_t time_in_slot_ms) {
+        return time_in_slot_ms < guard_time_ms ? guard_time_ms - time_in_slot_ms
+                                               : 0;
+    }
+
    private:
     /**
      * @brief Main protocol task function
@@ -651,6 +697,35 @@ class LoRaMeshProtocol : public Protocol {
      * @param receive_failure_text Log text for a failed switch to receive
      */
     void SetRadioStateAfterEvent(const char* receive_failure_text);
+
+    /**
+     * @brief Whether a frame started with the interrupt-driven transmit is
+     *        still in the air
+     *
+     * A slot that finds one keeps its own frame queued and counts it.
+     *
+     * @return bool True if the slot cannot transmit
+     */
+    bool TransmitStillInTheAir();
+
+    /// Chooses the transmit mode from the configuration and from what the
+    /// radio can do, and tells the hardware.
+    void SelectTransmitMode();
+
+    /**
+     * @brief Sends a frame taken from a queue, or puts it back
+     *
+     * With the interrupt-driven transmit a frame that finds the radio still
+     * transmitting goes back to its queue and is counted. In every other
+     * case the frame is sent.
+     *
+     * @param slot_type Queue the frame was taken from
+     * @param message The frame
+     * @return Result Result of the send or of putting the frame back
+     */
+    Result SendOrKeepQueued(
+        types::protocols::lora_mesh::SlotAllocation::SlotType slot_type,
+        MessagePtr message);
 
     /**
      * @brief Handle slot transition callback from superframe service
@@ -964,6 +1039,10 @@ class LoRaMeshProtocol : public Protocol {
                 ///< radio stays in RX for the whole slot to catch every sender
     uint32_t current_slot_arrival_time_ms_ =
         0;  ///< GetTimeInSlot() at slot boundary (from SlotTransitionData)
+    /// Frames kept queued because a frame was still in the air
+    std::atomic<uint32_t> transmits_deferred_{0};
+    /// The transmit mode chosen at start, read in the slot handlers
+    bool interrupt_driven_transmit_ = false;
 
     // Runtime role change — written by application threads, read on the
     // protocol task when draining ROLE_CHANGE_REQUEST notifications.

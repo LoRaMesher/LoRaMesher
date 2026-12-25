@@ -120,6 +120,10 @@ Result HardwareManager::SendMessage(const BaseMessage& message) {
                       "Hardware not running");
     }
 
+    if (interrupt_driven_transmit_) {
+        return StartMessage(message);
+    }
+
     LOG_INFO("PKT_TX dst=0x%04X src=0x%04X type=0x%02X size=%u",
              message.GetHeader().GetDestination(),
              message.GetHeader().GetSource(),
@@ -153,6 +157,36 @@ Result HardwareManager::SendMessage(const BaseMessage& message) {
         }
     }
 
+    return Result::Success();
+}
+
+Result HardwareManager::StartMessage(const BaseMessage& message) {
+    const size_t frame_size = message.SerializeInto(tx_buffer_);
+    if (frame_size == 0) {
+        return Result(LoraMesherErrorCode::kSerializationError,
+                      "Serialization error when sending a message");
+    }
+
+    const uint32_t send_time_ms = GetRTOS().getTickCount();
+    Result result = radio_->StartSend(tx_buffer_.data(), frame_size);
+
+    if (!result) {
+        return result;
+    }
+
+    // The line is written with the frame already in the air, so writing it
+    // does not delay the start
+    LOG_INFO("PKT_TX dst=0x%04X src=0x%04X type=0x%02X size=%u",
+             message.GetHeader().GetDestination(),
+             message.GetHeader().GetSource(),
+             static_cast<unsigned>(message.GetHeader().GetType()),
+             static_cast<unsigned>(message.GetTotalSize()));
+
+    duty_cycle_ledger_.Record(
+        send_time_ms,
+        GetFrameAirtimeUs(static_cast<uint8_t>(message.GetTotalSize())));
+
+    // The radio delivers the event of the end of the frame
     return Result::Success();
 }
 
