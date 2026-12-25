@@ -2044,6 +2044,24 @@ Control slots are allocated using NM-assigned indices tracked in the routing tab
 - **Gap Recycling**: Departed nodes' indices are recycled for future joiners
 - **Consistent**: All nodes agree on `allocated_control_slots_` via `node_count` in sync beacon
 
+**A routing entry that times out.** The NM's routing table is both its list of members and its
+table of reachable nodes, so a member that is still there can lose its entry (its routing frames
+are lost, or reach the NM only over a route that expired). The index of a node removed by route
+aging (Section 4.3) is held for one more node timeout, the same scaled value the removal used:
+
+- A held index counts for `node_count` like an assigned one, so the control band keeps the slot
+  and the member keeps a slot to send in. Its next routing frame, or an entry about it in a
+  neighbour's routing frame, puts it back in the routing table and ends the hold.
+- A held index is not given to another node. A JOIN_REQUEST of the member itself gets it back.
+- At the end of the hold the index is free and the control band shrinks at the next superframe
+  start.
+
+**A member outside the control band.** A member in NORMAL_OPERATION compares its index with the
+`node_count` of every sync beacon of its manager. After 3 beacons in a row with
+`node_count <= my_control_slot_index_` it gives the index back, enters DISCOVERY and joins the
+network of the beacon again, which gives it a new index. Its routes are kept. One or two such
+beacons are ignored: a beacon can predate the slot of a node that has just joined.
+
 ### 5.7 TX Guard Time Mechanism
 
 #### 5.7.1 Purpose and Motivation
