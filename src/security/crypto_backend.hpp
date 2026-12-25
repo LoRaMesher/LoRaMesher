@@ -5,6 +5,7 @@
 
 #pragma once
 
+#include <array>
 #include <cstring>
 #include <optional>
 
@@ -21,8 +22,10 @@ namespace security {
  *
  * The CMAC code is the same for every block implementation, so a
  * platform only supplies the block encryption. The block object, with its
- * key schedule, is built once per key and kept until another key is used or
- * the backend is destroyed. A backend object is used from one task.
+ * key schedule, is built once per key. The backend keeps the block objects
+ * of the three keys used last, which are the three keys a node derives
+ * from its network key, until the backend is destroyed. A backend object
+ * is used from one task.
  *
  * @tparam Block Block cipher constructible from an Aes128Key, derived from
  *         IAes128Block, with an IsHealthy() accessor
@@ -64,28 +67,46 @@ class BlockCryptoBackend final : public ICryptoBackend {
     /// Key schedules built since the backend was created
     uint32_t key_schedule_count() const { return key_schedule_count_; }
 
-    ~BlockCryptoBackend() override { SecureZero(cached_key_); }
+    /// Keys whose block objects are kept: tag, keystream seed and keystream
+    static constexpr size_t kKeptKeys = 3;
+
+    ~BlockCryptoBackend() override {
+        for (Kept& kept : kept_) {
+            SecureZero(kept.key);
+        }
+    }
 
    private:
     static bool IsCmacTagSize(size_t size) {
         return size >= kCmacMinTagSize && size <= kCmacMaxTagSize;
     }
 
+    struct Kept {
+        std::optional<Block> block;
+        Aes128Key key{};
+    };
+
     /**
-     * @brief The block cipher of a key, built once and kept until another
-     * key is used
+     * @brief The block cipher of a key, built once and kept until
+     * kKeptKeys other keys have been used
      */
     Block& BlockFor(const Aes128Key& key) const {
-        if (!block_ || !ConstantTimeEqual(cached_key_, key)) {
-            block_.emplace(key);
-            cached_key_ = key;
-            ++key_schedule_count_;
+        for (Kept& kept : kept_) {
+            if (kept.block && ConstantTimeEqual(kept.key, key)) {
+                return *kept.block;
+            }
         }
-        return *block_;
+        // The new key takes the place of the one that was built first
+        Kept& kept = kept_[next_];
+        next_ = (next_ + 1) % kKeptKeys;
+        kept.block.emplace(key);
+        kept.key = key;
+        ++key_schedule_count_;
+        return *kept.block;
     }
 
-    mutable std::optional<Block> block_;
-    mutable Aes128Key cached_key_{};
+    mutable std::array<Kept, kKeptKeys> kept_{};
+    mutable size_t next_ = 0;
     mutable uint32_t key_schedule_count_ = 0;
 };
 

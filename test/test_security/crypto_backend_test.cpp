@@ -147,16 +147,36 @@ TYPED_TEST(CryptoBackendTest, KeyScheduleIsBuiltOncePerKey) {
     }
     EXPECT_EQ(this->backend_.key_schedule_count(), 1u);
 
-    // Another key replaces the kept schedule, and the first key still
-    // gives the first result afterwards
+    // The schedules of three keys are kept: a node alternates between its
+    // tag key, its seed key and its keystream key on every frame
     std::array<uint8_t, 4> other_tag{};
+    Aes128Key third_key = key;
+    third_key[1] ^= 0x01;
+    for (int i = 0; i < 5; ++i) {
+        ASSERT_EQ(CryptoStatus::kOk,
+                  this->backend_.Cmac(other_key, message, other_tag));
+        EXPECT_NE(other_tag, first_tag);
+        ASSERT_EQ(CryptoStatus::kOk,
+                  this->backend_.Cmac(third_key, message, tag));
+        EXPECT_NE(tag, first_tag);
+        EXPECT_NE(tag, other_tag);
+        ASSERT_EQ(CryptoStatus::kOk, this->backend_.Cmac(key, message, tag));
+        EXPECT_EQ(tag, first_tag);
+    }
+    EXPECT_EQ(this->backend_.key_schedule_count(), 3u);
+
+    // A fourth key takes the place of the key that was built first, and
+    // that key still gives the first result afterwards
+    Aes128Key fourth_key = key;
+    fourth_key[2] ^= 0x01;
+    ASSERT_EQ(CryptoStatus::kOk, this->backend_.Cmac(fourth_key, message, tag));
+    EXPECT_EQ(this->backend_.key_schedule_count(), 4u);
     ASSERT_EQ(CryptoStatus::kOk,
               this->backend_.Cmac(other_key, message, other_tag));
-    EXPECT_NE(other_tag, first_tag);
-    EXPECT_EQ(this->backend_.key_schedule_count(), 2u);
+    EXPECT_EQ(this->backend_.key_schedule_count(), 4u);
     ASSERT_EQ(CryptoStatus::kOk, this->backend_.Cmac(key, message, tag));
     EXPECT_EQ(tag, first_tag);
-    EXPECT_EQ(this->backend_.key_schedule_count(), 3u);
+    EXPECT_EQ(this->backend_.key_schedule_count(), 5u);
 }
 
 TYPED_TEST(CryptoBackendTest, EncryptBlockMatchesFips197AndSp80038a) {
