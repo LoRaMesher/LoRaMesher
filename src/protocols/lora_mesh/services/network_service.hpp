@@ -507,11 +507,11 @@ class NetworkService : public INetworkService {
      */
     void RenewTimingBudgetIfDue();
 
-#ifdef DEBUG
+#ifdef LORAMESHER_TEST_HOOKS
     /**
      * @brief Sets the rate at which two awake clocks are taken to drift
      * apart. For tests that need a short timing budget: only a build with
-     * DEBUG has it.
+     * LORAMESHER_TEST_HOOKS has it, which the test environments set.
      */
     void SetAwakeClockTolerancePpm(uint32_t ppm) { awake_clock_ppm_ = ppm; }
 #endif
