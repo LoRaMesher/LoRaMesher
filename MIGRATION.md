@@ -94,7 +94,7 @@ key. To use it:
   whose beacons arrive later than its timing limit twice in a row joins
   again too. Watch `GetSecurityStats().late_beacon_rejoins` and
   `timing_rejoins` during your first runs on hardware.
-- The code of the mode adds about 29 kB of flash to every build. A product
+- The code of the mode adds about 31 kB of flash to every build. A product
   that will never use a key can leave it out with
   `-DLORAMESHER_ENABLE_AUTHENTICATED_MODE=0`.
 - The mode does not encrypt, does not stop a node that holds the key, and
