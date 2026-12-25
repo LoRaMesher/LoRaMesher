@@ -1131,14 +1131,16 @@ size_t RemoveInactiveNodes(uint32_t current_time,
 **Rotation-Aware Timeout Scaling**: `NetworkService` scales the timeouts passed to `RemoveInactiveNodes()` so the aging window spans at least three full rotations (one superframe each without broadcast slicing, see §4.6): a node that misses one routing broadcast, such as a member that resumed from deep sleep after its beacon, keeps its route. The configured value is the floor.
 
 ```
-rotation_period_ms     = ceil(N / slice_capacity) * superframe_ms
+rotation_period_ms     = rotation_steps * superframe_ms
 scaled_route_timeout   = max(route_timeout_ms, 3 * rotation_period_ms)
 scaled_node_timeout    = max(node_timeout_ms,
                              scaled_route_timeout +
                              (node_timeout_ms - route_timeout_ms))
 ```
 
-Here `N` is the current routing-table size. Dead routes are still pruned, on a timescale matched to the rotation period — with short superframes (SF7–SF9) the scaling is a no-op, with long ones (SF12, low duty cycles) it stretches with the superframe and the active set.
+`rotation_steps` is the number of frames a node needs to advertise its whole table, for a table of the current size. Without entries that carry a capability it is `ceil(N / slice_capacity)`. Entries with a capability are sent in every frame (§4.6): `c` of them take `min(c, slice_capacity - 1)` places, the `N - c` others rotate through the places that are left, and the entries with a capability rotate among their places when there are more of them. `rotation_steps` is the longer of the two rotations. At SF10 (`slice_capacity = 3`) with 15 destinations that is 5 frames without a gateway, 7 with one, 13 with two and 12 with three. With one entry per frame both kinds share one rotation of `N` frames. The same count sets how many frames a neighbour may leave this node out of its reception report before the link counts as one way.
+
+Dead routes are still pruned, on a timescale matched to the rotation period — with short superframes (SF7–SF9) the scaling is a no-op, with long ones (SF12, low duty cycles) it stretches with the superframe and the active set.
 
 **EWMA Link Quality Tracking**:
 
