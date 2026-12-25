@@ -1450,13 +1450,26 @@ slice_capacity = (max_packet_size − BaseHeader::Size() − RoutingTableHeader:
                   / RoutingTableEntry::Size()
 ```
 
-clamped to `RoutingTableMessage::kMaxRoutingEntries = 24`, and further to the largest slice whose time on air fits the control slot when the transmission starts up to 100 ms into the slot:
+clamped to `RoutingTableMessage::kMaxRoutingEntries = 24`, and further to the largest slice whose time on air fits the control slot when the node gets to the slot up to 60 ms late and then waits the guard time:
 
 ```
-start_latency (100) + guard_time + ToA(slice) + rx_processing_margin (20) ≤ slot_duration
+start_latency (60) + guard_time + ToA(slice) + rx_processing_margin (20) ≤ slot_duration
 ```
 
-A transmission that does not fit the rest of its slot is skipped, so a slice sized only by `max_packet_size` could be skipped whenever the node handles its control slot late. At SF12/BW125 (`max_packet_size = 51`) this yields 3 entries per broadcast; at SF7–SF9 a small table fits in one slice and the cursor never advances past zero.
+The start latency budget (`kTxStartLatencyBudgetMs`) does not decide where a frame may end. The check before every transmission (§5.7.7) uses the time the node really reached the slot, and skips a frame that would end later than `slot_duration − 20 ms`. The budget decides how often a full slice is skipped: a node that reaches its control slot later than 60 ms sends that slice in the next superframe. On 16 boards the transmission started 49 to 50 ms after the slot start in the median (the 50 ms guard time and no measurable latency), 85 ms at the 99.9th percentile and 100 ms at the latest, which is a latency of 50 ms.
+
+Entries per frame with the default guard time of 50 ms and coding rate 4/5 (the header is 13 bytes and an entry 10):
+
+| Settings | Largest packet | Slot | Room in the packet | Entries per frame | Frame |
+|---|---|---|---|---|---|
+| `BALANCED` (SF7) | 85 bytes | 250 ms | 7 | 5 | 63 bytes, 118 ms |
+| `BATTERY_SENSOR`, `LOW_LATENCY` (SF7) | 54 bytes | 250 ms | 4 | 4 | 53 bytes, 103 ms |
+| `HIGH_THROUGHPUT` (SF7) | 242 bytes | 500 ms | 22 | 22 | 233 bytes, 369 ms |
+| `LARGE_NETWORK` (SF7) | 106 bytes | 300 ms | 9 | 8 | 93 bytes, 164 ms |
+| `LONG_RANGE` (SF12) | 30 bytes | 1750 ms | 1 | 1 | 23 bytes, 1483 ms |
+| SF10, coding rate 4/7, default configuration | 51 bytes | 900 ms | 3 | 3 | 43 bytes, 682 ms |
+
+A transmission that does not fit the rest of its slot is skipped, so a slice sized only by `max_packet_size` could be skipped whenever the node handles its control slot late. At SF10 to SF12 with BW125 (`max_packet_size = 51`) the packet size gives 3 entries per broadcast; at SF7–SF9 a small table fits in one slice and the cursor never advances past zero.
 
 The slice helper, `GetNextBroadcastSlice(exclude_address, max_entries)`, filters out the sender's own address and inactive entries, then partitions the remaining routes into a **priority** set (entries whose `capabilities` bitmap is non-zero, e.g. gateways) and a **normal** set. Priority entries are emitted in every slice so capability-bearing routes reach far nodes without waiting for a full rotation; the normal set rotates through the remaining per-slice budget via a contiguous-window cursor.
 
