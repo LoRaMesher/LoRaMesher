@@ -64,6 +64,7 @@ class NetworkServiceTickWrapTest : public ::testing::Test {
         service_.reset();
         superframe_.reset();
         message_queue_.reset();
+        mock_->ResetNodeClocks();
         mock_->setTimeMode(os::RTOSMock::TimeMode::kRealTime);
     }
 
@@ -165,6 +166,47 @@ TEST_F(NetworkServiceTickWrapTest, JoinTimeoutSpanningTheTickWrapStillWaits) {
     mock_->advanceTime(1);
     ASSERT_TRUE(service_->PerformJoining(kJoinTimeoutMs));
     EXPECT_EQ(service_->GetState(), ProtocolState::FAULT_RECOVERY);
+}
+
+TEST_F(NetworkServiceTickWrapTest, BeaconReceivedAtTickZeroCounts) {
+    // Beacons arrive one superframe before the wrap and exactly at the wrap
+    MoveClockBeforeWrap(kSuperframeMs);
+    JoinNetwork();
+    RunSuperframeWithBeacon();
+    ASSERT_EQ(mock_->getTickCount(), 0u);
+
+    EXPECT_TRUE(service_->ReceivedSyncBeaconWithin(0))
+        << "a beacon received at tick 0 reads as no beacon";
+
+    // A second copy in the same superframe is still ignored
+    mock_->advanceTime(kSuperframeMs / 4);
+    ASSERT_TRUE(ReceiveBeacon());
+    EXPECT_FALSE(service_->ReceivedSyncBeaconWithin(0));
+}
+
+TEST_F(NetworkServiceTickWrapTest, JoinPauseStaysOverAfterHalfTheTickRange) {
+    constexpr uint32_t kJoinTimeoutMs = 10000;
+    ASSERT_TRUE(superframe_->StartSuperframe());
+    ASSERT_TRUE(service_->StartDiscovery(5000));
+    ASSERT_TRUE(ReceiveBeacon());
+    ASSERT_EQ(service_->GetState(), ProtocolState::JOINING);
+
+    // The round is not answered: the node pauses for two superframes
+    mock_->advanceTime(kJoinTimeoutMs);
+    ASSERT_TRUE(service_->PerformJoining(kJoinTimeoutMs));
+    ASSERT_EQ(service_->GetState(), ProtocolState::FAULT_RECOVERY);
+    ASSERT_TRUE(ReceiveBeacon());
+    ASSERT_EQ(service_->GetState(), ProtocolState::FAULT_RECOVERY)
+        << "a beacon inside the pause started a join round";
+
+    // The network goes silent. The pause ends, superframes keep starting,
+    // and the network is heard again 24.86 days later.
+    mock_->advanceTime(5 * kSuperframeMs);
+    ASSERT_TRUE(service_->HandleSuperframeStart());
+    mock_->ContinueTickCountFrom(mock_->getTickCount() + 0x80000000u);
+    ASSERT_TRUE(ReceiveBeacon());
+    EXPECT_EQ(service_->GetState(), ProtocolState::JOINING)
+        << "the ended pause is back after half the tick range";
 }
 
 }  // namespace test

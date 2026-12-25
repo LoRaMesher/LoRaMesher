@@ -1673,7 +1673,8 @@ class NetworkService : public INetworkService {
     bool network_creator_;
     bool is_synchronized_;
     uint32_t last_sync_time_;
-    uint32_t last_sync_beacon_received_ = 0;
+    /// Tick count of the last sync beacon this node followed, if any
+    std::optional<uint32_t> last_sync_beacon_received_;
     uint8_t table_version_;
     uint32_t discovery_start_time_;
     uint32_t joining_start_time_;
@@ -1834,6 +1835,15 @@ class NetworkService : public INetworkService {
 
     /// Hold sleep while the join of @p joiner is relayed
     void HoldSleepForRelayedJoin(AddressType joiner);
+
+    /**
+     * @brief Forget the relay hold and the join pause once they are over
+     *
+     * Called at every superframe start. A deadline is compared through a
+     * signed tick difference, which is valid for 2^31 ms only, so an ended
+     * hold is cleared and not left to be compared again.
+     */
+    void RetireExpiredHolds();
     /// Learned errors of the sleep clock (kept across network resets)
     power::SleepClockCalibration light_sleep_clock_;
     power::SleepClockCalibration deep_sleep_clock_;

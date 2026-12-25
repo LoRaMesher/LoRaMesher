@@ -857,7 +857,7 @@ std::optional<storage::ResumeSnapshot> NetworkService::CaptureResumeSnapshot()
     member.allocated_data_slots = local_allocated_data_slots_;
     member.table_version = table_version_;
     member.last_sync_time_ms = last_sync_time_;
-    member.last_sync_beacon_ms = last_sync_beacon_received_;
+    member.last_sync_beacon_ms = last_sync_beacon_received_.value_or(0);
     member.last_route_cleanup_ms = last_cleanup_time_;
     member.light_sleep_clock = light_sleep_clock_;
     member.deep_sleep_clock = deep_sleep_clock_;
@@ -911,7 +911,12 @@ Result NetworkService::ApplyResumeSnapshot(
         local_allocated_data_slots_ = member.allocated_data_slots;
         table_version_ = member.table_version;
         last_sync_time_ = member.last_sync_time_ms;
-        last_sync_beacon_received_ = member.last_sync_beacon_ms;
+        // A snapshot stores 0 for a member that holds no beacon time
+        if (member.last_sync_beacon_ms != 0) {
+            last_sync_beacon_received_ = member.last_sync_beacon_ms;
+        } else {
+            last_sync_beacon_received_.reset();
+        }
         last_cleanup_time_ = member.last_route_cleanup_ms;
         light_sleep_clock_ = member.light_sleep_clock;
         deep_sleep_clock_ = member.deep_sleep_clock;
@@ -1065,6 +1070,21 @@ void NetworkService::HoldSleepForRelayedJoin(AddressType joiner) {
     relay_hold_until_ms_ = superframe_start + 2 * superframe_ms;
 }
 
+void NetworkService::RetireExpiredHolds() {
+    const uint32_t now = GetRTOS().getTickCount();
+    if (relayed_joiner_ != 0 && utils::TimeReached(now, relay_hold_until_ms_)) {
+        relayed_joiner_ = 0;
+    }
+    // The pause is followed by the superframes in which a node between two
+    // join rounds keeps discovering
+    if (join_holdoff_until_ms_ &&
+        utils::TimeReached(
+            now, *join_holdoff_until_ms_ + kJoinResumeGraceSuperframes *
+                                               join_refused_superframe_ms_)) {
+        join_holdoff_until_ms_.reset();
+    }
+}
+
 bool NetworkService::HeardSyncBeaconThisSuperframe() const {
     if (!superframe_service_) {
         return false;
@@ -1075,10 +1095,10 @@ bool NetworkService::HeardSyncBeaconThisSuperframe() const {
 }
 
 bool NetworkService::ReceivedSyncBeaconWithin(uint32_t window_ms) const {
-    if (last_sync_beacon_received_ == 0) {
+    if (!last_sync_beacon_received_) {
         return false;
     }
-    return GetRTOS().getTickCount() - last_sync_beacon_received_ <= window_ms;
+    return GetRTOS().getTickCount() - *last_sync_beacon_received_ <= window_ms;
 }
 
 uint32_t NetworkService::GetManagerResumeDelayRemaining() const {
@@ -3391,8 +3411,8 @@ Result NetworkService::ProcessSyncBeacon(const BaseMessage& message,
     }
 
     uint32_t current_time = GetRTOS().getTickCount();
-    if (last_sync_beacon_received_ != 0 &&
-        current_time - last_sync_beacon_received_ <
+    if (last_sync_beacon_received_ &&
+        current_time - *last_sync_beacon_received_ <
             superframe_service_->GetSuperframeDuration() / 2) {
         LOG_DEBUG("Received sync beacon too soon after previous one, ignoring");
         return Result::Success();
@@ -3688,6 +3708,8 @@ Result NetworkService::HandleSuperframeStart() {
         state_ == ProtocolState::NORMAL_OPERATION) {
         ScheduleRoutingMessageExpectations();
     }
+
+    RetireExpiredHolds();
 
     // Periodic route cleanup runs in all states — stale routes should
     // expire regardless of protocol state (e.g., after entering
@@ -4166,7 +4188,7 @@ void NetworkService::ResetNetworkState() {
     beacon_node_count_ = 1;
     no_received_sync_beacon_count_ = 0;
     sync_beacon_outstanding_ = false;
-    last_sync_beacon_received_ = 0;
+    last_sync_beacon_received_.reset();
 
     // Timers
     discovery_start_time_ = 0;
@@ -4379,7 +4401,7 @@ void NetworkService::YieldNetworkToManager(AddressType other_manager) {
     network_creator_ = false;
     selected_sponsor_ = 0;
     // The manager kept no beacon reception time of its own
-    last_sync_beacon_received_ = 0;
+    last_sync_beacon_received_.reset();
     pending_joins_.clear();
     {
         std::lock_guard<std::mutex> lock(reservations_mutex_);
