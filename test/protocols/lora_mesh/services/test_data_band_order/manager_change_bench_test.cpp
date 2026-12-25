@@ -224,12 +224,16 @@ class ManagerChangeBench : public DataBandBenchFixture {
         for (const auto& message : sent_) {
             delivered += FindReception(message.to, message.id) ? 1 : 0;
         }
+        uint32_t manager_changes = 0;
+        for (int i = 0; i < Size(); i++) {
+            manager_changes += Net(i)->GetManagerChanges();
+        }
         const uint32_t superframe_ms = SuperframeMs();
         printf(
             "[MGRCHANGE] scenario=%s variant=%s seed=%u movers=%d stayers=%d "
             "managers=%d followers=%d shared_indices_end=%d "
             "shared_index_superframes=%d settled_superframes=%.1f "
-            "join_requests=%u join_overlaps=%u "
+            "manager_changes=%u join_requests=%u join_overlaps=%u "
             "control_overlaps=%u data_overlaps=%u sent=%zu refused=%d "
             "delivered=%d sf_slots=%u indices_before=%s indices_end=%s\n",
             scenario_.c_str(), GetParam().variant.name, GetParam().seed,
@@ -238,7 +242,7 @@ class ManagerChangeBench : public DataBandBenchFixture {
             settled_at
                 ? static_cast<double>(settled_at - healed_at) / superframe_ms
                 : -1.0,
-            join_requests_ - requests_before,
+            manager_changes, join_requests_ - requests_before,
             join_overlaps_ - join_overlaps_before,
             control_overlaps_.load() - control_overlaps_before,
             data_overlaps_.load() - data_overlaps_before, sent_.size(),

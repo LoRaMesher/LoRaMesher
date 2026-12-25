@@ -147,6 +147,7 @@ TEST_F(MemberManagerChangeTest, MemberHoldsTransmitSlotsUnderItsManager) {
     ASSERT_TRUE(ReceiveBeacon(kManager, 3));
     EXPECT_EQ(CountSlots(SlotType::CONTROL_TX), 1);
     EXPECT_EQ(CountSlots(SlotType::TX), 2);
+    EXPECT_EQ(service_->GetManagerChanges(), 0u);
 }
 
 TEST_F(MemberManagerChangeTest, BeaconOfAnotherManagerTakesTheIndexAway) {
@@ -156,6 +157,7 @@ TEST_F(MemberManagerChangeTest, BeaconOfAnotherManagerTakesTheIndexAway) {
     EXPECT_EQ(service_->GetState(), State::JOINING);
     EXPECT_EQ(service_->GetNetworkManagerAddress(), kNewManager);
     EXPECT_EQ(service_->GetMyControlSlotIndex(), 0xFF);
+    EXPECT_EQ(service_->GetManagerChanges(), 1u);
     // No slot of the new manager's superframe is this node's to send in,
     // except the discovery slots of the join request
     EXPECT_EQ(CountSlots(SlotType::CONTROL_TX), 0);
@@ -208,6 +210,7 @@ TEST_F(MemberManagerChangeTest, RelayedBeaconOfItsManagerKeepsTheIndex) {
     EXPECT_EQ(service_->GetState(), State::NORMAL_OPERATION);
     EXPECT_EQ(service_->GetNetworkManagerAddress(), kManager);
     EXPECT_EQ(service_->GetMyControlSlotIndex(), kGrantedIndex);
+    EXPECT_EQ(service_->GetManagerChanges(), 0u);
 }
 
 TEST_F(MemberManagerChangeTest, RelayedBeaconOfAnotherManagerTakesTheIndex) {
@@ -228,6 +231,7 @@ TEST_F(MemberManagerChangeTest, HigherAddressManagerIsNotFollowed) {
     EXPECT_EQ(service_->GetState(), State::NORMAL_OPERATION);
     EXPECT_EQ(service_->GetNetworkManagerAddress(), kManager);
     EXPECT_EQ(service_->GetMyControlSlotIndex(), kGrantedIndex);
+    EXPECT_EQ(service_->GetManagerChanges(), 0u);
 }
 
 // Its own manager silent for two superframes: the member follows the
@@ -245,6 +249,7 @@ TEST_F(MemberManagerChangeTest, HigherAddressManagerIsFollowedAfterSilence) {
     EXPECT_EQ(service_->GetState(), State::JOINING);
     EXPECT_EQ(service_->GetNetworkManagerAddress(), kHighManager);
     EXPECT_EQ(service_->GetMyControlSlotIndex(), 0xFF);
+    EXPECT_EQ(service_->GetManagerChanges(), 1u);
 }
 
 // A manager that restarts and resumes its network keeps its address
@@ -255,6 +260,7 @@ TEST_F(MemberManagerChangeTest, ManagerBackAfterSilenceKeepsTheIndex) {
 
     EXPECT_EQ(service_->GetState(), State::NORMAL_OPERATION);
     EXPECT_EQ(service_->GetMyControlSlotIndex(), kGrantedIndex);
+    EXPECT_EQ(service_->GetManagerChanges(), 0u);
 }
 
 // Twenty members that change manager in one superframe do not all ask in
