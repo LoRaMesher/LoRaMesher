@@ -3522,24 +3522,27 @@ Result NetworkService::ProcessSyncBeacon(const BaseMessage& message,
     }
 
     // Sync beacons are weak evidence: relayed beacons must not install
-    // phantom multi-hop routes from a single observation. Refresh-only for
-    // multi-hop, install only when the beacon comes directly from the NM.
+    // phantom multi-hop routes from a single observation. Install only when
+    // the beacon comes directly from the NM. A relayed beacon keeps the
+    // route to the NM fresh only when the next hop of that route forwarded
+    // it, from no farther away than the route says: the beacon of another
+    // neighbour says nothing about the path this node sends on.
     AddressType beacon_source = sync_beacon.GetSource();
     AddressType beacon_nm = sync_beacon.GetNetworkManager();
     uint8_t our_hop_count_to_nm = sync_beacon.GetHopCount() + 1;
     if (beacon_nm != node_address_) {
         current_time = GetRTOS().getTickCount();
         bool direct_nm_beacon = (beacon_source == beacon_nm);
+        const auto nm_route = routing_table_->FindNode(beacon_nm);
+        const bool has_route = nm_route && nm_route->is_active;
         if (direct_nm_beacon) {
             // Don't displace an existing indirect route on a sync-beacon
-            // observation alone — the direct link could be unidirectional.
-            AddressType existing_next_hop =
-                routing_table_->FindNextHop(beacon_nm);
-            bool have_indirect =
-                existing_next_hop != 0 && existing_next_hop != beacon_nm;
-            if (have_indirect) {
-                routing_table_->RefreshRoute(beacon_nm, current_time);
-            } else {
+            // observation alone: the direct link could be unidirectional.
+            // The indirect route is not refreshed either, its own next hop
+            // keeps it alive.
+            const bool have_indirect =
+                has_route && nm_route->next_hop != beacon_nm;
+            if (!have_indirect) {
                 uint8_t beacon_quality =
                     routing_table_->GetDirectLinkQuality(beacon_source);
                 if (beacon_quality == 0) {
@@ -3556,7 +3559,8 @@ Result NetworkService::ProcessSyncBeacon(const BaseMessage& message,
                         beacon_nm, beacon_source, our_hop_count_to_nm);
                 }
             }
-        } else {
+        } else if (has_route && nm_route->next_hop == beacon_source &&
+                   our_hop_count_to_nm <= nm_route->routing_entry.hop_count) {
             routing_table_->RefreshRoute(beacon_nm, current_time);
         }
     }
