@@ -630,6 +630,8 @@ At run time `loramesher::LOG.SetLogLevel(loramesher::LogLevel::kError)` raises t
 
 A log line holds up to 127 characters. Every `LOG_*` call is checked by the compiler as a `printf` format, so a mismatch between a format and its arguments is a build warning.
 
+The library sends each log line to the serial port with one write. An application that prints from its own tasks keeps its lines whole the same way: one `Serial.printf("...\n")` or one `Serial.write()` per line with the line end inside it, or a call to `LOG_INFO()`. A line built from several `Serial.print()` calls can be cut by a line of another task.
+
 ### Network presets
 
 A preset configures a network by what it is for. It sets the spreading factor, the bandwidth, the largest packet and the superframe layout, so a sketch only gives the pins and the radio of the board:

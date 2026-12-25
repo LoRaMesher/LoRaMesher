@@ -18,6 +18,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   a node, and `setRoutingLogTableIntervalMs()` sets the dump interval. Format
   and cost are in `docs/ROUTING_LOG.md`.
 
+### Changed
+- The serial log handler sends each line to the port with one write, where
+  it used up to eight. Text that another task prints with a single call no
+  longer lands inside a library line. Every line ends with CR LF, also in a
+  build with `LOGGER_DISABLE_COLORS`, which had no line end.
+
 ## [3.0.0] - 2026-12-24
 
 ### BREAKING
