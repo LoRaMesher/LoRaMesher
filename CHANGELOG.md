@@ -7,6 +7,27 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+- Five places kept comparing an old tick count after 2^31 ms (24.86 days)
+  and read it the wrong way round:
+  - A member that relayed a join held sleep off again from 24.86 to 49.7
+    days after that join, when the joiner was no longer in its routing
+    table. The hold is now forgotten at the first superframe start after it
+    ends.
+  - A `NODE_ONLY` node ignored the beacons of a network it had paused
+    joining when that network came back more than 24.86 days later. The
+    pause is now forgotten once it is over.
+  - Of two neighbours with the same control slot index the one heard before
+    a wrap of the counter was taken as the last heard, and got the data RX
+    slots.
+  - The duty cycle ledger kept its old airtime, and
+    `GetTimeUntilAvailableMs()` did not count down, after more than 24.86
+    days without a transmission or a query.
+  - A superframe start announced right after a wrap for slot 1 or later was
+    adopted even when it lay more than one superframe ahead.
+- A sync beacon received at tick count 0 counts as received. The value 0
+  used to mean "no beacon yet".
+
 ## [3.0.0] - 2026-12-24
 
 ### BREAKING

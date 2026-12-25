@@ -448,6 +448,22 @@ TEST(SlotSchedulerAlignmentTest, DuplicateIndexPrefersMostRecentlySeen) {
     }
 }
 
+TEST(SlotSchedulerAlignmentTest, SharedIndexGoesToLastHeardAcrossTickWrap) {
+    // Two neighbours hold control index 1. One was heard 256 ms before the
+    // tick counter wrapped, the other 256 ms after it.
+    SchedulerRig b(kNodeB, 2, 1);
+    b.AddNode(kNm, 0, 1, /*is_manager=*/true);
+    b.AddNode(kNodeA, 1, 1).last_seen = 0xFFFFFF00u;
+    b.AddNode(0x1005, 1, 1).last_seen = 0x00000100u;
+
+    auto table = b.Build(kNm);
+    constexpr size_t d = SchedulerRig::kDataSlots;
+    for (size_t j = 0; j < d; j++) {
+        EXPECT_EQ(table[SchedulerRig::kDataStart + d + j].target_address,
+                  0x1005);
+    }
+}
+
 TEST(SlotSchedulerAlignmentTest, NodeHeardDirectlyKeepsItsRxSlotsWhenRerouted) {
     // A judged A unreachable directly (A may not hear B) and routes it through
     // others, but B still hears A: B must keep listening in A's data slots
