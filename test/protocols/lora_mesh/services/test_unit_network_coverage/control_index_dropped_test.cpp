@@ -209,6 +209,7 @@ TEST_F(ControlIndexDroppedTest, MemberOutsideTheControlBandJoinsAgain) {
 
     HearBeacon(kControlSlot);
     EXPECT_EQ(service_->GetState(), State::JOINING);
+    EXPECT_EQ(service_->GetControlSlotRejoins(), 1u);
     EXPECT_EQ(service_->GetMyControlSlotIndex(), 0xFF);
     EXPECT_EQ(service_->GetNetworkManagerAddress(), kManager);
 }

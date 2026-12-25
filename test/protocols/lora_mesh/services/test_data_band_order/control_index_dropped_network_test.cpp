@@ -61,10 +61,12 @@ class ControlIndexDroppedNetwork : public DataBandBenchFixture {
     void Report(const char* scenario, uint32_t removed_ms, uint32_t back_ms) {
         printf(
             "[CTRL] scenario=%s seed=%u superframe_ms=%u removed_after_s=%u "
-            "listed_again_after_s=%u control_slots=%d member_index=%d\n",
+            "listed_again_after_s=%u control_slots=%d member_index=%d "
+            "member_rejoins=%u\n",
             scenario, GetParam().seed, SuperframeMs(), removed_ms / 1000,
             back_ms / 1000, Net(0)->GetAllocatedControlSlots(),
-            Net(kMember)->GetMyControlSlotIndex());
+            Net(kMember)->GetMyControlSlotIndex(),
+            Net(kMember)->GetControlSlotRejoins());
         fflush(stdout);
     }
 };
@@ -92,6 +94,7 @@ TEST_P(ControlIndexDroppedNetwork, MemberHeardAgainWithinTheHold) {
 
     EXPECT_TRUE(back) << "the manager does not list the member again";
     EXPECT_EQ(Net(kMember)->GetMyControlSlotIndex(), kMember);
+    EXPECT_EQ(Net(kMember)->GetControlSlotRejoins(), 0u);
     EXPECT_EQ(Net(0)->GetAllocatedControlSlots(), 3);
 }
 
@@ -119,6 +122,7 @@ TEST_P(ControlIndexDroppedNetwork, MemberHeardAgainAfterTheHold) {
     Report("after-hold", removed_ms, Now() - healed_at);
 
     EXPECT_TRUE(back) << "the manager does not list the member again";
+    EXPECT_GE(Net(kMember)->GetControlSlotRejoins(), 1u);
     EXPECT_LT(Net(kMember)->GetMyControlSlotIndex(),
               Net(0)->GetAllocatedControlSlots());
     EXPECT_EQ(ManagerCount(), 1);

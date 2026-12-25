@@ -1044,6 +1044,12 @@ class NetworkService : public INetworkService {
     uint8_t GetJoinRetryCount() const { return join_retry_count_; }
 
     /**
+     * @brief Times this node gave back its control slot index and joined
+     *        again because the announced control band ended before it
+     */
+    uint32_t GetControlSlotRejoins() const { return control_slot_rejoins_; }
+
+    /**
      * @brief Expand all sync beacon slots to RX after missed beacons
      *
      * When beacons are missed (e.g., because the node's hop distance changed
@@ -1736,6 +1742,13 @@ class NetworkService : public INetworkService {
         13;  ///< First superframe plus three attempts at the full window
     uint8_t join_retry_count_ = 0;  ///< Consecutive unanswered join attempts
 
+    /// Beacons in a row that announce a control band without the slot of
+    /// this node's index before the node joins again
+    static constexpr uint8_t kBeaconsWithoutControlSlot = 3;
+    uint8_t beacons_without_control_slot_ = 0;
+    /// Times this node joined again for a control slot index
+    uint32_t control_slot_rejoins_ = 0;
+
     /// Join rounds a network may refuse or leave unanswered before the node
     /// gives it up. With the pauses of 2 and 4 superframes between them, a
     /// node that is rejected at once gives up after about 9 superframes, and
@@ -1855,7 +1868,13 @@ class NetworkService : public INetworkService {
     void RecordSleepClockDrift(int32_t drift_ms);
 
     /**
-     * @brief Control slot a warm-restarted manager holds for a member
+     * @brief Control slot the manager holds for a member it has no routing
+     *        entry of
+     *
+     * A warm-restarted manager holds the slots of the members it stored. A
+     * running manager holds the slot of a member whose routing entry timed
+     * out, for one more node timeout: the control band keeps the slot, so a
+     * member that is still there keeps sending in it and is learned again.
      */
     struct ControlSlotReservation {
         AddressType address;
@@ -1863,13 +1882,22 @@ class NetworkService : public INetworkService {
         uint32_t expires_at_ms;  ///< Tick count when the hold lapses
     };
 
-    /// Members' control slots held until they are heard again; guarded by
-    /// reservations_mutex_
+    /// Members' control slots held until they are heard again or the hold
+    /// lapses; guarded by reservations_mutex_
     std::vector<ControlSlotReservation> control_slot_reservations_;
     mutable std::mutex reservations_mutex_;
 
     /// Resume the network of a warm-restarted manager
     Result ResumeNetworkAsManager();
+
+    /**
+     * @brief Hold the control slots of nodes that left the routing table
+     *
+     * @param indexed_nodes Nodes that had a control slot index before the
+     *        cleanup, each with the time its hold would lapse
+     */
+    void HoldControlSlotsOfRemovedNodes(
+        const std::vector<ControlSlotReservation>& indexed_nodes);
 
     /**
      * @brief Drop reservations of members that are back or timed out
