@@ -28,12 +28,12 @@ jobs:
           )
         done
 
-    # The examples above build the library as it is by default, without the
-    # authenticated mode. This step builds it with the mode.
-    - name: Build ESP32 Example With Authenticated Mode
+    # The examples above build the library as it is by default, with the
+    # authenticated mode. This step builds it without the mode.
+    - name: Build ESP32 Example Without Authenticated Mode
       run: |
         cd examples/simple_example
-        PLATFORMIO_BUILD_FLAGS="-DLORAMESHER_ENABLE_AUTHENTICATED_MODE=1" \
+        PLATFORMIO_BUILD_FLAGS="-DLORAMESHER_ENABLE_AUTHENTICATED_MODE=0" \
           pio run -e ttgo-lora32-v1
 
   build:
