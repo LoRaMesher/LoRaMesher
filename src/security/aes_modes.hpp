@@ -13,7 +13,7 @@ namespace security {
 /**
  * @brief One keyed AES-128 block encryption
  *
- * CTR and CMAC only need the encrypt direction of the cipher.
+ * CMAC only needs the encrypt direction of the cipher.
  */
 class IAes128Block {
    public:
