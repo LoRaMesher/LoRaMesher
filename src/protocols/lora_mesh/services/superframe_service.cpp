@@ -520,26 +520,6 @@ Result SuperframeService::SynchronizeWith(uint32_t external_slot_start_time,
     LOG_DEBUG("[TIMING_SYNC]   old_superframe_start: %" PRIu32 " ms",
               superframe_start_time_.load());
 
-    // Check for potential underflow
-    if (elapsed_time > external_slot_start_time) {
-        LOG_ERROR("[TIMING_SYNC] Underflow detected: elapsed_time (%" PRIu32
-                  ") > "
-                  "external_slot_start_time (%" PRIu32 ")",
-                  elapsed_time, external_slot_start_time);
-        // Instead of failing, use the external slot start time as reference
-        // This handles cases where slot calculation produces invalid timing
-        LOG_INFO(
-            "[TIMING_SYNC] Using external_slot_start_time as superframe "
-            "reference");
-        superframe_start_time_ = external_slot_start_time;
-        is_synchronized_ = true;
-        last_sync_time_ = current_time;
-        last_slot_ = (external_slot > 0) ? (external_slot - 1) : 0;
-        suppress_notifications_ = false;
-        sync_in_progress_ = false;
-        return Result::Success();
-    }
-
     uint32_t superframe_duration = slot_duration * total_slots_;
 
     // Additional validation: ensure calculated time is reasonable
