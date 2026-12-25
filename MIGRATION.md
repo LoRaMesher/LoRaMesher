@@ -78,7 +78,8 @@ summary, see [CHANGELOG.md](CHANGELOG.md).
 ### Authenticated mode
 
 Authenticated mode is new and changes nothing for a node without a network
-key. To use it:
+key. It has run in host tests only and is not yet recommended for field
+use. To try it:
 
 - Call `withNetworkKey()` with the same 16-byte key on every node of the
   network, and flash them in one window. A node with a key and a node
@@ -101,6 +102,9 @@ key. To use it:
 - A node that sleeps needs a sleep clock of at most 41 ppm (a 32 kHz
   crystal) with the default largest superframe. `Validate()` says so
   otherwise.
+- Keep the guard time at the default of 50 ms or above. `Validate()`
+  refuses a network key with a shorter one, because the timing of the mode
+  has to absorb the latency of the radio.
 - Every member joins again after a change of network manager, and a member
   whose beacons arrive later than its timing limit twice in a row joins
   again too. Watch `GetSecurityStats().late_beacon_rejoins` and

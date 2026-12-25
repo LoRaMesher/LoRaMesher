@@ -36,6 +36,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `Validate()` refuses a network key on a node that sleeps unless its sleep
   clock is good enough for the timing renewal: at most 41 ppm with the
   default largest superframe (a 32 kHz crystal).
+- `Validate()` refuses a network key together with a guard time below
+  50 ms. The first beacon after a join looks late by about twice the
+  latency of a frame between the task and the radio and is followed only
+  within one guard time. `LORAMESHER_TX_START_LATENCY_COMP_MS` and
+  `LORAMESHER_RX_REPORT_LATENCY_COMP_MS` (0 by default) take measured
+  latencies off the ticks of sent and received frames.
+- The mode is new and has run in host tests only. It is not yet
+  recommended for field use until the latency of the radio has been
+  measured on boards.
+- A node in the mode that gets to its data or control slot later than the
+  guard time plus 100 ms keeps the frame for its next slot
+  (`tx_late_start`), because a receiver would refuse it.
+- A node that looks for a network and gets no answer from one network
+  while it hears another asks the other next. Up to 4 networks are paused
+  in this way.
 - With a network key the packet size is at least 33 bytes, the sync beacon
   of the mode. `LONG_RANGE` uses 33 bytes at SF11 and SF12 (31 and 30
   without a key) and its slot is longer for it.
@@ -52,6 +67,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   number, and a network that such a node creates at a random term.
 - `GetSecurityStats()` has counters for a first run on hardware, among them
   `late_beacon_rejoins`, `timing_renewals_asked`, `rx_late_start`,
+  `tx_late_start`,
   `deferred_writes`, `timing_drift_us` and `seal_task_stack_free`.
 - The code of authenticated mode is part of every build.
   `LORAMESHER_ENABLE_AUTHENTICATED_MODE=0` leaves it out and saves about
