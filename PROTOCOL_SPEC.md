@@ -1039,14 +1039,29 @@ The sender also excludes self-entries when broadcasting:
 routing_table_->GetRoutingEntries(node_address_);  // Excludes own address
 ```
 
-**Longer Path From the Current Next Hop**:
+**Feasible Routes**:
 
-Split horizon detects only a loop between two nodes. For a multi-hop route, an advertisement from the route's own next hop confirms the route only when the path through the next hop is no longer than the stored one:
+Split horizon detects only a ring of two nodes. Rings of three or more are excluded by a rule on hop counts. For every destination a node keeps the smallest hop count it has held, `F`. An entry of a routing table message, received from an active direct neighbour `N` and giving `h` hops through `N`, is **feasible** when one of these holds:
 
-- A longer path from the next hop, or one that would exceed `max_hops`, changes nothing in an active route and does not refresh it, so the route expires after `route_timeout_ms` (Section 4.3).
-- Once the route is inactive, the longer path from the same next hop replaces the stored hop count and link quality after the re-activation hysteresis.
+- `h <= F`, or the node holds no `F` for the destination. `N` is then closer to the destination than this node has been.
+- The entry has `hop_count = 1` and `next_hop = destination`: `N` reaches the destination directly, by its own reception.
+- `N` is the next hop of the node's active route and `h` is not above the stored hop count.
+- `h > F`, and the node has had no active route to the destination for the hold time. The hold time is 1.5 times the route timeout (Section 4.3), counted from the first periodic cleanup that finds no active route. It is the same for any `h`.
 
-Hop counts therefore grow only at the pace of the route timeout, never within a few superframes, so a short-lived inconsistency (for example while a node is joining) does not change the network depth. In a loop among three or more nodes at least one node sees its next hop advertise a longer path. That node's route expires and takes the longer path, then the next node's, until the path passes `max_hops` and the routes are removed.
+Only a feasible entry replaces a stored route or re-activates an inactive one. Among feasible entries the route cost decides as before. An entry that is not feasible changes nothing and does not refresh the route. `F` goes down with every shorter route the node takes, and is set to `h` when a longer path is taken after the hold. It is forgotten when the node has had no active route for the hold time. Up to 128 values are kept. A node without a route that refuses an offered one logs `No route to 0x....: N hops offered by 0x...., N held, waited N of N s`, at most once a minute.
+
+Why this excludes a ring: say that node `X` points at node `N` when `N` is the next hop of the active route of `X`. `X` takes `N` only with `h <= F(X)`, and `N` holds the destination at `h - 1` hops or fewer, so `F(N) < F(X)` wherever one node points at another. The exception is a neighbour that reaches the destination directly, which points at the destination itself. `F` only goes down while a node has a route, so the relation holds as long as the pointing lasts, and next hops along which a number gets strictly smaller cannot come back to where they started. The one moment `F(X)` goes up is after the hold. A route that points at `X` is kept fresh only by what `X` advertises, a path that is not longer than the stored one. `X` advertises nothing while it has no route. So one route timeout after its last advertisement no node points at `X`, and `X` may start again from any path: the relation then has to hold only towards its new next hop, and it does. Routes that other nodes derived further down from the old route of `X` may still exist. They do not matter, because each of those nodes also takes a next hop only under this rule.
+
+Consequences:
+
+- A longer path advertised by the route's own next hop, or one that would exceed `max_hops`, does not refresh the route. The route expires after `route_timeout_ms` and is not replaced by the longer path until the hold has passed.
+- A node that lost its direct link to a destination does not route to it through neighbours that learned the destination from it. In a group of nodes around one node that alone hears a far node, the route to the far node is direct or absent.
+- A node takes a path of the same length or shorter at once, and a longer path after its route has been gone for 1.5 route timeouts. With sliced routing messages the route timeout is at least three rotations of the routing table (Section 4.3), so on a network of 16 nodes with 3 entries per message and a superframe of 39 s the route timeout is 580 s and the hold 870 s.
+- Hop counts never climb step by step towards `max_hops` after a node has left.
+
+**Change of Network Manager**: a node takes routing table messages only from nodes that follow the same Network Manager. When the manager a node follows changes, after an election or when the node hears another manager of its network, the manager it followed before is no next hop any more. Every multi-hop route whose next hop is that manager becomes inactive at once, and its `F` is forgotten, so the node takes another path to these destinations without the hold, after the re-activation hysteresis (Section 4.3). The direct route to the old manager and all other routes stay as they are. Other nodes may still hold routes they learned from the routes that ended here. For the destinations concerned a ring is therefore possible until these expire, at most `max_hops` route timeouts after the change.
+
+The rule covers routes learned from routing table messages. A route a node installs while it relays a join (Section 6.4) and the route to the Network Manager taken from a sync beacon are stored without this check and lower `F` like any other route. All nodes must use the same route timeout for the hold to be long enough.
 
 **Capability Update Loop Prevention**:
 
@@ -1180,7 +1195,7 @@ Recovery is automatic once the peer starts listing us (`remote_link_quality > 0`
 
 When `UpdateRoute()` or `ProcessRoutingTableMessage()` is called for an inactive (`is_active=false`) node:
 - If the new advertisement is **genuinely better** (lower weighted cost), the route is updated normally and activated immediately.
-- If the new advertisement is **not better** (equal or worse hop count / quality), a `recovery_counter` is incremented. The node is only re-activated when the counter reaches `min_consecutive_for_reactivation` (default 2, configurable). The existing (better) route's hop_count and next_hop are preserved, unless the advertisement comes from the route's own next hop, whose path then replaces the stored one. A re-activation triggered by a neighbor other than the route's next hop leaves `last_seen` unchanged, so the route expires again at the next cleanup unless its next hop advertises the destination.
+- If the new advertisement is **not better** (equal or worse hop count / quality), a `recovery_counter` is incremented. The node is only re-activated when the counter reaches `min_consecutive_for_reactivation` (default 2, configurable). In `ProcessRoutingTableMessage()` only a feasible entry (Section 4.2) is counted, and the route then takes the path of that entry. An entry that is not feasible leaves the route inactive. In `UpdateRoute()` the existing route's hop_count and next_hop are preserved.
 
 The hysteresis prevents oscillation on marginal links where a single lucky message would immediately re-activate a just-invalidated route, causing repeated slot table churn. The `recovery_counter` resets to 0 when a node is marked inactive.
 

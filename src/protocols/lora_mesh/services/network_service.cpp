@@ -438,6 +438,7 @@ Result NetworkService::ProcessRoutingTableMessage(const BaseMessage& message,
         rotation_steps <= 1 ? 1u : std::min<size_t>(255u, 2u * rotation_steps));
 
     // Delegate routing table processing to the routing table implementation
+    routing_table_->FollowManager(network_manager_);
     bool routes_updated = routing_table_->ProcessRoutingTableMessage(
         source, entries, reception_timestamp, local_link_quality,
         config_.max_hops, source_capabilities, source_allocated_data_slots,

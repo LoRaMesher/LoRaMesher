@@ -160,8 +160,12 @@ class DataBandBenchFixture : public RoutingTestFixture,
                const std::vector<Edge>& edges) {
         scenario_ = scenario;
         const BenchVariant variant = GetParam().variant;
-        auto customizer = [variant, n](LoRaMeshProtocolConfig& config) {
-            if (n > config.getMaxHops()) {
+        const uint8_t max_hops = max_hops_;
+        auto customizer = [variant, n,
+                           max_hops](LoRaMeshProtocolConfig& config) {
+            if (max_hops != 0) {
+                config.setMaxHops(max_hops);
+            } else if (n > config.getMaxHops()) {
                 // A line of n nodes has routes of n - 1 hops
                 config.setMaxHops(static_cast<uint8_t>(n));
             }
@@ -795,6 +799,8 @@ class DataBandBenchFixture : public RoutingTestFixture,
     std::set<Edge> links_;
     std::vector<std::vector<Reception>> receptions_;
     std::function<void()> on_step_;
+    /// Hop limit of every node (0 = the default, raised to the node count)
+    uint8_t max_hops_ = 0;
     uint32_t next_id_ = 1;
     uint32_t formed_at_ms_ = 0;
     int samples_ = 0;
