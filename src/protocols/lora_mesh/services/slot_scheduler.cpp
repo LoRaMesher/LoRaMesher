@@ -253,7 +253,10 @@ AddressType SlotScheduler::FindDataSlotOwner(
         }
         // Two neighbours can claim the same index while a freed index is
         // being reassigned; the most recently heard one is the current owner.
-        if (owner == 0 || node.last_seen > owner_last_seen) {
+        // Both were heard within the node timeout, so the signed tick
+        // difference orders them across a wrap of the counter.
+        if (owner == 0 ||
+            static_cast<int32_t>(node.last_seen - owner_last_seen) > 0) {
             owner = node.GetAddress();
             owner_last_seen = node.last_seen;
         }
