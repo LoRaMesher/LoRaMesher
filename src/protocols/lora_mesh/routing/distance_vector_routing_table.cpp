@@ -84,7 +84,8 @@ bool DistanceVectorRoutingTable::UpdateRoute(
         allocated_data_slots,
         capabilities,
         current_time,
-        /*from_routing_message=*/false};
+        /*from_routing_message=*/false,
+        /*first_hand=*/false};
 
     auto node_it = GetNode(destination);
     if (node_it != nodes_.end()) {
@@ -93,6 +94,7 @@ bool DistanceVectorRoutingTable::UpdateRoute(
         node_it->last_seen = current_time;
         return route_changed;
     }
+    NoteHeldHops(destination, hop_count);
 
     // Add new node
     if (!MakeRoomForNode()) {
@@ -121,11 +123,27 @@ bool DistanceVectorRoutingTable::ApplyAdvertisementToKnownRoute(
     NodeRoute& node, const RouteAdvertisement& advertisement) {
     bool changed = false;
 
-    const bool replaces = AdvertisementReplacesRoute(node, advertisement);
+    const Feasibility feasibility = IsFeasible(&node, advertisement);
+    const bool feasible = feasibility != Feasibility::kNo;
+    const bool replaces =
+        feasible && AdvertisementReplacesRoute(node, advertisement);
     if (!node.is_active && !replaces) {
-        changed = CountAdvertisementForInactiveRoute(node, advertisement);
+        changed =
+            CountAdvertisementForInactiveRoute(node, advertisement, feasible);
     } else if (replaces) {
         changed = ReplaceRoute(node, advertisement);
+    }
+    if (node.is_active) {
+        const bool took_longer_path =
+            feasibility == Feasibility::kAfterHold && changed &&
+            node.next_hop == advertisement.via &&
+            node.routing_entry.hop_count == advertisement.hop_count;
+        if (took_longer_path) {
+            RaiseHeldHops(advertisement.destination, advertisement.hop_count);
+        } else {
+            NoteHeldHops(advertisement.destination,
+                         node.routing_entry.hop_count);
+        }
     }
 
     // Capability propagation: update even when route cost hasn't
@@ -154,31 +172,35 @@ bool DistanceVectorRoutingTable::AdvertisementReplacesRoute(
 }
 
 bool DistanceVectorRoutingTable::CountAdvertisementForInactiveRoute(
-    NodeRoute& node, const RouteAdvertisement& advertisement) {
+    NodeRoute& node, const RouteAdvertisement& advertisement, bool feasible) {
+    // An inactive route stays inactive on the word of a neighbour whose own
+    // path may run through this node
+    if (!feasible) {
+        return false;
+    }
+
     // Hysteresis: require multiple consecutive receptions before re-activation
     node.link_stats.recovery_counter++;
     if (node.link_stats.recovery_counter < reactivation_threshold_) {
         return false;
     }
 
-    // Check if the old next_hop is still active. If not, accept the new
-    // (worse-hops) route since the old one is broken. In a routing message
-    // the next hop itself is the authority on its own path, so its longer
-    // path replaces the stored one.
+    // A feasible entry of a routing message replaces the stored path. For a
+    // route given by the join path, check if the old next_hop is still
+    // active. If not, accept the new (worse-hops) route since the old one
+    // is broken.
     auto old_hop_it = GetNode(node.next_hop);
     bool old_hop_alive = old_hop_it != nodes_.end() && old_hop_it->is_active;
     const bool from_next_hop = advertisement.via == node.next_hop;
-    const bool adopt_advertised_path = advertisement.from_routing_message
-                                           ? !old_hop_alive || from_next_hop
-                                           : !old_hop_alive && !from_next_hop;
+    const bool adopt_advertised_path = advertisement.from_routing_message ||
+                                       (!old_hop_alive && !from_next_hop);
     if (adopt_advertised_path) {
         if (advertisement.from_routing_message) {
             LOG_DEBUG(
-                "Demote 0x%04X hop=%d via 0x%04X -> hop=%d via "
-                "0x%04X (old hop %s)",
+                "Demote 0x%04X hop=%d via 0x%04X -> hop=%d via 0x%04X "
+                "(feasible)",
                 advertisement.destination, node.routing_entry.hop_count,
-                node.next_hop, advertisement.hop_count, advertisement.via,
-                old_hop_alive ? "alive" : "dead");
+                node.next_hop, advertisement.hop_count, advertisement.via);
         }
         node.UpdateRouteInfo(advertisement.via, advertisement.hop_count,
                              advertisement.link_quality,
@@ -192,6 +214,91 @@ bool DistanceVectorRoutingTable::CountAdvertisementForInactiveRoute(
                       node.routing_entry.hop_count);
     LogRouteEntry(node);
     return true;
+}
+
+DistanceVectorRoutingTable::Feasibility DistanceVectorRoutingTable::IsFeasible(
+    const NodeRoute* node, const RouteAdvertisement& advertisement) const {
+    if (!advertisement.from_routing_message || advertisement.first_hand) {
+        return Feasibility::kYes;
+    }
+    if (node != nullptr && node->is_active &&
+        node->next_hop == advertisement.via &&
+        advertisement.hop_count <= node->routing_entry.hop_count) {
+        return Feasibility::kYes;
+    }
+    for (const auto& held : feasible_) {
+        if (held.address != advertisement.destination) {
+            continue;
+        }
+        if (advertisement.hop_count <= held.hops) {
+            return Feasibility::kYes;
+        }
+        // A path that is n hops longer may come from a route learned from
+        // this node over up to n nodes, each of which outlives the one
+        // before it by one route timeout
+        const uint32_t levels = advertisement.hop_count - held.hops;
+        const bool waited = held.routeless && hold_level_ms_ != 0 &&
+                            advertisement.timestamp - held.routeless_since >=
+                                levels * hold_level_ms_;
+        return waited ? Feasibility::kAfterHold : Feasibility::kNo;
+    }
+    return Feasibility::kYes;
+}
+
+void DistanceVectorRoutingTable::RaiseHeldHops(AddressType destination,
+                                               uint8_t hop_count) {
+    for (auto& held : feasible_) {
+        if (held.address == destination) {
+            held.hops = hop_count;
+            held.routeless = false;
+            return;
+        }
+    }
+}
+
+void DistanceVectorRoutingTable::NoteHeldHops(AddressType destination,
+                                              uint8_t hop_count) {
+    for (auto& held : feasible_) {
+        if (held.address == destination) {
+            held.hops = std::min(held.hops, hop_count);
+            held.routeless = false;
+            return;
+        }
+    }
+    if (feasible_.size() >= kMaxFeasibleDistances) {
+        // Make room, with a destination that has no route if there is one
+        auto victim = std::find_if(
+            feasible_.begin(), feasible_.end(),
+            [](const FeasibleDistance& held) { return held.routeless; });
+        feasible_.erase(victim != feasible_.end() ? victim : feasible_.begin());
+    }
+    feasible_.push_back({destination, hop_count, false, 0});
+}
+
+void DistanceVectorRoutingTable::ReleaseFeasibleDistances(
+    uint32_t current_time, uint32_t route_timeout_ms) {
+    const uint32_t level_ms = route_timeout_ms + route_timeout_ms / 2;
+    hold_level_ms_ = level_ms;
+    feasible_.erase(
+        std::remove_if(feasible_.begin(), feasible_.end(),
+                       [this, current_time, level_ms](FeasibleDistance& held) {
+                           auto node_it = GetNode(held.address);
+                           if (node_it != nodes_.end() && node_it->is_active) {
+                               held.routeless = false;
+                               return false;
+                           }
+                           if (!held.routeless) {
+                               held.routeless = true;
+                               held.routeless_since = current_time;
+                               return false;
+                           }
+                           const uint32_t levels = max_hops_ > held.hops
+                                                       ? max_hops_ - held.hops
+                                                       : 1;
+                           return current_time - held.routeless_since >=
+                                  levels * level_ms;
+                       }),
+        feasible_.end());
 }
 
 bool DistanceVectorRoutingTable::ReplaceRoute(
@@ -291,6 +398,8 @@ bool DistanceVectorRoutingTable::AddNode(
 
         nodes_.push_back(node);
         nodes_.back().link_stats.ewma_alpha = ewma_alpha_fixed_;
+        NoteHeldHops(node.routing_entry.destination,
+                     node.routing_entry.hop_count);
         LOG_INFO("Added new node 0x%04X to routing table",
                  node.routing_entry.destination);
         return true;
@@ -338,6 +447,7 @@ bool DistanceVectorRoutingTable::UpdateNode(AddressType node_address,
         new_node.is_active = true;
 
         nodes_.push_back(new_node);
+        NoteHeldHops(node_address, 1);
         LOG_INFO("Added new node 0x%04X to routing table", node_address);
         return true;
     }
@@ -429,7 +539,9 @@ size_t DistanceVectorRoutingTable::RemoveInactiveNodes(
         last_cleanup_time_ = current_time;
     }
 
-    return initial_size - nodes_.size();
+    const size_t removed = initial_size - nodes_.size();
+    ReleaseFeasibleDistances(current_time, route_timeout_ms);
+    return removed;
 }
 
 bool DistanceVectorRoutingTable::IsNodePresent(AddressType address) const {
@@ -694,6 +806,7 @@ void DistanceVectorRoutingTable::Clear() {
     }
 
     nodes_.clear();
+    feasible_.clear();
     remembered_capabilities_.fill(RememberedCapability{});
     lookup_count_ = 0;
     update_count_ = 0;
@@ -903,6 +1016,9 @@ bool DistanceVectorRoutingTable::ProcessRoutingTableMessage(
 
     if (CapRouteQualityThroughNeighbor(source_address, source_link_quality)) {
         routing_changed = true;
+    }
+    if (source_node != nullptr && IsDirectRoute(*source_node)) {
+        NoteHeldHops(source_address, 1);
     }
 
     // Advertised routes are usable only through a source that is an active
@@ -1142,7 +1258,9 @@ bool DistanceVectorRoutingTable::ApplyAdvertisedEntry(
         entry.allocated_data_slots,
         entry.capabilities,
         reception_timestamp,
-        /*from_routing_message=*/true};
+        /*from_routing_message=*/true,
+        /*first_hand=*/entry.hop_count == 1 &&
+            entry.next_hop == entry.destination};
 
     // Don't consider routes that exceed max hops
     if (advertisement.hop_count > max_hops) {
@@ -1152,7 +1270,17 @@ bool DistanceVectorRoutingTable::ApplyAdvertisedEntry(
     // Check if this node already exists
     auto node_it = GetNode(advertisement.destination);
     if (node_it == nodes_.end()) {
-        return AddAdvertisedNode(entry, advertisement);
+        const Feasibility feasibility = IsFeasible(nullptr, advertisement);
+        if (feasibility == Feasibility::kNo ||
+            !AddAdvertisedNode(entry, advertisement)) {
+            return false;
+        }
+        if (feasibility == Feasibility::kAfterHold) {
+            RaiseHeldHops(advertisement.destination, advertisement.hop_count);
+        } else {
+            NoteHeldHops(advertisement.destination, advertisement.hop_count);
+        }
+        return true;
     }
 
     const bool changed =
