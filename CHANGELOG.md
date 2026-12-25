@@ -7,6 +7,24 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+- A routing table frame carries more entries at the fast spreading factors.
+  The frame was sized for a node that reaches its control slot 100 ms late
+  and then waits the guard time, which at SF7 left room for 2 entries in a
+  250 ms slot. The budget is now 60 ms (`kTxStartLatencyBudgetMs`). Entries
+  per frame: `BALANCED` 5 (was 2), `BATTERY_SENSOR` and `LOW_LATENCY` 4
+  (was 2), `LARGE_NETWORK` 8 (was 5), `HIGH_THROUGHPUT` 22 (was 19). With
+  16 nodes the routes of `BALANCED` are repeated every 3 superframes (was
+  8) and time out after 11.6 minutes (was 30.8). Nothing changes where the
+  largest packet already limits the frame: `LONG_RANGE`, and SF10 to SF12
+  with 51 byte packets (3 entries). A node that reaches its control slot
+  later than the budget sends that frame in the next superframe, as before:
+  the check before each transmission is unchanged, so no frame ends later
+  in its slot than it could before.
+- `NetworkPresetConfig::Validate()` uses the same 60 ms when it checks that
+  a routing table frame with one entry fits the slot, so it accepts some
+  short slots it refused.
+
 ## [3.0.0] - 2026-12-24
 
 ### BREAKING

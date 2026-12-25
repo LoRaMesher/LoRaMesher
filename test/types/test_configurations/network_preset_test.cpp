@@ -453,12 +453,12 @@ TEST(NetworkPresetTest, ValidateReportsAdjustmentsThatCannotWork) {
     config.protocol.setMaxPacketSize(22);
     EXPECT_NE(config.Validate().find("minimum 23 bytes"), std::string::npos);
 
-    // A 64 byte packet at 500 kHz gives a 150 ms slot: a routing table frame
-    // sent 100 ms into the slot does not end inside it
+    // A 23 byte packet at 250 kHz gives a 150 ms slot: a routing table frame
+    // sent 60 ms into the slot does not end inside it
     config = NetworkPresetConfig::Create(NetworkPreset::LOW_LATENCY);
-    config.radio.setBandwidth(500.0F);
+    config.radio.setBandwidth(250.0F);
     config.radio.setFrequency(866.5F);
-    config.protocol.setMaxPacketSize(64);
+    config.protocol.setMaxPacketSize(23);
     EXPECT_EQ(config.Estimate(5, 2).slot_duration_ms, 150U);
     EXPECT_NE(config.Validate().find("Slot too short"), std::string::npos);
 

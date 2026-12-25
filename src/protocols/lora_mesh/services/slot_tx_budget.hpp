@@ -17,8 +17,11 @@ inline constexpr uint32_t kRxProcessingMarginMs = 20;
 
 /// Delay from a slot's start until the node gets to transmit in it (slot
 /// detection, task scheduling, logging) that messages built to fill a slot
-/// must tolerate, in ms
-inline constexpr uint32_t kTxStartLatencyBudgetMs = 100;
+/// must tolerate, in ms. The guard time is waited after it. A message that
+/// is handled later than this is not sent in that slot: the check before
+/// each transmission skips it, so the budget sets how often a full message
+/// is skipped and not where a message may end.
+inline constexpr uint32_t kTxStartLatencyBudgetMs = 60;
 
 /**
  * @brief Whether a transmission fits in a slot
