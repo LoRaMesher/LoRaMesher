@@ -766,7 +766,7 @@ size_t max_payload = mesher->GetMaxDataPayloadSize();   // 4 bytes less than wit
 | `withSecurityStore()` | The mode keeps a 20-byte record in flash. On ESP32 the library uses NVS by itself. Another platform has to bring its own store. |
 | `withSecurityRecordRecovery()` | A damaged record stops the node by default, because the terms it used are not known. Only the owner of the device can decide that it may go on as a member. |
 | `SetSecurityEventCallback()` | Reports what the application should act on: many failed checks, a key that should be changed, a plain network on the channel. Set it before `Start()` and keep the callback short. |
-| `LORAMESHER_ENABLE_AUTHENTICATED_MODE=0` | Leaves the code of the mode out of the build. It saves about 36 kB of flash on a product that will never use a key. |
+| `LORAMESHER_ENABLE_AUTHENTICATED_MODE=0` | Leaves the code of the mode out of the build. It saves about 37 kB of flash on a product that will never use a key. |
 
 **If the mode cannot start.** A node that was given a key never runs without tags. When the mode cannot start (no store on a platform other than ESP32, a record that cannot be decoded, a failed write of the record), `Start()` returns the error and the node sends nothing. `Build()` returns `nullptr` and logs the reason when the configuration of the mode is not valid. It does not throw for it.
 

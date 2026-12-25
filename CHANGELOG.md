@@ -89,7 +89,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `deferred_writes`, `timing_drift_us` and `seal_task_stack_free`.
 - The code of authenticated mode is part of every build.
   `LORAMESHER_ENABLE_AUTHENTICATED_MODE=0` leaves it out and saves about
-  36 kB of flash. In such a build `withNetworkKey()` and `setNetworkKey()`
+  37 kB of flash. In such a build `withNetworkKey()` and `setNetworkKey()`
   do not compile, and the error names the flag.
 - Resume snapshots of a node in authenticated mode use format version 7
   and are 39 bytes longer. Snapshots of a node with the mode off stay at
