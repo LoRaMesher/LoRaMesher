@@ -141,6 +141,10 @@ std::unique_ptr<LoraMesher> mesher = LoraMesher::Builder()
     .withRadioConfig(radio)
     .withLoRaMeshProtocol(protocol)
     .Build();
+if (!mesher) {
+    // A setting was refused. The log line of the library names it.
+    return;
+}
 
 Result r = mesher->Start();
 if (!r) {
@@ -352,6 +356,7 @@ auto mesher = LoraMesher::Builder()
     // (flash) also survives a firmware update and power loss
     .withStateStore(std::make_shared<storage::NvsStateStore>())
     .Build();
+if (!mesher) return;  // a setting was refused, see the log
 mesher->Start();  // restores and erases the snapshot, if any
 
 // Before an OTA reboot or deep sleep:
@@ -393,6 +398,7 @@ auto mesher = LoraMesher::Builder()
     .withStateStore(std::make_shared<storage::RtcStateStore>())
     .withDeepSleep()  // or withDeepSleep(policy) to tune it
     .Build();
+if (!mesher) return;  // a setting was refused, see the log
 mesher->Start();  // after a deep sleep: resumes the membership
 ```
 
@@ -537,6 +543,7 @@ auto mesher = LoraMesher::Builder()
     .withLoRaMeshProtocol(mesh_config)
     .withDutyCycleLimit(0.10f)            // window stays one hour
     .Build();
+if (!mesher) return;  // a setting was refused, see the log
 ```
 
 What it does and does not do:
@@ -568,6 +575,7 @@ auto mesher = LoraMesher::Builder()
     .withRadioConfig(radio)
     .withLoRaMeshProtocol(protocol)
     .Build();
+if (!mesher) return;  // a setting was refused, see the log
 ```
 
 Avoid configuring two NMs in the same area — their networks stay separate for the same reason.
@@ -641,6 +649,7 @@ auto mesher = LoraMesher::Builder()
     .withRadioConfig(config.radio)
     .withLoRaMeshProtocol(config.protocol)
     .Build();
+if (!mesher) return;  // a setting was refused, see the log
 ```
 
 All nodes of a network must use the same preset and the same spreading factor. `config.radio` and `config.protocol` are ordinary configurations, so any value can still be changed before `Build()`.
@@ -705,6 +714,11 @@ auto mesher = LoraMesher::Builder()
                   .withLoRaMeshProtocol(mesh_config)
                   .withNetworkKey(network_key)   // turns the mode on
                   .Build();
+if (!mesher) {
+    // A setting was refused, for example a key with no store or a guard
+    // time below the minimum of the mode. The log line names it.
+    return;
+}
 
 mesher->SetSecurityEventCallback(
     [](security::SecurityEvent event, uint32_t value) {
@@ -821,6 +835,7 @@ auto mesher = LoraMesher::Builder()
     .withRadioConfig(radio)
     .withLoRaMeshProtocol(protocol)
     .Build();
+if (!mesher) return;  // a setting was refused, see the log
 ```
 
 If you don't call `setMaxPacketSize()`, the SF-derived default is applied at protocol configuration time.

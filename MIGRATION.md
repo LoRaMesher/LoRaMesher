@@ -296,6 +296,10 @@ void setupLoraMesher() {
         .withRadioConfig(radio)
         .withLoRaMeshProtocol(protocol)
         .Build();
+    if (!mesher) {
+        Serial.printf("LoraMesher was not built: configuration refused\n");
+        return;
+    }
 
     if (Result r = mesher->Start(); !r) {
         Serial.printf("Start failed: %s\n", r.GetErrorMessage().c_str());
