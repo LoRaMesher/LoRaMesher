@@ -7,6 +7,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+- **A member that joined and missed the next sync beacon stays in the
+  network.** Its own join can lengthen the superframe, and it learns the new
+  length only from a beacon. With the old length its sync slots drift away
+  from the beacon, so it went to fault recovery after five superframes and
+  joined again. It now listens in every slot it would sleep in from the
+  first missed beacon until a beacon arrives. Any other member does the same
+  after three missed beacons (`kListenEverywhereThreshold`), two superframes
+  before fault recovery. A member that widened its listening rebuilds its
+  slot table at the next beacon, so it sleeps again in its unused slots
+  (the sync slots it listened in stayed awake until another rebuild).
+
 ## [3.0.0] - 2026-12-24
 
 ### BREAKING
