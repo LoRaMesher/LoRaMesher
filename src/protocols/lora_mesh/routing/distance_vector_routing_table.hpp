@@ -156,6 +156,8 @@ class DistanceVectorRoutingTable : public IRoutingTable {
 
     void Clear() override;
 
+    void FollowManager(AddressType manager) override;
+
     // Statistics and diagnostics
 
     std::string GetStatistics() const override;
@@ -497,6 +499,10 @@ class DistanceVectorRoutingTable : public IRoutingTable {
      * node holds no hop count for is feasible through any neighbour. Routes
      * given by the join path and by sync beacons are not judged here.
      *
+     * A change of manager ends the routes through the manager that is no
+     * longer followed, together with their hop counts (see
+     * FollowManager()).
+     *
      * @param node Stored route of the destination, nullptr if there is none
      * @param advertisement The advertised route
      * @return Feasibility kNo if the route must not be taken
@@ -629,6 +635,8 @@ class DistanceVectorRoutingTable : public IRoutingTable {
     std::vector<FeasibleDistance> feasible_;
     /// One and a half times the route timeout of the last cleanup
     uint32_t hold_level_ms_ = 0;
+    /// Manager this node follows, 0 before the first one
+    AddressType followed_manager_ = 0;
     RouteUpdateCallback route_callback_;  ///< Route update callback
     /// When true, RTENTRY log lines include capabilities and data-slot fields.
     bool log_capabilities_ = false;

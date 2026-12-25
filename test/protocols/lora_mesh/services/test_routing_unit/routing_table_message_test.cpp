@@ -492,6 +492,37 @@ TEST_F(RoutingTableMessageTest, InactiveRouteTakesLongerPathAfterTheHoldTime) {
     EXPECT_EQ(moved.last_updated, kT + 5002 + hold_ms);
 }
 
+TEST_F(RoutingTableMessageTest, ChangeOfManagerEndsTheRoutesThroughTheOldOne) {
+    table_->FollowManager(kN1);
+    Receive(kN1, {Entry(kX, 1)}, kT);
+    Receive(kN2, {Entry(kY, 1)}, kT + 1);
+    TakeEvents();
+
+    // Four hops through kN2 where this node holds two through kN1
+    EXPECT_FALSE(Receive(kN2, {Entry(kX, 3)}, kT + 2));
+    EXPECT_EQ(Node(kX).next_hop, kN1);
+
+    table_->FollowManager(kN2);
+    EXPECT_EQ(TakeEvents(), (Events{{false, kX, 0, 0}}));
+    EXPECT_FALSE(Node(kX).is_active);
+    EXPECT_TRUE(Node(kN1).is_active);
+    EXPECT_TRUE(Node(kY).is_active);
+
+    // The other path is taken without the wait for a longer path
+    EXPECT_FALSE(Receive(kN2, {Entry(kX, 3)}, kT + 3));
+    EXPECT_TRUE(Receive(kN2, {Entry(kX, 3)}, kT + 4));
+    EXPECT_EQ(TakeEvents(), (Events{{true, kX, kN2, 4}}));
+
+    // From here the four hops are the smallest hop count held
+    EXPECT_FALSE(Receive(kN1, {Entry(kX, 4)}, kT + 5));
+    EXPECT_EQ(Node(kX).next_hop, kN2);
+
+    // The route that did not pass through the old manager keeps its hop
+    // count: three hops where this node holds two
+    EXPECT_FALSE(Receive(kN1, {Entry(kY, 2)}, kT + 6));
+    EXPECT_EQ(Node(kY).next_hop, kN2);
+}
+
 TEST_F(RoutingTableMessageTest, InactiveRouteTakesAnyRouteThatIsNotLonger) {
     Receive(kN1, {Entry(kX, 2)}, kT);
     Receive(kN2, {}, kT + 4500);

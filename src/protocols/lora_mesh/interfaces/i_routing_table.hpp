@@ -320,6 +320,18 @@ class IRoutingTable {
      */
     virtual void Clear() = 0;
 
+    /**
+     * @brief Tell the table which network manager this node follows
+     *
+     * When the manager changes, the multi-hop routes whose next hop is the
+     * manager that is no longer followed become inactive at once, and the
+     * table may take another path to their destinations without the wait
+     * that otherwise applies to a longer path.
+     *
+     * @param manager Address of the manager now followed, 0 for none
+     */
+    virtual void FollowManager(AddressType manager) = 0;
+
     // Statistics and diagnostics
 
     /**

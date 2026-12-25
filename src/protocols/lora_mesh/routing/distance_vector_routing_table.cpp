@@ -216,6 +216,40 @@ bool DistanceVectorRoutingTable::CountAdvertisementForInactiveRoute(
     return true;
 }
 
+void DistanceVectorRoutingTable::FollowManager(AddressType manager) {
+    std::lock_guard<std::mutex> lock(table_mutex_);
+    if (manager == followed_manager_) {
+        return;
+    }
+    const AddressType previous = followed_manager_;
+    followed_manager_ = manager;
+    if (previous == 0 || previous == node_address_) {
+        return;
+    }
+
+    // The manager this node stopped following is no next hop any more. The
+    // routes through it end here, and so does what this node advertised of
+    // them.
+    for (auto& node : nodes_) {
+        if (node.next_hop != previous || node.routing_entry.hop_count <= 1) {
+            continue;
+        }
+        const AddressType destination = node.routing_entry.destination;
+        feasible_.erase(
+            std::remove_if(feasible_.begin(), feasible_.end(),
+                           [destination](const FeasibleDistance& held) {
+                               return held.address == destination;
+                           }),
+            feasible_.end());
+        if (node.is_active) {
+            node.is_active = false;
+            node.link_stats.recovery_counter = 0;
+            NotifyRouteUpdate(false, destination, 0, 0);
+            LogRouteEntry(node);
+        }
+    }
+}
+
 DistanceVectorRoutingTable::Feasibility DistanceVectorRoutingTable::IsFeasible(
     const NodeRoute* node, const RouteAdvertisement& advertisement) const {
     if (!advertisement.from_routing_message || advertisement.first_hand) {
