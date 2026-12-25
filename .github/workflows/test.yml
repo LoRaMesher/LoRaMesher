@@ -71,7 +71,7 @@ jobs:
           pio test -e test_native_profile -v \
           --junit-output-path test-results.xml
 
-    # The library built as it is by default, without the authenticated mode
+    # The library built without the authenticated mode
     - name: Run Tests Without Authenticated Mode
       run: |
         pio test -e test_native_no_authenticated_mode -v
