@@ -3682,6 +3682,7 @@ Result NetworkService::HandleSuperframeStart() {
     // before the new superframe's slot handlers run.
     message_queue_service_->ClearQueue(
         types::protocols::lora_mesh::SlotAllocation::SlotType::SYNC_BEACON_TX);
+    relayed_join_target_count_ = 0;
 
     // Link quality tracking for active operational states only
     if (state_ == ProtocolState::NETWORK_MANAGER ||
@@ -3956,6 +3957,9 @@ Result NetworkService::ForwardJoinResponseToSponsoredNode(
 
     // Get the final target node address (stored in target_address field)
     AddressType joining_node = join_response.GetHeader().GetTargetAddress();
+    if (!MayRelayJoinResponse(join_response)) {
+        return Result::Success();
+    }
     HoldSleepForRelayedJoin(joining_node);
 
     // If the response is ACCEPTED, add the joining node as a direct neighbor
@@ -4046,6 +4050,9 @@ Result NetworkService::ForwardJoinResponse(
                     static_cast<int>(state_.load()));
         return Result::Success();
     }
+    if (!MayRelayJoinResponse(join_response)) {
+        return Result::Success();
+    }
     HoldSleepForRelayedJoin(join_response.GetHeader().GetTargetAddress());
 
     // Best-effort slot conversion; DISCOVERY_RX fallback TX handles delivery
@@ -4115,6 +4122,33 @@ Result NetworkService::ForwardJoinResponse(
         dest, next_hop, join_response.GetHeader().GetTargetAddress());
 
     return Result::Success();
+}
+
+bool NetworkService::MayRelayJoinResponse(
+    const JoinResponseMessage& join_response) {
+    const AddressType joining_node =
+        join_response.GetHeader().GetTargetAddress();
+    // An answer that comes back to the manager that sent it has gone round
+    // a routing loop
+    if (join_response.GetSource() == node_address_) {
+        LOG_WARNING("Not relaying own join response for 0x%04X: it came back",
+                    joining_node);
+        return false;
+    }
+    // The manager answers a joiner at most once per superframe, so a second
+    // copy for the same joiner is the first one on another path or on its
+    // way back
+    const auto end = relayed_join_targets_.begin() + relayed_join_target_count_;
+    if (std::find(relayed_join_targets_.begin(), end, joining_node) != end) {
+        LOG_INFO(
+            "Not relaying join response for 0x%04X again in this superframe",
+            joining_node);
+        return false;
+    }
+    if (relayed_join_target_count_ < relayed_join_targets_.size()) {
+        relayed_join_targets_[relayed_join_target_count_++] = joining_node;
+    }
+    return true;
 }
 
 bool NetworkService::ScheduleDiscoverySlotForwarding() {
