@@ -240,8 +240,12 @@ class NMElectionMultiHopTests : public RoutingTestFixture {
 // manager, which this test does not accept. They keep the superframe phase
 // of the lost network. In the superframes in which one of them listens in
 // its beacon slot M receives the beacon of the other and joins it, and a
-// manager only learns of the other through a beacon that M forwards. Run
-// with --gtest_also_run_disabled_tests to print the timeline.
+// manager only learns of the other through a beacon that M forwards. Over
+// seeds 1 to 14 and 42 the network was back to one manager in 12 runs, 5.5
+// to 20 superframes after the second manager appeared, and still had two
+// after 40 superframes in 3 runs (seeds 5, 10 and 42), so no bound holds
+// for this topology. Run with --gtest_also_run_disabled_tests to print the
+// timeline.
 // ---------------------------------------------------------------------------
 
 TEST_F(NMElectionMultiHopTests, DISABLED_HiddenClaimantsEndWithOneManager) {
@@ -436,8 +440,10 @@ TEST_F(NMElectionMultiHopTests, DistantNodeWaitsForItsRelayToRejoin) {
 // superframe. D waits for a beacon forwarded by R. With 13 members the
 // superframe is longer than the discovery window of a node.
 //
-// Disabled by default: 14 nodes take several minutes of real time. Run with
-// --gtest_also_run_disabled_tests.
+// Disabled: the result depends on the seed. With seed 42 it passes in about
+// 12 s. Over seeds 1 to 6 two runs ended with one manager (never two, and
+// two for 2.8 superframes) and four still had two managers 10 superframes
+// after the second one appeared. Run with --gtest_also_run_disabled_tests.
 // ---------------------------------------------------------------------------
 
 TEST_F(NMElectionMultiHopTests, DISABLED_ManyOrphansEndWithOneManager) {
