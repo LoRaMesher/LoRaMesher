@@ -37,11 +37,12 @@ constexpr uint8_t kDiscoveryLayoutFrameSize = static_cast<uint8_t>(
     loramesher::BaseHeader::Size() +
     loramesher::JoinRequestHeader::JoinRequestFieldsSize());
 
-/// The same frame in authenticated mode: a join request with its challenge
-/// and its tag
+/// The largest join frame in authenticated mode: the last hop of a join
+/// answer with its timing proof and its tag. It is one byte longer than a
+/// join request with its challenge and its tag.
 constexpr uint8_t kDiscoveryLayoutFrameSizeAuthenticated = static_cast<uint8_t>(
     kDiscoveryLayoutFrameSize + loramesher::security::kChallengeSize +
-    loramesher::security::kTagSize);
+    loramesher::security::kTagSize + 1);
 
 /// Superframes in a row with frames of the other kind before the event
 constexpr uint8_t kOtherKindSuperframes = 3;
@@ -489,7 +490,12 @@ size_t LoRaMeshProtocol::FrameOverhead() const {
 }
 
 size_t LoRaMeshProtocol::OnAirSize(const BaseMessage& message) const {
-    return message.GetTotalSize() + FrameOverhead();
+    size_t size = message.GetTotalSize() + FrameOverhead();
+    if (security_engine_ && message.GetType() == MessageType::JOIN_RESPONSE) {
+        // The last hop of a join answer carries the timing proof
+        size += security::kTimingEchoSize;
+    }
+    return size;
 }
 
 size_t LoRaMeshProtocol::GetMaxDataPayloadSize() const {
@@ -559,7 +565,7 @@ Result LoRaMeshProtocol::SendQueuedMessage(
                       "Failed to serialize a frame for sealing");
     }
     const uint32_t airtime_ms = hardware_->getTimeOnAir(
-        static_cast<uint8_t>(frame->size() + security::kTagSize));
+        static_cast<uint8_t>(security::SealedFrameSize(*frame)));
     switch (
         security_engine_->Seal(*frame, GetRTOS().getTickCount(), airtime_ms)) {
         case security::SealStatus::kSealed:

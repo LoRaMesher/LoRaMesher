@@ -49,6 +49,8 @@ class JoinChallenge {
    public:
     /// Last sequence number used with one boot number
     static constexpr uint8_t kLastSequence = 254;
+    /// Last boot number: the field has 24 bits and never starts again
+    static constexpr uint32_t kLastBootNumber = 0x00FFFFFFu;
 
     /**
      * @brief Makes the next challenge
@@ -56,15 +58,20 @@ class JoinChallenge {
      * @param record The node's security record, updated when a new boot
      * number is taken
      * @param store Where the record is written before the challenge is used
-     * @return The challenge, or nothing when the write failed
+     * @return The challenge, or nothing when the write failed or the last
+     * boot number is used up
      */
     std::optional<uint32_t> Next(SecurityRecord& record, ISecurityStore& store);
+
+    /// The last boot number is used up: no challenge is left under this key
+    bool Exhausted() const { return exhausted_; }
 
     /// Forgets the boot number in use, as after a start or a resume
     void Restart() { boot_written_ = false; }
 
    private:
     bool boot_written_ = false;
+    bool exhausted_ = false;
     uint32_t boot_ = 0;
     uint8_t next_sequence_ = 0;
 };
@@ -73,16 +80,24 @@ class JoinChallenge {
  * @brief Challenges of the join requests a node heard on their first hop
  *
  * The node that sends the last hop of a join answer looks the challenge up
- * here. An entry lives until a given network time. With the table full the
- * oldest entry is replaced.
+ * here, with the reception of the request, which it reports in the answer.
+ * An entry lives until a given network time. With the table full the oldest
+ * entry is replaced. Only a request whose tag verified makes an entry.
  */
 class SponsorTable {
    public:
-    /// Remembers the challenge of a joiner until @p expiry (network time)
-    void Remember(AddressType joiner, uint32_t challenge, uint64_t expiry);
+    /// What is kept of one request
+    struct Request {
+        uint32_t challenge = 0;
+        uint32_t rx_start_ms = 0;   ///< Tick at which the request started
+        uint16_t rx_offset_ms = 0;  ///< Its offset in the slot of its stamp
+    };
 
-    /// Challenge stored for a joiner and still alive at @p now
-    std::optional<uint32_t> Find(AddressType joiner, uint32_t now) const;
+    /// Remembers the request of a joiner until @p expiry (network time)
+    void Remember(AddressType joiner, const Request& request, uint64_t expiry);
+
+    /// Request stored for a joiner and still alive at @p now
+    std::optional<Request> Find(AddressType joiner, uint32_t now) const;
 
     /// Drops every entry
     void Clear();
@@ -91,7 +106,7 @@ class SponsorTable {
     struct Entry {
         bool used = false;
         AddressType joiner = 0;
-        uint32_t challenge = 0;
+        Request request;
         uint64_t expiry = 0;
         uint32_t order = 0;
     };

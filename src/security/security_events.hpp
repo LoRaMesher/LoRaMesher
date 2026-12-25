@@ -36,6 +36,13 @@ enum class SecurityEvent : uint8_t {
     /// The timing budget since the last join is used up: the node joins
     /// again. The value is the lateness bound it had reached, in ms.
     kTimingBudgetRenewal,
+    /// Two beacons of the followed manager in a row were later than the
+    /// timing budget allows: the node asks for a new timing proof by
+    /// joining again. The value is the offset of the second one, in ms.
+    kBeaconsTooLate,
+    /// No join challenge is left under this key: the node cannot join
+    /// again until it gets a new network key
+    kJoinChallengesExhausted,
 };
 
 /// Counters of the authenticated mode, all since the node was configured
@@ -57,6 +64,12 @@ struct SecurityStats {
     uint32_t timing_renewals = 0;
     /// Times the timing budget was used up and the node joined again
     uint32_t timing_rejoins = 0;
+    /// Times two late beacons in a row made the node join again
+    uint32_t late_beacon_rejoins = 0;
+    /// Join answers whose timing proof was refused
+    uint32_t timing_proof_refused = 0;
+    /// Join answers to an earlier request of this node, ignored
+    uint32_t join_stale = 0;
     uint32_t join_no_challenge = 0;  ///< Join answers dropped, no challenge
     uint32_t fail_count = 0;  ///< Failed tag checks under this key, persistent
     uint32_t terms_used = 0;  ///< Term of the node's network time

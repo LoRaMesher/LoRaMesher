@@ -15,6 +15,11 @@ namespace security {
 std::optional<uint32_t> JoinChallenge::Next(SecurityRecord& record,
                                             ISecurityStore& store) {
     if (!boot_written_ || next_sequence_ > kLastSequence) {
+        if ((record.boot_number & kLastBootNumber) == kLastBootNumber) {
+            // The next number would repeat the first one
+            exhausted_ = true;
+            return std::nullopt;
+        }
         SecurityRecord updated = record;
         updated.boot_number = record.boot_number + 1;
         if (!store.Store(updated)) {
@@ -31,7 +36,7 @@ std::optional<uint32_t> JoinChallenge::Next(SecurityRecord& record,
     return challenge;
 }
 
-void SponsorTable::Remember(AddressType joiner, uint32_t challenge,
+void SponsorTable::Remember(AddressType joiner, const Request& request,
                             uint64_t expiry) {
     Entry* target = nullptr;
     for (auto& entry : entries_) {
@@ -58,16 +63,16 @@ void SponsorTable::Remember(AddressType joiner, uint32_t challenge,
     }
     target->used = true;
     target->joiner = joiner;
-    target->challenge = challenge;
+    target->request = request;
     target->expiry = expiry;
     target->order = next_order_++;
 }
 
-std::optional<uint32_t> SponsorTable::Find(AddressType joiner,
-                                           uint32_t now) const {
+std::optional<SponsorTable::Request> SponsorTable::Find(AddressType joiner,
+                                                        uint32_t now) const {
     for (const auto& entry : entries_) {
         if (entry.used && entry.joiner == joiner && now <= entry.expiry) {
-            return entry.challenge;
+            return entry.request;
         }
     }
     return std::nullopt;

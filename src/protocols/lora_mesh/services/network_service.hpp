@@ -938,6 +938,10 @@ class NetworkService : public INetworkService {
     /// counted from now
     void RestartTimingStep();
 
+    /// Moves the schedule to the one a join answer proved, when the two
+    /// differ by half the guard time or more
+    void ApplyTimingProof();
+
     /// The node may take the manager role: outside authenticated mode
     /// always, in it while a term is left. Reports the missing term once.
     bool CanBecomeManager();
@@ -2003,11 +2007,16 @@ class NetworkService : public INetworkService {
     // (authenticated mode)
     uint32_t timing_mark_ms_ = 0;         ///< Tick of that beacon
     uint32_t timing_light_slept_ms_ = 0;  ///< Light sleep since then
-    uint32_t timing_deep_drift_ms_ = 0;   ///< Error of deep sleeps since then
+    uint32_t timing_deep_drift_us_ = 0;   ///< Error of deep sleeps since then
     /// Rate at which two awake clocks drift apart, parts per million
     uint32_t awake_clock_ppm_ = security::kAwakeClockTolerancePpm;
     /// The last timing synchronization moved the schedule
     bool schedule_moved_by_beacon_ = false;
+    /// Superframes between two requests of one renewal: a request and its
+    /// answer cross a multi-hop network in that time
+    static constexpr uint8_t kTimingRenewalRetrySuperframes = 4;
+    /// Superframes after a renewal request in which the node does not sleep
+    static constexpr uint8_t kTimingRenewalAwakeSuperframes = 2;
     /// A join request that renews the timing budget is waiting for its
     /// answer
     bool timing_renewal_pending_ = false;

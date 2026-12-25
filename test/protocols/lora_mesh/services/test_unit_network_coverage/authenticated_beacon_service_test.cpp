@@ -122,9 +122,15 @@ class AuthenticatedBeaconServiceTest : public ::testing::Test {
         return beacon->ToBaseMessage();
     }
 
-    /// Timing error a join leaves with the fixture's slot and guard time
-    uint32_t JoinError() const {
-        return security::JoinTimingErrorMs(kSlotMs, config_.guard_time_ms);
+    /// How much later beacons may put the schedule, before any drift:
+    /// the guard time of the fixture, 50 ms
+    uint32_t Allowance() const {
+        return security::TimingAllowanceMs(config_.guard_time_ms);
+    }
+
+    /// Largest honest clock error of the engine, in whole milliseconds
+    uint32_t DriftMs() const {
+        return security::DriftCeilMs(engine_->timing().drift_us);
     }
 
     /// Moves to @p offset_ms after the start of the next superframe of the
@@ -267,41 +273,104 @@ TEST_F(AuthenticatedBeaconServiceTest, LostBeaconThenLateCopyIsRefused) {
 
 /**
  * Rule B7, the trace "beacons lost in a row, each copy a little later".
- * Every true beacon is lost and its copy comes 400 ms after the place the
- * member expects it. Each copy alone is a small step. The sum of the steps
- * is what the member limits: it stops at the timing error of its join, and
- * the next copy is refused.
+ * Every true beacon is lost and its copy comes 15 ms later than the one
+ * before. Each copy alone is a small step. The sum of the steps is what
+ * the member limits: it stops at the guard time, the next copies are
+ * refused, and after two refused in a row the member asks for a new timing
+ * proof with a join. It claims no network meanwhile.
  * Lean: risk_bound_above_tolerance_accumulates and
  * risk_symmetric_bound_refuses_the_truth (the traces),
  * safe_budget_lag_bounded (the rule).
  */
 TEST_F(AuthenticatedBeaconServiceTest, CopiesEachALittleLaterStopAtTheBudget) {
-    constexpr uint32_t kStepMs = 400;
+    constexpr uint32_t kStepMs = 15;
     NextSuperframeWithBeacon();
     const uint32_t true_start = SuperframeStart();
     const uint32_t late = engine_->GetStats().beacon_late;
 
     uint32_t followed = 0;
-    for (uint32_t round = 1; round <= 6; ++round) {
+    uint32_t round = 0;
+    while (service_->GetState() == ProtocolState::NORMAL_OPERATION &&
+           round < 12) {
+        ++round;
         SCOPED_TRACE(round);
         NextSuperframe();
-        mock_->advanceTime(kInBandMs + kStepMs);
+        // The copy of this round lies one step after the copy of the round
+        // before, wherever the member's schedule is by now
+        const uint32_t place =
+            true_start + round * (kSuperframeMs + kStepMs) + kInBandMs;
+        mock_->advanceTime(place - mock_->getTickCount());
         ASSERT_TRUE(Receive(Beacon(TimeNow())));
-        if (engine_->SeenNetTime() == TimeNow()) {
+        if (engine_->SeenNetTime() == TimeNow() &&
+            service_->GetState() == ProtocolState::NORMAL_OPERATION) {
             ++followed;
         }
-        // The schedule against the network never passes the bound
+        if (service_->GetState() != ProtocolState::NORMAL_OPERATION) {
+            // A node that joins again takes the timing of what it hears
+            // until its join answer proves the schedule
+            break;
+        }
+        // The schedule of a member never passes the bound against the
+        // network
         const uint32_t lag =
             SuperframeStart() - (true_start + round * kSuperframeMs);
-        EXPECT_LE(lag, JoinError() + 2 * engine_->timing().drift_ms);
-        EXPECT_LE(
-            engine_->timing().shift_ms,
-            static_cast<int64_t>(JoinError() + engine_->timing().drift_ms));
+        EXPECT_LE(lag, Allowance() + 2 * DriftMs());
+        EXPECT_LE(engine_->timing().shift_ms,
+                  static_cast<int64_t>(Allowance() + DriftMs()));
     }
-    // 950 ms of join error hold two steps of about 400 ms
-    EXPECT_EQ(followed, JoinError() / (kStepMs + 10));
-    EXPECT_EQ(engine_->GetStats().beacon_late, late + 6 - followed);
+    // The guard time of 50 ms holds the first two copies. The two after
+    // them are refused, and the second of those starts the join.
+    EXPECT_EQ(followed, 2u);
+    EXPECT_EQ(round, 4u);
+    EXPECT_EQ(engine_->GetStats().beacon_late, late + 2);
+    EXPECT_EQ(engine_->GetStats().late_beacon_rejoins, 1u);
+    EXPECT_EQ(service_->GetState(), ProtocolState::JOINING);
+    EXPECT_FALSE(engine_->gate().joined());
+    EXPECT_FALSE(message_queue_->HasMessage(MessageType::NM_CLAIM));
+}
+
+/**
+ * Rule B7. A true beacon that the budget of the member does not hold, as
+ * after a join request that reached the sponsor late, is refused once and
+ * the member goes on. When the next one is refused as well the manager is
+ * plainly there, so the member does not wait for an election: it joins
+ * again, which proves its timing anew.
+ */
+TEST_F(AuthenticatedBeaconServiceTest, TwoLateBeaconsInARowStartAJoin) {
+    NextSuperframeWithBeacon();
+    std::vector<std::pair<security::SecurityEvent, uint32_t>> events;
+    engine_->SetEventCallback(
+        [&events](security::SecurityEvent event, uint32_t value) {
+            events.emplace_back(event, value);
+        });
+
+    // One late beacon, then one in place: nothing happens
+    NextSuperframe();
+    mock_->advanceTime(kInBandMs + 200);
+    ASSERT_TRUE(Receive(Beacon(TimeNow())));
+    EXPECT_EQ(engine_->GetStats().beacon_late, 1u);
     EXPECT_EQ(service_->GetState(), ProtocolState::NORMAL_OPERATION);
+    NextSuperframeWithBeacon();
+    EXPECT_TRUE(events.empty());
+
+    // Two late beacons in a row
+    NextSuperframe();
+    mock_->advanceTime(kInBandMs + 200);
+    ASSERT_TRUE(Receive(Beacon(TimeNow())));
+    EXPECT_EQ(service_->GetState(), ProtocolState::NORMAL_OPERATION);
+    EXPECT_TRUE(engine_->gate().joined());
+    NextSuperframe();
+    mock_->advanceTime(kInBandMs + 200);
+    ASSERT_TRUE(Receive(Beacon(TimeNow())));
+    EXPECT_EQ(service_->GetState(), ProtocolState::JOINING);
+    EXPECT_FALSE(engine_->gate().joined());
+    EXPECT_TRUE(engine_->gate().tentative());
+    EXPECT_EQ(engine_->GetStats().beacon_late, 3u);
+    EXPECT_EQ(engine_->GetStats().late_beacon_rejoins, 1u);
+    ASSERT_EQ(events.size(), 1u);
+    EXPECT_EQ(events[0].first, security::SecurityEvent::kBeaconsTooLate);
+    EXPECT_FALSE(message_queue_->HasMessage(MessageType::NM_CLAIM));
+    EXPECT_EQ(service_->GetNetworkManagerAddress(), kManager);
 }
 
 /**
@@ -314,21 +383,19 @@ TEST_F(AuthenticatedBeaconServiceTest, CopiesEachALittleLaterStopAtTheBudget) {
  * safe_budget_true_beacon_followed.
  */
 TEST_F(AuthenticatedBeaconServiceTest, EarlierTrueBeaconPutsTheMemberRight) {
-    constexpr uint32_t kStepMs = 400;
+    constexpr uint32_t kStepMs = 40;
     NextSuperframeWithBeacon();
     const uint32_t true_start = SuperframeStart();
-    for (uint32_t round = 1; round <= 2; ++round) {
-        NextSuperframe();
-        mock_->advanceTime(kInBandMs + kStepMs);
-        ASSERT_TRUE(Receive(Beacon(TimeNow())));
-        ASSERT_EQ(engine_->SeenNetTime(), TimeNow());
-    }
+    NextSuperframe();
+    mock_->advanceTime(kInBandMs + kStepMs);
+    ASSERT_TRUE(Receive(Beacon(TimeNow())));
+    ASSERT_EQ(engine_->SeenNetTime(), TimeNow());
     const int64_t shift = engine_->timing().shift_ms;
-    ASSERT_GE(shift, 2 * static_cast<int64_t>(kStepMs));
+    ASSERT_GE(shift, static_cast<int64_t>(kStepMs));
     ASSERT_TRUE(service_->HeardSyncBeaconThisSuperframe());
 
-    // The true beacon of superframe 3 arrives before the member's own
-    // superframe 3 starts
+    // The true beacon of superframe 2 arrives before the member's own
+    // superframe 2 starts
     MoveToNextSuperframe(static_cast<int32_t>(kInBandMs) -
                          static_cast<int32_t>(shift));
     ASSERT_LT(mock_->getTickCount(), SuperframeStart() + kSuperframeMs);
@@ -336,7 +403,7 @@ TEST_F(AuthenticatedBeaconServiceTest, EarlierTrueBeaconPutsTheMemberRight) {
     ++index_;
     EXPECT_EQ(engine_->SeenNetTime(), TimeNow());
     EXPECT_LE(engine_->timing().shift_ms, 20);
-    EXPECT_LE(SuperframeStart() - (true_start + 3 * kSuperframeMs), 20u);
+    EXPECT_LE(SuperframeStart() - (true_start + 2 * kSuperframeMs), 20u);
     EXPECT_EQ(engine_->GetStats().beacon_late, 0u);
 }
 
@@ -402,7 +469,7 @@ TEST_F(AuthenticatedBeaconServiceTest, UsedUpBudgetLeadsToAJoinAndAnEvent) {
         if (service_->GetState() == ProtocolState::NORMAL_OPERATION) {
             EXPECT_EQ(engine_->SeenNetTime(), TimeNow());
             EXPECT_LE(
-                security::LatenessBoundMs(engine_->timing(), kSlotMs,
+                security::LatenessBoundMs(engine_->timing(),
                                           config_.guard_time_ms),
                 security::TimingBudgetMaxMs(kSlotMs, config_.guard_time_ms));
         }

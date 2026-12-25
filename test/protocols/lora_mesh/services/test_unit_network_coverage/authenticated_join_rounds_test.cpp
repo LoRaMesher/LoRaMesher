@@ -205,6 +205,110 @@ TEST_F(AuthenticatedJoinRoundsTest, SuspendedNodeAsksAgainWithTheNewTime) {
     ExpectTentative(later);
 }
 
+/**
+ * Rule B8 at the service, against recorded frames around a join. The node
+ * hears the true beacon and sends its request, which the manager hears.
+ * From then on the node gets only recorded frames: the next beacon three
+ * superframes and 250 ms after it was sent, and the join answer with the
+ * same delay. Both verify. The answer carries the timing proof, so the
+ * node ends on the schedule of the manager and at the network time of the
+ * manager, and not a quarter of a slot and three superframes behind.
+ */
+TEST_F(AuthenticatedJoinRoundsTest, LateAnswerLeavesTheNodeOnTheSchedule) {
+    using SlotType = types::protocols::lora_mesh::SlotAllocation::SlotType;
+    constexpr uint32_t kSlotMs = 1000;
+    constexpr uint32_t kAirtimeMs = 60;
+    constexpr uint8_t kCap = 6;
+    constexpr uint32_t kDelayMs = 3 * kSuperframeMs + 250;
+    const uint32_t first = security::MakeNetTime(1, 0);
+
+    // The true beacon of superframe 0 puts the node on the manager's
+    // schedule
+    HearBeacon(first);
+    ASSERT_EQ(service_->GetState(), State::JOINING);
+    const security::SecurityEngine::Schedule truth =
+        service_->GetSecuritySchedule();
+    const uint32_t beacon_offset =
+        mock_->getTickCount() - truth.superframe_start_ms;
+    security::SecurityEngine manager(
+        kManager, std::make_shared<security::MemorySecurityStore>());
+    ASSERT_TRUE(manager.Init(kKey));
+    ASSERT_TRUE(manager.StartTerm(kNetwork, truth, truth.superframe_start_ms));
+    ASSERT_EQ(manager.SeenNetTime(), first);
+
+    // The request leaves in slot 5 and the manager hears it. The node
+    // makes it at the start of the discovery slot it chose.
+    for (uint8_t index = 0;
+         index < 16 && !queue_->HasMessage(MessageType::JOIN_REQUEST);
+         ++index) {
+        service_->HandleDiscoverySlotStart(index);
+    }
+    auto request = queue_->ExtractMessageOfType(SlotType::DISCOVERY_TX);
+    ASSERT_NE(request, nullptr);
+    ASSERT_EQ(request->GetType(), MessageType::JOIN_REQUEST);
+    auto request_frame = request->Serialize();
+    ASSERT_TRUE(request_frame.has_value());
+    const uint32_t request_tick = truth.superframe_start_ms + 5 * kSlotMs + 50;
+    mock_->advanceTime(request_tick - mock_->getTickCount());
+    ASSERT_EQ(engine_->Seal(*request_frame, request_tick, kAirtimeMs),
+              security::SealStatus::kSealed);
+    manager.StartSlot();
+    ASSERT_EQ(manager.Open(*request_frame, request_tick + kAirtimeMs,
+                           kAirtimeMs, kCap),
+              security::OpenStatus::kAccepted);
+
+    // The manager answers in slot 7 of superframe 1
+    security::SecurityEngine::Schedule next = truth;
+    next.superframe_start_ms += kSuperframeMs;
+    ASSERT_TRUE(manager.ManagerSuperframeStart(next, next.superframe_start_ms));
+    auto response = JoinResponseMessage::Create(
+        kNode, kManager, kNetwork, 2, Status::ACCEPTED, {}, kNode, 0, 3);
+    ASSERT_TRUE(response.has_value());
+    auto answer_frame = response->ToBaseMessage().Serialize();
+    ASSERT_TRUE(answer_frame.has_value());
+    const uint32_t answer_tick = next.superframe_start_ms + 7 * kSlotMs + 50;
+    manager.StartSlot();
+    ASSERT_EQ(manager.Seal(*answer_frame, answer_tick, kAirtimeMs),
+              security::SealStatus::kSealed);
+
+    // The node hears the beacon of superframe 1 with the delay and, not
+    // being joined, takes its timing
+    mock_->advanceTime(next.superframe_start_ms + kDelayMs + beacon_offset -
+                       kSuperframeMs - mock_->getTickCount());
+    HearBeacon(first + 1);
+    ASSERT_EQ(service_->GetState(), State::JOINING);
+    const uint32_t moved = service_->GetSecuritySchedule().superframe_start_ms;
+    ASSERT_EQ((moved - truth.superframe_start_ms) % kSuperframeMs, 250u)
+        << "the recorded beacon did not move the node";
+
+    // The answer arrives with the same delay
+    mock_->advanceTime(answer_tick + kDelayMs + kAirtimeMs -
+                       mock_->getTickCount());
+    engine_->StartSlot();
+    ASSERT_EQ(
+        engine_->Open(*answer_frame, mock_->getTickCount(), kAirtimeMs, kCap),
+        security::OpenStatus::kAccepted);
+    auto plain = BaseMessage::CreateFromSerialized(*answer_frame);
+    ASSERT_TRUE(plain.has_value());
+    Result r =
+        service_->ProcessReceivedMessage(*plain, GetRTOS().getTickCount());
+    ASSERT_TRUE(r) << r.GetErrorMessage();
+    ASSERT_EQ(service_->GetState(), State::NORMAL_OPERATION);
+
+    // The schedule of the node is the schedule of the manager again
+    const uint32_t now = mock_->getTickCount();
+    const uint32_t start = service_->GetSecuritySchedule().superframe_start_ms;
+    const uint32_t off = (start - truth.superframe_start_ms) % kSuperframeMs;
+    EXPECT_TRUE(off <= 3 || off >= kSuperframeMs - 3) << off;
+    // And its network time is the true one: superframe 4, not superframe 1
+    EXPECT_EQ(engine_->ClockAt(now), first + 4);
+    const auto stamp = engine_->StampAt(now);
+    ASSERT_TRUE(stamp.has_value());
+    EXPECT_EQ(stamp->net_time, first + 4);
+    EXPECT_EQ(stamp->slot, 7u);
+    EXPECT_EQ(engine_->timing().shift_ms, 0);
+}
+
 }  // namespace test
 }  // namespace lora_mesh
 }  // namespace protocols

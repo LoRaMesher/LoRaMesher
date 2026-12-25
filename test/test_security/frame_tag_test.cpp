@@ -5,13 +5,17 @@
 
 #include <gtest/gtest.h>
 
+#include <algorithm>
+#include <cstdint>
 #include <memory>
 #include <vector>
 
 #include "security/build_options.hpp"
 #include "security/crypto_backend.hpp"
 #include "security/frame_tag.hpp"
+#include "security/timing_proof.hpp"
 #include "security_test_util.hpp"
+#include "utils/lora_airtime.hpp"
 
 #if LORAMESHER_ENABLE_AUTHENTICATED_MODE
 
@@ -247,6 +251,55 @@ TEST(FrameTagKey, EveryTagComputationIsCounted) {
     EXPECT_TRUE(tagger.Verify(VectorContext(kTestVectors[2]),
                               Hex(kTestVectors[2].on_air), {}));
     EXPECT_EQ(FrameTagger::TotalCmacCalls(), before + 1);
+}
+
+// What the mode costs on the air, with the default radio settings: 125 kHz,
+// coding rate 4/5, 8 preamble symbols, header and CRC on
+TEST(AuthenticatedModeCost, AirtimeOfTheTagAndTheTimingProof) {
+    const auto airtime_us = [](uint8_t sf, uint16_t bytes) {
+        return airtime::CalculateTimeOnAirUs(sf, 125.0f, 5, bytes, 8, true,
+                                             true, false);
+    };
+
+    // The tag on a frame of any size. LoRa sends whole blocks of symbols,
+    // so 4 bytes cost one or two blocks at SF7 and none or one at SF10.
+    struct Range {
+        uint8_t sf;
+        uint32_t least_us;
+        uint32_t most_us;
+    };
+
+    for (const Range& range : {Range{7, 5120, 10240}, Range{10, 0, 40960}}) {
+        uint32_t least = UINT32_MAX;
+        uint32_t most = 0;
+        for (uint16_t plain = 6; plain + kTagSize <= 255; ++plain) {
+            const uint32_t cost =
+                airtime_us(range.sf, static_cast<uint16_t>(plain + kTagSize)) -
+                airtime_us(range.sf, plain);
+            least = std::min(least, cost);
+            most = std::max(most, cost);
+        }
+        EXPECT_EQ(least, range.least_us) << static_cast<int>(range.sf);
+        EXPECT_EQ(most, range.most_us) << static_cast<int>(range.sf);
+    }
+
+    // Sync beacon: 21 bytes plain, 29 with the network time and the tag
+    EXPECT_EQ(airtime_us(7, 21), 56576u);
+    EXPECT_EQ(airtime_us(7, 29), 66816u);
+    EXPECT_EQ(airtime_us(10, 21), 370688u);
+    EXPECT_EQ(airtime_us(10, 29), 411648u);
+    // Join request: 16 bytes plain, 20 with the challenge
+    EXPECT_EQ(airtime_us(7, 16), 51456u);
+    EXPECT_EQ(airtime_us(7, 20), 56576u);
+    EXPECT_EQ(airtime_us(10, 16), 329728u);
+    EXPECT_EQ(airtime_us(10, 20), 370688u);
+    // Join answer on its last hop: 15 bytes plain, 25 with the timing proof
+    // and the tag
+    EXPECT_EQ(15u + kTimingEchoSize + kTagSize, 25u);
+    EXPECT_EQ(airtime_us(7, 15), 46336u);
+    EXPECT_EQ(airtime_us(7, 25), 61696u);
+    EXPECT_EQ(airtime_us(10, 15), 329728u);
+    EXPECT_EQ(airtime_us(10, 25), 411648u);
 }
 
 }  // namespace

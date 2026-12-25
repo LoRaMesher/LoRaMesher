@@ -7,9 +7,15 @@
 #include <gtest/gtest.h>
 
 #include <algorithm>
+#include <array>
+#include <cctype>
+#include <cstdio>
+#include <fstream>
 #include <iostream>
+#include <iterator>
 #include <map>
 #include <memory>
+#include <string>
 #include <utility>
 #include <vector>
 
@@ -824,6 +830,258 @@ TEST_F(AuthenticatedModeNetworkTests, ThirdForgedFrameOfASlotCostsNoTagCheck) {
 
     // The member is still in its network
     ExpectDelivery(node, manager);
+}
+
+/**
+ * @brief A beacon without a valid tag and a recorded beacon change nothing
+ * on a member: not its clock, not the start of its superframe and not its
+ * slot table. The forged beacon announces another superframe layout and a
+ * later network time. The recorded one is a true beacon of the manager,
+ * sent again in the middle of the superframe and in the sync slot of the
+ * next one.
+ */
+TEST_F(AuthenticatedModeNetworkTests, ForgedAndRecordedBeaconsMoveNothing) {
+    auto& manager =
+        CreateAuthenticatedNode("Manager", 0x1001, NodeRole::NETWORK_MANAGER);
+    auto& node = CreateAuthenticatedNode("Node", 0x1002, NodeRole::NODE_ONLY);
+    // A transmitter without the key that only the member hears
+    auto& forger = CreateNode("Forger", 0x1009, NodeRole::NODE_ONLY);
+    SetLinkStatus(manager, node, true);
+    SetLinkStatus(forger, node, true);
+    SetLinkStatus(forger, manager, false);
+
+    StartUntilManager(manager);
+    ASSERT_TRUE(StartNode(node));
+    ASSERT_TRUE(WaitUntilJoined(node, manager));
+    ExpectDelivery(node, manager);
+
+    const auto step = [&](uint32_t ms) {
+        AdvanceTime(ms, ms, ms, 0, []() { return false; });
+    };
+    const auto wait_for_slot = [&](uint16_t slot) {
+        const uint32_t limit = GetSuperframeDuration(node) * 2;
+        uint32_t waited = 0;
+        while (node.protocol->GetCurrentSlot() == slot && waited < limit) {
+            step(2);
+            waited += 2;
+        }
+        while (node.protocol->GetCurrentSlot() != slot && waited < limit) {
+            step(2);
+            waited += 2;
+        }
+        return node.protocol->GetCurrentSlot() == slot;
+    };
+    const auto last_beacon = [&]() {
+        std::vector<uint8_t> beacon;
+        for (const auto& frame :
+             virtual_network_.GetSentMessages(manager.address)) {
+            if (frame.size() == 29 && frame[4] == 0xC1) {
+                beacon = frame;
+            }
+        }
+        return beacon;
+    };
+    const auto layout = [&]() {
+        std::vector<std::pair<uint16_t, int>> slots;
+        for (const auto& slot : node.protocol->GetSlotTable()) {
+            slots.emplace_back(slot.slot_number, static_cast<int>(slot.type));
+        }
+        return slots;
+    };
+    auto* superframe = node.protocol->GetSuperframeServiceForTest();
+    ASSERT_NE(superframe, nullptr);
+    const uint16_t total_slots = superframe->GetTotalSlots();
+
+    // A slot after the sync slots in which the member listens, in a
+    // superframe in which it followed the beacon
+    using SlotType = types::protocols::lora_mesh::SlotAllocation::SlotType;
+    int listen_slot = -1;
+    {
+        const auto table = node.protocol->GetSlotTable();
+        for (size_t i = 0; i < table.size(); ++i) {
+            if (table[i].type == SlotType::CONTROL_RX) {
+                listen_slot = static_cast<int>(i);
+                break;
+            }
+        }
+    }
+    ASSERT_GE(listen_slot, 0) << "the member has no control receive slot";
+    ASSERT_TRUE(wait_for_slot(static_cast<uint16_t>(listen_slot)));
+    SetLinkStatus(manager, node, false);
+    const std::vector<uint8_t> recorded = last_beacon();
+    ASSERT_EQ(recorded.size(), 29u);
+    const auto slots_before = layout();
+    const uint32_t start_before = superframe->GetSlotStartTime(0);
+    const uint32_t slot_ms_before = GetSlotDuration(node);
+    security::SecurityStats before = node.protocol->GetSecurityStats();
+
+    // Forged: twice the slots, another slot duration, the next network time
+    std::vector<uint8_t> forged = recorded;
+    forged[10] = static_cast<uint8_t>(forged[10] * 2);
+    forged[12] = static_cast<uint8_t>(forged[12] + 40);
+    forged[21] = static_cast<uint8_t>(forged[21] + 1);
+    const uint32_t gap = GetTimeOnAirOverhead(29) + 6;
+    virtual_network_.TransmitMessage(forger.address, forged);
+    step(gap);
+    security::SecurityStats after = node.protocol->GetSecurityStats();
+    EXPECT_EQ(after.rx_auth_failed - before.rx_auth_failed, 1u);
+    EXPECT_EQ(after.rx_accepted, before.rx_accepted);
+    virtual_network_.TransmitMessage(forger.address, recorded);
+    step(gap + 10);
+    SetLinkStatus(manager, node, true);
+
+    EXPECT_EQ(superframe->GetSlotStartTime(0), start_before);
+    EXPECT_EQ(superframe->GetTotalSlots(), total_slots);
+    EXPECT_EQ(GetSlotDuration(node), slot_ms_before);
+    EXPECT_EQ(layout(), slots_before);
+    EXPECT_EQ(node.protocol->GetState(), ProtocolState::NORMAL_OPERATION);
+
+    // The recorded beacon in the sync slot of the next superframe, while
+    // the true one does not reach the member
+    ASSERT_TRUE(wait_for_slot(static_cast<uint16_t>(total_slots - 1)));
+    SetLinkStatus(manager, node, false);
+    ASSERT_TRUE(wait_for_slot(0));
+    const uint32_t next_start = superframe->GetSlotStartTime(0);
+    step(GetSlotDuration(node) / 4);
+    virtual_network_.TransmitMessage(forger.address, recorded);
+    step(gap + 10);
+    EXPECT_FALSE(
+        node.protocol->GetNetworkServiceForTest()->ReceivedSyncBeaconWithin(0));
+    EXPECT_EQ(superframe->GetSlotStartTime(0), next_start);
+    EXPECT_EQ(layout(), slots_before);
+    SetLinkStatus(manager, node, true);
+
+    // The member is still in its network
+    ExpectDelivery(node, manager);
+    EXPECT_EQ(layout(), slots_before);
+}
+
+/**
+ * @brief Nothing the library writes to its log holds the network key or the
+ * tag of a frame. The log of a network that forms, delivers data over two
+ * hops and refuses a forged frame is searched for the key and for the tag
+ * of every frame sent, in the usual spellings of bytes.
+ */
+TEST_F(AuthenticatedModeNetworkTests, LogCarriesNoKeyAndNoTag) {
+    auto& manager =
+        CreateAuthenticatedNode("Manager", 0x1001, NodeRole::NETWORK_MANAGER);
+    auto& relay = CreateAuthenticatedNode("Relay", 0x1002, NodeRole::NODE_ONLY);
+    auto& leaf = CreateAuthenticatedNode("Leaf", 0x1003, NodeRole::NODE_ONLY);
+    auto& forger = CreateNode("Forger", 0x1009, NodeRole::NODE_ONLY);
+    SetLinkStatus(manager, relay, true);
+    SetLinkStatus(relay, leaf, true);
+    SetLinkStatus(manager, leaf, false);
+    SetLinkStatus(forger, relay, true);
+    SetLinkStatus(forger, manager, false);
+    SetLinkStatus(forger, leaf, false);
+
+    StartUntilManager(manager);
+    ASSERT_TRUE(StartNode(relay));
+    ASSERT_TRUE(WaitUntilJoined(relay, manager)) << "relay did not join";
+    ASSERT_TRUE(StartNode(leaf));
+    ASSERT_TRUE(WaitUntilJoined(leaf, manager, 6)) << "leaf did not join";
+    ExpectDelivery(leaf, manager);
+    ExpectDelivery(manager, leaf);
+    // A frame with a wrong tag, so the refusal is in the log as well
+    std::vector<uint8_t> forged;
+    for (const auto& frame : virtual_network_.GetSentMessages(leaf.address)) {
+        if (frame.size() > 10 && frame[4] == 0x91) {
+            forged = frame;
+        }
+    }
+    ASSERT_FALSE(forged.empty());
+    forged.back() ^= 0x5A;
+    virtual_network_.TransmitMessage(forger.address, forged);
+    const uint32_t settle = GetSuperframeDuration(manager) * 2;
+    AdvanceTime(settle, settle, 15, 0, []() { return false; });
+
+    ASSERT_NE(file_log_handler_, nullptr);
+    LOG_FLUSH();
+    std::ifstream file(file_log_handler_->GetFilename(), std::ios::binary);
+    ASSERT_TRUE(file.is_open());
+    std::string log((std::istreambuf_iterator<char>(file)),
+                    std::istreambuf_iterator<char>());
+    ASSERT_GT(log.size(), 10000u) << "the log is not being written";
+    // The radio channel of the test prints every frame on the air, which
+    // anyone can read anyway. Those lines are not written by the library.
+    {
+        std::string kept;
+        size_t line_start = 0;
+        size_t dumps = 0;
+        while (line_start < log.size()) {
+            size_t line_end = log.find('\n', line_start);
+            if (line_end == std::string::npos) {
+                line_end = log.size();
+            }
+            const std::string line =
+                log.substr(line_start, line_end - line_start);
+            if (line.find("Transmitting message from") == std::string::npos) {
+                kept += line;
+                kept += '\n';
+            } else {
+                ++dumps;
+            }
+            line_start = line_end + 1;
+        }
+        ASSERT_GT(dumps, 0u);
+        log = kept;
+    }
+    std::transform(log.begin(), log.end(), log.begin(), [](unsigned char c) {
+        return static_cast<char>(std::tolower(c));
+    });
+
+    // Bytes as text: joined, and with the separators a dump may use
+    const auto spellings = [](const uint8_t* bytes, size_t count) {
+        std::vector<std::string> out;
+        for (const char* format : {"%02x", "%02x ", "%02x:", "%02x,", "0x%02x,",
+                                   "0x%02x, ", "0x%02x "}) {
+            std::string text;
+            for (size_t i = 0; i < count; ++i) {
+                char part[8];
+                std::snprintf(part, sizeof(part), format, bytes[i]);
+                text += part;
+            }
+            // The separator after the last byte is no part of the match
+            while (!text.empty() && (text.back() == ' ' || text.back() == ':' ||
+                                     text.back() == ',')) {
+                text.pop_back();
+            }
+            out.push_back(text);
+        }
+        return out;
+    };
+
+    // Any 6 bytes in a row of the key
+    for (size_t at = 0; at + 6 <= kNetworkKey.size(); ++at) {
+        for (const std::string& text : spellings(&kNetworkKey[at], 6)) {
+            EXPECT_EQ(log.find(text), std::string::npos)
+                << "key bytes from " << at << " as \"" << text << "\"";
+        }
+    }
+
+    // The tag of every frame, as bytes in both orders
+    size_t tags = 0;
+    for (const TestNode* node : {&manager, &relay, &leaf}) {
+        for (const auto& frame :
+             virtual_network_.GetSentMessages(node->address)) {
+            if (frame.size() < 10 || (frame[4] & 0x80) == 0) {
+                continue;
+            }
+            ++tags;
+            std::array<uint8_t, 4> tag{};
+            std::copy(frame.end() - 4, frame.end(), tag.begin());
+            std::array<uint8_t, 4> reversed = tag;
+            std::reverse(reversed.begin(), reversed.end());
+            for (const auto& bytes : {tag, reversed}) {
+                for (const std::string& text : spellings(bytes.data(), 4)) {
+                    EXPECT_EQ(log.find(text), std::string::npos)
+                        << "tag of a frame of " << node->name << " as \""
+                        << text << "\"";
+                }
+            }
+        }
+    }
+    EXPECT_GT(tags, 20u);
 }
 
 /**

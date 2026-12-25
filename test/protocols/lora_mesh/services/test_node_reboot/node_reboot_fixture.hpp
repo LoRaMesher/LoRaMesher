@@ -426,6 +426,10 @@ class NodeRebootFixture : public RoutingTestFixture {
                           << result.GetErrorMessage();
             return;
         }
+        if (member_awake_clock_ppm_ != 0) {
+            node.protocol->GetNetworkServiceForTest()
+                ->SetAwakeClockTolerancePpm(member_awake_clock_ppm_);
+        }
         if (node.protocol->GetState() == ProtocolState::NORMAL_OPERATION) {
             ++resumed_boots_[node.address];
         } else {
@@ -769,6 +773,9 @@ class NodeRebootFixture : public RoutingTestFixture {
     std::optional<uint32_t> next_wake_delay_ms_;
     /// Error of the sleep clock per deep sleep (see WakeFromDeepSleep())
     uint32_t sleep_clock_error_ms_ = 0;
+    /// When not 0, the rate at which a member that wakes takes two awake
+    /// clocks to drift apart: a short timing budget in authenticated mode
+    uint32_t member_awake_clock_ppm_ = 0;
     std::map<AddressType, int64_t> sleep_clock_offsets_us_;
     /// Error of every node's sleep clock, in parts per million
     int32_t sleep_clock_ppm_ = 0;

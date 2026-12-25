@@ -78,6 +78,24 @@ bool IsFinalJoinResponse(const std::vector<uint8_t>& frame) {
 
 }  // namespace
 
+size_t SealedFrameSize(std::span<const uint8_t> plain_frame) {
+    size_t size = plain_frame.size() + kTagSize;
+    if (plain_frame.size() == kJoinResponsePlainSize &&
+        static_cast<MessageType>(plain_frame[kFrameTypeOffset]) ==
+            MessageType::JOIN_RESPONSE) {
+        const uint16_t destination = static_cast<uint16_t>(
+            plain_frame[0] | (static_cast<uint16_t>(plain_frame[1]) << 8));
+        const uint16_t target = static_cast<uint16_t>(
+            plain_frame[kJoinResponseTargetOffset] |
+            (static_cast<uint16_t>(plain_frame[kJoinResponseTargetOffset + 1])
+             << 8));
+        if (target == 0 || target == destination) {
+            size += kTimingEchoSize;
+        }
+    }
+    return size;
+}
+
 SecurityEngine::SecurityEngine(AddressType node_address,
                                std::shared_ptr<ISecurityStore> store,
                                std::shared_ptr<const ICryptoBackend> backend)
@@ -114,7 +132,9 @@ Result SecurityEngine::Init(const Key128& network_key,
         record.reserved_term = kTermMax;
         // The challenges this node used are not known either. A random
         // start makes a repeat of an earlier one unlikely.
-        record.boot_number = recovery_random & 0x00FFFFFFu;
+        // The lower half of the range leaves 8 million starts before the
+        // last boot number.
+        record.boot_number = recovery_random & 0x007FFFFFu;
         Result stored = store_->Store(record);
         if (!stored) {
             return stored;
@@ -257,6 +277,20 @@ std::optional<Stamp> SecurityEngine::StampAt(uint32_t time_ms) const {
     return Stamp{net_time, slot};
 }
 
+uint32_t SecurityEngine::SlotOffsetAt(uint32_t time_ms) const {
+    if (!anchor_.valid) {
+        return 0;
+    }
+    const int64_t duration = anchor_.schedule.Duration();
+    const int64_t elapsed =
+        static_cast<int32_t>(time_ms - anchor_.schedule.superframe_start_ms);
+    int64_t inside = elapsed % duration;
+    if (inside < 0) {
+        inside += duration;
+    }
+    return static_cast<uint32_t>(inside % anchor_.schedule.slot_duration_ms);
+}
+
 uint32_t SecurityEngine::ClockAt(uint32_t time_ms) const {
     const std::optional<int64_t> time = RawTimeAt(time_ms, nullptr);
     if (!time) {
@@ -317,6 +351,8 @@ Result SecurityEngine::StartTerm(uint16_t network_id, const Schedule& schedule,
     is_manager_ = true;
     no_term_reported_ = false;
     timing_ = TimingState{};
+    distance_ = 0;
+    proof_.reset();
     forward_marks_[0] = ForwardMark{};
     forward_marks_[1] = ForwardMark{};
     SetAnchor(net_time, schedule);
@@ -419,56 +455,53 @@ BeaconVerdict SecurityEngine::OnBeacon(uint16_t network_id, uint16_t owner,
         const int64_t elapsed = static_cast<int32_t>(
             timing->start_ms - anchor_.schedule.superframe_start_ms);
         const uint32_t own_duration = anchor_.schedule.Duration();
-        bool in_budget = true;
-        int64_t offset = 0;
-        if (verdict == BeaconVerdict::kFollow) {
-            if (TimingBudgetSpent(timing_, timing->drift_ms, timing->slot_ms)) {
-                // Only a join answer under a new challenge renews the
-                // budget
-                const uint64_t bound =
-                    LatenessBoundMs(timing_, timing->slot_ms, timing->guard_ms);
-                timing_.spent = true;
-                Count(&SecurityStats::timing_rejoins);
-                Raise(SecurityEvent::kTimingBudgetRenewal,
-                      static_cast<uint32_t>(
-                          std::min<uint64_t>(bound, UINT32_MAX)));
-                AdoptTentative(network_id, owner, net_time);
-                return BeaconVerdict::kChallenge;
-            }
-            // Where the node's own clock puts the superframe of the beacon,
-            // counted in whole superframes from the anchor
-            offset = TimingOffsetMs(elapsed,
-                                    static_cast<int64_t>(net_time) -
-                                        static_cast<int64_t>(anchor_.net_time),
-                                    own_duration, timing->duration_ms);
-            in_budget = TimingInBudget(timing_, offset, *timing);
-        } else {
-            // Another manager counts from another start, so its beacon is
-            // compared with the nearest superframe start of the node
-            const int64_t duration = own_duration;
-            offset = elapsed % duration;
-            if (offset > duration / 2) {
-                offset -= duration;
-            } else if (offset < -duration / 2) {
-                offset += duration;
-            }
-            in_budget = timing->duration_ms == own_duration &&
-                        TimingInBudget(timing_, offset, *timing);
+        if (verdict == BeaconVerdict::kConfirm) {
+            // Another manager or term counts from another start, and a
+            // beacon alone cannot show whether that start is early or
+            // late. Its schedule is taken with a timing proof.
+            timing_.late_in_a_row = 0;
+            AdoptTentative(network_id, owner, net_time);
+            NoteTerm(TermOf(net_time), now_ms);
+            return BeaconVerdict::kChallenge;
         }
-        if (!in_budget) {
+        if (TimingBudgetSpent(timing_, timing->drift_us, timing->slot_ms)) {
+            // Only a join answer under a new challenge renews the budget
+            const uint64_t bound = LatenessBoundMs(timing_, timing->guard_ms);
+            timing_.spent = true;
+            Count(&SecurityStats::timing_rejoins);
+            Raise(SecurityEvent::kTimingBudgetRenewal,
+                  static_cast<uint32_t>(std::min<uint64_t>(bound, UINT32_MAX)));
+            AdoptTentative(network_id, owner, net_time);
+            return BeaconVerdict::kChallenge;
+        }
+        // Where the node's own clock puts the superframe of the beacon,
+        // counted in whole superframes from the anchor
+        const TimingOffset offset =
+            TimingOffsetMs(elapsed,
+                           static_cast<int64_t>(net_time) -
+                               static_cast<int64_t>(anchor_.net_time),
+                           own_duration, timing->duration_ms);
+        if (!TimingInBudget(timing_, offset.offset_ms, *timing)) {
             Count(&SecurityStats::beacon_late);
-            if (verdict == BeaconVerdict::kConfirm && timing->manager_lost) {
-                // The schedule of a new manager is taken with a join
+            if (++timing_.late_in_a_row >= kLateBeaconsBeforeProof) {
+                // The manager is there and its beacons do not fit the
+                // budget: the node asks for a new timing proof
+                timing_.late_in_a_row = 0;
+                Count(&SecurityStats::late_beacon_rejoins);
+                Raise(SecurityEvent::kBeaconsTooLate,
+                      static_cast<uint32_t>(std::clamp<int64_t>(
+                          offset.offset_ms, 0, UINT32_MAX)));
                 AdoptTentative(network_id, owner, net_time);
                 return BeaconVerdict::kChallenge;
             }
             return BeaconVerdict::kRefuse;
         }
-        pending_offset_ms_ = offset;
-        pending_drift_ms_ = timing->drift_ms;
+        timing_.late_in_a_row = 0;
+        pending_booked_ms_ = TimingBooked(offset);
+        pending_drift_us_ = timing->drift_us;
     } else {
-        pending_offset_ms_ = 0;
-        pending_drift_ms_ = 0;
+        pending_booked_ms_ = 0;
+        pending_drift_us_ = 0;
     }
     switch (verdict) {
         case BeaconVerdict::kFollow:
@@ -506,11 +539,39 @@ BeaconVerdict SecurityEngine::OnBeacon(uint16_t network_id, uint16_t owner,
 
 void SecurityEngine::TimingTaken(bool schedule_moved) {
     if (schedule_moved) {
-        timing_.shift_ms += pending_offset_ms_;
+        timing_.shift_ms += pending_booked_ms_;
     }
-    timing_.drift_ms += pending_drift_ms_;
-    pending_offset_ms_ = 0;
-    pending_drift_ms_ = 0;
+    timing_.drift_us += pending_drift_us_;
+    pending_booked_ms_ = 0;
+    pending_drift_us_ = 0;
+}
+
+std::optional<ProvenTiming> SecurityEngine::TakeTimingProof() {
+    const std::optional<ProvenTiming> proof = proof_;
+    proof_.reset();
+    return proof;
+}
+
+void SecurityEngine::KeepScheduleAfterProof(const Schedule& schedule,
+                                            int32_t lateness_ms) {
+    if (!schedule.IsValid() || !anchor_.valid) {
+        return;
+    }
+    // The superframe of the kept schedule that lies nearest to the proven
+    // one has its network time
+    const int64_t duration = schedule.Duration();
+    const int64_t elapsed = static_cast<int32_t>(
+        schedule.superframe_start_ms - anchor_.schedule.superframe_start_ms);
+    const int64_t doubled = 2 * elapsed + duration;
+    int64_t steps = doubled / (2 * duration);
+    if (doubled % (2 * duration) < 0) {
+        --steps;
+    }
+    const int64_t net_time = static_cast<int64_t>(anchor_.net_time) + steps;
+    SetAnchor(
+        static_cast<uint32_t>(std::clamp<int64_t>(net_time, 0, UINT32_MAX)),
+        schedule);
+    timing_.shift_ms = lateness_ms;
 }
 
 SecurityEngine::ForwardMark& SecurityEngine::ForwardMarkOf(uint16_t owner) {
@@ -554,6 +615,9 @@ void SecurityEngine::LeaveNetwork() {
     gate_.set_tentative(false);
     member_.candidate = BeaconCandidate{};
     pending_challenge_.reset();
+    previous_challenge_.reset();
+    proof_.reset();
+    distance_ = kUnknownDistance;
     sponsors_.Clear();
     is_manager_ = false;
     anchor_.valid = false;
@@ -563,7 +627,11 @@ std::optional<uint32_t> SecurityEngine::NewJoinChallenge() {
     const std::optional<uint32_t> challenge =
         join_challenge_.Next(record_, *store_);
     if (challenge) {
+        previous_challenge_ = pending_challenge_;
         pending_challenge_ = challenge;
+    } else if (join_challenge_.Exhausted() && !challenges_reported_) {
+        challenges_reported_ = true;
+        Raise(SecurityEvent::kJoinChallengesExhausted, 0);
     }
     return challenge;
 }
@@ -631,27 +699,40 @@ SealStatus SecurityEngine::Seal(std::vector<uint8_t>& frame,
     std::array<uint8_t, kChallengeSize> extra_bytes{};
     std::span<const uint8_t> extra;
     FrameKind kind = FrameKind::kOrdinary;
+    std::optional<SponsorTable::Request> answered;
+    std::optional<uint32_t> own_challenge;
     if (type == MessageType::NM_CLAIM) {
         kind = FrameKind::kElection;
     } else if (type == MessageType::JOIN_REQUEST) {
         if (frame.size() != kJoinRequestPlainSize) {
             return SealStatus::kDropped;
         }
-        if (ReadUint16(frame, 2) == node_address_ && !gate_.joined()) {
-            kind = FrameKind::kJoinRequest;
+        if (ReadUint16(frame, 2) == node_address_ &&
+            frame[kJoinRequestHopCountOffset] == 0) {
+            if (!gate_.joined()) {
+                kind = FrameKind::kJoinRequest;
+            }
+            own_challenge =
+                DecodeChallenge(&frame[kJoinRequestChallengeOffset]);
+            if (request_.valid && request_.challenge == *own_challenge) {
+                // A challenge leaves once, so the tick of its request is
+                // the tick the sponsor measured
+                return SealStatus::kDropped;
+            }
         }
     } else if (type == MessageType::JOIN_RESPONSE) {
         if (frame.size() != kJoinResponsePlainSize) {
             return SealStatus::kDropped;
         }
         if (IsFinalJoinResponse(frame)) {
-            const std::optional<uint32_t> challenge =
+            answered =
                 sponsors_.Find(ReadUint16(frame, 0), ClockAt(tx_start_ms));
-            if (!challenge) {
+            if (!answered ||
+                tx_start_ms - answered->rx_start_ms > kTimingEchoMaxAgeMs) {
                 Count(&SecurityStats::join_no_challenge);
                 return SealStatus::kDropped;
             }
-            extra_bytes = EncodeChallenge(*challenge);
+            extra_bytes = EncodeChallenge(answered->challenge);
             extra = extra_bytes;
             context.domain = TagDomain::kFinalJoinResponse;
         }
@@ -673,9 +754,25 @@ SealStatus SecurityEngine::Seal(std::vector<uint8_t>& frame,
     // The mark rises before the tag exists, so no second frame can take
     // this stamp
     gate_.RecordSeal(*stamp);
+    if (answered) {
+        // The timing proof: where in this node's slot the request started
+        // and how long ago
+        TimingEcho echo;
+        echo.rx_offset_ms = answered->rx_offset_ms;
+        echo.age_ms = tx_start_ms - answered->rx_start_ms;
+        echo.distance = distance_;
+        const auto echo_bytes = EncodeTimingEcho(echo);
+        frame.insert(frame.end(), echo_bytes.begin(), echo_bytes.end());
+        frame[kFramePayloadSizeOffset] = static_cast<uint8_t>(
+            frame[kFramePayloadSizeOffset] + kTimingEchoSize);
+    }
     if (!tagger_.Seal(context, frame, extra)) {
         Count(&SecurityStats::tx_seal_refused);
         return SealStatus::kRefused;
+    }
+    if (own_challenge) {
+        request_ = RequestMark{true, *own_challenge, tx_start_ms};
+        request_wait_drift_us_ = 0;
     }
     Count(&SecurityStats::tx_sealed);
     return SealStatus::kSealed;
@@ -754,31 +851,88 @@ OpenStatus SecurityEngine::OpenFinalJoinResponse(std::vector<uint8_t>& frame,
     context.slot = stamp->slot;
     const auto challenge = EncodeChallenge(*pending_challenge_);
     if (!tagger_.Verify(context, frame, challenge)) {
+        if (previous_challenge_ &&
+            tagger_.Verify(context, frame,
+                           EncodeChallenge(*previous_challenge_))) {
+            // The answer to the request before this one: true, and of no
+            // use any more
+            previous_challenge_.reset();
+            Count(&SecurityStats::join_stale);
+            return OpenStatus::kIgnored;
+        }
         CountFailure();
         return OpenStatus::kAuthFailed;
     }
 
+    const uint32_t answered_challenge = *pending_challenge_;
     pending_challenge_.reset();
-    if (frame[kJoinResponseStatusOffset] == kJoinStatusAccepted &&
-        gate_.joined()) {
-        // A member that stayed in its network keeps its floor and its
-        // marks. The answer was made after the challenge, so the timing
-        // budget starts again.
+    previous_challenge_.reset();
+    const bool accepted =
+        frame[kJoinResponseStatusOffset] == kJoinStatusAccepted;
+    if (accepted) {
+        // The answer joins or renews only with a timing proof: the echo of
+        // the request this node sent under the challenge
+        const TimingEcho echo =
+            DecodeTimingEcho(&frame[kJoinResponsePlainSize]);
+        const uint32_t waited_ms = rx_start_ms - request_.tx_start_ms;
+        const uint32_t drift_us = static_cast<uint32_t>(std::min<uint64_t>(
+            static_cast<uint64_t>(ClockDriftUs(waited_ms, 0, 0)) +
+                kTimingProofResolutionUs + request_wait_drift_us_,
+            UINT32_MAX));
+        const bool measured = request_.valid &&
+                              request_.challenge == answered_challenge &&
+                              anchor_.valid &&
+                              static_cast<int64_t>(AnswerDelayMs(
+                                  request_.tx_start_ms, rx_start_ms, echo)) >=
+                                  -static_cast<int64_t>(DriftCeilMs(drift_us));
+        // A member proves its timing against a node nearer to the manager
+        const bool nearer = !gate_.joined() || echo.distance < distance_;
+        if (!measured || !nearer) {
+            Count(&SecurityStats::timing_proof_refused);
+            return OpenStatus::kGateRefused;
+        }
+        // The sponsor's slot of this answer on the node's own tick
+        // counter, and from it the start of the sponsor's superframe
+        const uint32_t slot_ms = anchor_.schedule.slot_duration_ms;
+        const uint32_t proven_start =
+            ProvenSlotStartMs(request_.tx_start_ms, echo, slot_ms) -
+            static_cast<uint32_t>(stamp->slot) * slot_ms;
+        const uint32_t own_start =
+            anchor_.schedule.superframe_start_ms +
+            static_cast<uint32_t>(
+                (static_cast<int64_t>(stamp->net_time) -
+                 static_cast<int64_t>(anchor_.net_time)) *
+                static_cast<int64_t>(anchor_.schedule.Duration()));
+        ProvenTiming proof;
+        proof.superframe_start_ms = proven_start;
+        proof.lateness_ms = static_cast<int32_t>(own_start - proven_start);
+        // The stamps are counted from the proven schedule from here on
+        Schedule proven = anchor_.schedule;
+        proven.superframe_start_ms = proven_start;
+        SetAnchor(stamp->net_time, proven);
         timing_ = TimingState{};
-        Count(&SecurityStats::timing_renewals);
-    } else if (frame[kJoinResponseStatusOffset] == kJoinStatusAccepted) {
-        const uint64_t floor =
-            static_cast<uint64_t>(stamp->net_time) + kTimeWindow + 1;
-        gate_.set_floor(static_cast<uint32_t>(std::min<uint64_t>(
-            std::max<uint64_t>(floor, gate_.floor()), UINT32_MAX)));
-        gate_.set_joined(true);
-        gate_.set_tentative(false);
-        followed_high_ = std::max(followed_high_, gate_.seen());
-        // The answer was made after the challenge: the timing budget
-        // starts again from here
-        timing_ = TimingState{};
+        timing_.drift_us = drift_us;
+        proof_ = proof;
+
+        if (gate_.joined()) {
+            // A member that stayed in its network keeps its floor and its
+            // marks
+            Count(&SecurityStats::timing_renewals);
+        } else {
+            const uint64_t floor =
+                static_cast<uint64_t>(stamp->net_time) + kTimeWindow + 1;
+            gate_.set_floor(static_cast<uint32_t>(std::min<uint64_t>(
+                std::max<uint64_t>(floor, gate_.floor()), UINT32_MAX)));
+            gate_.set_joined(true);
+            gate_.set_tentative(false);
+            followed_high_ = std::max(followed_high_, gate_.seen());
+        }
     }
+    // The plain frame has neither the tag nor the echo
     StripTag(frame);
+    frame.resize(kJoinResponsePlainSize);
+    frame[kFramePayloadSizeOffset] =
+        static_cast<uint8_t>(kJoinResponsePlainSize - kFrameHeaderSize);
     Count(&SecurityStats::rx_accepted);
     return OpenStatus::kAccepted;
 }
@@ -811,11 +965,18 @@ OpenStatus SecurityEngine::Open(std::vector<uint8_t>& frame, uint32_t rx_end_ms,
     if (type == MessageType::NM_CLAIM) {
         kind = FrameKind::kElection;
     } else if (type == MessageType::JOIN_RESPONSE) {
-        if (frame.size() != kJoinResponsePlainSize + kTagSize) {
+        // The last hop carries the timing proof before its tag
+        const bool with_echo =
+            frame.size() == kJoinResponsePlainSize + kTimingEchoSize + kTagSize;
+        if (!with_echo && frame.size() != kJoinResponsePlainSize + kTagSize) {
             Count(&SecurityStats::rx_malformed);
             return OpenStatus::kMalformed;
         }
-        if (IsFinalJoinResponse(frame)) {
+        if (IsFinalJoinResponse(frame) != with_echo) {
+            Count(&SecurityStats::rx_malformed);
+            return OpenStatus::kMalformed;
+        }
+        if (with_echo) {
             return OpenFinalJoinResponse(frame, rx_start_ms, check_cap);
         }
     } else if (type == MessageType::JOIN_REQUEST &&
@@ -850,9 +1011,14 @@ OpenStatus SecurityEngine::Open(std::vector<uint8_t>& frame, uint32_t rx_end_ms,
     if (type == MessageType::JOIN_REQUEST &&
         frame[kJoinRequestHopCountOffset] == 0) {
         // Heard on its first hop: the challenge is kept for the answer
+        SponsorTable::Request request;
+        request.challenge =
+            DecodeChallenge(&frame[kJoinRequestChallengeOffset]);
+        request.rx_start_ms = rx_start_ms;
+        request.rx_offset_ms = static_cast<uint16_t>(
+            std::min<uint32_t>(SlotOffsetAt(rx_start_ms), UINT16_MAX));
         sponsors_.Remember(
-            ReadUint16(frame, 2),
-            DecodeChallenge(&frame[kJoinRequestChallengeOffset]),
+            ReadUint16(frame, 2), request,
             static_cast<uint64_t>(stamp->net_time) + join_timeout_superframes_);
     }
     StripTag(frame);
@@ -889,7 +1055,7 @@ std::array<uint8_t, SecurityEngine::kSnapshotSize> SecurityEngine::Capture() {
     put32(static_cast<uint32_t>(static_cast<int32_t>(
         std::clamp<int64_t>(timing_.shift_ms, INT32_MIN, INT32_MAX))));
     put32(static_cast<uint32_t>(
-        std::min<uint64_t>(timing_.drift_ms, UINT32_MAX)));
+        std::min<uint64_t>(timing_.drift_us, UINT32_MAX)));
     return bytes;
 }
 
@@ -942,7 +1108,7 @@ bool SecurityEngine::Restore(std::span<const uint8_t> snapshot,
     forward_marks_[1] = ForwardMark{};
     timing_ = TimingState{};
     timing_.shift_ms = timing_shift;
-    timing_.drift_ms = timing_drift;
+    timing_.drift_us = timing_drift;
     followed_high_ = std::max(followed_high_, seen);
     // The count in RAM is exact across a sleep, the one in flash lags
     fail_counter_.Reset(std::max(fail_count, record_.fail_stored));
@@ -951,6 +1117,9 @@ bool SecurityEngine::Restore(std::span<const uint8_t> snapshot,
         stats_.fail_count = fail_counter_.count();
     }
     pending_challenge_.reset();
+    previous_challenge_.reset();
+    proof_.reset();
+    distance_ = kUnknownDistance;
     sponsors_.Clear();
     join_challenge_.Restart();
     is_manager_ = false;

@@ -1006,10 +1006,16 @@ void NetworkService::RecordSleepForCalibration(power::SleepKind kind,
     sleep_tally_.woke_at_ms = GetRTOS().getTickCount();
     if (kind == power::SleepKind::LIGHT) {
         timing_light_slept_ms_ += slept_ms;
+        if (security_engine_) {
+            // A join request that waits for its answer is timed by this
+            // clock too
+            security_engine_->AddProofWaitDrift(security::ClockDriftUs(
+                0, slept_ms, SleepClockPpm(power::SleepKind::LIGHT)));
+        }
     } else {
         // The tick counter of a node that woke from deep sleep starts
         // again, so the sleep is booked on its own
-        timing_deep_drift_ms_ += security::ClockDriftMs(
+        timing_deep_drift_us_ += security::ClockDriftUs(
             0, slept_ms, SleepClockPpm(power::SleepKind::DEEP));
         timing_mark_ms_ = GetRTOS().getTickCount();
         timing_light_slept_ms_ = 0;
@@ -1036,13 +1042,13 @@ security::BeaconTiming NetworkService::MakeBeaconTiming(
     // Honest error of this node's clock since the last beacon it followed
     const uint32_t elapsed_ms = GetRTOS().getTickCount() - timing_mark_ms_;
     const uint32_t slept_ms = std::min(timing_light_slept_ms_, elapsed_ms);
-    const uint64_t drift_ms =
-        static_cast<uint64_t>(security::ClockDriftMs(
+    const uint64_t drift_us =
+        static_cast<uint64_t>(security::ClockDriftUs(
             elapsed_ms - slept_ms, slept_ms,
             SleepClockPpm(power::SleepKind::LIGHT), awake_clock_ppm_)) +
-        timing_deep_drift_ms_;
-    timing.drift_ms =
-        static_cast<uint32_t>(std::min<uint64_t>(drift_ms, UINT32_MAX));
+        timing_deep_drift_us_;
+    timing.drift_us =
+        static_cast<uint32_t>(std::min<uint64_t>(drift_us, UINT32_MAX));
     timing.manager_lost = state_ != ProtocolState::NORMAL_OPERATION;
     return timing;
 }
@@ -1054,17 +1060,14 @@ void NetworkService::BookTimingDriftBeforeSleep() {
     const uint32_t elapsed_ms = GetRTOS().getTickCount() - timing_mark_ms_;
     const uint32_t slept_ms = std::min(timing_light_slept_ms_, elapsed_ms);
     security_engine_->AddTimingDrift(
-        security::ClockDriftMs(elapsed_ms - slept_ms, slept_ms,
+        security::ClockDriftUs(elapsed_ms - slept_ms, slept_ms,
                                SleepClockPpm(power::SleepKind::LIGHT),
                                awake_clock_ppm_) +
-        timing_deep_drift_ms_);
+        timing_deep_drift_us_);
     RestartTimingStep();
 }
 
 void NetworkService::RenewTimingBudgetIfDue() {
-    // Superframes between two requests of one renewal: a request and its
-    // answer cross a multi-hop network in that time
-    static constexpr uint8_t kRetrySuperframes = 4;
     if (!security_engine_ || !superframe_service_ ||
         state_ != ProtocolState::NORMAL_OPERATION) {
         timing_renewal_pending_ = false;
@@ -1100,14 +1103,70 @@ void NetworkService::RenewTimingBudgetIfDue() {
         return;
     }
     timing_renewal_pending_ = true;
-    timing_renewal_wait_ = kRetrySuperframes - 1;
+    timing_renewal_wait_ = kTimingRenewalRetrySuperframes - 1;
     LOG_INFO("Timing budget: renewal requested through 0x%04X", sponsor);
 }
 
 void NetworkService::RestartTimingStep() {
     timing_mark_ms_ = GetRTOS().getTickCount();
     timing_light_slept_ms_ = 0;
-    timing_deep_drift_ms_ = 0;
+    timing_deep_drift_us_ = 0;
+}
+
+void NetworkService::ApplyTimingProof() {
+    if (!security_engine_ || !superframe_service_) {
+        return;
+    }
+    const std::optional<security::ProvenTiming> proof =
+        security_engine_->TakeTimingProof();
+    if (!proof) {
+        return;
+    }
+    RestartTimingStep();
+    const uint32_t lateness_ms = static_cast<uint32_t>(
+        proof->lateness_ms < 0 ? -proof->lateness_ms : proof->lateness_ms);
+    if (lateness_ms < config_.guard_time_ms / 2) {
+        // Near enough: the schedule stays, as after a beacon with a small
+        // correction
+        security_engine_->KeepScheduleAfterProof(GetSecuritySchedule(),
+                                                 proof->lateness_ms);
+        return;
+    }
+    // The schedule moves to the sponsor's: the superframe that holds this
+    // moment and the slot inside it
+    const uint32_t duration_ms = superframe_service_->GetSuperframeDuration();
+    const uint32_t slot_ms = superframe_service_->GetSlotDuration();
+    if (duration_ms == 0 || slot_ms == 0) {
+        return;
+    }
+    const uint32_t now = GetRTOS().getTickCount();
+    int64_t inside = static_cast<int64_t>(static_cast<int32_t>(
+                         now - proof->superframe_start_ms)) %
+                     static_cast<int64_t>(duration_ms);
+    if (inside < 0) {
+        inside += duration_ms;
+    }
+    const uint32_t start_ms = now - static_cast<uint32_t>(inside);
+    LOG_INFO("Timing proof: schedule was %" PRId32 " ms late, moved",
+             proof->lateness_ms);
+    superframe_service_->StopSuperframe();
+    Result sync_result = superframe_service_->SynchronizeWith(
+        start_ms, static_cast<uint16_t>(inside / slot_ms));
+    if (!sync_result) {
+        LOG_WARNING("Timing proof: schedule not moved: %s",
+                    sync_result.GetErrorMessage().c_str());
+    } else {
+        superframe_service_->DoNotUpdateStartTimeOnNewSuperframe();
+    }
+    Result start_result = superframe_service_->StartSuperframe();
+    if (!start_result) {
+        LOG_ERROR("Timing proof: superframe not started: %s",
+                  start_result.GetErrorMessage().c_str());
+    }
+    if (!sync_result) {
+        security_engine_->KeepScheduleAfterProof(GetSecuritySchedule(),
+                                                 proof->lateness_ms);
+    }
 }
 
 void NetworkService::RecordSleepClockDrift(int32_t drift_ms) {
@@ -1162,6 +1221,13 @@ const char* NetworkService::GetSleepHold() const {
     }
     if (settled_superframes_ < kSettleSuperframes) {
         return "settling after joining";
+    }
+    if (timing_renewal_pending_ &&
+        timing_renewal_wait_ + kTimingRenewalAwakeSuperframes >=
+            kTimingRenewalRetrySuperframes) {
+        // The answer to a timing renewal is timed on the tick counter, so
+        // the node stays awake for it
+        return "renewing the timing proof";
     }
     if (relayed_joiner_ != 0 &&
         !utils::TimeReached(GetRTOS().getTickCount(), relay_hold_until_ms_)) {
@@ -2430,6 +2496,10 @@ Result NetworkService::ProcessJoinResponse(const BaseMessage& message,
             dest, next_hop);
         return Result::Success();
     }
+
+    // An answer that the engine accepted proves where the sponsor's
+    // schedule lies
+    ApplyTimingProof();
 
     // The answer to a request that renewed the timing budget: the node
     // never left, so only a changed control slot is taken from it
@@ -3870,6 +3940,11 @@ Result NetworkService::ProcessSyncBeacon(const BaseMessage& message,
     // a foreign network nearby does not hide the loss of its own manager
     last_sync_beacon_received_ = current_time;
     sync_beacon_hop_used_ = sync_beacon.GetHopCount();
+    if (security_engine_) {
+        // The distance a sponsor reports with a timing proof
+        security_engine_->SetDistanceToManager(static_cast<uint8_t>(
+            std::min<unsigned>(sync_beacon.GetHopCount() + 1u, UINT8_MAX)));
+    }
 
     {
         std::lock_guard<std::mutex> lock(network_mutex_);
@@ -4156,7 +4231,7 @@ bool NetworkService::StartedInSyncBand(uint32_t reception_timestamp,
     uint32_t early_ms = tolerance_ms;
     if (security_engine_) {
         const uint64_t bound = security::LatenessBoundMs(
-            security_engine_->timing(), slot_ms, config_.guard_time_ms);
+            security_engine_->timing(), config_.guard_time_ms);
         early_ms = static_cast<uint32_t>(std::min<uint64_t>(
             std::max<uint64_t>(bound, tolerance_ms), superframe_ms / 2));
     }
@@ -4181,7 +4256,7 @@ bool NetworkService::IsBeaconOutOfStep(const SyncBeaconMessage& sync_beacon,
     if (state_ != ProtocolState::NORMAL_OPERATION || !superframe_service_) {
         return false;
     }
-    // A member that is not in step, after a resume or after missed beacons,
+    // A member that is not in step, from a resume until it follows a beacon,
     // takes the next beacon wherever it comes: its own schedule may be off
     if (!security_engine_->InStep()) {
         return false;

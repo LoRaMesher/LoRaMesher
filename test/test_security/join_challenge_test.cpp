@@ -65,6 +65,34 @@ TEST(JoinChallengeTest, SequenceEndTakesANewBootNumber) {
     EXPECT_TRUE(seen.insert(*value).second);
 }
 
+// Rule J1 at the end of the boot numbers. The field has 24 bits. The last
+// number is used with all its sequence numbers, and then no challenge is
+// made: a number that starts again at 0 would repeat an old challenge.
+TEST(JoinChallengeTest, LastBootNumberIsNeverFollowedByTheFirst) {
+    MemorySecurityStore store;
+    SecurityRecord record;
+    record.boot_number = JoinChallenge::kLastBootNumber - 1;
+    JoinChallenge challenge;
+    std::set<uint32_t> seen;
+    for (int i = 0; i < 255; ++i) {
+        const auto value = challenge.Next(record, store);
+        ASSERT_TRUE(value.has_value());
+        EXPECT_EQ(*value & 0x00FFFFFFu, JoinChallenge::kLastBootNumber);
+        EXPECT_TRUE(seen.insert(*value).second);
+    }
+    EXPECT_FALSE(challenge.Exhausted());
+    EXPECT_FALSE(challenge.Next(record, store).has_value());
+    EXPECT_TRUE(challenge.Exhausted());
+    EXPECT_EQ(record.boot_number, JoinChallenge::kLastBootNumber);
+    EXPECT_EQ(store.store_count(), 1u);
+
+    // After a restart the node has no challenge either
+    JoinChallenge restarted;
+    EXPECT_FALSE(restarted.Next(record, store).has_value());
+    EXPECT_TRUE(restarted.Exhausted());
+    EXPECT_EQ(store.store_count(), 1u);
+}
+
 // A write that fails gives no challenge, so no request leaves the node
 TEST(JoinChallengeTest, FailedWriteGivesNoChallenge) {
     MemorySecurityStore store;
@@ -123,9 +151,9 @@ TEST(JoinChallengeTest, RestartOfTheGeneratorWritesAgain) {
 // Rule J3
 TEST(SponsorTableTest, RemembersUntilTheExpiry) {
     SponsorTable table;
-    table.Remember(0x0A05, 0x11, 100);
-    EXPECT_EQ(table.Find(0x0A05, 99), 0x11u);
-    EXPECT_EQ(table.Find(0x0A05, 100), 0x11u);
+    table.Remember(0x0A05, {0x11, 0, 0}, 100);
+    EXPECT_EQ(table.Find(0x0A05, 99)->challenge, 0x11u);
+    EXPECT_EQ(table.Find(0x0A05, 100)->challenge, 0x11u);
     EXPECT_FALSE(table.Find(0x0A05, 101).has_value());
     EXPECT_FALSE(table.Find(0x0A06, 50).has_value());
 }
@@ -134,24 +162,24 @@ TEST(SponsorTableTest, RemembersUntilTheExpiry) {
 TEST(SponsorTableTest, HoldsThreeAndReplacesTheOldest) {
     EXPECT_EQ(kSponsorChallenges, 3u);
     SponsorTable table;
-    table.Remember(1, 0x11, 100);
-    table.Remember(2, 0x22, 100);
-    table.Remember(3, 0x33, 100);
-    table.Remember(4, 0x44, 100);
+    table.Remember(1, {0x11, 0, 0}, 100);
+    table.Remember(2, {0x22, 0, 0}, 100);
+    table.Remember(3, {0x33, 0, 0}, 100);
+    table.Remember(4, {0x44, 0, 0}, 100);
     EXPECT_FALSE(table.Find(1, 0).has_value());
-    EXPECT_EQ(table.Find(2, 0), 0x22u);
-    EXPECT_EQ(table.Find(3, 0), 0x33u);
-    EXPECT_EQ(table.Find(4, 0), 0x44u);
+    EXPECT_EQ(table.Find(2, 0)->challenge, 0x22u);
+    EXPECT_EQ(table.Find(3, 0)->challenge, 0x33u);
+    EXPECT_EQ(table.Find(4, 0)->challenge, 0x44u);
 }
 
 // A new request of the same joiner replaces its challenge
 TEST(SponsorTableTest, NewRequestOfAJoinerReplacesItsChallenge) {
     SponsorTable table;
-    table.Remember(1, 0x11, 100);
-    table.Remember(2, 0x22, 100);
-    table.Remember(1, 0x12, 120);
-    EXPECT_EQ(table.Find(1, 110), 0x12u);
-    EXPECT_EQ(table.Find(2, 0), 0x22u);
+    table.Remember(1, {0x11, 0, 0}, 100);
+    table.Remember(2, {0x22, 0, 0}, 100);
+    table.Remember(1, {0x12, 0, 0}, 120);
+    EXPECT_EQ(table.Find(1, 110)->challenge, 0x12u);
+    EXPECT_EQ(table.Find(2, 0)->challenge, 0x22u);
     table.Clear();
     EXPECT_FALSE(table.Find(1, 0).has_value());
     EXPECT_FALSE(table.Find(2, 0).has_value());

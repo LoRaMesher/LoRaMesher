@@ -106,6 +106,21 @@ class DeepSleepTest : public NodeRebootFixture,
         });
     }
 
+    /// Frames of type @p type that the members sent so far
+    size_t CountMemberFrames(const std::vector<TestNode*>& nodes,
+                             uint8_t type) {
+        size_t count = 0;
+        for (size_t i = 1; i < nodes.size(); ++i) {
+            for (const auto& frame :
+                 virtual_network_.GetSentMessages(nodes[i]->address)) {
+                if (frame.size() > 4 && frame[4] == type) {
+                    ++count;
+                }
+            }
+        }
+        return count;
+    }
+
     /// Every neighbour of @p node still reports a working link to it
     ::testing::AssertionResult LinksIntact(const std::vector<TestNode*>& nodes,
                                            const TestNode& node) {
@@ -248,8 +263,8 @@ TEST_P(DeepSleepTest, LargeSleepClockErrorIsCaughtByTheBeacon) {
     if (GetParam().authenticated) {
         GTEST_SKIP() << "In authenticated mode a sleep clock that is off by "
                         "more than its declared figure puts the true beacon "
-                        "outside the timing budget, where it is refused "
-                        "like a recorded one";
+                        "outside the timing budget: the node joins again, "
+                        "see SleepClockWorseThanDeclaredJoinsAgainInTheMode";
     }
     auto nodes = FormNetwork(GetParam());
     ASSERT_FALSE(HasFatalFailure());
@@ -273,6 +288,12 @@ TEST_P(DeepSleepTest, LargeSleepClockErrorIsCaughtByTheBeacon) {
 }
 
 TEST_P(DeepSleepTest, SleepClockErrorIsLearned) {
+    if (GetParam().authenticated) {
+        GTEST_SKIP() << "In authenticated mode a sleep clock that is off by "
+                        "more than its declared figure puts the true beacon "
+                        "outside the timing budget: the node joins again, "
+                        "see SleepClockWorseThanDeclaredJoinsAgainInTheMode";
+    }
     auto nodes = FormNetwork(GetParam());
     ASSERT_FALSE(HasFatalFailure());
     TestNode& manager = *nodes.front();
@@ -319,6 +340,12 @@ TEST_P(DeepSleepTest, LightAndDeepSleepClocksAreLearnedSeparately) {
     // The RC sleep clock runs at another rate in light sleep than in deep
     constexpr int32_t kLightPpm = 15000;
     constexpr int32_t kDeepPpm = 5000;
+    if (GetParam().authenticated) {
+        GTEST_SKIP() << "In authenticated mode a sleep clock that is off by "
+                        "more than its declared figure puts the true beacon "
+                        "outside the timing budget: the node joins again, "
+                        "see SleepClockWorseThanDeclaredJoinsAgainInTheMode";
+    }
     veto_deep_sleep_ = true;
     auto nodes = FormNetwork(GetParam(), kLightPpm);
     ASSERT_FALSE(HasFatalFailure());
@@ -354,6 +381,104 @@ TEST_P(DeepSleepTest, LightAndDeepSleepClocksAreLearnedSeparately) {
                              formed_network_id_))
         << DescribeNetwork(nodes);
 }
+
+#if LORAMESHER_ENABLE_AUTHENTICATED_MODE
+// Authenticated mode with a sleep clock that is far worse than the deep
+// sleep policy says. After a sleep the true beacon lies outside the timing
+// budget of the member, as a recorded one would. The member does not fall
+// silent and claims no network: after two such beacons it joins again,
+// which proves its timing, and the manager answers. When the clock keeps
+// its figure again the members are back in the network of the manager.
+TEST_P(DeepSleepTest, SleepClockWorseThanDeclaredJoinsAgainInTheMode) {
+    if (!GetParam().authenticated) {
+        GTEST_SKIP() << "Only authenticated mode has a timing budget";
+    }
+    auto nodes = FormNetwork(GetParam());
+    ASSERT_FALSE(HasFatalFailure());
+    TestNode& manager = *nodes.front();
+    ASSERT_TRUE(WaitForResumes(nodes, 2)) << DescribeNetwork(nodes);
+    const size_t requests_before = CountMemberFrames(nodes, 0xC2);
+    const auto answers = [&]() {
+        size_t count = 0;
+        for (const auto& frame :
+             virtual_network_.GetSentMessages(manager.address)) {
+            // The final answer carries the timing proof: 25 bytes
+            if (frame.size() == 25 && frame[4] == 0xC3) {
+                ++count;
+            }
+        }
+        return count;
+    };
+    const size_t answers_before = answers();
+
+    // More than half a slot per sleep
+    sleep_clock_error_ms_ = 300;
+    AdvanceTime(superframe_ms_ * 8);
+    sleep_clock_error_ms_ = 0;
+    EXPECT_GT(CountMemberFrames(nodes, 0xC2), requests_before);
+    EXPECT_GT(answers(), answers_before);
+
+    // The sleep clock calibration needs some sleeps to forget the bad ones
+    const uint32_t budget = superframe_ms_ * 80;
+    EXPECT_TRUE(AdvanceTime(budget, budget, kStepMs, 0, [&]() {
+        return std::all_of(nodes.begin() + 1, nodes.end(), [&](TestNode* node) {
+            return node->protocol != nullptr &&
+                   node->protocol->GetState() ==
+                       ProtocolState::NORMAL_OPERATION &&
+                   node->protocol->GetNetworkManager() == manager.address;
+        });
+    })) << DescribeNetwork(nodes);
+    // The manager kept its network and no member claimed one
+    EXPECT_EQ(manager.protocol->GetState(), ProtocolState::NETWORK_MANAGER);
+    EXPECT_EQ(NetworkIdOf(manager), formed_network_id_);
+    EXPECT_EQ(CountMemberFrames(nodes, 0xC7), 0u);
+    sleeps_without_beacon_.clear();
+}
+
+// Authenticated mode: a member that deep-sleeps every superframe renews its
+// timing proof without leaving the network. It stays awake for the answer
+// after its request and goes back to its sleeps.
+TEST_P(DeepSleepTest, SleepingMemberRenewsItsTimingProof) {
+    if (!GetParam().authenticated) {
+        GTEST_SKIP() << "Only authenticated mode has a timing budget";
+    }
+    auto nodes = FormNetwork(GetParam());
+    ASSERT_FALSE(HasFatalFailure());
+    TestNode& manager = *nodes.front();
+    TestNode& farthest = *nodes.back();
+    ASSERT_TRUE(WaitForResumes(nodes, 2)) << DescribeNetwork(nodes);
+
+    // The budget of a member lasts a few superframes of awake time
+    const uint32_t total_slots =
+        manager.protocol->GetSuperframeServiceForTest()->GetTotalSlots();
+    member_awake_clock_ppm_ = 500000u / (4 * total_slots);
+    const size_t requests_before = CountMemberFrames(nodes, 0xC2);
+    std::map<AddressType, size_t> resumes_before;
+    for (auto* node : nodes) {
+        resumes_before[node->address] = CountOf(resumed_boots_, node->address);
+    }
+
+    EXPECT_TRUE(StaysHealthy(nodes, manager.address, superframe_ms_ * 60,
+                             formed_network_id_))
+        << DescribeNetwork(nodes);
+    const size_t requests = CountMemberFrames(nodes, 0xC2) - requests_before;
+    std::cout << "[ RENEWAL  ] sleeping members sent " << requests
+              << " join requests in 60 superframes" << std::endl;
+    // Each member renewed, and more than once
+    EXPECT_GE(requests, 2 * (nodes.size() - 1));
+    for (size_t i = 1; i < nodes.size(); ++i) {
+        EXPECT_EQ(CountOf(fallback_boots_, nodes[i]->address), 0u)
+            << nodes[i]->name;
+        // The sleeps went on between the renewals
+        EXPECT_GE(CountOf(resumed_boots_, nodes[i]->address) -
+                      resumes_before[nodes[i]->address],
+                  20u)
+            << nodes[i]->name;
+    }
+    EXPECT_EQ(ExpectDataFlows(manager, farthest, 3), 3u);
+    EXPECT_EQ(ExpectDataFlows(farthest, manager, 3), 3u);
+}
+#endif  // LORAMESHER_ENABLE_AUTHENTICATED_MODE
 
 TEST_P(DeepSleepTest, ResumeAfterTheBeaconWaitsForTheNextBeacon) {
     auto nodes = FormNetwork(GetParam());

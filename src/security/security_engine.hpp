@@ -24,6 +24,7 @@
 #include "security/tag_context.hpp"
 #include "security/time_gate.hpp"
 #include "security/timing_bound.hpp"
+#include "security/timing_proof.hpp"
 #include "types/error_codes/result.hpp"
 #include "types/messages/base_header.hpp"
 #include "utils/compat/span.hpp"
@@ -60,6 +61,14 @@ enum class OpenStatus : uint8_t {
 
 /// Size of the engine's part of a resume snapshot, in bytes
 constexpr size_t kEngineSnapshotSize = 39;
+
+/// Where a timing proof puts the schedule of a node
+struct ProvenTiming {
+    /// Tick at which a superframe of the sponsor started
+    uint32_t superframe_start_ms = 0;
+    /// How much later than the sponsor's the node's schedule was, in ms
+    int32_t lateness_ms = 0;
+};
 
 /// Superframe timing of a node as the engine needs it
 struct EngineSchedule {
@@ -171,9 +180,12 @@ class SecurityEngine {
      *
      * With @p timing a joined member also checks where the beacon puts the
      * superframe. A beacon that puts it later than the timing budget
-     * allows is refused. A beacon that puts it earlier is followed at any
+     * allows is refused, and the second such beacon in a row gives
+     * kChallenge. A beacon that puts it earlier is followed at any
      * distance. When the budget is used up, the next beacon of the manager
-     * gives kChallenge and the node joins again.
+     * gives kChallenge. The second beacon of another manager or term gives
+     * kChallenge as well: its schedule is taken with a timing proof. On
+     * kChallenge the node joins again.
      *
      * @param timing Where the beacon puts its superframe, null for a
      * manager that hears another manager
@@ -194,8 +206,41 @@ class SecurityEngine {
     /// Corrections and drift since the last join
     const TimingState& timing() const { return timing_; }
 
-    /// Adds honest clock error that no beacon accounted for, before a sleep
-    void AddTimingDrift(uint32_t drift_ms) { timing_.drift_ms += drift_ms; }
+    /// Adds honest clock error that no beacon accounted for, before a
+    /// sleep, in microseconds
+    void AddTimingDrift(uint32_t drift_us) { timing_.drift_us += drift_us; }
+
+    /// Adds clock error of a sleep between a join request and its answer,
+    /// in microseconds
+    void AddProofWaitDrift(uint32_t drift_us) {
+        request_wait_drift_us_ += drift_us;
+    }
+
+    /// Hops from this node to the manager, 0 for the manager itself. A
+    /// sponsor reports the value with a timing proof. A node that has
+    /// followed no beacon in its network yet has kUnknownDistance.
+    void SetDistanceToManager(uint8_t distance) { distance_ = distance; }
+
+    /// Distance of a node that does not know how far the manager is. No
+    /// member renews its timing proof against such a sponsor.
+    static constexpr uint8_t kUnknownDistance = 0xFF;
+
+    /**
+     * @brief Result of the last join answer that proved the timing
+     *
+     * The engine counts its stamps from the proven schedule from the
+     * answer on. The caller moves its own schedule there, or keeps it with
+     * KeepScheduleAfterProof(). Returns the result once.
+     */
+    std::optional<ProvenTiming> TakeTimingProof();
+
+    /**
+     * @brief The caller keeps its schedule after a timing proof
+     *
+     * The stamps are counted from @p schedule again, and the lateness the
+     * proof measured for it is booked.
+     */
+    void KeepScheduleAfterProof(const Schedule& schedule, int32_t lateness_ms);
 
     /// A joined node should renew its timing budget: it sends a join
     /// request under a new challenge and stays in its network meanwhile
@@ -338,6 +383,25 @@ class SecurityEngine {
     SecurityEventCallback event_callback_;
 
     std::optional<uint32_t> pending_challenge_;
+    /// The challenge before the pending one: an answer to it is no forgery
+    std::optional<uint32_t> previous_challenge_;
+
+    /// The last join request this node sealed
+    struct RequestMark {
+        bool valid = false;
+        uint32_t challenge = 0;
+        uint32_t tx_start_ms = 0;
+    };
+
+    RequestMark request_;
+    /// Clock error of sleeps since the request was sealed
+    uint64_t request_wait_drift_us_ = 0;
+    std::optional<ProvenTiming> proof_;
+    uint8_t distance_ = kUnknownDistance;
+    bool challenges_reported_ = false;
+
+    /// Offset of a tick in the slot that holds it, 0 without a schedule
+    uint32_t SlotOffsetAt(uint32_t time_ms) const;
 
     /// Highest network time of a forwarded beacon, per owner. Entry 0
     /// belongs to the manager the node follows, entry 1 to another one
@@ -353,8 +417,8 @@ class SecurityEngine {
     /// Highest network time this node sealed in a beacon of its own
     uint32_t own_beacon_high_ = 0;
     TimingState timing_;
-    int64_t pending_offset_ms_ = 0;
-    uint32_t pending_drift_ms_ = 0;
+    int64_t pending_booked_ms_ = 0;
+    uint32_t pending_drift_us_ = 0;
     bool no_term_reported_ = false;
     /// Highest network time the node followed as a joined member
     uint32_t followed_high_ = 0;
@@ -373,6 +437,10 @@ class SecurityEngine {
 
 /// How the protocol holds its engine. Null while the mode is off.
 using SecurityEngineHandle = std::shared_ptr<SecurityEngine>;
+
+/// Size on air of a plain frame once it is sealed: the tag, and for the
+/// last hop of a join answer the timing proof
+size_t SealedFrameSize(std::span<const uint8_t> plain_frame);
 
 #else  // LORAMESHER_ENABLE_AUTHENTICATED_MODE
 
@@ -417,7 +485,16 @@ class SecurityEngine {
 
     void TimingTaken(bool /*schedule_moved*/) {}
 
-    void AddTimingDrift(uint32_t /*drift_ms*/) {}
+    void AddTimingDrift(uint32_t /*drift_us*/) {}
+
+    void AddProofWaitDrift(uint32_t /*drift_us*/) {}
+
+    void SetDistanceToManager(uint8_t /*distance*/) {}
+
+    std::optional<ProvenTiming> TakeTimingProof() { return std::nullopt; }
+
+    void KeepScheduleAfterProof(const Schedule& /*schedule*/,
+                                int32_t /*lateness_ms*/) {}
 
     bool TimingRenewalDue(uint32_t /*slot_ms*/) const { return false; }
 
@@ -501,6 +578,11 @@ class SecurityEngineHandle {
         return false;
     }
 };
+
+/// No frame is sealed in a build without the mode
+inline size_t SealedFrameSize(std::span<const uint8_t> plain_frame) {
+    return plain_frame.size();
+}
 
 #endif  // LORAMESHER_ENABLE_AUTHENTICATED_MODE
 

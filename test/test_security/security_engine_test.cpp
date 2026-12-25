@@ -457,7 +457,8 @@ TEST_F(SecurityEngineTest, SponsorSealsTheFinalAnswerWithTheChallenge) {
     // The sponsor sends the final answer in a later slot
     Sent answer = Send(node_a_, PlainJoinResponse(kNodeC, kManager, 0), 3, 9);
     ASSERT_EQ(answer.status, SealStatus::kSealed);
-    EXPECT_EQ(answer.frame.size(), 19u);
+    // 15 bytes, the timing proof of 6 and the tag of 4
+    EXPECT_EQ(answer.frame.size(), 25u);
     std::vector<uint8_t> plain;
     ASSERT_EQ(Receive(joiner, answer.frame, 3, 9, 10, &plain),
               OpenStatus::kAccepted);
@@ -674,6 +675,120 @@ TEST_F(SecurityEngineTest, TypesWithoutAProtectedFormAndPlainFramesAreDropped) {
     EXPECT_EQ(Receive(manager_, tagged_no_row, 2, 7), OpenStatus::kMalformed);
     EXPECT_EQ(manager_.engine->GetStats().rx_malformed, 1u);
     EXPECT_EQ(FrameTagger::TotalCmacCalls(), calls);
+}
+
+// Every frame type the protocol sends leaves with a tag, and a frame of any
+// type leaves with a tag or not at all. On the way in, no type is accepted
+// without a tag that verifies.
+TEST_F(SecurityEngineTest, EveryFrameTypeIsTaggedOrNotSent) {
+    FormOldNetwork();
+    uint32_t index = 21;
+    const auto next = [&]() {
+        ++index;
+        const std::vector<uint8_t> beacon = NextSuperframe(index);
+        ASSERT_EQ(HearBeacon(node_a_, beacon, index).verdict,
+                  BeaconVerdict::kFollow);
+        ASSERT_EQ(HearBeacon(node_b_, beacon, index).verdict,
+                  BeaconVerdict::kFollow);
+    };
+
+    // The types of ordinary frames: data, broadcast, reliable, group,
+    // acknowledgment, routing table, slot request, slot allocation and
+    // election claim
+    for (const uint8_t type :
+         {0x11, 0x12, 0x13, 0x14, 0x21, 0x32, 0x44, 0x45, 0x47}) {
+        SCOPED_TRACE(static_cast<int>(type));
+        next();
+        std::vector<uint8_t> plain = PlainData(kNodeB, kNodeA);
+        plain[4] = type;
+        Sent sent = Send(node_a_, plain, index, 7);
+        ASSERT_EQ(sent.status, SealStatus::kSealed);
+        EXPECT_EQ(sent.frame[4], type | 0x80);
+        EXPECT_EQ(sent.frame.size(), plain.size() + kTagSize);
+        // One bit of the tag, of the payload or of the header fails
+        for (const size_t at : {sent.frame.size() - 1, size_t{8}, size_t{2}}) {
+            std::vector<uint8_t> forged = sent.frame;
+            forged[at] ^= 0x01;
+            EXPECT_NE(Receive(node_b_, forged, index, 7),
+                      OpenStatus::kAccepted);
+        }
+        // The plain frame is not accepted
+        EXPECT_EQ(Receive(node_b_, plain, index, 7), OpenStatus::kPlain);
+        EXPECT_EQ(Receive(node_b_, sent.frame, index, 7),
+                  OpenStatus::kAccepted);
+    }
+
+    // The sync beacon, as a relay forwards it
+    next();
+    Sent beacon =
+        Send(node_a_, PlainBeacon(kNodeA, kManager, MakeNetTime(1, index)),
+             index, 2);
+    ASSERT_EQ(beacon.status, SealStatus::kSealed);
+    EXPECT_EQ(beacon.frame[4], 0xC1);
+    EXPECT_EQ(beacon.frame.size(), 29u);
+
+    // Join request and both join answers
+    TestNode joiner(kNodeC);
+    joiner.Boot();
+    ASSERT_EQ(HearBeacon(joiner, last_beacon_, index).verdict,
+              BeaconVerdict::kFollow);
+    const std::optional<uint32_t> challenge = joiner.engine->NewJoinChallenge();
+    ASSERT_TRUE(challenge.has_value());
+    Sent request =
+        Send(joiner, PlainJoinRequest(kManager, kNodeC, kNodeA, 0, *challenge),
+             index, 5);
+    ASSERT_EQ(request.status, SealStatus::kSealed);
+    EXPECT_EQ(request.frame[4], 0xC2);
+    EXPECT_EQ(request.frame.size(), 20u);
+    std::vector<uint8_t> forged_request = request.frame;
+    forged_request[10] ^= 0x01;
+    EXPECT_NE(Receive(node_a_, forged_request, index, 5),
+              OpenStatus::kAccepted);
+    ASSERT_EQ(Receive(node_a_, request.frame, index, 5), OpenStatus::kAccepted);
+    Sent relayed =
+        Send(manager_, PlainJoinResponse(kNodeA, kManager, kNodeC), index, 8);
+    ASSERT_EQ(relayed.status, SealStatus::kSealed);
+    EXPECT_EQ(relayed.frame[4], 0xC3);
+    EXPECT_EQ(relayed.frame.size(), 19u);
+    Sent answer =
+        Send(node_a_, PlainJoinResponse(kNodeC, kManager, 0), index, 9);
+    ASSERT_EQ(answer.status, SealStatus::kSealed);
+    EXPECT_EQ(answer.frame[4], 0xC3);
+    EXPECT_EQ(answer.frame.size(), 25u);
+    // Every byte of the answer is under the tag, the timing proof included
+    for (size_t at = 0; at < answer.frame.size(); ++at) {
+        std::vector<uint8_t> forged = answer.frame;
+        forged[at] ^= 0x01;
+        const OpenStatus status = Receive(joiner, forged, index, 9);
+        if (at == 0 || at == 1 || at == 4 || at == 5 || at == 12 || at == 13) {
+            // Destination, type, size and target select the handling: the
+            // frame is another kind of frame, and is not accepted as one
+            EXPECT_NE(status, OpenStatus::kAccepted) << at;
+        } else {
+            EXPECT_EQ(status, OpenStatus::kAuthFailed) << at;
+        }
+    }
+    EXPECT_FALSE(joiner.engine->gate().joined());
+    EXPECT_EQ(Receive(joiner, answer.frame, index, 9), OpenStatus::kAccepted);
+
+    // Any other type value: sealed with the protected bit, or not sent
+    next();
+    for (uint32_t type = 0; type < 256; ++type) {
+        std::vector<uint8_t> plain = PlainData(kNodeB, kNodeA);
+        plain[4] = static_cast<uint8_t>(type);
+        node_a_.engine->StartSlot();
+        std::vector<uint8_t> frame = plain;
+        const SealStatus status =
+            node_a_.engine->Seal(frame, At(index, 7), kAirtimeMs);
+        if (status == SealStatus::kSealed) {
+            EXPECT_NE(frame[4] & 0x80, 0) << type;
+            EXPECT_EQ(frame.size(), plain.size() + kTagSize) << type;
+            // One frame per slot: the next type gets the next superframe
+            next();
+        } else {
+            EXPECT_EQ(frame, plain) << type;
+        }
+    }
 }
 
 // Section 13 test 2 at the level of the engine: a wrong length is refused
@@ -1074,16 +1189,18 @@ TEST_F(SecurityEngineTest, CopyOfAHeldBeaconDoesNotConfirmIt) {
 
 // --- Timing budget ----------------------------------------------------------
 
-constexpr uint32_t kGuardMs = 10;
-/// Timing error of a join with the slot and guard of these tests: 90 ms
-constexpr uint32_t kJoinErrorMs = JoinTimingErrorMs(kSlotMs, kGuardMs);
+constexpr uint32_t kGuardMs = 20;
+/// Clock error a timing proof starts with in these tests: 100 ms between
+/// request and answer, and the resolution of the proof
+constexpr uint32_t kProofDriftUs =
+    ClockDriftUs(kSlotMs, 0, 0) + kTimingProofResolutionUs;
 
 /// A beacon of superframe @p index as the service judges it: the beacon
 /// puts the start of its superframe @p late_ms after the place the node's
-/// schedule has it, and the node's clock drifted @p drift_ms since the
+/// schedule has it, and the node's clock drifted @p drift_us since the
 /// last beacon it followed. The schedule moves when the beacon is followed.
 BeaconVerdict HearTimed(TestNode& node, const std::vector<uint8_t>& beacon,
-                        uint32_t index, int32_t late_ms, uint32_t drift_ms = 0,
+                        uint32_t index, int32_t late_ms, uint32_t drift_us = 0,
                         uint32_t duration_ms = kSuperframeMs,
                         bool manager_lost = false) {
     std::vector<uint8_t> plain;
@@ -1095,7 +1212,7 @@ BeaconVerdict HearTimed(TestNode& node, const std::vector<uint8_t>& beacon,
     timing.duration_ms = duration_ms;
     timing.slot_ms = kSlotMs;
     timing.guard_ms = kGuardMs;
-    timing.drift_ms = drift_ms;
+    timing.drift_us = drift_us;
     timing.manager_lost = manager_lost;
     const uint16_t owner = static_cast<uint16_t>(plain[14] | (plain[15] << 8));
     const uint32_t net_time = BeaconNetTime(plain);
@@ -1103,47 +1220,49 @@ BeaconVerdict HearTimed(TestNode& node, const std::vector<uint8_t>& beacon,
     const uint32_t rx_ms = timing.start_ms + 10 + kAirtimeMs;
     const BeaconVerdict verdict =
         node.engine->OnBeacon(kNetworkId, owner, net_time, rx_ms, &timing);
-    if (verdict == BeaconVerdict::kFollow ||
-        verdict == BeaconVerdict::kConfirm) {
+    if (verdict == BeaconVerdict::kFollow) {
         node.engine->TimingTaken(true);
         SecurityEngine::Schedule schedule = Sched(index);
         schedule.superframe_start_ms = timing.start_ms;
+        schedule.total_slots = static_cast<uint16_t>(duration_ms / kSlotMs);
         node.engine->AnchorToBeacon(net_time, rx_ms, schedule);
     }
     return verdict;
 }
 
 // Rule B7. A beacon that puts the superframe later than the node's clock is
-// followed while the sum of all corrections since the join stays inside the
-// timing error of the join. Lean: safe_budget_lag_bounded.
+// followed while the sum of all corrections since the timing proof stays
+// inside the guard time plus the drift. Lean: safe_budget_lag_bounded.
 TEST_F(SecurityEngineTest, LateBeaconsAreFollowedOnlyInsideTheBudget) {
     FormNetwork();
     EXPECT_EQ(node_a_.engine->timing().shift_ms, 0);
+    EXPECT_EQ(node_a_.engine->timing().drift_us, kProofDriftUs);
 
-    // 40 ms late, twice: 80 of the 90 ms are used
-    g_base_ms += 40;
+    // 8 ms late, twice: 16 of the 20 ms are used
+    g_base_ms += 8;
     EXPECT_EQ(HearTimed(node_a_, NextSuperframe(3), 3, 0),
               BeaconVerdict::kFollow);
     // The helper reads the place from the moved base: the engine's anchor
-    // is 40 ms behind it
-    EXPECT_EQ(node_a_.engine->timing().shift_ms, 40);
-    g_base_ms += 40;
+    // is 8 ms behind it
+    EXPECT_EQ(node_a_.engine->timing().shift_ms, 8);
+    g_base_ms += 8;
     EXPECT_EQ(HearTimed(node_a_, NextSuperframe(4), 4, 0),
               BeaconVerdict::kFollow);
-    EXPECT_EQ(node_a_.engine->timing().shift_ms, 80);
+    EXPECT_EQ(node_a_.engine->timing().shift_ms, 16);
 
-    // 40 ms more would be 120: refused, and nothing changes
-    g_base_ms += 40;
+    // 8 ms more would be 24, with 3 ms of drift allowed: refused, and
+    // nothing changes
+    g_base_ms += 8;
     const std::vector<uint8_t> late = NextSuperframe(5);
     EXPECT_EQ(HearTimed(node_a_, late, 5, 0), BeaconVerdict::kRefuse);
-    EXPECT_EQ(node_a_.engine->timing().shift_ms, 80);
+    EXPECT_EQ(node_a_.engine->timing().shift_ms, 16);
     EXPECT_EQ(node_a_.engine->gate().seen(), MakeNetTime(1, 4));
     EXPECT_EQ(node_a_.engine->GetStats().beacon_late, 1u);
 
-    // The same beacon 10 ms late is inside
-    g_base_ms -= 40;
-    EXPECT_EQ(HearTimed(node_a_, late, 5, 10), BeaconVerdict::kFollow);
-    EXPECT_EQ(node_a_.engine->timing().shift_ms, 90);
+    // The same beacon 4 ms late is inside
+    g_base_ms -= 8;
+    EXPECT_EQ(HearTimed(node_a_, late, 5, 4), BeaconVerdict::kFollow);
+    EXPECT_EQ(node_a_.engine->timing().shift_ms, 20);
     g_base_ms = kBaseMs;
 }
 
@@ -1152,11 +1271,11 @@ TEST_F(SecurityEngineTest, LateBeaconsAreFollowedOnlyInsideTheBudget) {
 // and takes the lateness back. Lean: fixed_earlier_beacon_resets.
 TEST_F(SecurityEngineTest, EarlierBeaconIsFollowedAtAnyDistance) {
     FormNetwork();
-    EXPECT_EQ(HearTimed(node_a_, NextSuperframe(3), 3, 80),
+    EXPECT_EQ(HearTimed(node_a_, NextSuperframe(3), 3, 16),
               BeaconVerdict::kFollow);
-    ASSERT_EQ(node_a_.engine->timing().shift_ms, 80);
+    ASSERT_EQ(node_a_.engine->timing().shift_ms, 16);
 
-    // The node's schedule is 80 ms late. The true beacon is 80 ms early
+    // The node's schedule is 16 ms late. The true beacon is 16 ms early
     // for it.
     EXPECT_EQ(HearTimed(node_a_, NextSuperframe(4), 4, 0),
               BeaconVerdict::kFollow);
@@ -1217,6 +1336,41 @@ TEST_F(SecurityEngineTest, CopyOfAMissedBeaconIsLateByWholeSuperframes) {
 
     // The beacon of superframe 4 in its place is followed
     EXPECT_EQ(HearTimed(node_a_, beacon4, 4, 0), BeaconVerdict::kFollow);
+    EXPECT_TRUE(node_a_.engine->gate().joined());
+}
+
+// Rule B7. Beacons of the followed manager that are too late, two in a row,
+// make the node ask for a new timing proof: it joins again and claims
+// nothing meanwhile. One late beacon between beacons that fit changes
+// nothing.
+TEST_F(SecurityEngineTest, TwoLateBeaconsInARowAskForANewProof) {
+    FormNetwork();
+    // One late beacon, then one that fits
+    EXPECT_EQ(HearTimed(node_a_, NextSuperframe(3), 3, 60),
+              BeaconVerdict::kRefuse);
+    EXPECT_EQ(HearTimed(node_a_, NextSuperframe(4), 4, 0),
+              BeaconVerdict::kFollow);
+    EXPECT_TRUE(node_a_.engine->gate().joined());
+
+    // Every beacon of the manager is 60 ms later than the budget of this
+    // node allows
+    EXPECT_EQ(HearTimed(node_a_, NextSuperframe(5), 5, 60),
+              BeaconVerdict::kRefuse);
+    EXPECT_TRUE(node_a_.engine->gate().joined());
+    EXPECT_EQ(HearTimed(node_a_, NextSuperframe(6), 6, 60),
+              BeaconVerdict::kChallenge);
+    EXPECT_FALSE(node_a_.engine->gate().joined());
+    EXPECT_TRUE(node_a_.engine->gate().tentative());
+    EXPECT_EQ(node_a_.engine->GetStats().beacon_late, 3u);
+    EXPECT_EQ(node_a_.engine->GetStats().late_beacon_rejoins, 1u);
+    ASSERT_EQ(node_a_.CountEvents(SecurityEvent::kBeaconsTooLate), 1u);
+    EXPECT_EQ(node_a_.events.back().second, 60u);
+
+    // A node that is not joined seals only its join request
+    EXPECT_NE(Send(node_a_, PlainClaim(kNodeA), 6, 5).status,
+              SealStatus::kSealed);
+    EXPECT_NE(Send(node_a_, PlainData(kManager, kNodeA), 6, 6).status,
+              SealStatus::kSealed);
 }
 
 // Rule B7. The budget grows with the honest drift of the clock, so a node
@@ -1232,7 +1386,8 @@ TEST_F(SecurityEngineTest, WorstAllowedDriftIsFollowedUntilTheRenewal) {
     BeaconVerdict verdict = BeaconVerdict::kFollow;
     while (index < 200) {
         g_base_ms += kDriftMs;
-        verdict = HearTimed(node_a_, NextSuperframe(index), index, 0, kDriftMs);
+        verdict = HearTimed(node_a_, NextSuperframe(index), index, 0,
+                            kDriftMs * 1000);
         if (verdict != BeaconVerdict::kFollow) {
             break;
         }
@@ -1240,11 +1395,12 @@ TEST_F(SecurityEngineTest, WorstAllowedDriftIsFollowedUntilTheRenewal) {
         ++index;
         // The schedule is never later than the bound says
         EXPECT_LE(static_cast<uint64_t>(node_a_.engine->timing().shift_ms),
-                  LatenessBoundMs(node_a_.engine->timing(), kSlotMs, kGuardMs));
+                  LatenessBoundMs(node_a_.engine->timing(), kGuardMs));
     }
     g_base_ms = kBaseMs;
-    // Twice the drift reaches the slot of 100 ms after 25 superframes
-    EXPECT_EQ(followed, 25u);
+    // Twice the drift reaches the slot of 100 ms after 23 superframes: 3 ms
+    // of the proof and 2 ms a superframe
+    EXPECT_EQ(followed, 23u);
     EXPECT_EQ(verdict, BeaconVerdict::kChallenge);
     EXPECT_EQ(node_a_.engine->GetStats().beacon_late, 0u);
     EXPECT_EQ(node_a_.engine->GetStats().timing_rejoins, 1u);
@@ -1252,18 +1408,283 @@ TEST_F(SecurityEngineTest, WorstAllowedDriftIsFollowedUntilTheRenewal) {
     EXPECT_FALSE(node_a_.engine->gate().joined());
 }
 
+// Rule B7. The drift is kept in microseconds, so a short superframe books
+// what the clock can drift in it and not a whole millisecond.
+TEST_F(SecurityEngineTest, DriftIsBookedWithoutRounding) {
+    FormNetwork();
+    // A superframe of 5 s at 40 ppm
+    const uint32_t step_us = ClockDriftUs(5000, 0, 0);
+    EXPECT_EQ(step_us, 200u);
+    for (uint32_t index = 3; index < 97; ++index) {
+        ASSERT_EQ(HearTimed(node_a_, NextSuperframe(index), index, 0, step_us),
+                  BeaconVerdict::kFollow);
+    }
+    // 94 superframes: 18.8 ms
+    EXPECT_EQ(node_a_.engine->timing().drift_us, kProofDriftUs + 94u * 200u);
+    EXPECT_FALSE(node_a_.engine->TimingRenewalDue(kSlotMs));
+}
+
+// --- Timing proof -----------------------------------------------------------
+
+// Rule B8. The answer to a join carries where in its slot the sponsor heard
+// the request and how long ago. The node learns from it how late its own
+// schedule is, whatever that schedule was.
+TEST_F(SecurityEngineTest, JoinAnswerProvesTheSchedule) {
+    const std::vector<uint8_t> beacon = NextSuperframe(0);
+    // The node takes the beacon 35 ms later than it was sent
+    std::vector<uint8_t> plain;
+    ASSERT_EQ(Receive(node_a_, beacon, 0, 0, 10, &plain),
+              OpenStatus::kAccepted);
+    ASSERT_EQ(node_a_.engine->OnBeacon(kNetworkId, kManager, MakeNetTime(1, 0),
+                                       At(0, 0) + kAirtimeMs),
+              BeaconVerdict::kFollow);
+    SecurityEngine::Schedule late = Sched(0);
+    late.superframe_start_ms += 35;
+    node_a_.engine->AnchorToBeacon(MakeNetTime(1, 0), At(0, 0) + kAirtimeMs,
+                                   late);
+
+    // Its request leaves 10 ms into its own slot 3: 45 ms into the slot of
+    // the manager
+    const std::optional<uint32_t> challenge =
+        node_a_.engine->NewJoinChallenge();
+    ASSERT_TRUE(challenge.has_value());
+    Sent request = Send(
+        node_a_, PlainJoinRequest(kManager, kNodeA, kManager, 0, *challenge), 0,
+        3, 45);
+    ASSERT_EQ(request.status, SealStatus::kSealed);
+    ASSERT_EQ(Receive(manager_, request.frame, 0, 3, 45),
+              OpenStatus::kAccepted);
+    Sent answer = Send(manager_, PlainJoinResponse(kNodeA, kManager, 0), 0, 5);
+    ASSERT_EQ(answer.status, SealStatus::kSealed);
+    // The echo: offset 45 ms, age 165 ms, distance 0
+    const TimingEcho echo = DecodeTimingEcho(&answer.frame[15]);
+    EXPECT_EQ(echo.rx_offset_ms, 45u);
+    EXPECT_EQ(echo.age_ms, 2 * kSlotMs - 35u);
+    EXPECT_EQ(echo.distance, 0u);
+
+    // The answer arrives in slot 5 as the node counts, too
+    ASSERT_EQ(Receive(node_a_, answer.frame, 0, 5, 45), OpenStatus::kAccepted);
+    ASSERT_TRUE(node_a_.engine->gate().joined());
+    const std::optional<ProvenTiming> proof = node_a_.engine->TakeTimingProof();
+    ASSERT_TRUE(proof.has_value());
+    EXPECT_EQ(proof->lateness_ms, 35);
+    EXPECT_EQ(proof->superframe_start_ms, SuperframeStart(0));
+    // The proof is taken once
+    EXPECT_FALSE(node_a_.engine->TakeTimingProof().has_value());
+    // The stamps of the node are those of the manager from here on
+    EXPECT_EQ(node_a_.engine->StampAt(At(0, 7, 0)),
+              manager_.engine->StampAt(At(0, 7, 0)));
+    EXPECT_EQ(node_a_.engine->timing().shift_ms, 0);
+}
+
+// Rule B8 against recorded frames around a join. The request leaves on
+// time. Then the node gets recorded beacons that put its schedule three
+// superframes and 250 ms late, and the answer with the same delay. The
+// answer verifies, and the proof in it puts the node back on the true
+// schedule: nothing the node heard after its request counts.
+TEST_F(SecurityEngineTest, RecordedBeaconsAndALateAnswerCannotMoveAJoiner) {
+    constexpr uint32_t kDelayMs = 3 * kSuperframeMs + 250;
+    const std::vector<uint8_t> beacon0 = NextSuperframe(0);
+    ASSERT_EQ(HearBeacon(node_a_, beacon0, 0).verdict, BeaconVerdict::kFollow);
+    const std::optional<uint32_t> challenge =
+        node_a_.engine->NewJoinChallenge();
+    ASSERT_TRUE(challenge.has_value());
+    Sent request =
+        Send(node_a_,
+             PlainJoinRequest(kManager, kNodeA, kManager, 0, *challenge), 0, 3);
+    ASSERT_EQ(request.status, SealStatus::kSealed);
+    ASSERT_EQ(Receive(manager_, request.frame, 0, 3), OpenStatus::kAccepted);
+    // The manager answers in superframe 1
+    const std::vector<uint8_t> beacon1 = NextSuperframe(1);
+    Sent answer = Send(manager_, PlainJoinResponse(kNodeA, kManager, 0), 1, 4);
+    ASSERT_EQ(answer.status, SealStatus::kSealed);
+    Sent data = Send(manager_, PlainData(kNodeA, kManager), 1, 6);
+    ASSERT_EQ(data.status, SealStatus::kSealed);
+    const std::vector<uint8_t> beacon2 = NextSuperframe(2);
+    for (uint32_t index = 3; index <= 8; ++index) {
+        NextSuperframe(index);
+    }
+
+    // The node hears beacon 1 with the delay and takes its timing, as a
+    // node that is not joined does
+    g_base_ms += kDelayMs;
+    ASSERT_EQ(HearBeacon(node_a_, beacon1, 1).verdict, BeaconVerdict::kFollow);
+    // The answer comes with the same delay, in the slot of its stamp as
+    // the node counts now
+    ASSERT_EQ(Receive(node_a_, answer.frame, 1, 4), OpenStatus::kAccepted);
+    g_base_ms -= kDelayMs;
+    ASSERT_TRUE(node_a_.engine->gate().joined());
+
+    const std::optional<ProvenTiming> proof = node_a_.engine->TakeTimingProof();
+    ASSERT_TRUE(proof.has_value());
+    EXPECT_EQ(proof->lateness_ms, static_cast<int32_t>(kDelayMs));
+    // The node counts the true time again: superframe 4 and a quarter
+    const uint32_t now = At(1, 4) + kDelayMs;
+    EXPECT_EQ(node_a_.engine->StampAt(now), manager_.engine->StampAt(now));
+    EXPECT_EQ(node_a_.engine->ClockAt(now), MakeNetTime(1, 4));
+
+    // The recorded frame of superframe 1 with the same delay is not in the
+    // slot of its stamp any more
+    std::vector<uint8_t> copy = data.frame;
+    node_a_.engine->StartSlot();
+    EXPECT_NE(node_a_.engine->Open(copy, At(1, 6) + kDelayMs + kAirtimeMs,
+                                   kAirtimeMs, kCap),
+              OpenStatus::kAccepted);
+    // And the next recorded beacon with that delay is behind the clock
+    g_base_ms += kDelayMs;
+    const BeaconVerdict verdict = HearTimed(node_a_, beacon2, 2, 0);
+    g_base_ms -= kDelayMs;
+    EXPECT_TRUE(verdict == BeaconVerdict::kRefuse ||
+                verdict == BeaconVerdict::kForeign);
+    EXPECT_EQ(node_a_.engine->timing().shift_ms, 0);
+}
+
+// Rule B8. A request that reaches the sponsor later than it was sent makes
+// the measured offset larger. The node then puts its schedule earlier than
+// the sponsor's, never later.
+TEST_F(SecurityEngineTest, RequestThatArrivesLatePutsTheNodeEarlier) {
+    const std::vector<uint8_t> beacon = NextSuperframe(0);
+    ASSERT_EQ(HearBeacon(node_a_, beacon, 0).verdict, BeaconVerdict::kFollow);
+    const std::optional<uint32_t> challenge =
+        node_a_.engine->NewJoinChallenge();
+    ASSERT_TRUE(challenge.has_value());
+    Sent request =
+        Send(node_a_,
+             PlainJoinRequest(kManager, kNodeA, kManager, 0, *challenge), 0, 3);
+    ASSERT_EQ(request.status, SealStatus::kSealed);
+    // The manager hears it 40 ms after it left, still in slot 3
+    ASSERT_EQ(Receive(manager_, request.frame, 0, 3, 50),
+              OpenStatus::kAccepted);
+    Sent answer = Send(manager_, PlainJoinResponse(kNodeA, kManager, 0), 0, 4);
+    ASSERT_EQ(answer.status, SealStatus::kSealed);
+    ASSERT_EQ(Receive(node_a_, answer.frame, 0, 4), OpenStatus::kAccepted);
+    const std::optional<ProvenTiming> proof = node_a_.engine->TakeTimingProof();
+    ASSERT_TRUE(proof.has_value());
+    // The proven start lies 40 ms before the true one
+    EXPECT_EQ(proof->superframe_start_ms, SuperframeStart(0) - 40);
+    EXPECT_EQ(proof->lateness_ms, 40);
+}
+
+// Rule B8. A challenge leaves once: the tick of the request is the tick
+// the sponsor measured.
+TEST_F(SecurityEngineTest, ChallengeIsSealedOnce) {
+    const std::vector<uint8_t> beacon = NextSuperframe(0);
+    ASSERT_EQ(HearBeacon(node_a_, beacon, 0).verdict, BeaconVerdict::kFollow);
+    const std::optional<uint32_t> challenge =
+        node_a_.engine->NewJoinChallenge();
+    ASSERT_TRUE(challenge.has_value());
+    const std::vector<uint8_t> plain =
+        PlainJoinRequest(kManager, kNodeA, kManager, 0, *challenge);
+    EXPECT_EQ(Send(node_a_, plain, 0, 3).status, SealStatus::kSealed);
+    EXPECT_EQ(Send(node_a_, plain, 0, 5).status, SealStatus::kDropped);
+    EXPECT_EQ(Send(node_a_, plain, 1, 3).status, SealStatus::kDropped);
+}
+
+// Rule B8. A member renews its proof only against a node that is nearer to
+// the manager than itself, so the proofs of a network form a chain that
+// ends at the manager.
+TEST_F(SecurityEngineTest, RenewalAnswerFromANodeThatIsNotNearerIsRefused) {
+    Run(0, 3, {&node_a_, &node_b_});
+    node_a_.engine->SetDistanceToManager(1);
+    ASSERT_TRUE(node_a_.engine->TakeTimingProof().has_value());
+    const uint32_t drift_before =
+        static_cast<uint32_t>(node_a_.engine->timing().drift_us);
+
+    // A renewal of node A with @p sponsor as the node that hears it first,
+    // in two slots of superframe @p index
+    const auto renew = [&](TestNode& sponsor, uint32_t index, uint16_t slot,
+                           uint8_t* distance_out) {
+        const std::optional<uint32_t> challenge =
+            node_a_.engine->NewJoinChallenge();
+        EXPECT_TRUE(challenge.has_value());
+        Sent request = Send(node_a_,
+                            PlainJoinRequest(kManager, kNodeA, sponsor.address,
+                                             0, challenge.value_or(0)),
+                            index, slot);
+        EXPECT_EQ(request.status, SealStatus::kSealed);
+        EXPECT_EQ(Receive(sponsor, request.frame, index, slot),
+                  OpenStatus::kAccepted);
+        Sent answer = Send(sponsor, PlainJoinResponse(kNodeA, kManager, 0),
+                           index, static_cast<uint16_t>(slot + 1));
+        EXPECT_EQ(answer.status, SealStatus::kSealed);
+        if (distance_out && answer.frame.size() == 25) {
+            *distance_out = DecodeTimingEcho(&answer.frame[15]).distance;
+        }
+        return Receive(node_a_, answer.frame, index,
+                       static_cast<uint16_t>(slot + 1));
+    };
+
+    // Node B has followed no beacon as a member yet and does not know its
+    // distance: it reports the largest one
+    uint8_t reported = 0;
+    EXPECT_EQ(renew(node_b_, 3, 11, &reported), OpenStatus::kGateRefused);
+    EXPECT_EQ(reported, SecurityEngine::kUnknownDistance);
+    EXPECT_EQ(node_a_.engine->GetStats().timing_proof_refused, 1u);
+
+    // Node B as far from the manager as node A
+    const std::vector<uint8_t> beacon = NextSuperframe(4);
+    ASSERT_EQ(HearBeacon(node_a_, beacon, 4).verdict, BeaconVerdict::kFollow);
+    ASSERT_EQ(HearBeacon(node_b_, beacon, 4).verdict, BeaconVerdict::kFollow);
+    node_b_.engine->SetDistanceToManager(1);
+    EXPECT_EQ(renew(node_b_, 4, 5, &reported), OpenStatus::kGateRefused);
+    EXPECT_EQ(reported, 1u);
+    EXPECT_EQ(node_a_.engine->GetStats().timing_proof_refused, 2u);
+    EXPECT_EQ(node_a_.engine->GetStats().timing_renewals, 0u);
+    EXPECT_EQ(node_a_.engine->GetStats().rx_auth_failed, 0u);
+    EXPECT_EQ(node_a_.engine->timing().drift_us, drift_before);
+    EXPECT_FALSE(node_a_.engine->TakeTimingProof().has_value());
+
+    // The manager, at distance 0, renews it
+    EXPECT_EQ(renew(manager_, 4, 8, &reported), OpenStatus::kAccepted);
+    EXPECT_EQ(reported, 0u);
+    EXPECT_EQ(node_a_.engine->GetStats().timing_renewals, 1u);
+}
+
+// An answer to the request before the pending one is a true frame that
+// came late. It is ignored and does not count as a failed check.
+TEST_F(SecurityEngineTest, AnswerToTheRequestBeforeIsIgnoredWithoutAFailure) {
+    Run(0, 3, {&node_a_, &node_b_});
+    node_a_.engine->SetDistanceToManager(1);
+    std::optional<uint32_t> challenge = node_a_.engine->NewJoinChallenge();
+    ASSERT_TRUE(challenge.has_value());
+    Sent request =
+        Send(node_a_,
+             PlainJoinRequest(kManager, kNodeA, kManager, 0, *challenge), 3, 5);
+    ASSERT_EQ(request.status, SealStatus::kSealed);
+    ASSERT_EQ(Receive(manager_, request.frame, 3, 5), OpenStatus::kAccepted);
+    Sent answer = Send(manager_, PlainJoinResponse(kNodeA, kManager, 0), 3, 9);
+    ASSERT_EQ(answer.status, SealStatus::kSealed);
+
+    // The node asks again before the answer arrives
+    challenge = node_a_.engine->NewJoinChallenge();
+    ASSERT_TRUE(challenge.has_value());
+    ASSERT_EQ(
+        Send(node_a_,
+             PlainJoinRequest(kManager, kNodeA, kManager, 0, *challenge), 3, 7)
+            .status,
+        SealStatus::kSealed);
+    EXPECT_EQ(Receive(node_a_, answer.frame, 3, 9), OpenStatus::kIgnored);
+    EXPECT_EQ(node_a_.engine->GetStats().join_stale, 1u);
+    EXPECT_EQ(node_a_.engine->GetStats().rx_auth_failed, 0u);
+    EXPECT_EQ(node_a_.engine->fail_count(), 0u);
+    EXPECT_EQ(node_a_.engine->GetStats().timing_renewals, 0u);
+    EXPECT_TRUE(node_a_.engine->HasPendingChallenge());
+}
+
 // Rule B7. A member renews its budget without leaving: from three quarters
 // of the budget on it sends a join request under a new challenge, as an
 // ordinary frame of a member, and the final answer under that challenge
-// starts the budget again. Floor, marks and membership stay as they are.
+// proves its timing again. Floor, marks and membership stay as they are.
 // An answer that was recorded earlier does not renew anything.
 TEST_F(SecurityEngineTest, MemberRenewsItsBudgetWithoutLeaving) {
     Run(0, 3, {&node_a_, &node_b_});
+    node_a_.engine->SetDistanceToManager(1);
     EXPECT_FALSE(node_a_.engine->TimingRenewalDue(kSlotMs));
     // 38 ms of drift: twice that is above three quarters of the slot
-    ASSERT_EQ(HearTimed(node_a_, NextSuperframe(4), 4, 20, 38),
+    ASSERT_EQ(HearTimed(node_a_, NextSuperframe(4), 4, 20, 38000),
               BeaconVerdict::kFollow);
     ASSERT_TRUE(node_a_.engine->TimingRenewalDue(kSlotMs));
+    ASSERT_EQ(node_a_.engine->timing().shift_ms, 20);
     const uint32_t floor = node_a_.engine->gate().floor();
 
     const std::optional<uint32_t> challenge =
@@ -1285,42 +1706,54 @@ TEST_F(SecurityEngineTest, MemberRenewsItsBudgetWithoutLeaving) {
     ASSERT_EQ(Receive(node_a_, answer.frame, 4, 4, 30), OpenStatus::kAccepted);
     EXPECT_TRUE(node_a_.engine->gate().joined());
     EXPECT_EQ(node_a_.engine->gate().floor(), floor);
-    EXPECT_EQ(node_a_.engine->timing().drift_ms, 0u);
+    // The proof starts the budget again and measured the 20 ms
+    EXPECT_LT(node_a_.engine->timing().drift_us, 2 * kProofDriftUs);
     EXPECT_EQ(node_a_.engine->timing().shift_ms, 0);
+    const std::optional<ProvenTiming> proof = node_a_.engine->TakeTimingProof();
+    ASSERT_TRUE(proof.has_value());
+    EXPECT_EQ(proof->lateness_ms, 20);
     EXPECT_FALSE(node_a_.engine->TimingRenewalDue(kSlotMs));
     EXPECT_EQ(node_a_.engine->GetStats().timing_renewals, 1u);
     EXPECT_EQ(node_a_.engine->GetStats().timing_rejoins, 0u);
 
+    // The caller may keep its schedule: the lateness is booked then
+    SecurityEngine::Schedule kept = Sched(4);
+    kept.superframe_start_ms += 20;
+    node_a_.engine->KeepScheduleAfterProof(kept, proof->lateness_ms);
+    EXPECT_EQ(node_a_.engine->timing().shift_ms, 20);
+    EXPECT_EQ(node_a_.engine->StampAt(At(4, 9, 30)),
+              manager_.engine->StampAt(At(4, 9, 10)));
+
     // The same answer again, and an answer to an older challenge, are not
     // taken
-    ASSERT_EQ(HearTimed(node_a_, NextSuperframe(5), 5, 20, 38),
-              BeaconVerdict::kFollow);
+    const uint64_t drift_after = node_a_.engine->timing().drift_us;
     EXPECT_EQ(Receive(node_a_, answer.frame, 5, 4, 30), OpenStatus::kIgnored);
     ASSERT_TRUE(node_a_.engine->NewJoinChallenge().has_value());
     EXPECT_NE(Receive(node_a_, answer.frame, 5, 4, 30), OpenStatus::kAccepted);
-    EXPECT_EQ(node_a_.engine->timing().drift_ms, 38u);
+    EXPECT_EQ(node_a_.engine->timing().drift_us, drift_after);
     EXPECT_EQ(node_a_.engine->GetStats().timing_renewals, 1u);
 }
 
 // Rule B7. Only a join answer under a new challenge renews the budget.
 TEST_F(SecurityEngineTest, JoinUnderANewChallengeRenewsTheBudget) {
     FormNetwork();
-    EXPECT_EQ(HearTimed(node_a_, NextSuperframe(3), 3, 60, 20),
+    EXPECT_EQ(HearTimed(node_a_, NextSuperframe(3), 3, 15, 20000),
               BeaconVerdict::kFollow);
-    EXPECT_EQ(node_a_.engine->timing().shift_ms, 60);
-    EXPECT_EQ(node_a_.engine->timing().drift_ms, 20u);
+    EXPECT_EQ(node_a_.engine->timing().shift_ms, 15);
+    EXPECT_EQ(node_a_.engine->timing().drift_us, kProofDriftUs + 20000u);
 
-    // Drift of 31 ms more: twice 51 is above the slot
+    // Drift of 31 ms more: twice 54 is above the slot
     const std::vector<uint8_t> beacon = NextSuperframe(4);
-    EXPECT_EQ(HearTimed(node_a_, beacon, 4, 60, 31), BeaconVerdict::kChallenge);
+    EXPECT_EQ(HearTimed(node_a_, beacon, 4, 15, 31000),
+              BeaconVerdict::kChallenge);
     ASSERT_FALSE(node_a_.engine->gate().joined());
     node_a_.engine->AnchorToBeacon(MakeNetTime(1, 4), At(4, 0) + kAirtimeMs,
                                    Sched(4));
     Join(node_a_, 4);
     EXPECT_EQ(node_a_.engine->timing().shift_ms, 0);
-    EXPECT_EQ(node_a_.engine->timing().drift_ms, 0u);
+    EXPECT_EQ(node_a_.engine->timing().drift_us, kProofDriftUs);
     EXPECT_FALSE(node_a_.engine->timing().spent);
-    EXPECT_EQ(HearTimed(node_a_, NextSuperframe(5), 5, 60),
+    EXPECT_EQ(HearTimed(node_a_, NextSuperframe(5), 5, 15),
               BeaconVerdict::kFollow);
 }
 
@@ -1328,50 +1761,134 @@ TEST_F(SecurityEngineTest, JoinUnderANewChallengeRenewsTheBudget) {
 // sleep neither renews it nor uses it up.
 TEST_F(SecurityEngineTest, BudgetGoesOnAcrossASleep) {
     FormNetwork();
-    EXPECT_EQ(HearTimed(node_a_, NextSuperframe(3), 3, 60, 7),
+    EXPECT_EQ(HearTimed(node_a_, NextSuperframe(3), 3, 15, 7000),
               BeaconVerdict::kFollow);
-    node_a_.engine->AddTimingDrift(5);
+    node_a_.engine->AddTimingDrift(5000);
     const auto snapshot = node_a_.engine->Capture();
     node_a_.Boot();
     SecurityEngine::Schedule schedule = Sched(3);
-    schedule.superframe_start_ms += 60;
+    schedule.superframe_start_ms += 15;
     ASSERT_TRUE(node_a_.engine->Restore(snapshot, kNetworkId, 0, schedule));
-    EXPECT_EQ(node_a_.engine->timing().shift_ms, 60);
-    EXPECT_EQ(node_a_.engine->timing().drift_ms, 12u);
+    EXPECT_EQ(node_a_.engine->timing().shift_ms, 15);
+    EXPECT_EQ(node_a_.engine->timing().drift_us, kProofDriftUs + 12000u);
     EXPECT_FALSE(node_a_.engine->timing().spent);
 
-    // 60 ms are used: 40 more are outside, the true beacon is followed
+    // 15 ms are used: 50 more are outside, the true beacon is followed
     const std::vector<uint8_t> beacon = NextSuperframe(4);
-    EXPECT_EQ(HearTimed(node_a_, beacon, 4, 60 + 50), BeaconVerdict::kRefuse);
+    EXPECT_EQ(HearTimed(node_a_, beacon, 4, 15 + 50), BeaconVerdict::kRefuse);
     EXPECT_EQ(HearTimed(node_a_, beacon, 4, 0), BeaconVerdict::kFollow);
     EXPECT_EQ(node_a_.engine->timing().shift_ms, 0);
 }
 
-// Rule B7 when the manager changes the superframe length: the superframes
-// since the last beacon had the old or the new length, and the nearest of
-// those places counts. Rule B7 on a tick counter that wraps is covered by
-// SecurityEngineTickWrapTest.
-TEST(TimingBound, SuperframeLengthChangeIsResolved) {
-    // 3 superframes since the anchor, the last 2 with 2500 ms
-    EXPECT_EQ(TimingOffsetMs(2000 + 2 * 2500, 3, 2000, 2500), 0);
-    EXPECT_EQ(TimingOffsetMs(2000 + 2 * 2500 + 30, 3, 2000, 2500), 30);
-    // The same length: plain difference
-    EXPECT_EQ(TimingOffsetMs(3 * 2000 - 15, 3, 2000, 2000), -15);
-    // A shorter superframe
-    EXPECT_EQ(TimingOffsetMs(1500, 1, 2000, 1500), 0);
+// Rule B7 for another manager or term. The second beacon of a candidate is
+// not judged by where it arrives: the node takes the schedule of the new
+// manager with a timing proof, wherever the beacon lies.
+TEST_F(SecurityEngineTest, SecondBeaconOfAnotherManagerAsksForAProof) {
+    FormOldNetwork();
+    // Node B takes the network over with a later term
+    ASSERT_TRUE(
+        node_b_.engine->StartTerm(kNetworkId, Sched(23), SuperframeStart(23)));
+    const std::vector<uint8_t> first = Beacon(node_b_, 23);
+    ASSERT_TRUE(
+        node_b_.engine->ManagerSuperframeStart(Sched(24), SuperframeStart(24)));
+    const std::vector<uint8_t> second = Beacon(node_b_, 24);
+    const auto snapshot = node_a_.engine->Capture();
+
+    // Where the second beacon lies against the node's schedule: in place,
+    // late, early, and more than half a superframe late
+    for (const int32_t place :
+         {0, 700, -700, static_cast<int32_t>(kSuperframeMs / 2 + 100)}) {
+        SCOPED_TRACE(place);
+        node_a_.Boot();
+        ASSERT_TRUE(
+            node_a_.engine->Restore(snapshot, kNetworkId, 0, Sched(20)));
+        ASSERT_EQ(HearTimed(node_a_, first, 23, 0), BeaconVerdict::kHold);
+        EXPECT_EQ(HearTimed(node_a_, second, 24, place),
+                  BeaconVerdict::kChallenge);
+        EXPECT_FALSE(node_a_.engine->gate().joined());
+        EXPECT_TRUE(node_a_.engine->gate().tentative());
+        EXPECT_EQ(node_a_.engine->member().owner, kNodeB);
+        EXPECT_EQ(node_a_.engine->GetStats().beacon_late, 0u);
+    }
 }
 
-// The numbers of the budget. E0 is the slot less the guard time, the bound
-// is E0 plus twice the drift, and the node joins again before twice the
-// drift passes one slot.
+// Rule B7 when the manager changes the superframe length. A length changes
+// only with the beacon that opens the superframe. After a beacon the node
+// followed, the next one is judged with the node's own length, exactly.
+// After missed beacons the lengths in between are not known: a shorter
+// announced length counts for every missed superframe, which is the
+// latest the beacon can be, and an early offset buys no lateness.
+TEST(TimingBound, SuperframeLengthChangeIsNeverCountedAsEarly) {
+    // One step: the node's own length, whatever the beacon announces
+    EXPECT_EQ(TimingOffsetMs(2000, 1, 2000, 1500).offset_ms, 0);
+    EXPECT_TRUE(TimingOffsetMs(2000, 1, 2000, 1500).exact);
+    EXPECT_EQ(TimingOffsetMs(2030, 1, 2000, 2500).offset_ms, 30);
+    // Three steps, the same length: plain difference, not exact
+    EXPECT_EQ(TimingOffsetMs(3 * 2000 - 15, 3, 2000, 2000).offset_ms, -15);
+    EXPECT_FALSE(TimingOffsetMs(3 * 2000 - 15, 3, 2000, 2000).exact);
+    // Three steps and a shorter length: both missed superframes count as
+    // short. A copy that arrives where three long ones would end is 1000 ms
+    // late.
+    EXPECT_EQ(TimingOffsetMs(3 * 2000, 3, 2000, 1500).offset_ms, 1000);
+    EXPECT_EQ(TimingOffsetMs(2000 + 2 * 1500, 3, 2000, 1500).offset_ms, 0);
+    // Three steps and a longer length: counted with the node's own
+    EXPECT_EQ(TimingOffsetMs(2000 + 2 * 2500, 3, 2000, 2500).offset_ms, 1000);
+
+    // What is booked
+    EXPECT_EQ(TimingBooked(TimingOffset{-15, true}), -15);
+    EXPECT_EQ(TimingBooked(TimingOffset{-15, false}), 0);
+    EXPECT_EQ(TimingBooked(TimingOffset{12, false}), 12);
+}
+
+// Rule B7 at a change of the superframe length behind a missed beacon. The
+// superframe got 300 ms shorter while the node missed a beacon. The true
+// beacon is followed. A copy that is 300 ms late, which is where the beacon
+// would lie had the length not changed, is refused.
+TEST_F(SecurityEngineTest, LengthChangeBehindAMissedBeaconIsNotEarly) {
+    FormNetwork();
+    constexpr uint32_t kShorterMs = kSuperframeMs - 300;
+    // Superframe 3 is missed and is 300 ms shorter. Beacon 4 lies 300 ms
+    // before the place two long superframes give.
+    NextSuperframe(3);
+    const std::vector<uint8_t> beacon4 = NextSuperframe(4);
+    EXPECT_EQ(HearTimed(node_a_, beacon4, 4, 0, 0, kShorterMs),
+              BeaconVerdict::kRefuse);
+    EXPECT_EQ(node_a_.engine->GetStats().beacon_late, 1u);
+    EXPECT_EQ(HearTimed(node_a_, beacon4, 4, -300, 0, kShorterMs),
+              BeaconVerdict::kFollow);
+    // The beacon was not early, so nothing is taken off the sum
+    EXPECT_EQ(node_a_.engine->timing().shift_ms, 0);
+}
+
+// Rule B7 after missed beacons with one length. Two changes of the length
+// that cancel leave the announced length as it was, so a beacon that looks
+// early after missed beacons is followed and lowers nothing.
+TEST_F(SecurityEngineTest, EarlyOffsetAfterMissedBeaconsBuysNoLateness) {
+    FormNetwork();
+    NextSuperframe(3);
+    EXPECT_EQ(HearTimed(node_a_, NextSuperframe(4), 4, -300),
+              BeaconVerdict::kFollow);
+    EXPECT_EQ(node_a_.engine->timing().shift_ms, 0);
+    // With no beacon missed the same offset is exact and is booked
+    EXPECT_EQ(HearTimed(node_a_, NextSuperframe(5), 5, -300 - 40),
+              BeaconVerdict::kFollow);
+    EXPECT_EQ(node_a_.engine->timing().shift_ms, -40);
+}
+
+// The numbers of the budget. The allowance is the guard time, the bound is
+// the allowance plus twice the drift, and the node joins again before
+// twice the drift passes one slot.
 TEST(TimingBound, BudgetNumbers) {
-    EXPECT_EQ(JoinTimingErrorMs(1000, 50), 950u);
-    EXPECT_EQ(TimingBudgetMaxMs(1000, 50), 1950u);
+    EXPECT_EQ(TimingAllowanceMs(50), 50u);
+    EXPECT_EQ(TimingBudgetMaxMs(1000, 50), 1050u);
     TimingState state;
-    state.drift_ms = 100;
-    EXPECT_EQ(LatenessBoundMs(state, 1000, 50), 1150u);
-    EXPECT_FALSE(TimingBudgetSpent(state, 400, 1000));
-    EXPECT_TRUE(TimingBudgetSpent(state, 401, 1000));
+    state.drift_us = 100000;
+    EXPECT_EQ(LatenessBoundMs(state, 50), 250u);
+    EXPECT_FALSE(TimingBudgetSpent(state, 400000, 1000));
+    EXPECT_TRUE(TimingBudgetSpent(state, 400001, 1000));
+    EXPECT_FALSE(TimingRenewalDue(state, 1000));
+    state.drift_us = 375001;
+    EXPECT_TRUE(TimingRenewalDue(state, 1000));
 
     // 40 ppm awake: 12,500 slot times between two renewals
     EXPECT_EQ(SuperframesPerRenewal(40, 1), 12500u);
@@ -1379,10 +1896,41 @@ TEST(TimingBound, BudgetNumbers) {
     EXPECT_EQ(SuperframesPerRenewal(40, 44), 284u);
     // A sleep clock of 3000 ppm lasts 3 superframes of 44 slots
     EXPECT_EQ(SuperframesPerRenewal(3000, 44), 3u);
-    EXPECT_EQ(ClockDriftMs(1000000, 0, 3000), 40u);
+    EXPECT_EQ(ClockDriftUs(1000000, 0, 3000), 40000u);
     // Asleep: the sleep clock and the manager's crystal
-    EXPECT_EQ(ClockDriftMs(0, 1000000, 3000), 3020u);
+    EXPECT_EQ(ClockDriftUs(0, 1000000, 3000), 3020000u);
+    // A fraction of a microsecond counts as one
+    EXPECT_EQ(ClockDriftUs(1, 0, 0), 1u);
     EXPECT_EQ(SleepClockErrorPpm(20), 40u);
+}
+
+// The echo of a timing proof on air: offset, age and distance in 6 bytes
+TEST(TimingProof, EchoBytesAndTheProvenSlot) {
+    TimingEcho echo;
+    echo.rx_offset_ms = 0x0123;
+    echo.age_ms = 0x00ABCDEF;
+    echo.distance = 3;
+    const auto bytes = EncodeTimingEcho(echo);
+    EXPECT_EQ(std::vector<uint8_t>(bytes.begin(), bytes.end()),
+              Hex("2301EFCDAB03"));
+    const TimingEcho read = DecodeTimingEcho(bytes.data());
+    EXPECT_EQ(read.rx_offset_ms, echo.rx_offset_ms);
+    EXPECT_EQ(read.age_ms, echo.age_ms);
+    EXPECT_EQ(read.distance, echo.distance);
+
+    // A request sent at tick 10,000 was heard 45 ms into the sponsor's
+    // slot. The answer left 1,234 ms later: 1,279 ms after that slot
+    // started, in the twelfth slot of 100 ms after it.
+    TimingEcho measured;
+    measured.rx_offset_ms = 45;
+    measured.age_ms = 1234;
+    EXPECT_EQ(ProvenSlotStartMs(10000, measured, 100), 10000u - 45u + 1200u);
+    // An answer that arrives 300 ms after it left
+    EXPECT_EQ(AnswerDelayMs(10000, 10000 + 1234 + 300, measured), 300);
+    // The tick counter may wrap between request and answer
+    EXPECT_EQ(ProvenSlotStartMs(0xFFFFFFF0u, measured, 100),
+              0xFFFFFFF0u - 45u + 1200u);
+    EXPECT_EQ(AnswerDelayMs(0xFFFFFFF0u, 0xFFFFFFF0u + 1234u, measured), 0);
 }
 
 // A beacon without the PROTECTED layout is never sealed
@@ -1930,6 +2478,45 @@ TEST_F(SecurityEngineTickWrapTest, NetworkRunsAcrossTheWrapOfTheTickCounter) {
     EXPECT_EQ(Receive(manager_, back.frame, 6, 10), OpenStatus::kAccepted);
 }
 
+// Rules B7 and B8 across the wrap of the tick counter: the timing proof
+// and the lateness of a beacon are differences of ticks, so they are the
+// same before, across and after the wrap.
+TEST_F(SecurityEngineTickWrapTest, TimingBudgetAndProofCrossTheWrap) {
+    FormNetwork();
+    ASSERT_LT(SuperframeStart(4), SuperframeStart(3)) << "no wrap";
+    ASSERT_GT(At(3, 8), At(3, 12)) << "the wrap is not inside superframe 3";
+    const std::vector<uint8_t> beacon3 = NextSuperframe(3);
+
+    // A proof whose request leaves before the wrap and whose answer comes
+    // after it
+    ASSERT_EQ(HearBeacon(node_b_, beacon3, 3).verdict, BeaconVerdict::kFollow);
+    node_b_.engine->SetDistanceToManager(1);
+    ASSERT_TRUE(node_b_.engine->TakeTimingProof().has_value());
+    const std::optional<uint32_t> challenge =
+        node_b_.engine->NewJoinChallenge();
+    ASSERT_TRUE(challenge.has_value());
+    Sent request =
+        Send(node_b_,
+             PlainJoinRequest(kManager, kNodeB, kManager, 0, *challenge), 3, 8);
+    ASSERT_EQ(request.status, SealStatus::kSealed);
+    ASSERT_EQ(Receive(manager_, request.frame, 3, 8), OpenStatus::kAccepted);
+    Sent answer = Send(manager_, PlainJoinResponse(kNodeB, kManager, 0), 3, 12);
+    ASSERT_EQ(answer.status, SealStatus::kSealed);
+    ASSERT_EQ(Receive(node_b_, answer.frame, 3, 12), OpenStatus::kAccepted);
+    const std::optional<ProvenTiming> proof = node_b_.engine->TakeTimingProof();
+    ASSERT_TRUE(proof.has_value());
+    EXPECT_EQ(proof->lateness_ms, 0);
+    EXPECT_EQ(proof->superframe_start_ms, SuperframeStart(3));
+
+    // The budget: superframe 3 starts before the wrap, superframe 4 after
+    EXPECT_EQ(HearTimed(node_a_, beacon3, 3, 12), BeaconVerdict::kFollow);
+    EXPECT_EQ(node_a_.engine->timing().shift_ms, 12);
+    const std::vector<uint8_t> beacon4 = NextSuperframe(4);
+    EXPECT_EQ(HearTimed(node_a_, beacon4, 4, 12 + 30), BeaconVerdict::kRefuse);
+    EXPECT_EQ(HearTimed(node_a_, beacon4, 4, 12 + 8), BeaconVerdict::kFollow);
+    EXPECT_EQ(node_a_.engine->timing().shift_ms, 20);
+}
+
 // --- Cold boot --------------------------------------------------------------
 
 // Section 13 test 11. Lean: risk_slot_cold_boot_recorded_beacon,
@@ -2037,7 +2624,9 @@ TEST(SecurityEngineRecord, ReplacedRecordStartsFromARandomBootNumber) {
         ASSERT_TRUE(engine.Init(test::kVectorNetworkKey, true, random));
         SecurityRecord record;
         ASSERT_TRUE(node.store->Load(record));
-        EXPECT_EQ(record.boot_number, random & 0x00FFFFFFu);
+        // The lower half of the boot numbers, so the node has millions of
+        // restarts left
+        EXPECT_EQ(record.boot_number, random & 0x007FFFFFu);
         const std::optional<uint32_t> challenge = engine.NewJoinChallenge();
         ASSERT_TRUE(challenge.has_value());
         challenges.push_back(*challenge);
