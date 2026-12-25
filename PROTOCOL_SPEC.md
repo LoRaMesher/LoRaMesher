@@ -619,6 +619,15 @@ struct SyncBeaconHeader {
 
 **Node Count**: The `node_count` field carries the Network Manager's authoritative count of control slots needed. All nodes use this value to determine `allocated_control_slots` in their slot frame, replacing the previous independent computation `max(routing_table.size(), my_control_slot_index + 1)`. This ensures all nodes agree on the slot frame structure regardless of their routing table view. The NM computes this as `max_assigned_control_slot_index + 1`.
 
+**Depth**: The `max_hops` field of a beacon carries the depth of the network, which sets the sync band (`max_hops + 1` slots) and with it the superframe length. The Network Manager computes it at every superframe start from one counted hop count per node with an active route:
+
+- A node that has no counted hop count yet counts with the hop count of its route at once, and so does a node whose route got shorter.
+- A node whose route got longer keeps its counted hop count until the route has been longer for `R` superframe starts in a row, where `R = route_timeout_ms / superframe duration + 1`, at least 4 and at most 32. A route to a node that is out of reach climbs for about one route timeout before it is removed (Section 4.1.2), so this is the time after which a longer route is a node that moved.
+- A node whose route expired keeps its counted hop count for `R` superframe starts without counting towards the depth, so the same node coming back is not taken for a new one.
+- An entry that holds the manager's own control slot index is the entry of a previous manager and does not count.
+
+The depth is the largest counted hop count. A larger depth is announced at once. A smaller depth is announced after it has been smaller for 8 superframe starts in a row, at the largest value seen in that time. The counted hop counts are kept in RAM and start empty when a node creates or takes over a network.
+
 **Receiver validation**: A node discards a received beacon as a whole, adopting none of its fields, when `slot_duration_ms` is 0, when `max_hops` exceeds the protocol hop limit (16), when `total_slots` exceeds the largest superframe the node can schedule (Section 5.1), or when `total_slots` is non-zero and smaller than `max_hops + 1`.
 
 #### 3.2.5 NM Election Messages
