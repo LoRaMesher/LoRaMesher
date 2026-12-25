@@ -467,6 +467,20 @@ Result NetworkService::ProcessRoutingTableMessage(const BaseMessage& message,
         auto node = routing_table_->FindNode(address);
         return node && node->IsDirectNeighbor();
     };
+    // A control slot at or beyond the announced control band means the
+    // band has grown since the sync beacon this member follows
+    if (state_ == ProtocolState::NORMAL_OPERATION) {
+        const uint8_t announced = beacon_node_count_;
+        bool beyond_band = source_control_slot_index != 0xFF &&
+                           source_control_slot_index >= announced;
+        for (const auto& entry : entries) {
+            beyond_band |= entry.control_slot_index != 0xFF &&
+                           entry.control_slot_index >= announced;
+        }
+        if (beyond_band) {
+            NoteLayoutInMotion();
+        }
+    }
     for (const auto& entry : entries) {
         if (entry.control_slot_index != 0xFF &&
             !is_active_neighbour(entry.destination)) {
@@ -1072,6 +1086,13 @@ bool NetworkService::HeardSyncBeaconThisSuperframe() const {
     return ReceivedSyncBeaconWithin(
         superframe_service_->GetTimeSinceSuperframeStart() +
         superframe_service_->GetSuperframeDuration() / 2);
+}
+
+bool NetworkService::MayTransmitInDataSlots() const {
+    if (state_ != ProtocolState::NORMAL_OPERATION) {
+        return true;
+    }
+    return layout_unsettled_beacons_ == 0 || HeardSyncBeaconThisSuperframe();
 }
 
 bool NetworkService::ReceivedSyncBeaconWithin(uint32_t window_ms) const {
@@ -1949,6 +1970,12 @@ Result NetworkService::ProcessJoinRequest(const BaseMessage& message,
     // beacon of another one, so the state decides as well.
     if (state_ != ProtocolState::NETWORK_MANAGER ||
         network_manager_ != node_address_) {
+        // A join to this node's network adds a control slot at one of the
+        // next superframe starts
+        if (state_ == ProtocolState::NORMAL_OPERATION &&
+            join_request_opt->GetDestination() == network_manager_) {
+            NoteLayoutInMotion();
+        }
         // If we are the designated sponsor, forward to network manager via routing table
         if (sponsor_address != 0 && sponsor_address == node_address_ &&
             next_hop == node_address_) {
@@ -2189,6 +2216,14 @@ Result NetworkService::ProcessJoinResponse(const BaseMessage& message,
     auto target_address = join_response_opt->GetHeader().GetTargetAddress();
     auto dest = message.GetDestination();
 
+    // The manager admitted a node: its control slot is added at the
+    // manager's next superframe start
+    if (state_ == ProtocolState::NORMAL_OPERATION &&
+        message.GetSource() == network_manager_ &&
+        join_response_opt->GetStatus() == JoinResponseStatus::ACCEPTED) {
+        NoteLayoutInMotion();
+    }
+
     // Print debug info
     LOG_DEBUG("Processing JOIN_RESPONSE from 0x%04X to 0x%04X (target: 0x%04X)",
               message.GetSource(), dest, target_address);
@@ -2245,6 +2280,7 @@ Result NetworkService::ProcessJoinResponse(const BaseMessage& message,
         // Store the assigned control slot index
         my_control_slot_index_ = join_response_opt->GetControlSlotIndex();
         ResetJoinRounds();
+        NoteLayoutInMotion();
         settled_superframes_ = 0;
         beacons_since_join_ = 0;
         MarkSlotTableDirty();
@@ -3444,6 +3480,7 @@ Result NetworkService::ProcessSyncBeacon(const BaseMessage& message,
     {
         std::lock_guard<std::mutex> lock(network_mutex_);
         bool params_changed = false;
+        bool layout_changed = false;
 
         // Update network manager from the sync beacon header
         AddressType beacon_nm = sync_beacon.GetNetworkManager();
@@ -3477,6 +3514,7 @@ Result NetworkService::ProcessSyncBeacon(const BaseMessage& message,
         if (beacon_max_hops != current_network_depth_) {
             SetMaxHopCount(beacon_max_hops);
             params_changed = true;
+            layout_changed = true;
             LOG_DEBUG("Updated network max_hops to %d from sync beacon",
                       current_network_depth_);
         }
@@ -3488,6 +3526,7 @@ Result NetworkService::ProcessSyncBeacon(const BaseMessage& message,
             total_slots != number_of_slots_per_superframe_) {
             SetNumberOfSlotsPerSuperframe(total_slots);
             params_changed = true;
+            layout_changed = true;
             LOG_DEBUG(
                 "Updated number_of_slots_per_superframe_ to %d from sync "
                 "beacon",
@@ -3501,12 +3540,20 @@ Result NetworkService::ProcessSyncBeacon(const BaseMessage& message,
         if (node_count != beacon_node_count_) {
             beacon_node_count_ = node_count;
             params_changed = true;
+            layout_changed = true;
             LOG_DEBUG("Updated beacon_node_count_ to %d from sync beacon",
                       beacon_node_count_);
         }
 
         if (params_changed) {
             MarkSlotTableDirty();
+        }
+        if (layout_changed) {
+            // More changes tend to follow, and a member that misses the
+            // beacon of one of them would lay out its data band wrongly
+            NoteLayoutInMotion();
+        } else if (layout_unsettled_beacons_ > 0) {
+            --layout_unsettled_beacons_;
         }
     }
 
@@ -4133,6 +4180,7 @@ void NetworkService::ResetNetworkState() {
     pending_slot_table_rebuild_ = false;
     awaiting_resync_ = false;
     ResetJoinRounds();
+    layout_unsettled_beacons_ = 0;
     settled_superframes_ = 0;
     relayed_joiner_ = 0;
     sleep_tally_ = {};

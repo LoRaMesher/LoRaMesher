@@ -409,6 +409,29 @@ class NetworkService : public INetworkService {
     bool ReceivedSyncBeaconWithin(uint32_t window_ms) const;
 
     /**
+     * @brief Whether this node may transmit in its data slots now
+     *
+     * The data band starts after one control slot per announced node, so a
+     * member lays it out from the node count, the depth and the superframe
+     * length of the last sync beacon it followed. While that layout is in
+     * motion (see kLayoutSettleBeacons) a member uses its data slots only
+     * in a superframe whose sync beacon it received. A member whose layout
+     * is settled uses them without the beacon as well. The Network Manager
+     * announces the layout itself and is not restricted.
+     *
+     * @return false if the data slots of this superframe must stay unused
+     */
+    bool MayTransmitInDataSlots() const;
+
+    /**
+     * @brief Unchanged sync beacons still needed before the layout counts
+     *        as settled (0 = settled)
+     */
+    uint8_t GetLayoutUnsettledBeacons() const {
+        return layout_unsettled_beacons_;
+    }
+
+    /**
      * @brief Reason the MCU must stay awake now, if any
      *
      * Sleep makes the clock drift, so the node stays awake while it, or a
@@ -1827,6 +1850,20 @@ class NetworkService : public INetworkService {
     /// Sync beacons received as a member since joining (saturating at
     /// kJoinAnnounceBeacons)
     std::atomic<uint8_t> beacons_since_join_{kJoinAnnounceBeacons};
+    /// Sync beacons that must confirm the layout before it counts as
+    /// settled again, after a beacon changed it or a join was heard: the
+    /// manager applies a join at one of its next superframe starts, and
+    /// joins tend to follow each other. Counted in beacons, not in
+    /// superframes, so a member that hears no beacon stays unsettled
+    static constexpr uint8_t kLayoutSettleBeacons = 2;
+    /// Beacons still needed (0 = the layout is settled)
+    std::atomic<uint8_t> layout_unsettled_beacons_{0};
+
+    /// Start the time in which the layout counts as in motion
+    void NoteLayoutInMotion() {
+        layout_unsettled_beacons_ = kLayoutSettleBeacons;
+    }
+
     /// Joiner whose join this node relays (0 = none)
     AddressType relayed_joiner_ = 0;
     /// Tick count when the hold for a relayed join ends
