@@ -18,15 +18,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   the network and the superframe length. A node now takes a route from a
   routing table message only if it is feasible (PROTOCOL_SPEC Section 4.2):
   not longer than the shortest path the node has held, or measured by the
-  advertising neighbour itself, or longer by n hops after the node has had
-  no route for n times 1.5 route timeouts.
+  advertising neighbour itself, or longer, after the node has had no route
+  for 1.5 route timeouts. A node without a route that refuses an offered
+  one logs `No route to 0x....: N hops offered by 0x...., N held, waited N
+  of N s`, at most once a minute.
 
 ### Changed
 - A node no longer moves from a path to a longer one of better link
   quality unless the neighbour that offers it reaches the destination
   directly. A node whose only way round a lost link is longer takes it 1.5
-  route timeouts per extra hop after its route expired (it took it at
-  once).
+  route timeouts after its route expired (it took it at once).
 - When the Network Manager a node follows changes, the multi-hop routes
   whose next hop is the old manager become inactive at once (they stayed
   until the route timeout). The node takes another path to these
