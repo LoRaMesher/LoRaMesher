@@ -292,7 +292,8 @@ OpenStatus Receive(TestNode& node, const std::vector<uint8_t>& frame,
     node.engine->StartSlot();
     const OpenStatus status = node.engine->Open(
         copy, At(index, slot, offset) + kAirtimeMs, kAirtimeMs, kCap);
-    if (status == OpenStatus::kAccepted && plain_out) {
+    if (plain_out) {
+        // The buffer as the engine left it, also for a frame it refused
         *plain_out = copy;
     }
     return status;
@@ -626,7 +627,16 @@ TEST_F(SecurityEngineTest, AnswerForAnotherNodesChallengeIsRefused) {
     // Node A waits for an answer of its own. The destination of this one
     // is encrypted and its tag was made with node B's challenge: it does
     // not verify, is ignored and is no failed check (rule R2.2).
-    EXPECT_EQ(Receive(node_a_, answer.frame, 0, 4), OpenStatus::kIgnored);
+    std::vector<uint8_t> left;
+    EXPECT_EQ(Receive(node_a_, answer.frame, 0, 4, 10, &left),
+              OpenStatus::kIgnored);
+    // Nothing of the decrypted answer is left in the buffer
+    ASSERT_EQ(left.size(), answer.frame.size());
+    for (size_t i = 0; i + kTagSize < left.size(); ++i) {
+        if (i != 4 && i != 5) {
+            EXPECT_EQ(left[i], 0u) << "byte " << i;
+        }
+    }
     EXPECT_EQ(node_a_.engine->GetStats().join_other_answers, 1u);
     EXPECT_EQ(node_a_.engine->GetStats().rx_auth_failed, 0u);
     EXPECT_EQ(node_a_.engine->GetStats().fail_count, 0u);
@@ -652,6 +662,40 @@ TEST_F(SecurityEngineTest, AnswerForAnotherNodesChallengeIsRefused) {
 
     // Node B accepts it
     EXPECT_EQ(Receive(node_b_, answer.frame, 0, 4), OpenStatus::kAccepted);
+}
+
+// Rule E3: a final answer that verifies with the challenge of this node and
+// names another destination is refused after the tag. Lean: not modelled.
+TEST_F(SecurityEngineTest, AnswerWithThisChallengeForAnotherAddressIsRefused) {
+    const std::vector<uint8_t> beacon = NextSuperframe(0);
+    ASSERT_EQ(HearBeacon(node_a_, beacon, 0).verdict, BeaconVerdict::kFollow);
+    const std::optional<uint32_t> challenge =
+        node_a_.engine->NewJoinChallenge();
+    ASSERT_TRUE(challenge.has_value());
+    Sent request =
+        Send(node_a_,
+             PlainJoinRequest(kManager, kNodeA, kManager, 0, *challenge), 0, 3);
+    ASSERT_EQ(Receive(manager_, request.frame, 0, 3), OpenStatus::kAccepted);
+    Sent answer = Send(manager_, PlainJoinResponse(kNodeA, kManager, 0), 0, 4);
+    ASSERT_EQ(answer.status, SealStatus::kSealed);
+
+    // A holder of the key seals the same answer for node B with the
+    // challenge of node A
+    const auto challenge_bytes = EncodeChallenge(*challenge);
+    const std::vector<uint8_t> for_b = RemadeFrame(
+        answer.frame,
+        FrameContext(MakeNetTime(1, 0), 4, TagDomain::kFinalJoinResponse),
+        [](std::vector<uint8_t>& frame) {
+            frame[0] = static_cast<uint8_t>(kNodeB & 0xFF);
+            frame[1] = static_cast<uint8_t>(kNodeB >> 8);
+        },
+        challenge_bytes);
+    EXPECT_EQ(Receive(node_a_, for_b, 0, 4), OpenStatus::kMalformed);
+    EXPECT_FALSE(node_a_.engine->gate().joined());
+    EXPECT_EQ(node_a_.engine->GetStats().join_other_answers, 0u);
+
+    // The true answer is still taken
+    EXPECT_EQ(Receive(node_a_, answer.frame, 0, 4), OpenStatus::kAccepted);
 }
 
 // --- Frames -----------------------------------------------------------------
