@@ -1924,6 +1924,8 @@ for (hop_layer = 0; hop_layer < max_hops; hop_layer++) {
 - **Controlled same-hop collisions**: LoRa's capture effect handles simultaneous same-hop forwards
 - **Predictable timing**: Each hop knows when to forward based on distance from Network Manager
 
+> **`my_hop_distance`**: The hop count of the node's active route to the Network Manager. A node without an active route (it has just joined through a sponsor, or its route timed out and it waits for another) takes the `hop_count` of the sync beacon it follows plus one, so it listens in the slot that beacon is sent in and forwards in the next. The value follows every accepted beacon. Only a node that has no active route and has accepted no beacon since it last reset its network state falls back to the hop count of an inactive entry of the manager, and to 1 without one. The same distance scales the election listen window (Section 5.9).
+
 > **Forwarding eligibility**: While slot assignment uses strict hop-layer matching (TX only in `my_hop_distance` slot), forwarding eligibility is broader: a node forwards any received sync beacon where `beacon_hop_count < max_hops`. The rate limiter (one beacon per superframe/2) ensures only the first-heard beacon is processed, making hop-layer filtering unnecessary and supporting mobile nodes whose routing-table distance may be stale. The forwarded beacon's hop count is set to `beacon_hop_count + 1`, reflecting the actual number of hops traveled.
 
 #### 5.5.3 Intra-Slot Collision Mitigation (Subslot Scheduling)
