@@ -1565,6 +1565,88 @@ TEST_F(SecurityEngineTest, RequestThatArrivesLatePutsTheNodeEarlier) {
     EXPECT_EQ(proof->lateness_ms, 40);
 }
 
+// Rule B8. An answer cannot arrive before it was sent. An answer whose age
+// is longer than the time the node waited for it is refused, and the node
+// does not join.
+TEST_F(SecurityEngineTest, AnswerOlderThanTheWaitIsRefused) {
+    const std::vector<uint8_t> beacon0 = NextSuperframe(0);
+    ASSERT_EQ(HearBeacon(node_a_, beacon0, 0).verdict, BeaconVerdict::kFollow);
+    const std::optional<uint32_t> challenge =
+        node_a_.engine->NewJoinChallenge();
+    ASSERT_TRUE(challenge.has_value());
+    Sent request =
+        Send(node_a_,
+             PlainJoinRequest(kManager, kNodeA, kManager, 0, *challenge), 0, 3);
+    ASSERT_EQ(request.status, SealStatus::kSealed);
+    ASSERT_EQ(Receive(manager_, request.frame, 0, 3), OpenStatus::kAccepted);
+    const std::vector<uint8_t> beacon1 = NextSuperframe(1);
+    Sent answer = Send(manager_, PlainJoinResponse(kNodeA, kManager, 0), 1, 4);
+    ASSERT_EQ(answer.status, SealStatus::kSealed);
+
+    // The node's schedule is 500 ms early when the answer comes, so the
+    // answer is in the slot of its stamp 500 ms before the sponsor sent it
+    g_base_ms -= 500;
+    ASSERT_EQ(HearBeacon(node_a_, beacon1, 1).verdict, BeaconVerdict::kFollow);
+    const uint32_t calls = FrameTagger::TotalCmacCalls();
+    EXPECT_EQ(Receive(node_a_, answer.frame, 1, 4), OpenStatus::kGateRefused);
+    g_base_ms += 500;
+    // The tag was checked and is good: the timing is what does not fit
+    EXPECT_EQ(FrameTagger::TotalCmacCalls(), calls + 1);
+    EXPECT_EQ(node_a_.engine->GetStats().rx_auth_failed, 0u);
+    EXPECT_EQ(node_a_.engine->GetStats().timing_proof_refused, 1u);
+    EXPECT_FALSE(node_a_.engine->gate().joined());
+    EXPECT_FALSE(node_a_.engine->TakeTimingProof().has_value());
+}
+
+// Rule B8 on the air. The last hop of a join answer has the timing proof
+// and every other hop has none. A frame with the other length is refused
+// before the tag check, so an answer without a proof never joins a node.
+TEST_F(SecurityEngineTest, JoinAnswerWithTheWrongShapeIsRefusedBeforeTheTag) {
+    FormNetwork();
+    TestNode joiner(kNodeC);
+    joiner.Boot();
+    const std::vector<uint8_t> beacon = NextSuperframe(3);
+    ASSERT_EQ(HearBeacon(node_a_, beacon, 3).verdict, BeaconVerdict::kFollow);
+    ASSERT_EQ(HearBeacon(joiner, beacon, 3).verdict, BeaconVerdict::kFollow);
+    const std::optional<uint32_t> challenge = joiner.engine->NewJoinChallenge();
+    ASSERT_TRUE(challenge.has_value());
+    Sent request =
+        Send(joiner, PlainJoinRequest(kManager, kNodeC, kNodeA, 0, *challenge),
+             3, 5);
+    ASSERT_EQ(request.status, SealStatus::kSealed);
+    ASSERT_EQ(Receive(node_a_, request.frame, 3, 5), OpenStatus::kAccepted);
+
+    // The answer on its way to the sponsor: 19 bytes, no proof
+    Sent relayed =
+        Send(manager_, PlainJoinResponse(kNodeA, kManager, kNodeC), 3, 8);
+    ASSERT_EQ(relayed.status, SealStatus::kSealed);
+    ASSERT_EQ(relayed.frame.size(), 19u);
+    // Addressed to the joiner as it is, it would be a final answer without
+    // a proof
+    std::vector<uint8_t> without_proof = relayed.frame;
+    without_proof[0] = static_cast<uint8_t>(kNodeC & 0xFF);
+    without_proof[1] = static_cast<uint8_t>(kNodeC >> 8);
+    const uint32_t calls = FrameTagger::TotalCmacCalls();
+    EXPECT_EQ(Receive(joiner, without_proof, 3, 8), OpenStatus::kMalformed);
+    EXPECT_EQ(FrameTagger::TotalCmacCalls(), calls);
+
+    // The final answer: 25 bytes. Addressed to another node it would be a
+    // relayed answer with a proof.
+    Sent answer =
+        Send(node_a_, PlainJoinResponse(kNodeC, kManager, kNodeC), 3, 9);
+    ASSERT_EQ(answer.status, SealStatus::kSealed);
+    ASSERT_EQ(answer.frame.size(), 25u);
+    std::vector<uint8_t> readdressed = answer.frame;
+    readdressed[0] = static_cast<uint8_t>(kNodeB & 0xFF);
+    readdressed[1] = static_cast<uint8_t>(kNodeB >> 8);
+    const uint32_t calls_sealed = FrameTagger::TotalCmacCalls();
+    EXPECT_EQ(Receive(node_b_, readdressed, 3, 9), OpenStatus::kMalformed);
+    EXPECT_EQ(FrameTagger::TotalCmacCalls(), calls_sealed);
+    EXPECT_FALSE(joiner.engine->gate().joined());
+    EXPECT_EQ(Receive(joiner, answer.frame, 3, 9), OpenStatus::kAccepted);
+    EXPECT_TRUE(joiner.engine->gate().joined());
+}
+
 // Rule B8. A challenge leaves once: the tick of the request is the tick
 // the sponsor measured.
 TEST_F(SecurityEngineTest, ChallengeIsSealedOnce) {

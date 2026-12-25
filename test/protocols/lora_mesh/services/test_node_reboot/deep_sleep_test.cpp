@@ -711,6 +711,53 @@ TEST_P(DeepSleepTest, SnapshotThatCannotBeErasedKeepsTheNodeSilent) {
         << DescribeNetwork(nodes);
 }
 
+// A snapshot that is still in the store after the erase at a wake could be
+// applied at a later wake too. In authenticated mode the node does not
+// resume from it: it starts cold, joins again and does not deep-sleep
+// until the erase works. With the mode off the node resumes as before.
+TEST_P(DeepSleepTest, SnapshotStillStoredAtAWakeIsNotResumed) {
+    auto nodes = FormNetwork(GetParam());
+    ASSERT_FALSE(HasFatalFailure());
+    ASSERT_TRUE(WaitForResumes(nodes, 1)) << DescribeNetwork(nodes);
+    TestNode& manager = *nodes.front();
+    TestNode& member = *nodes.back();
+    LimitedStateStore& store = *stores_.at(member.address);
+
+    store.RefuseClears(true);
+    const size_t resumed = CountOf(resumed_boots_, member.address);
+    const size_t fallback = CountOf(fallback_boots_, member.address);
+    if (GetParam().authenticated) {
+        ASSERT_TRUE(AdvanceTime(
+            superframe_ms_ * 4, superframe_ms_ * 4, kStepMs, 0,
+            [&]() {
+                return CountOf(fallback_boots_, member.address) > fallback;
+            }))
+            << DescribeNetwork(nodes);
+        EXPECT_EQ(CountOf(resumed_boots_, member.address), resumed);
+        // The node holds the snapshot: it does not sleep on it again
+        const size_t sleeps = CountOf(deep_sleeps_, member.address);
+        AdvanceTime(superframe_ms_ * 6, superframe_ms_ * 6, kStepMs, 0,
+                    []() { return false; });
+        EXPECT_EQ(CountOf(resumed_boots_, member.address), resumed);
+        EXPECT_EQ(CountOf(deep_sleeps_, member.address), sleeps);
+        EXPECT_FALSE(IsSleeping(member));
+    } else {
+        ASSERT_TRUE(AdvanceTime(
+            superframe_ms_ * 4, superframe_ms_ * 4, kStepMs, 0,
+            [&]() {
+                return CountOf(resumed_boots_, member.address) > resumed;
+            }))
+            << DescribeNetwork(nodes);
+        EXPECT_EQ(CountOf(fallback_boots_, member.address), fallback);
+    }
+
+    store.RefuseClears(false);
+    ASSERT_TRUE(WaitForHealthyNetwork(
+        nodes, manager.address, RecoveryBudgetMs(nodes), formed_network_id_))
+        << DescribeNetwork(nodes);
+    EXPECT_TRUE(unexpected_managers_.empty());
+}
+
 TEST_P(DeepSleepTest, LateWakeFallsBackToRejoining) {
     auto nodes = FormNetwork(GetParam());
     ASSERT_FALSE(HasFatalFailure());

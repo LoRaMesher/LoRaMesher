@@ -7,6 +7,7 @@
 #include <gtest/gtest.h>
 
 #include <memory>
+#include <string>
 #include <utility>
 #include <vector>
 
@@ -487,6 +488,46 @@ TEST_F(AuthenticatedBeaconServiceTest, UsedUpBudgetLeadsToAJoinAndAnEvent) {
     EXPECT_EQ(events[0].first, security::SecurityEvent::kTimingBudgetRenewal);
     EXPECT_LE(events[0].second,
               security::TimingBudgetMaxMs(kSlotMs, config_.guard_time_ms));
+}
+
+/**
+ * The answer to a timing renewal is timed on the node's tick counter from
+ * the request on, and a deep sleep ends that count. So a member holds its
+ * sleeps for two superframes after each renewal request, and sleeps again
+ * until it sends the next one.
+ */
+TEST_F(AuthenticatedBeaconServiceTest, MemberHoldsItsSleepsForARenewalAnswer) {
+    service_->SetAwakeClockTolerancePpm(1000);
+    const uint32_t first_request =
+        3 * security::SuperframesPerRenewal(1000, kTotalSlots) / 4 + 1;
+
+    std::vector<bool> held;
+    for (uint32_t superframe = 1; superframe <= first_request + 5;
+         ++superframe) {
+        NextSuperframe();
+        mock_->advanceTime(kInBandMs + 10);
+        ASSERT_TRUE(Receive(Beacon(TimeNow())));
+        ASSERT_EQ(service_->GetState(), ProtocolState::NORMAL_OPERATION);
+        const char* hold = service_->GetSleepHold();
+        if (superframe + 1 >= first_request && hold) {
+            EXPECT_STREQ(hold, "renewing the timing proof") << superframe;
+        }
+        held.push_back(hold != nullptr &&
+                       std::string(hold) == "renewing the timing proof");
+        EXPECT_EQ(message_queue_->HasMessage(MessageType::JOIN_REQUEST),
+                  superframe >= first_request)
+            << superframe;
+    }
+    // Free to sleep until the request, awake for two superframes after it,
+    // free for two, and awake again from the request that follows
+    const std::vector<bool> expected_tail = {false, true, true, false,
+                                             false, true, true};
+    ASSERT_GE(held.size(), expected_tail.size());
+    EXPECT_EQ(std::vector<bool>(held.end() - expected_tail.size(), held.end()),
+              expected_tail);
+    for (size_t i = 0; i + expected_tail.size() < held.size(); ++i) {
+        EXPECT_FALSE(held[i]) << i;
+    }
 }
 
 /**
