@@ -146,6 +146,9 @@ class SecurityEngine {
     /// Counts a renewal request the node sent
     void CountRenewalAsked() { Count(&SecurityStats::timing_renewals_asked); }
 
+    /// Counts a frame kept queued because its slot was too far gone
+    void CountTxLateStart() { Count(&SecurityStats::tx_late_start); }
+
     /// Init() replaced a record that could not be decoded
     bool RecordWasReplaced() const { return record_replaced_; }
 
@@ -591,6 +594,8 @@ class SecurityEngine {
     bool PrepareChallenge() { return false; }
 
     void CountRenewalAsked() {}
+
+    void CountTxLateStart() {}
 
     void ReportNoTermLeft() {}
 

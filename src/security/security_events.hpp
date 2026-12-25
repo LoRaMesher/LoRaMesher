@@ -67,6 +67,9 @@ struct SecurityStats {
     /// Frames that started too long after the start of a slot with one
     /// sender, refused before the tag check
     uint32_t rx_late_start = 0;
+    /// Frames this node kept queued because it got to send them later in
+    /// its slot than a receiver accepts
+    uint32_t tx_late_start = 0;
     /// Renewals of the timing budget by a member that stayed in its network
     uint32_t timing_renewals = 0;
     /// Renewal requests the member sent

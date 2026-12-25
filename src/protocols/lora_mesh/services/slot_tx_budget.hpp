@@ -38,6 +38,28 @@ inline constexpr bool FitsInSlot(uint32_t time_in_slot_ms, uint32_t guard_ms,
            slot_ms;
 }
 
+/**
+ * @brief Latest start of a transmission in a slot with one sender, on the
+ * sender's own clock
+ *
+ * The sender waits one guard time after its slot start and may start up to
+ * kTxStartLatencyBudgetMs later. A receiver allows one more guard time for
+ * the error between the two clocks.
+ *
+ * @param guard_ms Guard time
+ * @param slot_ms Slot duration
+ * @return The limit in ms after the slot start, 0 for no limit: no guard
+ *         time, or a slot that ends before the receiver's limit
+ */
+inline constexpr uint32_t SenderStartLimitMs(uint32_t guard_ms,
+                                             uint32_t slot_ms) {
+    return guard_ms != 0 && static_cast<uint64_t>(2) * guard_ms +
+                                    kTxStartLatencyBudgetMs <
+                                slot_ms
+               ? guard_ms + kTxStartLatencyBudgetMs
+               : 0;
+}
+
 }  // namespace lora_mesh
 }  // namespace protocols
 }  // namespace loramesher

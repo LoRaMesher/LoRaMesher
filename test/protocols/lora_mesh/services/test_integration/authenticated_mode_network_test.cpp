@@ -1672,6 +1672,92 @@ TEST_F(AuthenticatedModeNetworkTests, MemberRestartJoinsAgain) {
 }
 
 /**
+ * @brief Rule B7, the start limit on the sending side. The application of
+ * a member is slow in its data callback, so the protocol task gets to the
+ * member's next data slot 180 ms after the slot start. A receiver would
+ * refuse a frame that starts a guard time after that, so the member sends
+ * nothing in this slot, counts it, and sends the queued message in a later
+ * data slot.
+ * Lean: not modelled.
+ */
+TEST_F(AuthenticatedModeNetworkTests, SenderLateInItsSlotKeepsTheFrameQueued) {
+    using SlotType = types::protocols::lora_mesh::SlotAllocation::SlotType;
+    auto& manager =
+        CreateAuthenticatedNode("Manager", 0x1001, NodeRole::NETWORK_MANAGER);
+    auto& node = CreateAuthenticatedNode("Node", 0x1002, NodeRole::NODE_ONLY);
+    SetLinkStatus(manager, node, true);
+    StartUntilManager(manager);
+    ASSERT_TRUE(StartNode(node));
+    ASSERT_TRUE(WaitUntilJoined(node, manager));
+    ExpectDelivery(node, manager);
+    ExpectDelivery(manager, node);
+    ASSERT_FALSE(HasFatalFailure());
+    Step(GetSuperframeDuration(manager) * 2);
+
+    const int tx_slot = FirstSlotOfType(node, SlotType::TX);
+    ASSERT_GE(tx_slot, 0) << "the member has no data slot";
+    const uint32_t guard_ms = GetGuardTime(node);
+    const uint32_t slot_ms = node.protocol->GetSlotDuration();
+    const uint32_t superframe_ms = GetSuperframeDuration(node);
+    constexpr uint32_t kLateMs = 180;
+    ASSERT_GT(slot_ms, 2 * guard_ms + 100) << "the slot has no start limit";
+    ASSERT_GT(kLateMs, 100u);
+
+    // The data callback of the member returns kLateMs after the start of
+    // the member's next data slot
+    std::atomic<bool> in_callback{false};
+    std::atomic<uint32_t> wake_at{0};
+    auto* superframe = node.protocol->GetSuperframeServiceForTest();
+    ASSERT_NE(superframe, nullptr);
+    node.protocol->SetDataReceivedCallback(
+        [&](AddressType, const std::vector<uint8_t>&) {
+            const uint32_t now = GetRTOS().getTickCount();
+            uint32_t start =
+                superframe->GetSlotStartTime(static_cast<uint16_t>(tx_slot));
+            while (static_cast<int32_t>(start - now) <= 0) {
+                start += superframe_ms;
+            }
+            wake_at = start + kLateMs;
+            in_callback = true;
+            GetRTOS().delay(start + kLateMs - now);
+        });
+    manager.received_messages.clear();
+    ASSERT_TRUE(SendMessage(manager, node, {0x5A, 0x00}));
+    uint32_t waited = 0;
+    while (!in_callback && waited < superframe_ms * 3) {
+        Step(1);
+        waited += 1;
+    }
+    ASSERT_TRUE(in_callback) << "the member got no data";
+
+    // While the callback holds the task, the application queues a message
+    const security::SecurityStats before = node.protocol->GetSecurityStats();
+    const size_t data_before = CountSentOfType(node, 0x91);
+    ASSERT_TRUE(SendMessage(node, manager, {0x5A, 0x01}));
+    while (static_cast<int32_t>(GetRTOS().getTickCount() - wake_at) <
+           static_cast<int32_t>(guard_ms + 20)) {
+        Step(1);
+    }
+    EXPECT_EQ(node.protocol->GetCurrentSlot(), tx_slot);
+    EXPECT_EQ(node.protocol->GetSecurityStats().tx_late_start,
+              before.tx_late_start + 1);
+    EXPECT_EQ(CountSentOfType(node, 0x91), data_before)
+        << "a frame was sent later than a receiver accepts";
+    EXPECT_FALSE(HasReceivedMessageFrom(manager, node.address));
+
+    // A later data slot takes it
+    const uint32_t timeout = superframe_ms * 3;
+    EXPECT_TRUE(AdvanceTime(timeout, timeout, 15, 0, [&]() {
+        return HasReceivedMessageFrom(manager, node.address);
+    })) << "the message that waited never arrived";
+    EXPECT_EQ(node.protocol->GetSecurityStats().tx_late_start,
+              before.tx_late_start + 1);
+    EXPECT_EQ(manager.protocol->GetSecurityStats().rx_late_start, 0u);
+    // The callback captures locals of this test
+    node.protocol->SetDataReceivedCallback(nullptr);
+}
+
+/**
  * @brief Rule B7, the renewal of the timing budget. A relay between the
  * manager and a leaf renews its budget several times while one message a
  * superframe crosses it in each direction. The relay never leaves normal

@@ -548,12 +548,17 @@ uint32_t LoRaMeshProtocol::StartLimitMs(
     // up to the latency budget later. A second guard time covers the error
     // between two clocks that follow the same beacons, and the node's
     // lateness bound covers how late its own slot start can be.
+    const uint32_t slot_ms =
+        superframe_service_ ? superframe_service_->GetSlotDuration() : 0;
+    const uint32_t sender_limit =
+        lora_mesh::SenderStartLimitMs(guard_ms, slot_ms);
+    if (sender_limit == 0) {
+        return 0;
+    }
     const uint64_t bound =
         security::LatenessBoundMs(security_engine_->timing(), guard_ms);
     const uint64_t limit =
-        2ull * guard_ms + lora_mesh::kTxStartLatencyBudgetMs + bound;
-    const uint32_t slot_ms =
-        superframe_service_ ? superframe_service_->GetSlotDuration() : 0;
+        static_cast<uint64_t>(sender_limit) + guard_ms + bound;
     // A limit that reaches the slot end limits nothing
     return limit < slot_ms ? static_cast<uint32_t>(limit) : 0;
 }
@@ -1905,6 +1910,30 @@ Result LoRaMeshProtocol::TrySendGuardedMessage(
 
     if (guard_time_ms > 0) {
         GetRTOS().delay(guard_time_ms);
+    }
+
+    if (security_engine_ &&
+        (slot_type == SlotAllocation::SlotType::TX ||
+         slot_type == SlotAllocation::SlotType::CONTROL_TX)) {
+        // A receiver refuses a frame that starts later in the slot than
+        // its start limit. A frame this node gets to that late waits for
+        // the node's next slot and keeps its place in the queue.
+        const uint32_t limit_ms = lora_mesh::SenderStartLimitMs(
+            guard_time_ms, superframe_service_->GetSlotDuration());
+        const uint32_t time_in_slot = superframe_service_->GetTimeInSlot();
+        if (limit_ms != 0 && time_in_slot > limit_ms) {
+            LOG_WARNING("TX skip: %" PRIu32 " ms into the slot, limit %" PRIu32
+                        " ms",
+                        time_in_slot, limit_ms);
+            security_engine_->CountTxLateStart();
+            Result requeue_result = message_queue_service_->RequeueMessageFirst(
+                slot_type, std::move(message));
+            if (!requeue_result) {
+                LOG_ERROR("Failed to re-queue a frame that started late: %s",
+                          requeue_result.GetErrorMessage().c_str());
+            }
+            return Result::Success();
+        }
     }
 
     return SendOrKeepQueued(slot_type, std::move(message));
