@@ -27,6 +27,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   directly. A node whose only way round a lost link is longer takes it 1.5
   route timeouts per extra hop after its route expired (it took it at
   once).
+- When the Network Manager a node follows changes, the multi-hop routes
+  whose next hop is the old manager become inactive at once (they stayed
+  until the route timeout). The node takes another path to these
+  destinations without the wait for a longer path.
 - An inactive route is no longer re-activated by a longer path advertised
   by another neighbour, and the longer path of its own next hop no longer
   replaces it. The hop count of a route to a node that left no longer

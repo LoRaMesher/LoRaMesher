@@ -1059,6 +1059,8 @@ Consequences:
 - A node takes a path of the same length or shorter at once, and a path one hop longer after its route has been gone for 1.5 route timeouts.
 - Hop counts never climb step by step towards `max_hops` after a node has left.
 
+**Change of Network Manager**: a node takes routing table messages only from nodes that follow the same Network Manager. When the manager a node follows changes, after an election or when the node hears another manager of its network, the manager it followed before is no next hop any more. Every multi-hop route whose next hop is that manager becomes inactive at once, and its `F` is forgotten, so the node takes another path to these destinations without the hold, after the re-activation hysteresis (Section 4.3). The direct route to the old manager and all other routes stay as they are. Other nodes may still hold routes they learned from the routes that ended here. For the destinations concerned a ring is therefore possible until these expire, at most `max_hops` route timeouts after the change.
+
 The rule covers routes learned from routing table messages. A route a node installs while it relays a join (Section 6.4) and the route to the Network Manager taken from a sync beacon are stored without this check and lower `F` like any other route. All nodes must use the same route timeout for the hold to be long enough.
 
 **Capability Update Loop Prevention**:
