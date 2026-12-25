@@ -477,7 +477,7 @@ class DistanceVectorRoutingTable : public IRoutingTable {
     enum class Feasibility : uint8_t {
         kNo,         ///< The neighbour's path may run through this node
         kYes,        ///< Not longer than a path this node has held
-        kAfterHold,  ///< Longer, and this node waited long enough
+        kAfterHold,  ///< Longer, and this node had no route for the hold time
     };
 
     /**
@@ -492,11 +492,11 @@ class DistanceVectorRoutingTable : public IRoutingTable {
      * when the neighbour reaches the destination directly, or when it comes
      * from the next hop of an active route with a path that is not longer.
      *
-     * A path that is n hops longer is feasible once this node has had no
-     * active route to the destination for n hold levels (see
-     * ReleaseFeasibleDistances()): a route another node learned from this
-     * node, over up to n nodes, has expired by then. A destination this
-     * node holds no hop count for is feasible through any neighbour. Routes
+     * A longer path is feasible once this node has had no active route to
+     * the destination for the hold time (see ReleaseFeasibleDistances()):
+     * no node has this node as its next hop by then, so the smallest hop
+     * count can start again from the path taken. A destination this node
+     * holds no hop count for is feasible through any neighbour. Routes
      * given by the join path and by sync beacons are not judged here.
      *
      * A change of manager ends the routes through the manager that is no
@@ -509,6 +509,14 @@ class DistanceVectorRoutingTable : public IRoutingTable {
      */
     Feasibility IsFeasible(const NodeRoute* node,
                            const RouteAdvertisement& advertisement) const;
+
+    /**
+     * @brief Log that a node without a route refused an offered one
+     *
+     * At most one line per kRefusalLogPeriodMs, whatever the destination.
+     */
+    void LogRefusedRoute(const RouteAdvertisement& advertisement,
+                         const FeasibleDistance& held) const;
 
     /**
      * @brief Set the held hop count to that of a longer path taken after
@@ -524,13 +532,11 @@ class DistanceVectorRoutingTable : public IRoutingTable {
     /**
      * @brief Forget the smallest hop count of destinations lost long enough
      *
-     * A node that loses its route stops advertising it. A route another
-     * node learned from that advertisement expires one route timeout
-     * later, a route learned from that one a second timeout later, and no
-     * such route is longer than max_hops. One hold level is one and a half
-     * route timeouts. The smallest hop count is kept for one level per hop
-     * between it and max_hops, counted from the first cleanup without an
-     * active route.
+     * A node that loses its route stops advertising it. A route with this
+     * node as next hop is kept fresh only by that advertisement, so it
+     * expires one route timeout later. The hold time is one and a half
+     * route timeouts, counted from the first cleanup without an active
+     * route. After it the smallest hop count is forgotten.
      */
     void ReleaseFeasibleDistances(uint32_t current_time,
                                   uint32_t route_timeout_ms);
@@ -635,6 +641,10 @@ class DistanceVectorRoutingTable : public IRoutingTable {
     std::vector<FeasibleDistance> feasible_;
     /// One and a half times the route timeout of the last cleanup
     uint32_t hold_level_ms_ = 0;
+    /// Shortest time between two lines of LogRefusedRoute()
+    static constexpr uint32_t kRefusalLogPeriodMs = 60000;
+    mutable uint32_t last_refusal_log_ms_ = 0;
+    mutable bool refusal_logged_ = false;
     /// Manager this node follows, 0 before the first one
     AddressType followed_manager_ = 0;
     RouteUpdateCallback route_callback_;  ///< Route update callback

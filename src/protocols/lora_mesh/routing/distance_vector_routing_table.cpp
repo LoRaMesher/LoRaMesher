@@ -267,16 +267,40 @@ DistanceVectorRoutingTable::Feasibility DistanceVectorRoutingTable::IsFeasible(
         if (advertisement.hop_count <= held.hops) {
             return Feasibility::kYes;
         }
-        // A path that is n hops longer may come from a route learned from
-        // this node over up to n nodes, each of which outlives the one
-        // before it by one route timeout
-        const uint32_t levels = advertisement.hop_count - held.hops;
-        const bool waited = held.routeless && hold_level_ms_ != 0 &&
-                            advertisement.timestamp - held.routeless_since >=
-                                levels * hold_level_ms_;
-        return waited ? Feasibility::kAfterHold : Feasibility::kNo;
+        // A longer path may run through a node whose next hop is this
+        // node. Such a route is kept fresh by what this node advertises
+        // and nothing else, so it has expired once this node has had no
+        // route, and advertised none, for the hold time.
+        const bool waited =
+            held.routeless && hold_level_ms_ != 0 &&
+            advertisement.timestamp - held.routeless_since >= hold_level_ms_;
+        if (waited) {
+            return Feasibility::kAfterHold;
+        }
+        if (node == nullptr || !node->is_active) {
+            LogRefusedRoute(advertisement, held);
+        }
+        return Feasibility::kNo;
     }
     return Feasibility::kYes;
+}
+
+void DistanceVectorRoutingTable::LogRefusedRoute(
+    const RouteAdvertisement& advertisement,
+    const FeasibleDistance& held) const {
+    if (refusal_logged_ &&
+        advertisement.timestamp - last_refusal_log_ms_ < kRefusalLogPeriodMs) {
+        return;
+    }
+    refusal_logged_ = true;
+    last_refusal_log_ms_ = advertisement.timestamp;
+    const uint32_t waited_ms =
+        held.routeless ? advertisement.timestamp - held.routeless_since : 0;
+    LOG_INFO(
+        "No route to 0x%04X: %u hops offered by 0x%04X, %u held, waited "
+        "%" PRIu32 " of %" PRIu32 " s",
+        advertisement.destination, advertisement.hop_count, advertisement.via,
+        held.hops, waited_ms / 1000, hold_level_ms_ / 1000);
 }
 
 void DistanceVectorRoutingTable::RaiseHeldHops(AddressType destination,
@@ -326,11 +350,8 @@ void DistanceVectorRoutingTable::ReleaseFeasibleDistances(
                                held.routeless_since = current_time;
                                return false;
                            }
-                           const uint32_t levels = max_hops_ > held.hops
-                                                       ? max_hops_ - held.hops
-                                                       : 1;
                            return current_time - held.routeless_since >=
-                                  levels * level_ms;
+                                  level_ms;
                        }),
         feasible_.end());
 }
