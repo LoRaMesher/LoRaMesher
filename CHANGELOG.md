@@ -13,7 +13,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   there is no second switch, and a node without a key behaves as before.
   Every frame carries a 4-byte AES-CMAC tag made with a 16-byte network key
   and bound to the network, the manager, the superframe and the slot. The
-  sync beacon grows to 29 bytes and carries a network time. The largest
+  sync beacon carries a network time and an 8-byte tag and grows from 21 to
+  33 bytes. The largest
   payload is 4 bytes smaller (`GetMaxDataPayloadSize()`). New:
   `SetSecurityEventCallback()`, `GetSecurityStats()`, `GetSecurityMode()`,
   `withSecurityStore()`, `withSecurityRecordRecovery()`. The mode
@@ -35,11 +36,26 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `Validate()` refuses a network key on a node that sleeps unless its sleep
   clock is good enough for the timing renewal: at most 41 ppm with the
   default largest superframe (a 32 kHz crystal).
-- With a network key `LONG_RANGE` at SF12 uses a 31-byte packet (30 without
-  a key), because its slot must hold a routing table frame with a tag.
+- With a network key the packet size is at least 33 bytes, the sync beacon
+  of the mode. `LONG_RANGE` uses 33 bytes at SF11 and SF12 (31 and 30
+  without a key) and its slot is longer for it.
+- A node that was given a network key never runs without tags: when the
+  mode cannot start, `Start()` returns the error. `Builder::Build()` logs
+  the reason and returns `nullptr` for a configuration of the mode that is
+  not valid. This holds for every protocol setting: a value out of range
+  (a duty cycle limit of 0, for one) no longer throws
+  `std::invalid_argument` from the builder or from
+  `Config::setProtocolConfig()`. `Build()` logs what `Validate()` says and
+  returns `nullptr`. Pin and radio settings throw as before.
+- The security record of the mode is written in sleep slots ahead of its
+  use where possible. A store without a record starts at a random boot
+  number, and a network that such a node creates at a random term.
+- `GetSecurityStats()` has counters for a first run on hardware, among them
+  `late_beacon_rejoins`, `timing_renewals_asked`, `rx_late_start`,
+  `deferred_writes`, `timing_drift_us` and `seal_task_stack_free`.
 - The code of authenticated mode is part of every build.
   `LORAMESHER_ENABLE_AUTHENTICATED_MODE=0` leaves it out and saves about
-  31 kB of flash. In such a build `withNetworkKey()` and `setNetworkKey()`
+  34 kB of flash. In such a build `withNetworkKey()` and `setNetworkKey()`
   do not compile, and the error names the flag.
 - Resume snapshots of a node in authenticated mode use format version 7
   and are 39 bytes longer. Snapshots of a node with the mode off stay at

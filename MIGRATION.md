@@ -86,7 +86,18 @@ key. To use it:
 - On a platform other than ESP32, pass a store for the 20-byte record of the
   mode with `withSecurityStore()`.
 - The largest payload is 4 bytes smaller. Read it with
-  `GetMaxDataPayloadSize()`.
+  `GetMaxDataPayloadSize()`. The sync beacon is 33 bytes (21 without a
+  key), and a `max_packet_size` below 33 is raised to 33.
+- Check the result of `Build()` and of `Start()`. With a key, a
+  configuration that is not valid gives `nullptr` from `Build()`, and a
+  mode that cannot start gives an error from `Start()`. The node does not
+  fall back to frames without tags. A protocol setting out of range no
+  longer throws `std::invalid_argument` from the builder, with or without
+  a key: `Build()` logs the reason and returns `nullptr`. Code that caught
+  the exception has to test the pointer.
+- Do not erase the NVS of a node and keep its key. The record of the terms
+  and join challenges it used is lost with the erase. Install a new key on
+  all nodes after an erase, and use one key per network.
 - A node that sleeps needs a sleep clock of at most 41 ppm (a 32 kHz
   crystal) with the default largest superframe. `Validate()` says so
   otherwise.
@@ -94,7 +105,7 @@ key. To use it:
   whose beacons arrive later than its timing limit twice in a row joins
   again too. Watch `GetSecurityStats().late_beacon_rejoins` and
   `timing_rejoins` during your first runs on hardware.
-- The code of the mode adds about 31 kB of flash to every build. A product
+- The code of the mode adds about 34 kB of flash to every build. A product
   that will never use a key can leave it out with
   `-DLORAMESHER_ENABLE_AUTHENTICATED_MODE=0`.
 - The mode does not encrypt, does not stop a node that holds the key, and
