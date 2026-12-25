@@ -7,20 +7,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-### Changed
-- Routing table entries of nodes with a capability (gateways) take at most
-  half of a routing table frame, and at least one place. Before they took
-  every place but one, so with two gateways at SF10 (3 entries per frame)
-  the rest of the table rotated through a single place. With 15
-  destinations at SF10 a table is now advertised in 7 frames with two
-  gateways (was 13) and in 6 with three or four (was 12 and 11). Route
-  aging follows: with three gateways among 16 nodes at SF10 the route
-  timeout is 11.6 minutes (was 23) and a node is removed after 13.6
-  minutes (was 25). The price: with more gateways than places, the entry of
-  a gateway is repeated every second, third or fourth frame, so the flag of
-  a new gateway travels one hop in up to that many superframes. One frame
-  per hop was the rule before, two with three or four gateways at SF10.
-
 ### Fixed
 - **Routes to a node could form a ring.** A node chose between a direct
   link and a longer path by a cost of hop count over link quality, and an
@@ -36,20 +22,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   for 1.5 route timeouts. A node without a route that refuses an offered
   one logs `No route to 0x....: N hops offered by 0x...., N held, waited N
   of N s`, at most once a minute.
-
-### Changed
-- A node no longer moves from a path to a longer one of better link
-  quality unless the neighbour that offers it reaches the destination
-  directly. A node whose only way round a lost link is longer takes it 1.5
-  route timeouts after its route expired (it took it at once).
-- When the Network Manager a node follows changes, the multi-hop routes
-  whose next hop is the old manager become inactive at once (they stayed
-  until the route timeout). The node takes another path to these
-  destinations without the wait for a longer path.
-- An inactive route is no longer re-activated by a longer path advertised
-  by another neighbour, and the longer path of its own next hop no longer
-  replaces it. The hop count of a route to a node that left no longer
-  climbs to `max_hops` before the route is removed.
 - A member could stay joined without a slot to send in. The manager sized
   the control band by the highest control slot index in its routing table.
   When the routing entry of the member with the highest index timed out,
@@ -62,10 +34,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A member whose control slot index is at or above the control slot count of
   three sync beacons in a row gives the index back and joins again. It got
   no slot and did nothing about it.
-
-### Added
-- `NetworkService::GetControlSlotRejoins()`: times a member joined again
-  because the announced control band ended before its control slot.
 - Routes timed out too early in a network with gateways whose routing table
   does not fit one frame. Entries of nodes with a capability are sent in
   every routing table frame, and the other entries rotate through the places
@@ -88,6 +56,36 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   goes through another node. In a ring of six that loses the link next to
   the manager, the node behind the cut link now gets its route the long way
   round after 23 to 27 superframes. Before it had none after 150.
+
+### Changed
+- Routing table entries of nodes with a capability (gateways) take at most
+  half of a routing table frame, and at least one place. Before they took
+  every place but one, so with two gateways at SF10 (3 entries per frame)
+  the rest of the table rotated through a single place. With 15
+  destinations at SF10 a table is now advertised in 7 frames with two
+  gateways (was 13) and in 6 with three or four (was 12 and 11). Route
+  aging follows: with three gateways among 16 nodes at SF10 the route
+  timeout is 11.6 minutes (was 23) and a node is removed after 13.6
+  minutes (was 25). The price: with more gateways than places, the entry of
+  a gateway is repeated every second, third or fourth frame, so the flag of
+  a new gateway travels one hop in up to that many superframes. One frame
+  per hop was the rule before, two with three or four gateways at SF10.
+- A node no longer moves from a path to a longer one of better link
+  quality unless the neighbour that offers it reaches the destination
+  directly. A node whose only way round a lost link is longer takes it 1.5
+  route timeouts after its route expired (it took it at once).
+- When the Network Manager a node follows changes, the multi-hop routes
+  whose next hop is the old manager become inactive at once (they stayed
+  until the route timeout). The node takes another path to these
+  destinations without the wait for a longer path.
+- An inactive route is no longer re-activated by a longer path advertised
+  by another neighbour, and the longer path of its own next hop no longer
+  replaces it. The hop count of a route to a node that left no longer
+  climbs to `max_hops` before the route is removed.
+
+### Added
+- `NetworkService::GetControlSlotRejoins()`: times a member joined again
+  because the announced control band ended before its control slot.
 
 ## [3.0.0] - 2026-12-24
 
