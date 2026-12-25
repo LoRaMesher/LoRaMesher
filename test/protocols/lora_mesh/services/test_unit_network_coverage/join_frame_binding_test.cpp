@@ -142,6 +142,22 @@ TEST_F(JoinFrameBindingTest, ManagerAnswersSponsoredRequestAddressedToIt) {
     EXPECT_TRUE(service_->IsNodeInNetwork(kJoiner));
 }
 
+// The joiner's own frame of a sponsored request, heard by the manager on
+// its way to the sponsor
+TEST_F(JoinFrameBindingTest, ManagerLeavesOverheardSponsoredRequestToSponsor) {
+    BecomeManager();
+
+    ASSERT_TRUE(ReceiveJoinRequest(kNodeAddress, kSponsor, kSponsor));
+
+    EXPECT_FALSE(message_queue_->HasMessage(MessageType::JOIN_RESPONSE));
+    EXPECT_FALSE(service_->IsNodeInNetwork(kJoiner));
+
+    // The copy relayed by the sponsor is answered
+    ASSERT_TRUE(ReceiveJoinRequest(kNodeAddress, kNodeAddress, kSponsor));
+    EXPECT_TRUE(message_queue_->HasMessage(MessageType::JOIN_RESPONSE));
+    EXPECT_TRUE(service_->IsNodeInNetwork(kJoiner));
+}
+
 TEST_F(JoinFrameBindingTest, ManagerIgnoresDirectRequestForAnotherManager) {
     BecomeManager();
 
@@ -211,6 +227,33 @@ TEST_F(JoinFrameBindingTest, JoinerAcceptsSponsoredAnswerOfItsManager) {
     EXPECT_EQ(service_->GetState(), State::NORMAL_OPERATION);
     EXPECT_EQ(service_->GetNetworkManagerAddress(), kManager);
     EXPECT_EQ(service_->GetMyControlSlotIndex(), kControlSlot);
+}
+
+// The answer the manager sends to the sponsor, heard by the joiner itself
+TEST_F(JoinFrameBindingTest, JoinerTakesAnswerSentToItsSponsor) {
+    EnterJoining(kSponsor);
+
+    auto response = JoinResponseMessage::Create(
+        kSponsor, kManager, kNetworkId, 2, Status::ACCEPTED, {}, kSponsor,
+        kNodeAddress, kControlSlot);
+    ASSERT_TRUE(response.has_value());
+    ASSERT_TRUE(service_->ProcessReceivedMessage(response->ToBaseMessage(), 0));
+
+    EXPECT_EQ(service_->GetState(), State::NORMAL_OPERATION);
+    EXPECT_EQ(service_->GetMyControlSlotIndex(), kControlSlot);
+}
+
+// The same answer names another joiner: not this node's
+TEST_F(JoinFrameBindingTest, JoinerLeavesAnswerForAnotherTarget) {
+    EnterJoining(kSponsor);
+
+    auto response = JoinResponseMessage::Create(
+        kSponsor, kManager, kNetworkId, 2, Status::ACCEPTED, {}, kSponsor,
+        kJoiner, kControlSlot);
+    ASSERT_TRUE(response.has_value());
+    ASSERT_TRUE(service_->ProcessReceivedMessage(response->ToBaseMessage(), 0));
+
+    EXPECT_EQ(service_->GetState(), State::JOINING);
 }
 
 TEST_F(JoinFrameBindingTest, JoinerIgnoresAcceptanceFromAnotherManager) {
