@@ -222,7 +222,9 @@ test of the switch.
 With the lines on:
 
 - No heap allocation. The lines are built in a 640 byte buffer on the stack
-  of the protocol task with integer formatting only.
+  of the protocol task with integer formatting only. On an ESP32 the
+  deepest path, a table dump after a transmission, uses 1.3 kB of that
+  stack, and a received frame uses 0.7 kB.
 - The entries of a routing frame are copied (10 bytes each) when the frame is
   built. `RT_TX`, `RT_TABLE` and `NM_COUNTS` are written after the radio call
   returned, so they do not delay the start of a transmission. `RT_RX` is
