@@ -1039,14 +1039,27 @@ The sender also excludes self-entries when broadcasting:
 routing_table_->GetRoutingEntries(node_address_);  // Excludes own address
 ```
 
-**Longer Path From the Current Next Hop**:
+**Feasible Routes**:
 
-Split horizon detects only a loop between two nodes. For a multi-hop route, an advertisement from the route's own next hop confirms the route only when the path through the next hop is no longer than the stored one:
+Split horizon detects only a ring of two nodes. Rings of three or more are excluded by a rule on hop counts. For every destination a node keeps the smallest hop count it has held, `F`. An entry of a routing table message, received from an active direct neighbour `N` and giving `h` hops through `N`, is **feasible** when one of these holds:
 
-- A longer path from the next hop, or one that would exceed `max_hops`, changes nothing in an active route and does not refresh it, so the route expires after `route_timeout_ms` (Section 4.3).
-- Once the route is inactive, the longer path from the same next hop replaces the stored hop count and link quality after the re-activation hysteresis.
+- `h <= F`, or the node holds no `F` for the destination. `N` is then closer to the destination than this node has been.
+- The entry has `hop_count = 1` and `next_hop = destination`: `N` reaches the destination directly, by its own reception.
+- `N` is the next hop of the node's active route and `h` is not above the stored hop count.
+- `h > F`, and the node has had no active route to the destination for `h - F` hold levels. One hold level is 1.5 times the route timeout (Section 4.3), counted from the first periodic cleanup that finds no active route.
 
-Hop counts therefore grow only at the pace of the route timeout, never within a few superframes, so a short-lived inconsistency (for example while a node is joining) does not change the network depth. In a loop among three or more nodes at least one node sees its next hop advertise a longer path. That node's route expires and takes the longer path, then the next node's, until the path passes `max_hops` and the routes are removed.
+Only a feasible entry replaces a stored route or re-activates an inactive one. Among feasible entries the route cost decides as before. An entry that is not feasible changes nothing and does not refresh the route. `F` goes down with every shorter route the node takes, and is set to `h` when a longer path is taken after the hold. It is forgotten when the node has had no active route for one hold level per hop between `F` and `max_hops`. Up to 128 values are kept.
+
+Why this excludes a ring: a route that another node learned from this node has a hop count above this node's own, so a neighbour that offers `h <= F` did not learn its route from this node, directly or through others. A neighbour that offers more may have. A node that has no active route does not advertise the destination, and a route is only kept fresh by its own next hop advertising a path that is not longer. So the route of a node that learned from this node expires within one route timeout after this node stopped advertising, the route of a node that learned from that one within a second timeout, and a route that is `n` hops longer than `F` can be `n` such steps away. After `n` hold levels without a route, no node still holds a route that leads back.
+
+Consequences:
+
+- A longer path advertised by the route's own next hop, or one that would exceed `max_hops`, does not refresh the route. The route expires after `route_timeout_ms` and is not replaced by the longer path until the hold has passed.
+- A node that lost its direct link to a destination does not route to it through neighbours that learned the destination from it. In a group of nodes around one node that alone hears a far node, the route to the far node is direct or absent.
+- A node takes a path of the same length or shorter at once, and a path one hop longer after its route has been gone for 1.5 route timeouts.
+- Hop counts never climb step by step towards `max_hops` after a node has left.
+
+The rule covers routes learned from routing table messages. A route a node installs while it relays a join (Section 6.4) and the route to the Network Manager taken from a sync beacon are stored without this check and lower `F` like any other route. All nodes must use the same route timeout for the hold to be long enough.
 
 **Capability Update Loop Prevention**:
 
@@ -1180,7 +1193,7 @@ Recovery is automatic once the peer starts listing us (`remote_link_quality > 0`
 
 When `UpdateRoute()` or `ProcessRoutingTableMessage()` is called for an inactive (`is_active=false`) node:
 - If the new advertisement is **genuinely better** (lower weighted cost), the route is updated normally and activated immediately.
-- If the new advertisement is **not better** (equal or worse hop count / quality), a `recovery_counter` is incremented. The node is only re-activated when the counter reaches `min_consecutive_for_reactivation` (default 2, configurable). The existing (better) route's hop_count and next_hop are preserved, unless the advertisement comes from the route's own next hop, whose path then replaces the stored one. A re-activation triggered by a neighbor other than the route's next hop leaves `last_seen` unchanged, so the route expires again at the next cleanup unless its next hop advertises the destination.
+- If the new advertisement is **not better** (equal or worse hop count / quality), a `recovery_counter` is incremented. The node is only re-activated when the counter reaches `min_consecutive_for_reactivation` (default 2, configurable). In `ProcessRoutingTableMessage()` only a feasible entry (Section 4.2) is counted, and the route then takes the path of that entry. An entry that is not feasible leaves the route inactive. In `UpdateRoute()` the existing route's hop_count and next_hop are preserved.
 
 The hysteresis prevents oscillation on marginal links where a single lucky message would immediately re-activate a just-invalidated route, causing repeated slot table churn. The `recovery_counter` resets to 0 when a node is marked inactive.
 

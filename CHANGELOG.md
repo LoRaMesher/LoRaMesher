@@ -7,6 +7,31 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+- **Routes to a node could form a ring.** A node chose between a direct
+  link and a longer path by a cost of hop count over link quality, and an
+  inactive route came back on the word of any neighbour. Around a node that
+  only one other node hears, over a poor link, the neighbours advertised
+  back the route they had learned from that one node, it took their path
+  as the better one, and frames for the far node went round the ring. The
+  hop count of the route moved between 1 and 5, and with it the depth of
+  the network and the superframe length. A node now takes a route from a
+  routing table message only if it is feasible (PROTOCOL_SPEC Section 4.2):
+  not longer than the shortest path the node has held, or measured by the
+  advertising neighbour itself, or longer by n hops after the node has had
+  no route for n times 1.5 route timeouts.
+
+### Changed
+- A node no longer moves from a path to a longer one of better link
+  quality unless the neighbour that offers it reaches the destination
+  directly. A node whose only way round a lost link is longer takes it 1.5
+  route timeouts per extra hop after its route expired (it took it at
+  once).
+- An inactive route is no longer re-activated by a longer path advertised
+  by another neighbour, and the longer path of its own next hop no longer
+  replaces it. The hop count of a route to a node that left no longer
+  climbs to `max_hops` before the route is removed.
+
 ## [3.0.0] - 2026-12-24
 
 ### BREAKING
