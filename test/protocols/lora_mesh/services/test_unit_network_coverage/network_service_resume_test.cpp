@@ -359,6 +359,66 @@ TEST_F(NetworkServiceResumeTest,
     EXPECT_TRUE(node.service->GetSlotTable().empty());
 }
 
+TEST_F(NetworkServiceResumeTest,
+       SnapshotWithMoreSlotsThanItsAnnouncedSuperframeIsRefused) {
+    Node& member = MakeJoinedMember();
+    auto snapshot = member.service->CaptureResumeSnapshot();
+    ASSERT_TRUE(snapshot.has_value());
+    FillTiming(*snapshot, *member.superframe);
+    ASSERT_EQ(snapshot->schedule.slots.size(), 20u);
+    ASSERT_EQ(snapshot->member.slots_per_superframe, 20u);
+
+    // The table holds 20 slots, the announced superframe 5
+    storage::ResumeSnapshot candidate = *snapshot;
+    candidate.member.slots_per_superframe = 5;
+    Node& node = MakeNode(kMember);
+
+    EXPECT_FALSE(node.service->IsResumeSnapshotUsable(candidate));
+    EXPECT_FALSE(node.service->ApplyResumeSnapshot(candidate));
+    EXPECT_EQ(node.service->GetState(), ProtocolState::INITIALIZING);
+    EXPECT_TRUE(node.service->GetSlotTable().empty());
+
+    // A table that waits for its rebuild is laid out again before it is
+    // used, and a member that holds no announced size takes it from the
+    // next sync beacon
+    storage::ResumeSnapshot waiting = candidate;
+    waiting.schedule.rebuild_pending = true;
+    EXPECT_TRUE(node.service->IsResumeSnapshotUsable(waiting));
+    storage::ResumeSnapshot unannounced = candidate;
+    unannounced.member.slots_per_superframe = 0;
+    EXPECT_TRUE(node.service->IsResumeSnapshotUsable(unannounced));
+}
+
+TEST_F(NetworkServiceResumeTest,
+       SlotTableStaysInsideTheSuperframeAfterAResumeAndABeacon) {
+    Node& member = MakeJoinedMember();
+    auto snapshot = member.service->CaptureResumeSnapshot();
+    ASSERT_TRUE(snapshot.has_value());
+    FillTiming(*snapshot, *member.superframe);
+    storage::ResumeSnapshot candidate = *snapshot;
+    candidate.member.slots_per_superframe = 5;
+
+    mock_->advanceTime(25000);
+    Node& node = MakeNode(kMember);
+    if (node.service->ApplyResumeSnapshot(candidate)) {
+        ASSERT_TRUE(node.superframe->ResumeAt(
+            candidate.member.last_sync_beacon_ms, 20, 1000, 0));
+    }
+
+    // The manager announces the size the node holds, with another slot
+    // duration
+    mock_->advanceTime(15000);
+    auto beacon = SyncBeaconMessage::CreateOriginal(
+        0xFFFF, kManager, kNetworkId, 5, 930, kManager, 0, 1, 3);
+    ASSERT_TRUE(beacon.has_value());
+    node.service->ProcessReceivedMessage(beacon->ToBaseMessage(),
+                                         GetRTOS().getTickCount());
+
+    EXPECT_LE(node.service->GetSlotTable().size(),
+              node.superframe->GetTotalSlots())
+        << "the slot table is longer than the superframe";
+}
+
 TEST_F(NetworkServiceResumeTest, DeepSleepNeedsASettledMember) {
     Node& fresh = MakeNode(0x2007);
     EXPECT_STREQ(fresh.service->GetDeepSleepBlocker(),

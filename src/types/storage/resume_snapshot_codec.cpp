@@ -435,6 +435,16 @@ bool ResumeSnapshotCodec::IsValid(const ResumeSnapshot& snapshot) {
         snapshot.schedule.slots.size() > timing.total_slots) {
         return false;
     }
+    // The node goes on with the saved table until something changes its
+    // layout, so the table also fits the superframe size the node holds
+    // from its last sync beacon. A table that waits for its rebuild is laid
+    // out again first, and a node that holds no announced size takes it
+    // from its next sync beacon and rebuilds then.
+    if (!snapshot.schedule.rebuild_pending &&
+        snapshot.member.slots_per_superframe != 0 &&
+        snapshot.schedule.slots.size() > snapshot.member.slots_per_superframe) {
+        return false;
+    }
     // The slot table is saved in slot order
     for (size_t i = 0; i < snapshot.schedule.slots.size(); ++i) {
         const auto& slot = snapshot.schedule.slots[i];

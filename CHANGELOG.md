@@ -228,6 +228,10 @@ Other changes:
   `max_network_nodes`, with more routes than `max_network_nodes`, or with
   more slots than its superframe is rejected as a whole. The control slot and
   slot table cases used to be applied, the route case gave a warm restart.
+  The slot table is compared with the saved superframe and with the
+  superframe size from the last sync beacon: a table longer than the second
+  stayed in use when a later beacon confirmed that size with another slot
+  duration.
 - `NetworkService::GetRangeCheckFailureCount()` counts the sync beacons, join
   responses and resume snapshots refused by these checks.
 - `utils::ByteSerializer` no longer throws when a write does not fit. It
