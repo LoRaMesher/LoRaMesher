@@ -8,6 +8,8 @@
 #include <numeric>
 #include <string>
 
+#include "protocols/lora_mesh/routing/broadcast_slice_layout.hpp"
+
 namespace loramesher {
 namespace protocols {
 namespace lora_mesh {
@@ -492,9 +494,9 @@ DistanceVectorRoutingTable::GetNextBroadcastSlice(AddressType exclude_address,
     std::lock_guard<std::mutex> lock(table_mutex_);
 
     // Partition advertisable routes into capability-bearing ("priority") and
-    // normal sets, preserving table order. Priority entries are included in
-    // every broadcast so capability information reaches far nodes without
-    // waiting for a full rotation; normal entries rotate through the remaining
+    // normal sets, preserving table order. Priority entries take up to half
+    // of every broadcast, so capability information travels ahead of the
+    // rest of the table; normal entries rotate through the remaining
     // per-slice budget.
     std::vector<RoutingTableEntry> priority;
     std::vector<RoutingTableEntry> normal;
@@ -527,13 +529,10 @@ DistanceVectorRoutingTable::GetNextBroadcastSlice(AddressType exclude_address,
         priority.clear();
     }
 
-    // Reserve at least one slot for the normal rotation whenever normal routes
-    // exist, so priority entries can never starve it.
-    size_t priority_budget = priority.size();
-    if (!normal.empty()) {
-        priority_budget = std::min<size_t>(priority_budget, max_entries - 1);
-    }
-    priority_budget = std::min(priority_budget, max_entries);
+    // Priority entries share the slice with the normal rotation, see
+    // CapabilityPlacesPerSlice().
+    const size_t priority_budget =
+        CapabilityPlacesPerSlice(priority.size(), normal.size(), max_entries);
 
     std::vector<RoutingTableEntry> slice;
     slice.reserve(max_entries);

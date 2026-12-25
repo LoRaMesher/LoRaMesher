@@ -674,10 +674,10 @@ class NetworkService : public INetworkService {
      * @brief Number of sliced broadcasts a peer needs to cycle its whole
      *        table once
      *
-     * Entries of nodes with a capability are sent in every frame, up to all
-     * places but one, and the other entries rotate through the places that
-     * are left. Without such entries this is
-     * ceil(table_size / slice_capacity).
+     * Entries of nodes with a capability rotate through at most half of the
+     * places of a frame, and the other entries through the places that are
+     * left. The longer of the two rotations counts. Without entries that
+     * carry a capability this is ceil(table_size / slice_capacity).
      *
      * Used to scale both route aging (RemoveInactiveNodes) and the
      * unidirectional-detection threshold to the rotation period, so a node
