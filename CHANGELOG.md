@@ -7,6 +7,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+- A member that missed the sync beacon of a layout change (a node joined,
+  the depth or the superframe length changed) kept the old layout and sent
+  its data in slots of other nodes, in both data band orders. While the
+  layout is in motion a member now uses its data slots only in a
+  superframe whose sync beacon it received. The layout is in motion from a
+  beacon that changes it, or from a join heard on air, until two beacons
+  have confirmed it. A member whose layout is settled sends data without
+  the beacon as before, so beacon loss in a network that does not change
+  costs no data slot.
+
+### Added
+- `LoRaMeshProtocol::GetDataSlotsHeldBack()`: data TX slots a member left
+  unused because the layout was in motion and the beacon of the superframe
+  did not arrive.
+
 ## [3.0.0] - 2026-12-24
 
 ### BREAKING
