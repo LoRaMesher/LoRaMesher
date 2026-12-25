@@ -126,7 +126,9 @@ use. To try it:
   `PKT_TX` and `PKT_RX` lines in the log of a node keep the real
   addresses. Their type byte has bits 7 and 3 set (0x99 for `DATA`). A
   frame that is refused before it is decrypted is logged as
-  `PKT_RX_REFUSED` with its type and size.
+  `PKT_RX_REFUSED` with its type, its size and a word for the reason. A
+  node with a key writes `PKT_RX` only for frames it opened, so a tool
+  that counts these lines counts fewer frames than without a key.
 - A join answer that does not verify with the challenge of the node that
   waits for one is counted in `join_other_answers` and no longer in
   `rx_auth_failed`, because its destination is encrypted.

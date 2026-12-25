@@ -33,8 +33,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `GetSecurityStats().join_other_answers`: join answers that did not verify
   with the challenge of the node, which are answers to other nodes or
   forged ones.
-- Log line `PKT_RX_REFUSED type=… size=… rssi=… snr=… status=…` for a frame
-  that a node with a key did not open.
+- Log line `PKT_RX_REFUSED type=… size=… rssi=… snr=… reason=…` for a frame
+  that a node with a key did not open. The reason is a word: `plain`,
+  `malformed`, `not_for_node`, `check_cap`, `gate` or `bad_tag`.
+- Security event `kJoinAnswersNotVerified`: 64 join answers did not verify
+  while one challenge of the node was open.
 - Timing proof of the mode: the join answer on its last hop carries 6 more
   bytes (25 bytes on the air) that say where in its slot the sponsor heard
   the join request and how long ago. The joining node computes the
