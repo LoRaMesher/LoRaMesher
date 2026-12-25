@@ -296,6 +296,7 @@ Two events act from several states and are left out of the diagram:
 | JOINING | NORMAL_OPERATION | Join Success | JOIN_RESPONSE with status ACCEPTED |
 | JOINING | FAULT_RECOVERY | Join Failed | JOIN_RESPONSE with a rejection, or no response within the join timeout. The failed round starts a pause before the next one (Section 6.3.3) |
 | NORMAL_OPERATION | FAULT_RECOVERY | Connection Lost | Missed-beacon counter at `kMaxNoReceivedSyncBeacons` (five consecutive missed beacons) |
+| NORMAL_OPERATION | JOINING | Manager Changed | Sync beacon with its own `network_id` that names another manager than the one the node follows (Section 5.9). The node gives back its control slot index |
 | NETWORK_MANAGER | DISCOVERY | Yield | NM_CLAIM for its own network from a claimant that outranks it, or demotion at run time |
 | NETWORK_MANAGER | JOINING | Yield | Sync beacon with its own `network_id` that names a manager with a lower address |
 | FAULT_RECOVERY | JOINING | Network Found | Valid sync beacon received, any role |
@@ -2527,6 +2528,30 @@ applies the same order to every claim it does not ignore.
   step). If the join does not complete, the node keeps listening through the surrender windows of
   Section 2.2 before it may manage a network again. If the beacon's manager address is higher → keep
   the network and send nothing: the other manager yields when it hears one of our beacons.
+
+**On receiving a SYNC_BEACON** (in NORMAL_OPERATION) that carries the node's `network_id` and names
+another manager than the one the node follows:
+- A control slot index is valid only under the manager that granted it. Two managers of one network
+  hand out indices independently, so the same index can be held under each of them.
+- If the beacon's manager address is higher than the address of the node's manager and the node
+  has missed fewer than 2 consecutive beacons of its own manager → ignore the beacon. That manager
+  is the one that yields.
+- Else the member changes manager: it gives back its control slot index (`0xFF`), keeps its routes,
+  and joins the beacon's manager with this beacon (DISCOVERY and JOINING in one step, Section 6.3).
+  It holds no control or data transmit slot until the JOIN_RESPONSE grants it an index. The manager
+  returns the index it has on record for the node unless another node holds it.
+- All members of a manager change in the same superframe and a manager admits 3 joins per
+  superframe, so the first JOIN_REQUEST waits a random number of superframes in
+  `[0, min(8, ceil(node_count / 3)))`, with `node_count` taken from the last beacon of the old
+  manager. Retries follow the backoff of Section 6.3.
+- A forwarded beacon carries the manager of the original, so the same manager heard through another
+  parent changes nothing. A manager that restarts and resumes its network keeps its address, so its
+  members keep their indices.
+
+A member in FAULT_RECOVERY or NM_ELECTION that hears a beacon joins its manager in the same way,
+whatever manager it followed before, so after an election every member of the lost manager asks the
+elected one for its index. The beacon does not say whether a new manager took over the table of the
+old one, so a member cannot keep an index across a manager change.
 
 The address order of two managers can differ from the claim order above, where the role comes first:
 a manager with the NETWORK_MANAGER role yields to an AUTO manager with a lower address. If the two

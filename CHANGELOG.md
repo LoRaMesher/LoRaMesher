@@ -7,6 +7,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+- **A member that came under another manager of its network kept its control
+  slot index.** After a split, two managers of one network id hand out the
+  same indices. When one of them yielded, its members followed the other
+  manager without joining it, so two nodes could send in the same control
+  and data slots for as long as both stayed in the network. A member that
+  hears its network under another manager now gives back its index, sends
+  no control or data frame, and joins that manager. It does not move to a
+  manager with a higher address while its own is still heard, because that
+  is the one that yields. The first join request waits up to
+  `ceil(node_count / 3)` superframes (8 at most) so the members of one
+  manager do not all ask in the same superframe. New log line at WARNING:
+  `Network 0x.... is now managed by 0x.... (was 0x....): giving back control
+  slot index N and joining it`. `NetworkService::GetManagerChanges()` counts
+  these events.
+
 ## [3.0.0] - 2026-12-24
 
 ### BREAKING
