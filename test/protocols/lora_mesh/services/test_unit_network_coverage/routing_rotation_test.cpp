@@ -206,8 +206,50 @@ TEST_P(RoutingRotationTest, RouteSurvivesOneLostFrame) {
     EXPECT_EQ(longest_without, 0);
 }
 
+// Entries of gateways take at most half of a frame, one place of three, so
+// the other entries keep two places however many gateways there are.
+TEST_P(RoutingRotationTest, GatewaysShareOnePlaceOfThree) {
+    static const size_t kRotation[] = {5, 7, 7, 6, 6};
+    Node sender = MakeNode(kSender);
+    const int gateways = GetParam();
+    HearDestinations(sender, gateways);
+    ASSERT_EQ(sender.service->ComputeBroadcastSliceCapacity(), 3u);
+    const size_t reported = sender.service->ComputeRotationSteps();
+
+    std::map<AddressType, size_t> last_frame;
+    size_t gateway_every = 0;
+    size_t other_every = 0;
+    size_t most_gateways_in_a_frame = 0;
+    for (size_t frame_number = 1; frame_number <= 80; frame_number++) {
+        auto frame = NextFrame(sender);
+        ASSERT_NE(frame, nullptr);
+        size_t in_frame = 0;
+        for (AddressType destination : DestinationsOf(*frame)) {
+            const bool gateway = destination < Destination(gateways);
+            size_t& longest = gateway ? gateway_every : other_every;
+            longest = std::max(longest, frame_number - last_frame[destination]);
+            last_frame[destination] = frame_number;
+            in_frame += gateway ? 1 : 0;
+        }
+        most_gateways_in_a_frame = std::max(most_gateways_in_a_frame, in_frame);
+    }
+    printf(
+        "[SHARE] gateways=%d entries_per_frame=3 destinations=%d "
+        "rotation=%zu gateway_entry_every=%zu other_entry_every=%zu "
+        "route_timeout_s=%u\n",
+        gateways, kDestinations, reported, gateway_every, other_every,
+        static_cast<unsigned>(
+            std::max<size_t>(180000, 3 * reported * kSuperframeMs) / 1000));
+    fflush(stdout);
+
+    EXPECT_EQ(reported, kRotation[gateways]);
+    EXPECT_EQ(gateway_every, static_cast<size_t>(gateways));
+    EXPECT_LE(other_every, reported);
+    EXPECT_EQ(most_gateways_in_a_frame, gateways > 0 ? 1u : 0u);
+}
+
 INSTANTIATE_TEST_SUITE_P(Gateways, RoutingRotationTest,
-                         ::testing::Values(0, 1, 2, 3));
+                         ::testing::Values(0, 1, 2, 3, 4));
 
 }  // namespace test
 }  // namespace lora_mesh
