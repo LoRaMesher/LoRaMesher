@@ -49,6 +49,8 @@ class BeaconRouteRefreshTest : public ::testing::Test {
     static constexpr uint8_t kTotalSlots = 20;
     static constexpr uint16_t kSlotDurationMs = 1000;
     static constexpr uint32_t kSuperframeMs = kTotalSlots * kSlotDurationMs;
+    /// Control slots the beacon announces, this node holds index 3
+    static constexpr uint8_t kControlSlots = 4;
     static constexpr uint32_t kRouteTimeoutMs = 180000;
     /// Longer than the route timeout and one cleanup interval
     static constexpr int kSuperframesPastTheTimeout =
@@ -89,9 +91,11 @@ class BeaconRouteRefreshTest : public ::testing::Test {
 
     /// The beacon of kManager, forwarded by @p forwarder one hop from it
     void HearBeaconFrom(AddressType forwarder) {
-        auto beacon = SyncBeaconMessage::CreateForwarded(
-            0xFFFF, forwarder, kNetworkId, kTotalSlots, kSlotDurationMs,
-            kManager, 1, 0, 0, 2);
+        auto original = SyncBeaconMessage::CreateOriginal(
+            0xFFFF, kManager, kNetworkId, kTotalSlots, kSlotDurationMs,
+            kManager, 0, 2, kControlSlots);
+        ASSERT_TRUE(original.has_value());
+        auto beacon = original->CreateForwardedBeacon(forwarder, 0, 0);
         ASSERT_TRUE(beacon.has_value());
         ASSERT_TRUE(service_->ProcessReceivedMessage(beacon->ToBaseMessage(),
                                                      GetRTOS().getTickCount()));
