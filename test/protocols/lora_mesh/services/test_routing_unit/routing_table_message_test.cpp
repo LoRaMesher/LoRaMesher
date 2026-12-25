@@ -88,8 +88,11 @@ class RoutingTableMessageTest : public ::testing::Test {
                                    uint8_t link_quality = 200,
                                    uint8_t data_slots = 0,
                                    uint8_t capabilities = 0) {
-        return RoutingTableEntry(dest, hop_count, link_quality, data_slots,
-                                 capabilities);
+        RoutingTableEntry entry(dest, hop_count, link_quality, data_slots,
+                                capabilities);
+        // A node names the destination itself as next hop of a direct route
+        entry.next_hop = hop_count == 1 ? dest : 0;
+        return entry;
     }
 
     bool Receive(AddressType source,
@@ -426,7 +429,8 @@ TEST_F(RoutingTableMessageTest, CapabilitiesSpreadWithoutRouteChange) {
 // Advertised entries: inactive destinations
 // =============================================================================
 
-TEST_F(RoutingTableMessageTest, InactiveRouteNeedsRepeatedWorseAdvertisements) {
+TEST_F(RoutingTableMessageTest,
+       InactiveRouteIgnoresLongerPathOfAnotherNeighbour) {
     Receive(kN1, {Entry(kX, 1)}, kT);
     Receive(kN1, {}, kT + 4500);
     Receive(kN2, {}, kT + 4500);
@@ -436,27 +440,21 @@ TEST_F(RoutingTableMessageTest, InactiveRouteNeedsRepeatedWorseAdvertisements) {
                                     {true, kN2, kN2, 1},
                                     {false, kX, 0, 0}}));
 
-    // First longer advertisement: counted only.
-    EXPECT_FALSE(Receive(kN2, {Entry(kX, 3)}, kT + 5001));
+    // Four hops through kN2, where this node has held two: the path of kN2
+    // may run through this node, so it is not counted.
+    for (uint32_t i = 1; i <= 3; i++) {
+        EXPECT_FALSE(Receive(kN2, {Entry(kX, 3)}, kT + 5000 + i));
+    }
     EXPECT_TRUE(TakeEvents().empty());
-    auto counted = Node(kX);
-    EXPECT_FALSE(counted.is_active);
-    EXPECT_EQ(counted.link_stats.recovery_counter, 1);
-    EXPECT_EQ(counted.last_updated, kT);
-
-    // Second one: the stored route comes back, as its next hop is alive.
-    EXPECT_TRUE(Receive(kN2, {Entry(kX, 3)}, kT + 5002));
-    EXPECT_EQ(TakeEvents(), (Events{{true, kX, kN1, 2}}));
-    auto restored = Node(kX);
-    EXPECT_TRUE(restored.is_active);
-    EXPECT_EQ(restored.next_hop, kN1);
-    EXPECT_EQ(restored.routing_entry.hop_count, 2);
-    EXPECT_EQ(restored.link_stats.recovery_counter, 0);
-    EXPECT_EQ(restored.link_stats.inactive_probe_count, 0);
-    EXPECT_EQ(restored.last_updated, kT);
+    auto kept = Node(kX);
+    EXPECT_FALSE(kept.is_active);
+    EXPECT_EQ(kept.next_hop, kN1);
+    EXPECT_EQ(kept.routing_entry.hop_count, 2);
+    EXPECT_EQ(kept.link_stats.recovery_counter, 0);
+    EXPECT_EQ(kept.last_updated, kT);
 }
 
-TEST_F(RoutingTableMessageTest, InactiveRouteMovesWhenItsNextHopIsGone) {
+TEST_F(RoutingTableMessageTest, InactiveRouteTakesLongerPathAfterTheHoldTime) {
     Receive(kN1, {Entry(kX, 1)}, kT);
     Receive(kN2, {}, kT + 4500);
     table_->RemoveInactiveNodes(kT + 5000, 1000, 100000);
@@ -466,10 +464,24 @@ TEST_F(RoutingTableMessageTest, InactiveRouteMovesWhenItsNextHopIsGone) {
                                     {false, kN1, 0, 0},
                                     {false, kX, 0, 0}}));
 
+    // The next hop is gone, and the other path is longer than any held
     EXPECT_FALSE(Receive(kN2, {Entry(kX, 3)}, kT + 5001));
+    EXPECT_FALSE(Receive(kN2, {Entry(kX, 3)}, kT + 5002));
     EXPECT_TRUE(TakeEvents().empty());
+    EXPECT_FALSE(Node(kX).is_active);
 
-    EXPECT_TRUE(Receive(kN2, {Entry(kX, 3)}, kT + 5002));
+    // Four hops where this node has held two: one and a half route
+    // timeouts for each of the two hops more
+    const uint32_t hold_ms = 2 * 1500;
+    Receive(kN2, {}, kT + 5000 + hold_ms - 1);
+    table_->RemoveInactiveNodes(kT + 5000 + hold_ms - 1, 1000, 100000);
+    EXPECT_FALSE(Receive(kN2, {Entry(kX, 3)}, kT + 5000 + hold_ms - 1));
+    EXPECT_FALSE(Receive(kN2, {Entry(kX, 3)}, kT + 5000 + hold_ms - 1));
+    table_->RemoveInactiveNodes(kT + 5000 + hold_ms, 1000, 100000);
+    TakeEvents();
+
+    EXPECT_FALSE(Receive(kN2, {Entry(kX, 3)}, kT + 5001 + hold_ms));
+    EXPECT_TRUE(Receive(kN2, {Entry(kX, 3)}, kT + 5002 + hold_ms));
     EXPECT_EQ(TakeEvents(), (Events{{true, kX, kN2, 4}}));
 
     auto moved = Node(kX);
@@ -477,7 +489,7 @@ TEST_F(RoutingTableMessageTest, InactiveRouteMovesWhenItsNextHopIsGone) {
     EXPECT_EQ(moved.next_hop, kN2);
     EXPECT_EQ(moved.routing_entry.hop_count, 4);
     EXPECT_EQ(moved.link_stats.recovery_counter, 0);
-    EXPECT_EQ(moved.last_updated, kT + 5002);
+    EXPECT_EQ(moved.last_updated, kT + 5002 + hold_ms);
 }
 
 TEST_F(RoutingTableMessageTest, InactiveRouteTakesAnyRouteThatIsNotLonger) {
@@ -945,8 +957,8 @@ TEST_F(RoutingTableReplayTest, RandomOperationStreamReproducesRecordedDigest) {
                 static_cast<unsigned long long>(state_.Value()),
                 static_cast<unsigned long long>(log_.digest.Value()));
 
-    EXPECT_EQ(state_.Value(), 0x1CAF207951EC2450ull);
-    EXPECT_EQ(log_.digest.Value(), 0x7D3286DD9B8AF0B6ull);
+    EXPECT_EQ(state_.Value(), 0x651096E5962F2DC5ull);
+    EXPECT_EQ(log_.digest.Value(), 0x268FE789B4C5544Bull);
 }
 
 }  // namespace test
