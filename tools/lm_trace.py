@@ -53,7 +53,7 @@ PKT_RE = re.compile(
     r'type=0x([0-9A-Fa-f]+) size=(\d+)'
     r'(?: rssi=(-?\d+\.?\d*) snr=(-?\d+\.?\d*))?'
     r'(?: via=(-|0x[0-9A-Fa-f]+) seq=(-|\d+) slot=(\d+) sf=(\d+) t=(\d+) '
-    r'res=(\w+))?')
+    r'res=(\w+)(?: off=(\d+) fid=([0-9A-Fa-f]{4}))?)?')
 
 
 @dataclass
@@ -75,6 +75,8 @@ class Packet:
     slot: int = None
     superframe: int = None
     result: str = None
+    offset_ms: int = None   # off= field, ms into the slot
+    fid: str = None         # fid= field, the same for one transmission
     file: str = ''
     line_no: int = 0
 
@@ -85,6 +87,14 @@ class Packet:
     def key(self):
         """What a transmission and its receptions have in common."""
         return (self.type, self.src, self.dst, self.size, self.seq, self.via)
+
+    def same_frame(self, other):
+        """False when both lines carry a frame identifier and they differ.
+
+        Lines of captures made before fid= was added have none and are
+        paired on key() alone.
+        """
+        return self.fid is None or other.fid is None or self.fid == other.fid
 
 
 @dataclass
@@ -165,6 +175,9 @@ def parse_file(path):
                 packet.superframe = int(m.group(12))
                 packet.node_ms = int(m.group(13))
                 packet.result = m.group(14)
+            if m.group(15) is not None:
+                packet.offset_ms = int(m.group(15))
+                packet.fid = m.group(16).upper()
             packets.append(packet)
     return packets
 
@@ -190,7 +203,7 @@ def node_clock_offsets(packets, bucket_ms=20):
         if p.direction != 'RX' or p.node_ms is None:
             continue
         for tx in tx_by_key.get(p.key(), ())[:400]:
-            if tx.node != p.node:
+            if tx.node != p.node and p.same_frame(tx):
                 diffs[(tx.node, p.node)].append(p.node_ms - tx.node_ms)
 
     def most_agreed(values):
@@ -284,7 +297,8 @@ def match_transmissions(packets, window_ms=3000.0, early_ms=150.0):
             t = candidates[index]
             if p.time_ms - t.tx.time_ms > window_ms:
                 break
-            if t.tx.node != p.node and all(h.node != p.node for h in t.heard):
+            if (t.tx.node != p.node and p.same_frame(t.tx)
+                    and all(h.node != p.node for h in t.heard)):
                 best = t
                 break
             index -= 1
