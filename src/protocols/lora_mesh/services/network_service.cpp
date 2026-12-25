@@ -1902,12 +1902,9 @@ Result NetworkService::PerformTimingSynchronization(
             "Superframe service not available for timing synchronization");
     }
 
-    // Compensate for processing delay between radio DIO interrupt and timestamp capture
-    // This delay includes: task switch (~5-10ms) + SPI read (~10-20ms) +
-    // deserialization (~5-10ms) + logging (~10-15ms) = ~40-50ms total
-    const uint32_t RECEPTION_PROCESSING_DELAY_MS = 0;
-    uint32_t corrected_reception_timestamp =
-        reception_timestamp - RECEPTION_PROCESSING_DELAY_MS;
+    // The receive tick comes from the protocol with the report latency of
+    // the radio taken off (kRxReportLatencyCompMs)
+    uint32_t corrected_reception_timestamp = reception_timestamp;
 
     // Calculate original timing for synchronization using corrected reception timestamp
     uint32_t propagation_delay = sync_beacon.GetPropagationDelay();

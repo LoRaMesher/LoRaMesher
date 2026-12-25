@@ -7,9 +7,39 @@
 
 #include <cstdint>
 
+/**
+ * @brief Time from the tick the protocol task takes before a transmission
+ * to the first symbol on the air, in ms
+ *
+ * A board measurement. The tick of a transmission is moved later by this
+ * value before it is used for timing. Default 0: not compensated.
+ */
+#ifndef LORAMESHER_TX_START_LATENCY_COMP_MS
+#define LORAMESHER_TX_START_LATENCY_COMP_MS 0
+#endif
+
+/**
+ * @brief Time from the last symbol of a frame on the air to the tick the
+ * radio event gets, in ms
+ *
+ * A board measurement. The receive tick of every frame is moved earlier by
+ * this value before it is used for timing. Default 0: not compensated.
+ */
+#ifndef LORAMESHER_RX_REPORT_LATENCY_COMP_MS
+#define LORAMESHER_RX_REPORT_LATENCY_COMP_MS 0
+#endif
+
 namespace loramesher {
 namespace protocols {
 namespace lora_mesh {
+
+/// LORAMESHER_TX_START_LATENCY_COMP_MS as a typed value
+inline constexpr uint32_t kTxStartLatencyCompMs =
+    LORAMESHER_TX_START_LATENCY_COMP_MS;
+
+/// LORAMESHER_RX_REPORT_LATENCY_COMP_MS as a typed value
+inline constexpr uint32_t kRxReportLatencyCompMs =
+    LORAMESHER_RX_REPORT_LATENCY_COMP_MS;
 
 /// Time kept free at the end of a slot for the receiver to process the packet
 /// (SPI transfer, interrupt latency, queue insertion), in ms

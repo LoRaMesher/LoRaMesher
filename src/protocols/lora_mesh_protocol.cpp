@@ -604,8 +604,11 @@ Result LoRaMeshProtocol::SendOrKeepQueued(
     }
     const uint32_t airtime_ms = hardware_->getTimeOnAir(
         static_cast<uint8_t>(security::SealedFrameSize(*frame)));
-    switch (
-        security_engine_->Seal(*frame, GetRTOS().getTickCount(), airtime_ms)) {
+    // The tick at which the frame starts on the air: a join request is
+    // timed from it, and so is the age in the answer to one
+    const uint32_t tx_start_ms =
+        GetRTOS().getTickCount() + lora_mesh::kTxStartLatencyCompMs;
+    switch (security_engine_->Seal(*frame, tx_start_ms, airtime_ms)) {
         case security::SealStatus::kSealed:
             break;
         case security::SealStatus::kRefused: {
@@ -645,6 +648,8 @@ Result LoRaMeshProtocol::SendOrKeepQueued(
 void LoRaMeshProtocol::DispatchReceivedMessage(const BaseMessage& message,
                                                uint32_t reception_timestamp,
                                                float rssi, float snr) {
+    // The tick at which the frame ended on the air
+    reception_timestamp -= lora_mesh::kRxReportLatencyCompMs;
     if (!security_engine_) {
         network_service_->ProcessReceivedMessage(message, reception_timestamp,
                                                  rssi, snr);

@@ -34,6 +34,20 @@ inline constexpr uint32_t kAwakeClockTolerancePpm = 40;
 /// two renewals of the budget
 inline constexpr uint32_t kMinSuperframesPerRenewal = 16;
 
+/// Shortest guard time the authenticated mode accepts, in ms
+///
+/// The timing proof of a join puts the node earlier than its sponsor by
+/// the latency of one frame: the time from the seal to the first symbol on
+/// the air plus the time from the last symbol to the receive tick. A
+/// beacon puts it later by the same latency. So the first beacon after a
+/// join looks late by about twice that latency, and a beacon is followed
+/// only while it is late by no more than one guard time (plus the drift
+/// since the proof, which is small then). The guard time has to be twice
+/// the latency of one frame that is not compensated. 50 ms, the default,
+/// leaves room for 25 ms. 10 ms, the shortest guard time without the mode,
+/// would leave 5 ms, which one task switch can use up.
+inline constexpr uint32_t kMinGuardTimeMs = 50;
+
 /// Beacons of the followed manager in a row that are too late before the
 /// node asks for a new timing proof
 inline constexpr uint8_t kLateBeaconsBeforeProof = 2;

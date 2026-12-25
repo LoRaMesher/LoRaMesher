@@ -784,6 +784,14 @@ class LoRaMeshProtocolConfig : public BaseProtocolConfig {
         if (!sleep_error.empty()) {
             return sleep_error;
         }
+        if (authenticated_ && guard_time_ms_ < security::kMinGuardTimeMs) {
+            return "Authenticated mode needs a guard time of at least " +
+                   std::to_string(security::kMinGuardTimeMs) +
+                   " ms: the first beacon after a join looks late by about "
+                   "twice the latency of a frame between the task and the "
+                   "radio, and with a shorter guard time the node would "
+                   "refuse it and join again";
+        }
         return authenticated_ ? ValidateSleepClockForAuthenticatedMode() : "";
     }
 

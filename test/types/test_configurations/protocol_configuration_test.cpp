@@ -1,6 +1,7 @@
 // test/types/test_configurations/protocol_configuration_test.cpp
 #include <gtest/gtest.h>
 
+#include "protocols/lora_mesh/services/slot_tx_budget.hpp"
 #include "types/configurations/protocol_configuration.hpp"
 
 namespace loramesher {
@@ -696,6 +697,45 @@ TEST_F(LoRaMeshConfigTest, NetworkManagerNeverDeepSleeps) {
 }
 
 #if LORAMESHER_ENABLE_AUTHENTICATED_MODE
+/**
+ * @brief Rule B7 at the configuration. With a network key the guard time
+ * must be 50 ms or more, and the error says why. Without a key the shorter
+ * guard times stay valid. Lean: not modelled.
+ */
+TEST_F(LoRaMeshConfigTest, AuthenticatedModeNeedsAGuardTimeOfFiftyMs) {
+    const security::Key128 key = {0x01, 0x02, 0x03, 0x04};
+    EXPECT_EQ(security::kMinGuardTimeMs, 50u);
+    EXPECT_EQ(LoRaMeshProtocolConfig().getGuardTime(), 50u);
+
+    LoRaMeshProtocolConfig plain;
+    plain.setGuardTime(10);
+    EXPECT_EQ(plain.Validate(), "");
+
+    LoRaMeshProtocolConfig keyed;
+    keyed.setNetworkKey(key);
+    EXPECT_EQ(keyed.Validate(), "");
+    keyed.setGuardTime(49);
+    const std::string error = keyed.Validate();
+    EXPECT_NE(error.find("guard time of at least 50 ms"), std::string::npos)
+        << error;
+    EXPECT_NE(error.find("join again"), std::string::npos) << error;
+    keyed.setGuardTime(50);
+    EXPECT_EQ(keyed.Validate(), "");
+    // The key bytes may be gone, the node is still one of the mode
+    keyed.setGuardTime(49);
+    keyed.clearNetworkKey();
+    EXPECT_NE(keyed.Validate(), "");
+}
+
+/**
+ * @brief The latency compensation of the timing is off unless a build
+ * sets the measured values. Lean: not modelled.
+ */
+TEST_F(LoRaMeshConfigTest, LatencyCompensationIsZeroByDefault) {
+    EXPECT_EQ(protocols::lora_mesh::kTxStartLatencyCompMs, 0u);
+    EXPECT_EQ(protocols::lora_mesh::kRxReportLatencyCompMs, 0u);
+}
+
 /**
  * @brief Rule B7 at the configuration. The timing budget of the
  * authenticated mode lasts 500,000 / ppm slot times. A node that sleeps on a
