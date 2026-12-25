@@ -2470,7 +2470,16 @@ routing broadcasts keep listing its neighbours with their link qualities.
 
 ### 5.9 Network Manager Election Sequence
 
-Implemented. When a node misses `kExpandListeningThreshold` (2) consecutive sync beacons, all sync beacon SLEEP and TX slots are temporarily converted to SYNC_BEACON_RX. This allows the node to hear beacons from any hop layer, recovering from cases where a hop-distance change left the slot table with wrong RX assignments (e.g., a node heard the NM directly, updated to hop=1, then lost the direct link). Normal slot allocation is restored automatically when the next beacon is received and triggers `UpdateSlotTable()`.
+Implemented. When a node misses `kExpandListeningThreshold` (2) consecutive sync beacons, all sync beacon SLEEP and TX slots are temporarily converted to SYNC_BEACON_RX. This allows the node to hear beacons from any hop layer, recovering from cases where a hop-distance change left the slot table with wrong RX assignments (e.g., a node heard the NM directly, updated to hop=1, then lost the direct link). Normal slot allocation is restored when the next beacon is accepted: a member that widened its listening rebuilds its slot table at that beacon.
+
+A beacon of a superframe whose length the member does not hold falls outside its sync slots, so two cases listen wider. The slots concerned are the sync slots and every slot the member would sleep in, turned to SYNC_BEACON_RX until the next accepted beacon:
+
+| Member | Listens in every slot it would sleep in |
+|---|---|
+| Has heard no sync beacon since its join was accepted | From the first missed beacon. Its own join can add a control slot and a sync slot, and it learns the new `total_slots` only from a beacon |
+| Any other member | From `kListenEverywhereThreshold` (3) consecutive missed beacons |
+
+The member keeps its own TX slots meanwhile. The cost is receive time: at most one superframe for a joiner whose first beacon is lost, and two superframes before FAULT_RECOVERY for a member that lost its network.
 
 If the missed-beacon counter reaches `kMaxNoReceivedSyncBeacons` (5) the node enters FAULT_RECOVERY and starts a weighted staggered-backoff timer. A beacon counts as missed when its superframe has ended without it: at each superframe start the counter is incremented if the superframe that just ended brought no beacon, and it is cleared when a beacon is processed. A beacon that arrives up to half a superframe before the node's own superframe start belongs to the superframe that starts. The counter therefore reads 2 after two consecutive missed beacons (the listening expansion above, which then covers the next three superframes) and 5 after five. The node enters FAULT_RECOVERY at the start of the sixth superframe after the last beacon it heard, and the election backoff starts then:
 
@@ -3451,7 +3460,7 @@ void ResetNetworkState();
 
 Recovery flow when sync is lost:
 1. Node detects sync beacon timeout
-2. When the missed-beacon counter reaches 2 (two consecutive missed beacons, Section 5.9): expands all sync beacon slots to SYNC_BEACON_RX (may recover here)
+2. When the missed-beacon counter reaches 2 (two consecutive missed beacons, Section 5.9): expands all sync beacon slots to SYNC_BEACON_RX (may recover here). When it reaches 3, or 1 for a member with no beacon since its join: listens in every slot it would sleep in
 3. When the counter reaches 5 (five consecutive missed beacons): transitions to `FAULT_RECOVERY` state
 4. Clears stale routing information via `RemoveInactiveNodes()`
 5. Resets synchronization state
