@@ -1773,8 +1773,36 @@ size_t NetworkService::ComputeBroadcastSliceCapacity() const {
 
 size_t NetworkService::ComputeRotationSteps() const {
     const size_t k = ComputeBroadcastSliceCapacity();
-    const size_t n = routing_table_->GetSize();
-    return (k == 0 || n == 0) ? 1 : (n + k - 1) / k;
+    // Entries with a capability are sent in every frame and the others
+    // rotate through what is left, as GetNextBroadcastSlice() lays out a
+    // frame
+    size_t with_capability = 0;
+    size_t without = 0;
+    routing_table_->ForEachNode([&](const NetworkNodeRoute& node) {
+        if (node.routing_entry.capabilities != 0) {
+            with_capability++;
+        } else {
+            without++;
+        }
+    });
+    if (k == 0 || with_capability + without == 0) {
+        return 1;
+    }
+    if (k == 1) {
+        // One entry per frame: both kinds share one rotation
+        return with_capability + without;
+    }
+    // One place of a frame is kept for the entries without a capability
+    const size_t capability_places =
+        std::min(with_capability, without > 0 ? k - 1 : k);
+    const size_t other_places = k - capability_places;
+    const size_t capability_steps =
+        capability_places == 0
+            ? 0
+            : (with_capability + capability_places - 1) / capability_places;
+    const size_t other_steps =
+        without == 0 ? 0 : (without + other_places - 1) / other_places;
+    return std::max<size_t>({1, capability_steps, other_steps});
 }
 
 MessagePtr NetworkService::CreateRoutingTableMessage(AddressType destination) {

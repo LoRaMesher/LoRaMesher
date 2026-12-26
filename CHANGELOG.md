@@ -259,6 +259,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Added
 - `NetworkService::GetControlSlotRejoins()`: times a member joined again
   because the announced control band ended before its control slot.
+### Fixed
+- Routes timed out too early in a network with gateways whose routing table
+  does not fit one frame. Entries of nodes with a capability are sent in
+  every routing table frame, and the other entries rotate through the places
+  that are left. Route aging and the one-way link check counted a rotation
+  as if every place rotated. At SF10 (3 entries per frame) with 15
+  destinations the rotation was counted as 5 frames and really took 7 with
+  one gateway, 13 with two and 12 with three, so with two or three gateways
+  a route was repeated about once per route timeout and one lost frame made
+  it time out. The rotation is now counted as the frames are laid out. With
+  three gateways among 16 nodes at SF10 the route timeout is 23 minutes
+  (was 9.7) and a node is removed after 25 minutes (was 11.7).
 
 ## [3.0.0] - 2026-12-24
 
