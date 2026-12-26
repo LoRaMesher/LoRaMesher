@@ -285,6 +285,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   it time out. The rotation is now counted as the frames are laid out. With
   three gateways among 16 nodes at SF10 the route timeout is 23 minutes
   (was 9.7) and a node is removed after 25 minutes (was 11.7).
+### Fixed
+- A node could hold a route to the Network Manager through a neighbour that
+  had lost its own route, for as long as it heard a sync beacon from anyone.
+  Every forwarded sync beacon refreshed the route, whichever neighbour sent
+  it, so the route never timed out, the node never took the route another
+  neighbour offered, and the neighbour behind it was left without any route
+  to the manager. A forwarded beacon now refreshes the route only when the
+  next hop of that route sent it, from no farther away than the route says.
+  A beacon heard straight from the manager no longer refreshes a route that
+  goes through another node. In a ring of six that loses the link next to
+  the manager, the node behind the cut link now gets its route the long way
+  round after 23 to 27 superframes. Before it had none after 150.
 
 ## [3.0.0] - 2026-12-24
 
