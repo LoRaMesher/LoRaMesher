@@ -2098,6 +2098,33 @@ void ProcessSyncBeaconForSlotUpdates(const SyncBeaconHeader& beacon) {
 - **Deterministic Timing**: Updates occur at predictable superframe boundaries
 - **Minimal Overhead**: One field (`total_slots`) communicates changes
 
+**A member that misses an update**: the data band starts after the sync band and one control slot
+per announced node, so a member that still holds the previous `node_count`, `max_hops` or
+`total_slots` lays out its data slots one or more slots away from where the rest of the network
+expects them, in the ascending and in the interleaved order alike. It would transmit in a data slot
+of another node. A member therefore tells a layout that is settled from one that is in motion:
+
+- The layout is **in motion** from the moment the member accepts a sync beacon that changes
+  `node_count`, `max_hops` or `total_slots`, hears a JOIN_REQUEST addressed to its Network Manager,
+  hears a JOIN_RESPONSE of its Network Manager with status ACCEPTED, receives a routing table that
+  names a control slot index at or above the `node_count` it holds (its own index of the sender, or
+  the index in an entry), or joins itself. Each of these sets a counter to
+  `kLayoutSettleBeacons = 2`.
+- Every accepted sync beacon that changes none of the three fields lowers the counter by one. At 0
+  the layout is **settled**. The counter does not go down in a superframe without a beacon.
+- While the layout is in motion, the member uses its data TX slots only in a superframe whose sync
+  beacon it received (direct or forwarded). In a superframe without the beacon its data slots stay
+  unused and the queued messages wait. `GetDataSlotsHeldBack()` counts those slots.
+- While the layout is settled, the member uses its data TX slots whether or not the beacon of the
+  superframe arrived, so beacon loss in a network that does not change costs no data slot.
+
+The Network Manager is not restricted. Control slots are not restricted either: the routing table
+keeps flowing, and a control slot depends on `max_hops` only. The rule leaves one case open: a
+member that hears none of these frames before its first data slot and misses the first beacon of
+a change transmits with the old layout until one of them arrives. A change of `max_hops` or
+`total_slots` alone is announced by the beacon only. A member that receives no beacon at all after a change
+stays silent in its data slots until it enters FAULT_RECOVERY.
+
 #### 5.3.2 Time Synchronization Algorithm
 
 ```mermaid

@@ -612,6 +612,19 @@ class LoRaMeshProtocol : public Protocol {
     static size_t RequiredMessagePoolBlocks(size_t message_queue_size);
 
     /**
+     * @brief Data TX slots this node left unused since start
+     *
+     * A member leaves its data slots of a superframe unused when the
+     * superframe layout is in motion and it did not receive the sync beacon
+     * of that superframe. See NetworkService::MayTransmitInDataSlots().
+     *
+     * @return uint32_t Number of data TX slots left unused
+     */
+    uint32_t GetDataSlotsHeldBack() const {
+        return data_slots_held_back_.load(std::memory_order_relaxed);
+    }
+
+    /**
      * @brief Get the duration of the current superframe
      *
      * @return uint32_t Superframe duration in milliseconds, or 0 if the
@@ -1169,6 +1182,8 @@ class LoRaMeshProtocol : public Protocol {
     /// Superframes in a row that brought frames of the other kind
     uint8_t other_kind_superframes_ = 0;
     bool other_kind_event_raised_ = false;
+    /// Data TX slots left unused, see GetDataSlotsHeldBack()
+    std::atomic<uint32_t> data_slots_held_back_{0};
 
     // Runtime role change — written by application threads, read on the
     // protocol task when draining ROLE_CHANGE_REQUEST notifications.

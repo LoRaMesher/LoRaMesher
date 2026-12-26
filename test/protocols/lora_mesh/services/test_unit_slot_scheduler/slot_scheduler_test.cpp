@@ -526,7 +526,9 @@ std::vector<SlotAllocation> BuildWithCount(SchedulerRig& rig, uint8_t count,
 // The control band has one slot per announced node, so the data band of a
 // member that holds an older node count starts one slot earlier. Its data
 // slots then fall on slots of other nodes, in the ascending order and in
-// the interleaved order alike.
+// the interleaved order alike. The table alone cannot tell: the member
+// keeps its data slots unused while the count may be out of date (see
+// NetworkService::MayTransmitInDataSlots()).
 // Lean: risk_interleaved_stale_count_collision,
 // Slots.fragile_stale_count_data_collision
 TEST(SlotSchedulerAlignmentTest, StaleNodeCountSharesTxSlotsInBothOrders) {
