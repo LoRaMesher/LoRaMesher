@@ -4257,7 +4257,7 @@ wire::IncompatibleNetwork NetworkService::CheckBeaconCompatibility(
 
     const SyncBeaconHeader& header = beacon->GetHeader();
     if (header.GetWireVersion() != wire::kWireVersion) {
-        info.reason = wire::BeaconRefusal::kWireVersion;
+        info.reason = wire::BeaconRefusal::kOtherWireVersion;
         info.seen = header.GetWireVersion();
         info.expected = wire::kWireVersion;
     } else if ((header.GetLayoutFlags() & ~supported_flags) != 0 ||
