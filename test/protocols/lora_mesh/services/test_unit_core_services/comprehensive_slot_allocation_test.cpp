@@ -1947,8 +1947,8 @@ TEST_F(RoutingLogServiceTest, ReceivedFrameAtInfoListsNotableEntries) {
     // The added route is listed, the entry that is this node is not
     EXPECT_EQ(log.StartingWith("RT_RX"),
               std::vector<std::string>{
-                  "RT_RX n=2 p=1/1 from=1001 nm=0000 v=7 ci=5 caps=02 ds=3 "
-                  "rq=240 res=ok e=2000:1:2000:180:0:4:01:A"});
+                  "RT_RX n=2 p=1/1 nr=0 from=1001 nm=0000 v=7 ci=5 caps=02 ds=3 "
+                  "rq=240 res=ok e=2000:1:2000:180:0:4:01:A:0"});
     EXPECT_EQ(log.Count("Received routing table update"), 0u);
 
     // A frame that only refreshes routes still has its line
@@ -1956,7 +1956,7 @@ TEST_F(RoutingLogServiceTest, ReceivedFrameAtInfoListsNotableEntries) {
     ASSERT_TRUE(service->ProcessRoutingTableMessage(FrameFromNeighbor(), 6000));
     EXPECT_EQ(log.StartingWith("RT_RX"),
               std::vector<std::string>{
-                  "RT_RX n=2 p=1/1 from=1001 nm=0000 v=7 ci=5 caps=02 ds=3 "
+                  "RT_RX n=2 p=1/1 nr=0 from=1001 nm=0000 v=7 ci=5 caps=02 ds=3 "
                   "rq=240 res=ok e=-"});
 }
 
@@ -1968,15 +1968,15 @@ TEST_F(RoutingLogServiceTest, ReceivedFrameAtDebugListsEveryEntry) {
 
     EXPECT_EQ(log.StartingWith("RT_RX"),
               std::vector<std::string>{
-                  "RT_RX n=2 p=1/1 from=1001 nm=0000 v=7 ci=5 caps=02 ds=3 "
+                  "RT_RX n=2 p=1/1 nr=0 from=1001 nm=0000 v=7 ci=5 caps=02 ds=3 "
                   "rq=240 res=ok "
-                  "e=2000:1:2000:180:0:4:01:A,1000:1:1000:250:240:-:00:S"});
+                  "e=2000:1:2000:180:0:4:01:A:0,1000:1:1000:250:240:-:00:S:0"});
 
     log.Clear();
     ASSERT_TRUE(service->ProcessRoutingTableMessage(FrameFromNeighbor(), 6000));
     const auto lines = log.StartingWith("RT_RX");
     ASSERT_EQ(lines.size(), 1u);
-    EXPECT_NE(lines[0].find("e=2000:1:2000:180:0:4:01:F,"), std::string::npos)
+    EXPECT_NE(lines[0].find("e=2000:1:2000:180:0:4:01:F:0,"), std::string::npos)
         << lines[0];
 }
 
@@ -1991,9 +1991,9 @@ TEST_F(RoutingLogServiceTest, FrameOfAnotherNetworkIsLoggedAsForeign) {
 
     EXPECT_EQ(log.StartingWith("RT_RX"),
               std::vector<std::string>{
-                  "RT_RX n=2 p=1/1 from=1001 nm=4000 v=7 ci=5 caps=02 ds=3 "
+                  "RT_RX n=2 p=1/1 nr=0 from=1001 nm=4000 v=7 ci=5 caps=02 ds=3 "
                   "rq=240 res=foreign "
-                  "e=2000:1:2000:180:0:4:01:-,1000:1:1000:250:240:-:00:-"});
+                  "e=2000:1:2000:180:0:4:01:-:0,1000:1:1000:250:240:-:00:-:0"});
     EXPECT_FALSE(service->GetRoutingTable()->IsNodePresent(kRemote));
 
     // At INFO the line keeps the frame fields and lists no entry
@@ -2003,7 +2003,7 @@ TEST_F(RoutingLogServiceTest, FrameOfAnotherNetworkIsLoggedAsForeign) {
         service->ProcessRoutingTableMessage(FrameFromNeighbor(0x4000), 6000));
     EXPECT_EQ(log.StartingWith("RT_RX"),
               std::vector<std::string>{
-                  "RT_RX n=2 p=1/1 from=1001 nm=4000 v=7 ci=5 caps=02 ds=3 "
+                  "RT_RX n=2 p=1/1 nr=0 from=1001 nm=4000 v=7 ci=5 caps=02 ds=3 "
                   "rq=240 res=foreign e=-"});
 }
 
@@ -2027,8 +2027,8 @@ TEST_F(RoutingLogServiceTest, SentFrameIsLoggedAfterTheRadioTookIt) {
     // The 100 ms slot of the mock leaves room for one entry in the frame
     EXPECT_EQ(log.StartingWith("RT_TX"),
               std::vector<std::string>{
-                  "RT_TX n=1 p=1/1 to=FFFF nm=0000 v=1 ci=2 caps=00 ds=0 "
-                  "e=1001:1:1001:64:0:5:02"});
+                  "RT_TX n=1 p=1/1 nr=0 to=FFFF nm=0000 v=1 ci=2 caps=00 ds=0 "
+                  "e=1001:1:1001:64:0:5:02:7"});
 
     // The line is written once
     service->WriteDeferredRoutingLog(true);
