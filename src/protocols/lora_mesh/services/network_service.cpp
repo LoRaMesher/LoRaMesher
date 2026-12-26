@@ -13,6 +13,7 @@
 
 #include "os/os_port.hpp"
 #include "protocols/lora_mesh/interfaces/i_routing_table.hpp"
+#include "protocols/lora_mesh/routing/broadcast_slice_layout.hpp"
 #include "protocols/lora_mesh/routing/distance_vector_routing_table.hpp"
 #include "protocols/lora_mesh/services/slot_tx_budget.hpp"
 #include "types/configurations/protocol_configuration.hpp"
@@ -1773,9 +1774,8 @@ size_t NetworkService::ComputeBroadcastSliceCapacity() const {
 
 size_t NetworkService::ComputeRotationSteps() const {
     const size_t k = ComputeBroadcastSliceCapacity();
-    // Entries with a capability are sent in every frame and the others
-    // rotate through what is left, as GetNextBroadcastSlice() lays out a
-    // frame
+    // Entries with a capability and the others each rotate through their
+    // share of a frame, as GetNextBroadcastSlice() lays out a frame
     size_t with_capability = 0;
     size_t without = 0;
     routing_table_->ForEachNode([&](const NetworkNodeRoute& node) {
@@ -1792,9 +1792,8 @@ size_t NetworkService::ComputeRotationSteps() const {
         // One entry per frame: both kinds share one rotation
         return with_capability + without;
     }
-    // One place of a frame is kept for the entries without a capability
     const size_t capability_places =
-        std::min(with_capability, without > 0 ? k - 1 : k);
+        CapabilityPlacesPerSlice(with_capability, without, k);
     const size_t other_places = k - capability_places;
     const size_t capability_steps =
         capability_places == 0
