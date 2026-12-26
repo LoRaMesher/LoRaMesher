@@ -19,7 +19,9 @@
 #include "../test_integration/lora_mesh_test_fixture.hpp"
 #include "protocols/lora_mesh/services/listen_window.hpp"
 #include "security/build_options.hpp"
+#if LORAMESHER_ENABLE_AUTHENTICATED_MODE
 #include "security/memory_security_store.hpp"
+#endif
 #include "types/messages/loramesher/data_header.hpp"
 #include "types/messages/loramesher/data_message.hpp"
 
@@ -45,15 +47,16 @@ class ListenWindowNetworkTest : public LoRaMeshTestFixture {
         static_cast<uint8_t>(MessageType::SYNC_BEACON);
     static constexpr size_t kTypeOffset = 4;
 
-    static constexpr security::Key128 kNetworkKey = {
-        0x10, 0x21, 0x32, 0x43, 0x54, 0x65, 0x76, 0x87,
-        0x98, 0xA9, 0xBA, 0xCB, 0xDC, 0xED, 0xFE, 0x0F};
-
     TestNode* manager_ = nullptr;
     TestNode* member_ = nullptr;
     /// True for nodes with a network key
     bool with_key_ = false;
+#if LORAMESHER_ENABLE_AUTHENTICATED_MODE
+    static constexpr security::Key128 kNetworkKey = {
+        0x10, 0x21, 0x32, 0x43, 0x54, 0x65, 0x76, 0x87,
+        0x98, 0xA9, 0xBA, 0xCB, 0xDC, 0xED, 0xFE, 0x0F};
     std::vector<std::shared_ptr<security::MemorySecurityStore>> stores_;
+#endif
     uint8_t next_seq_ = 100;
 
     void TearDown() override {
@@ -70,18 +73,23 @@ class ListenWindowNetworkTest : public LoRaMeshTestFixture {
 
     TestNode& Create(const char* name, AddressType address, NodeRole role,
                      bool window_on) {
-        const bool with_key = with_key_;
-        auto store = std::make_shared<security::MemorySecurityStore>();
-        stores_.push_back(store);
-        return CreateNode(
-            name, address, role, PinConfig(), Sf10(),
-            [window_on, with_key, store](LoRaMeshProtocolConfig& config) {
-                config.setShortListenWindow(window_on);
-                if (with_key) {
+#if LORAMESHER_ENABLE_AUTHENTICATED_MODE
+        if (with_key_) {
+            auto store = std::make_shared<security::MemorySecurityStore>();
+            stores_.push_back(store);
+            return CreateNode(
+                name, address, role, PinConfig(), Sf10(),
+                [window_on, store](LoRaMeshProtocolConfig& config) {
+                    config.setShortListenWindow(window_on);
                     config.setNetworkKey(kNetworkKey);
                     config.setSecurityStore(store);
-                }
-            });
+                });
+        }
+#endif
+        return CreateNode(name, address, role, PinConfig(), Sf10(),
+                          [window_on](LoRaMeshProtocolConfig& config) {
+                              config.setShortListenWindow(window_on);
+                          });
     }
 
     /// Manager and member in one network, with the ghost transmitter

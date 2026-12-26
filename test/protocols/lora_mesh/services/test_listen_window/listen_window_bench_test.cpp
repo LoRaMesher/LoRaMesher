@@ -24,7 +24,9 @@
 
 #include "../test_data_band_order/data_band_bench_fixture.hpp"
 #include "security/build_options.hpp"
+#if LORAMESHER_ENABLE_AUTHENTICATED_MODE
 #include "security/memory_security_store.hpp"
+#endif
 
 namespace loramesher {
 namespace test {
@@ -61,6 +63,7 @@ class ListenWindowBench : public DataBandBenchFixture {
 
     void CustomizeNodeConfig(LoRaMeshProtocolConfig& config) override {
         config.setShortListenWindow(WindowOn());
+#if LORAMESHER_ENABLE_AUTHENTICATED_MODE
         if (WithKey()) {
             static constexpr security::Key128 kNetworkKey = {
                 0x10, 0x21, 0x32, 0x43, 0x54, 0x65, 0x76, 0x87,
@@ -70,6 +73,7 @@ class ListenWindowBench : public DataBandBenchFixture {
             config.setNetworkKey(kNetworkKey);
             config.setSecurityStore(stores_.back());
         }
+#endif
     }
 
     RadioConfig NodeRadioConfig() const override {
@@ -212,8 +216,10 @@ class ListenWindowBench : public DataBandBenchFixture {
     }
 
     uint8_t spreading_factor_ = 7;
+#if LORAMESHER_ENABLE_AUTHENTICATED_MODE
     /// One store per node of a network with a key
     std::vector<std::shared_ptr<security::MemorySecurityStore>> stores_;
+#endif
 };
 
 TEST_P(ListenWindowBench, Line5Sf7) {
