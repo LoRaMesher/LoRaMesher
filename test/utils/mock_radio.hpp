@@ -54,6 +54,7 @@ class MockRadio : public IRadio {
                 (std::function<void(std::unique_ptr<RadioEvent>)>), (override));
     MOCK_METHOD(Result, setState, (RadioState state), (override));
     MOCK_METHOD(RadioState, getState, (), (override));
+    MOCK_METHOD(ReceiveActivity, getReceiveActivity, (), (override));
     MOCK_METHOD(Result, ClearActionReceive, (), (override));
 
     // Test-specific methods for RadioLibRadio instance awareness

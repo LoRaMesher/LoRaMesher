@@ -67,6 +67,7 @@ class MockRadio : public IRadio {
         std::function<void(std::unique_ptr<RadioEvent>)> callback) override;
     Result setState(RadioState state) override;
     RadioState getState() override;
+    ReceiveActivity getReceiveActivity() override;
     Result ClearActionReceive() override;
 
     // Friend declaration for the test helper function

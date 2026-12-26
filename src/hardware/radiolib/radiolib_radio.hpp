@@ -103,6 +103,13 @@ class RadioLibRadio : public IRadio {
     RadioState getState() override;
 
     /**
+     * @brief Whether a frame is arriving
+     * @return ReceiveActivity kIdle when the radio is not in receive mode,
+     *         the answer of the radio module otherwise
+     */
+    ReceiveActivity getReceiveActivity() override;
+
+    /**
      * @brief Get the current RSSI value
      * 
      * @return float RSSI in dBm, or -255.0f if radio not initialized

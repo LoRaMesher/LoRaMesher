@@ -227,6 +227,13 @@ Result HardwareManager::setState(radio::RadioState state) {
     return Result::Success();
 }
 
+radio::ReceiveActivity HardwareManager::GetReceiveActivity() {
+    if (!is_initialized_) {
+        return radio::ReceiveActivity::kUnsupported;
+    }
+    return radio_->getReceiveActivity();
+}
+
 Result HardwareManager::updateRadioConfig(const RadioConfig& radio_config) {
     if (!radio_config.IsValid()) {
         return Result::Error(LoraMesherErrorCode::kInvalidParameter);

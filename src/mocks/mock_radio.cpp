@@ -143,6 +143,10 @@ RadioState MockRadio::getState() {
     return pimpl_->mock.getState();
 }
 
+ReceiveActivity MockRadio::getReceiveActivity() {
+    return pimpl_->mock.getReceiveActivity();
+}
+
 Result MockRadio::ClearActionReceive() {
     return pimpl_->mock.ClearActionReceive();
 }

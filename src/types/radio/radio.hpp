@@ -297,6 +297,19 @@ class IRadio {
      * @return RadioState Current state of the radio
      */
     virtual RadioState getState() = 0;
+
+    /**
+     * @brief Whether a frame is arriving while the radio is in receive mode
+     *
+     * Non-pure: a radio that cannot tell reports kUnsupported, and its user
+     * then listens without this information.
+     *
+     * @return ReceiveActivity kFrame from the preamble of a frame until the
+     *         frame was read, kIdle otherwise
+     */
+    virtual ReceiveActivity getReceiveActivity() {
+        return ReceiveActivity::kUnsupported;
+    }
 };
 
 }  // namespace radio

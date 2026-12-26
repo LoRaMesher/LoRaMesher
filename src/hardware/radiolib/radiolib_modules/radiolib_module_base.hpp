@@ -110,7 +110,7 @@ class RadioLibModuleBase : public IRadio {
             return Result::Error(LoraMesherErrorCode::kNotInitialized);
         }
 
-        int status = radio_module_->startReceive();
+        int status = ModemStartReceive();
         if (status == RADIOLIB_ERR_NONE) {
             return Result::Success();
         }
@@ -344,6 +344,13 @@ class RadioLibModuleBase : public IRadio {
 
     RadioState getState() override { throw Unsupported("getState"); }
 
+    ReceiveActivity getReceiveActivity() override {
+        if (!initialized_) {
+            return ReceiveActivity::kUnsupported;
+        }
+        return ModemReceiveActivity();
+    }
+
    protected:
     /// Family-specific RadioLib modem initialization (signatures differ).
     virtual int16_t ModemBegin(const RadioConfig& config) = 0;
@@ -353,6 +360,16 @@ class RadioLibModuleBase : public IRadio {
 
     /// Family-specific OCP current-limit configuration (float vs. uint8_t).
     virtual int16_t ApplyCurrentLimit(float current_limit_ma) = 0;
+
+    /// Family-specific start of continuous receive.
+    virtual int16_t ModemStartReceive() {
+        return radio_module_->startReceive();
+    }
+
+    /// Family-specific report of an arriving frame.
+    virtual ReceiveActivity ModemReceiveActivity() {
+        return ReceiveActivity::kUnsupported;
+    }
 
     const int8_t cs_pin_;
     const int8_t irq_pin_;
@@ -430,6 +447,26 @@ class RadioLibSx126xModule : public RadioLibModuleBase<RadioLibType> {
     int16_t ApplyCurrentLimit(float current_limit_ma) override {
         return this->radio_module_->setCurrentLimit(current_limit_ma);
     }
+
+    // Continuous receive with the preamble flag raised in the status
+    // register. The flag is not routed to the interrupt pin.
+    int16_t ModemStartReceive() override {
+        return this->radio_module_->startReceive(
+            RADIOLIB_SX126X_RX_TIMEOUT_INF,
+            RADIOLIB_IRQ_RX_DEFAULT_FLAGS |
+                (1UL << RADIOLIB_IRQ_PREAMBLE_DETECTED),
+            RADIOLIB_IRQ_RX_DEFAULT_MASK, 0);
+    }
+
+    // The flags are cleared by every start of receive, so they tell of a
+    // frame that began after the last one was read.
+    ReceiveActivity ModemReceiveActivity() override {
+        const uint32_t flags = this->radio_module_->getIrqFlags();
+        const uint32_t frame_flags = RADIOLIB_SX126X_IRQ_PREAMBLE_DETECTED |
+                                     RADIOLIB_SX126X_IRQ_HEADER_VALID;
+        return (flags & frame_flags) != 0 ? ReceiveActivity::kFrame
+                                          : ReceiveActivity::kIdle;
+    }
 };
 
 /**
@@ -463,6 +500,15 @@ class RadioLibSx127xModule : public RadioLibModuleBase<RadioLibType> {
     int16_t ApplyCurrentLimit(float current_limit_ma) override {
         return this->radio_module_->setCurrentLimit(
             static_cast<uint8_t>(current_limit_ma));
+    }
+
+    // Modem status bits: signal detected (0), signal synchronised (1) and
+    // header info valid (3).
+    ReceiveActivity ModemReceiveActivity() override {
+        constexpr uint8_t kFrameBits = 0x0B;
+        return (this->radio_module_->getModemStatus() & kFrameBits) != 0
+                   ? ReceiveActivity::kFrame
+                   : ReceiveActivity::kIdle;
     }
 };
 
