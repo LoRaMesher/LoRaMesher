@@ -212,16 +212,16 @@ auto table = mesher->GetSlotTable();        // OK: owns the snapshot
 
 ### Network Manager merge
 
-1.x merged two independently formed networks when they came into range. In
-2.0.0 cross-network merge is disabled: a node that already belongs to a network
-ignores another network's beacons. Configure one node as `NETWORK_MANAGER` and
-every other node as `NODE_ONLY` (see *Deployment Tips* in the README) so a
-deployment forms a single network.
+1.x merged two independently formed networks when they came into range. From
+2.0.0 on two networks stay separate: a node that already belongs to a network
+ignores another network's beacons. 3.0.0 removes the unused merge code.
+Configure one node as `NETWORK_MANAGER` and every other node as `NODE_ONLY`
+(see *Deployment Tips* in the README) so a deployment forms a single network.
+`PROTOCOL_SPEC.md` §6.1.3 says how to make one network out of two.
 
-Do not use `NodeRole::AUTO` until network merge is implemented. It remains the
-default for compatibility, but losing the Network Manager can split an `AUTO`
-mesh into networks that never merge again; `Start()` logs a warning when the
-role is `AUTO`.
+Do not use `NodeRole::AUTO`. It remains the default for compatibility, but
+losing the Network Manager can split an `AUTO` mesh into networks that stay
+separate. `Start()` logs a warning when the role is `AUTO`.
 
 ### Restarting with `Stop()` / `Start()`
 

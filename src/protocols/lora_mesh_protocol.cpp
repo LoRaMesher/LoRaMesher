@@ -819,9 +819,8 @@ Result LoRaMeshProtocol::Start() {
     if (network_service_->GetNodeRole() == NodeRole::AUTO) {
         LOG_WARNING(
             "Node role AUTO: if the Network Manager is lost, election can "
-            "split the mesh into networks that never merge (cross-network "
-            "merge is not implemented). Set NETWORK_MANAGER on one node and "
-            "NODE_ONLY on the others.");
+            "split the mesh into networks that stay separate. Set "
+            "NETWORK_MANAGER on one node and NODE_ONLY on the others.");
     }
 
     task_gate_.RequestRun();

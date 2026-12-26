@@ -377,8 +377,8 @@ class INetworkService {
      *  - Promotion to NETWORK_MANAGER while in DISCOVERY / FAULT_RECOVERY /
      *    NM_ELECTION / INITIALIZING: call CreateNetwork().
      *  - Promotion to NETWORK_MANAGER while in NORMAL_OPERATION: broadcast
-     *    NM_CLAIM with updated priority so the incumbent yields via the
-     *    standard merge path.
+     *    NM_CLAIM with updated priority so the incumbent yields to the
+     *    claim.
      *  - Demotion from NETWORK_MANAGER: surrender and enter DISCOVERY,
      *    reusing surrendered_in_election_; the rest of the network runs an
      *    election to pick a new NM.

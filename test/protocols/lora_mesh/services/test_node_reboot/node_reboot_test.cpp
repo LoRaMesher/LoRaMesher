@@ -536,13 +536,14 @@ namespace test {
 namespace {
 
 /// Long outages that split AUTO members into partitions which each elect
-/// a manager under the same network id. Healing them needs the network
-/// merge, which is disabled (see docs/todo_network_merge.md).
+/// a manager under the same network id. Nothing reconciles the two managers
+/// yet, so the cases are skipped.
 class PartitionHealTest : public NodeRebootFixture,
                           public ::testing::WithParamInterface<bool> {};
 
 TEST_P(PartitionHealTest, RelayOutageHealsToSingleManager) {
-    GTEST_SKIP() << "Network merge disabled — see docs/todo_network_merge.md";
+    GTEST_SKIP() << "Two managers of one network id are not reconciled "
+                    "after a long outage";
     NetworkSpec spec;
     spec.with_store = GetParam();
     auto nodes = BuildNetwork(spec);
@@ -555,7 +556,8 @@ TEST_P(PartitionHealTest, RelayOutageHealsToSingleManager) {
 }
 
 TEST_P(PartitionHealTest, StarCenterOutageHealsToSingleManager) {
-    GTEST_SKIP() << "Network merge disabled — see docs/todo_network_merge.md";
+    GTEST_SKIP() << "Two managers of one network id are not reconciled "
+                    "after a long outage";
     NetworkSpec spec;
     spec.topology = Topology::kStar;
     spec.node_count = 5;

@@ -1302,13 +1302,11 @@ TEST_F(NetworkServiceCoverageTest, GetMaxHopsWithStaleEntriesSkipsInactive) {
 // ProcessSyncBeacon() in NETWORK_MANAGER state with a foreign network_id
 //
 // When the NM receives a SYNC_BEACON from a different network (bid != network_id_
-// and both non-zero), HandleForeignBeacon() is called, which calls SendNMClaim()
-// and queues an NM_CLAIM message in the DISCOVERY_TX queue.
+// and both non-zero), it ignores the beacon: it stays manager of its network
+// and queues no NM_CLAIM.
 // ============================================================================
 
-TEST_F(NetworkServiceCoverageTest,
-       ProcessForeignSyncBeaconAsNMTriggersNMClaim) {
-    GTEST_SKIP() << "Network merge disabled — see docs/todo_network_merge.md";
+TEST_F(NetworkServiceCoverageTest, ProcessForeignSyncBeaconAsNMChangesNothing) {
     // Start the superframe so CreateNetwork succeeds.
     ASSERT_TRUE(superframe_->StartSuperframe());
 
@@ -1340,8 +1338,11 @@ TEST_F(NetworkServiceCoverageTest,
     Result r = service_->ProcessReceivedMessage(beacon_msg, 0);
     EXPECT_TRUE(r) << r.GetErrorMessage();
 
-    // HandleForeignBeacon() → SendNMClaim() → queued NM_CLAIM in DISCOVERY_TX.
-    EXPECT_TRUE(message_queue_->HasMessage(MessageType::NM_CLAIM));
+    // Separate networks stay separate: no claim, same state, same network.
+    EXPECT_FALSE(message_queue_->HasMessage(MessageType::NM_CLAIM));
+    EXPECT_EQ(service_->GetState(),
+              INetworkService::ProtocolState::NETWORK_MANAGER);
+    EXPECT_NE(service_->GetNetworkId(), kForeignNetworkId);
 
     superframe_->StopSuperframe();
 }

@@ -1,10 +1,10 @@
 /**
  * @file test_routing_nm_merge.cpp
- * @brief Entry point for Network Manager merge tests.
+ * @brief Entry point for the tests of two separate networks in radio range.
  *
  * Separated from test_routing to allow fast routing tests to run
- * independently.  These tests exercise the Path-A lite-merge mechanism
- * and take ~4 minutes of virtual time per run.
+ * independently. Two networks that hear each other stay separate, and the
+ * tests check that neither changes the other.
  *
  * Run with:
  *   pio test -e test_native --filter "protocols/lora_mesh/services/test_routing_nm_merge"
