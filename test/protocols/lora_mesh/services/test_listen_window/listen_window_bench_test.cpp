@@ -1,6 +1,7 @@
 /**
  * @file listen_window_bench_test.cpp
- * @brief Formation, join and delivery with the listen window on and off
+ * @brief Formation, join and delivery with the listen window on and off,
+ * without and with a network key
  *
  * Each case forms a network without its last node, lets that node join the
  * running network, sends unicast traffic between the manager and the
@@ -17,10 +18,13 @@
 #include <algorithm>
 #include <cstdio>
 #include <cstdlib>
+#include <memory>
 #include <string>
 #include <vector>
 
 #include "../test_data_band_order/data_band_bench_fixture.hpp"
+#include "security/build_options.hpp"
+#include "security/memory_security_store.hpp"
 
 namespace loramesher {
 namespace test {
@@ -39,14 +43,33 @@ class ListenWindowBench : public DataBandBenchFixture {
             GTEST_SKIP() << "Long-running benchmark; set "
                             "LORAMESHER_LISTEN_BENCH=1 to run it";
         }
+        if (WithKey() && !security::kAuthenticatedModeBuilt) {
+            GTEST_SKIP() << "built without authenticated mode";
+        }
     }
 
+    /// Variants "on" and "onkey" have the listen window
     bool WindowOn() const {
-        return std::string(GetParam().variant.name) == "on";
+        return std::string(GetParam().variant.name).rfind("on", 0) == 0;
+    }
+
+    /// Variants "offkey" and "onkey" have a network key
+    bool WithKey() const {
+        return std::string(GetParam().variant.name).find("key") !=
+               std::string::npos;
     }
 
     void CustomizeNodeConfig(LoRaMeshProtocolConfig& config) override {
         config.setShortListenWindow(WindowOn());
+        if (WithKey()) {
+            static constexpr security::Key128 kNetworkKey = {
+                0x10, 0x21, 0x32, 0x43, 0x54, 0x65, 0x76, 0x87,
+                0x98, 0xA9, 0xBA, 0xCB, 0xDC, 0xED, 0xFE, 0x0F};
+            stores_.push_back(
+                std::make_shared<security::MemorySecurityStore>());
+            config.setNetworkKey(kNetworkKey);
+            config.setSecurityStore(stores_.back());
+        }
     }
 
     RadioConfig NodeRadioConfig() const override {
@@ -189,6 +212,8 @@ class ListenWindowBench : public DataBandBenchFixture {
     }
 
     uint8_t spreading_factor_ = 7;
+    /// One store per node of a network with a key
+    std::vector<std::shared_ptr<security::MemorySecurityStore>> stores_;
 };
 
 TEST_P(ListenWindowBench, Line5Sf7) {
@@ -213,7 +238,8 @@ TEST_P(ListenWindowBench, Tree7Sf10) {
 
 namespace {
 std::vector<BenchParam> ListenBenchParams() {
-    static const BenchVariant kVariants[] = {{"off", false}, {"on", false}};
+    static const BenchVariant kVariants[] = {
+        {"off", false}, {"on", false}, {"offkey", false}, {"onkey", false}};
     std::vector<BenchParam> params;
     for (const auto& variant : kVariants) {
         for (uint32_t seed = 1; seed <= 10; seed++) {
