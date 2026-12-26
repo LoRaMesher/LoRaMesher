@@ -391,8 +391,9 @@ Result SecurityEngine::StartTerm(uint16_t network_id, const Schedule& schedule,
     MirrorTimingDrift();
     distance_ = 0;
     proof_.reset();
-    forward_marks_[0] = ForwardMark{};
-    forward_marks_[1] = ForwardMark{};
+    for (ForwardMark& mark : forward_marks_) {
+        mark = ForwardMark{};
+    }
     SetAnchor(net_time, schedule);
     NoteTerm(*term, now_ms);
     return Result::Success();
@@ -743,16 +744,39 @@ void SecurityEngine::KeepScheduleAfterProof(const Schedule& schedule,
 }
 
 SecurityEngine::ForwardMark& SecurityEngine::ForwardMarkOf(uint16_t owner) {
-    const size_t index = owner == member_.owner ? 0 : 1;
-    ForwardMark& mark = forward_marks_[index];
-    if (!mark.valid || mark.owner != owner) {
-        // A manager that was held and is followed now keeps its mark
-        const ForwardMark& other = forward_marks_[1 - index];
-        const uint32_t high =
-            other.valid && other.owner == owner ? other.high : 0;
-        mark = ForwardMark{true, owner, high};
+    ForwardMark* free_entry = nullptr;
+    for (ForwardMark& mark : forward_marks_) {
+        if (mark.valid && mark.owner == owner) {
+            return mark;
+        }
+        if (!mark.valid && free_entry == nullptr) {
+            free_entry = &mark;
+        }
     }
-    return mark;
+    ForwardMark* entry = free_entry;
+    while (entry == nullptr) {
+        // The entries are taken in turn. The mark of the manager the node
+        // follows stays.
+        ForwardMark& candidate = forward_marks_[forward_mark_next_];
+        forward_mark_next_ =
+            static_cast<uint8_t>((forward_mark_next_ + 1) % kForwardMarks);
+        if (candidate.owner != member_.owner) {
+            entry = &candidate;
+        }
+    }
+    *entry = ForwardMark{};
+    entry->valid = true;
+    entry->owner = owner;
+    return *entry;
+}
+
+uint32_t SecurityEngine::beacon_fwd_high() const {
+    for (const ForwardMark& mark : forward_marks_) {
+        if (mark.valid && mark.sent && mark.owner == member_.owner) {
+            return mark.high;
+        }
+    }
+    return 0;
 }
 
 void SecurityEngine::AnchorToBeacon(uint32_t net_time, uint32_t rx_ms,
@@ -832,11 +856,14 @@ SealStatus SecurityEngine::SealBeacon(std::vector<uint8_t>& frame,
     }
     const uint32_t net_time = ReadUint32(frame, kBeaconNetTimeOffset);
     // One beacon per network time and owner. A manager's own beacons have
-    // their own mark, a forwarded beacon the mark of its owner.
+    // their own mark, a forwarded beacon the mark of its owner. A mark
+    // says by a flag that a beacon was sent, so time 0 is a time like any
+    // other.
     const bool own_beacon = is_manager_ && owner == node_address_;
-    uint32_t& sent_high =
-        own_beacon ? own_beacon_high_ : ForwardMarkOf(owner).high;
-    if (sent_high != 0 && net_time <= sent_high) {
+    ForwardMark* const forward = own_beacon ? nullptr : &ForwardMarkOf(owner);
+    uint32_t& sent_high = own_beacon ? own_beacon_high_ : forward->high;
+    bool& sent = own_beacon ? own_beacon_sent_ : forward->sent;
+    if (sent && net_time <= sent_high) {
         return SealStatus::kDropped;
     }
     TagContext context;
@@ -855,6 +882,7 @@ SealStatus SecurityEngine::SealBeacon(std::vector<uint8_t>& frame,
         return SealStatus::kRefused;
     }
     sent_high = net_time;
+    sent = true;
     Count(&SecurityStats::tx_sealed);
     return SealStatus::kSealed;
 }
@@ -1305,7 +1333,7 @@ std::array<uint8_t, SecurityEngine::kSnapshotSize> SecurityEngine::Capture() {
     put32(gate_.seen());
     put32(gate_.floor());
     put16(member_.owner);
-    put32(forward_marks_[0].high);
+    put32(beacon_fwd_high());
     put32(fail_counter_.count());
     bytes[offset++] = gate_.ExportFlags();
     // The timing budget goes on through the sleep
@@ -1361,8 +1389,16 @@ bool SecurityEngine::Restore(std::span<const uint8_t> snapshot,
     member_.owner = owner;
     member_.seen = seen;
     member_.candidate = BeaconCandidate{};
-    forward_marks_[0] = ForwardMark{true, owner, beacon_fwd_high};
-    forward_marks_[1] = ForwardMark{};
+    for (ForwardMark& mark : forward_marks_) {
+        mark = ForwardMark{};
+    }
+    // The snapshot holds the mark of the followed manager as one number,
+    // with 0 for no beacon forwarded. No manager opens network time 0: a
+    // term is 1 or above.
+    forward_marks_[0].valid = true;
+    forward_marks_[0].sent = beacon_fwd_high != 0;
+    forward_marks_[0].owner = owner;
+    forward_marks_[0].high = beacon_fwd_high;
     timing_ = TimingState{};
     timing_.shift_ms = timing_shift;
     timing_.drift_us = timing_drift;

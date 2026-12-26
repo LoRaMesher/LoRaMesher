@@ -460,7 +460,7 @@ class SecurityEngine {
     const MemberTime& member() const { return member_; }
 
     /// Highest network time forwarded for the manager the node follows
-    uint32_t beacon_fwd_high() const { return forward_marks_[0].high; }
+    uint32_t beacon_fwd_high() const;
 
     uint32_t fail_count() const { return fail_counter_.count(); }
 
@@ -534,19 +534,28 @@ class SecurityEngine {
     /// Offset of a tick in the slot that holds it, 0 without a schedule
     uint32_t SlotOffsetAt(uint32_t time_ms) const;
 
-    /// Highest network time of a forwarded beacon, per owner. Entry 0
-    /// belongs to the manager the node follows, entry 1 to another one
-    /// whose beacon is held.
+    /// Highest network time of a forwarded beacon of one owner
     struct ForwardMark {
-        bool valid = false;
+        bool valid = false;  ///< The entry names an owner
+        bool sent = false;   ///< A beacon of the owner was sealed
         uint16_t owner = 0;
-        uint32_t high = 0;
+        uint32_t high = 0;  ///< Its network time, meaningful with sent
     };
 
+    /// Managers whose marks are kept: the one the node follows and four
+    /// others, as many as the networks a node keeps apart while it joins
+    static constexpr size_t kForwardMarks = 5;
+
+    /// The mark of an owner. A new owner takes a free entry, or the entry
+    /// of another manager than the followed one that was taken first.
     ForwardMark& ForwardMarkOf(uint16_t owner);
-    ForwardMark forward_marks_[2];
-    /// Highest network time this node sealed in a beacon of its own
+    ForwardMark forward_marks_[kForwardMarks];
+    /// Entry that the next new owner takes when none is free
+    uint8_t forward_mark_next_ = 0;
+    /// Highest network time this node sealed in a beacon of its own,
+    /// meaningful with own_beacon_sent_
     uint32_t own_beacon_high_ = 0;
+    bool own_beacon_sent_ = false;
     /// Random place below the first term of a node that creates a network
     /// with a record that holds no term
     uint32_t first_term_base_ = 0;

@@ -4691,6 +4691,79 @@ TEST_F(SecurityEngineTest, PlainTypeWithBitThreeIsNotSealed) {
     }
 }
 
+// Rule B5: one beacon per network time and owner, for the manager the node
+// follows and for four other managers whose beacons it holds.
+// Lean: Rules.risk_two_marks_three_owners_forward_twice (the trace),
+// Rules.safe_forward_one_mark_per_owner.
+TEST_F(SecurityEngineTest, HeldBeaconsOfSeveralManagersAreForwardedOnce) {
+    FormOldNetwork();
+    const uint32_t time = MakeNetTime(2, 0);
+    const uint16_t manager_2 = kNodeB;
+    const uint16_t manager_3 = kNodeC;
+    const auto forward = [&](uint16_t owner, uint32_t net_time, uint16_t slot) {
+        return Send(node_a_, PlainBeacon(kNodeA, owner, net_time), 21, slot)
+            .status;
+    };
+    // The node follows manager 1. A beacon of manager 2 at time T is
+    // forwarded, then one of manager 3.
+    EXPECT_EQ(forward(manager_2, time, 1), SealStatus::kSealed);
+    EXPECT_EQ(forward(manager_3, time + 7, 2), SealStatus::kSealed);
+    // The beacon of manager 2 at time T again is not sent
+    EXPECT_EQ(forward(manager_2, time, 3), SealStatus::kDropped);
+    EXPECT_EQ(forward(manager_3, time + 7, 4), SealStatus::kDropped);
+
+    // Four other managers have a mark each
+    const uint16_t manager_4 = 0x0B04;
+    const uint16_t manager_5 = 0x0B05;
+    EXPECT_EQ(forward(manager_4, time, 5), SealStatus::kSealed);
+    EXPECT_EQ(forward(manager_5, time, 6), SealStatus::kSealed);
+    for (const uint16_t owner : {manager_2, manager_4, manager_5}) {
+        EXPECT_EQ(forward(owner, time, 7), SealStatus::kDropped)
+            << "owner " << owner;
+        EXPECT_EQ(forward(owner, time + 1, 8), SealStatus::kSealed)
+            << "owner " << owner;
+        EXPECT_EQ(forward(owner, time + 1, 9), SealStatus::kDropped)
+            << "owner " << owner;
+    }
+
+    // The mark of the followed manager stays when more managers come by
+    // than the table holds
+    const std::vector<uint8_t> beacon = NextSuperframe(22);
+    ASSERT_EQ(HearBeacon(node_a_, beacon, 22).verdict, BeaconVerdict::kFollow);
+    const uint32_t own_time = MakeNetTime(1, 22);
+    ASSERT_EQ(
+        Send(node_a_, PlainBeacon(kNodeA, kManager, own_time), 22, 1).status,
+        SealStatus::kSealed);
+    for (uint16_t i = 0; i < 12; ++i) {
+        EXPECT_EQ(
+            Send(node_a_,
+                 PlainBeacon(kNodeA, static_cast<uint16_t>(0x0C00 + i), time),
+                 22, static_cast<uint16_t>(2 + i))
+                .status,
+            SealStatus::kSealed);
+    }
+    EXPECT_EQ(node_a_.engine->beacon_fwd_high(), own_time);
+    EXPECT_EQ(
+        Send(node_a_, PlainBeacon(kNodeA, kManager, own_time), 22, 20).status,
+        SealStatus::kDropped);
+}
+
+// Rule B5 at network time 0. No manager opens that time, since a term is 1
+// or above, and the mark does not rest on that: it says by a flag that a
+// beacon was sent. Lean: Rules.risk_forward_mark_time_zero.
+TEST_F(SecurityEngineTest, BeaconOfNetworkTimeZeroIsForwardedOnce) {
+    FormOldNetwork();
+    const uint16_t other = 0x0B07;
+    EXPECT_EQ(Send(node_a_, PlainBeacon(kNodeA, other, 0), 21, 1).status,
+              SealStatus::kSealed);
+    EXPECT_EQ(Send(node_a_, PlainBeacon(kNodeA, other, 0), 21, 2).status,
+              SealStatus::kDropped);
+    EXPECT_EQ(Send(node_a_, PlainBeacon(kNodeA, other, 1), 21, 3).status,
+              SealStatus::kSealed);
+    // A manager starts at term 1 or above
+    EXPECT_GE(TermOf(manager_.engine->ClockAt(SuperframeStart(21))), 1u);
+}
+
 }  // namespace
 }  // namespace security
 }  // namespace loramesher
