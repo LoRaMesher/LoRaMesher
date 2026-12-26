@@ -31,7 +31,7 @@ enum class RouteVerdict : char {
     kUpdated = 'U',       ///< Stored route changed to what the entry offers
     kRefreshed = 'F',     ///< Same route as stored, its age was reset
     kKept = 'K',          ///< Stored route is at least as good, entry not used
-    kWaiting = 'W',       ///< Stored route is inactive and still counting
+    kWaiting = 'W',       ///< Inactive route still counting, or offer not yet taken
     kSelf = 'S',          ///< The destination is this node
     kSplitHorizon = 'H',  ///< The sender reaches the destination through us
     kHopLimit = 'X',      ///< The route would exceed the hop limit

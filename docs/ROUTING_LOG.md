@@ -113,7 +113,7 @@ Verdict letters:
 |---|---|---|---|
 | `A` | New destination, stored | yes | INFO |
 | `U` | The stored route took what the entry offers: next hop, hop count, quality, data slots or capabilities | yes | INFO |
-| `W` | The stored route is inactive and needs more frames before it is used again | no | INFO |
+| `W` | The offer is not taken yet. Either the stored route is inactive and needs more frames before it is used again, or the node has no route to this destination and the offer is longer than the shortest path it held, so it waits 1.5 route timeouts first | no | INFO |
 | `X` | The route would be longer than the hop limit | no | INFO |
 | `Z` | Destination 0 or hop count 255 | no | INFO |
 | `T` | New destination and no room in the table | no | INFO |
@@ -122,6 +122,12 @@ Verdict letters:
 | `S` | The destination is the receiver itself | no | DEBUG |
 | `H` | The sender reaches the destination through the receiver (split horizon) | no | DEBUG |
 | `-` | Not evaluated, see `res` | no | DEBUG |
+
+A node that lost its 1-hop route to 1003 and is offered a 3-hop path writes `W` for that entry until the wait is over:
+
+```
+[1250300 ms] [INFO] [0x1001] RT_RX n=2 p=1/1 from=1002 nm=1000 v=7 ci=2 caps=00 ds=2 rq=180 res=ok e=1003:2:1004:120:0:3:00:W
+```
 
 An entry "offered but not taken" is one with `K`, `W`, `H`, `X`, `Z` or `T`,
 or any entry of a frame with `res=nosrc` or `res=foreign`.
