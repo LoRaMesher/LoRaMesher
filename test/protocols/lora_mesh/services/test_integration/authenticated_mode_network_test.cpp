@@ -17,6 +17,7 @@
 #include <memory>
 #include <set>
 #include <string>
+#include <tuple>
 #include <utility>
 #include <vector>
 
@@ -165,7 +166,7 @@ class AuthenticatedModeNetworkTests : public LoRaMeshTestFixture {
         std::vector<std::vector<uint8_t>> beacons;
         for (const auto& frame :
              virtual_network_.GetSentMessages(node.address)) {
-            if (frame.size() == 33 && frame[4] == 0xC1) {
+            if (frame.size() == 33 && frame[4] == 0xC9) {
                 beacons.push_back(frame);
             }
         }
@@ -232,12 +233,132 @@ class AuthenticatedModeNetworkTests : public LoRaMeshTestFixture {
     /// The frame as a node in the mode would send it, with a tag that is
     /// not the right one
     static std::vector<uint8_t> WithWrongTag(std::vector<uint8_t> plain) {
-        plain[4] |= 0x80;
+        plain[4] |= 0x88;
         plain[5] = static_cast<uint8_t>(plain[5] + 4);
         for (const uint8_t byte : {0xDE, 0xAD, 0xBE, 0xEF}) {
             plain.push_back(byte);
         }
         return plain;
+    }
+
+    /// The frame as firmware that tags and does not encrypt would send it:
+    /// bit 7 of the type without bit 3
+    static std::vector<uint8_t> WithTagOnlyLayout(std::vector<uint8_t> plain) {
+        plain = WithWrongTag(std::move(plain));
+        plain[4] = static_cast<uint8_t>(plain[4] & ~0x08);
+        return plain;
+    }
+
+    /// A tagger with @p key, for what a holder of the key reads off the air
+    static const security::FrameTagger& TaggerOf(const security::Key128& key) {
+        static std::map<security::Key128,
+                        std::unique_ptr<security::FrameTagger>>
+            taggers;
+        auto& tagger = taggers[key];
+        if (!tagger) {
+            tagger = std::make_unique<security::FrameTagger>();
+            EXPECT_TRUE(tagger->SetNetworkKey(key));
+        }
+        return *tagger;
+    }
+
+    /// A sync beacon off the air with nothing encrypted, as a holder of
+    /// @p key reads it. It needs the beacon and the key and nothing else.
+    static std::vector<uint8_t> ClearBeacon(
+        std::vector<uint8_t> beacon,
+        const security::Key128& key = kNetworkKey) {
+        security::TagContext context;
+        context.domain = security::TagDomain::kBeacon;
+        EXPECT_TRUE(
+            TaggerOf(key).Crypt(context, beacon, security::kBeaconTagSize));
+        return beacon;
+    }
+
+    /// Network time of a sync beacon off the air
+    static uint32_t BeaconNetTime(const std::vector<uint8_t>& beacon) {
+        const std::vector<uint8_t> clear = ClearBeacon(beacon);
+        return static_cast<uint32_t>(clear[21]) |
+               (static_cast<uint32_t>(clear[22]) << 8) |
+               (static_cast<uint32_t>(clear[23]) << 16) |
+               (static_cast<uint32_t>(clear[24]) << 24);
+    }
+
+    /// The log of the test so far
+    std::string ReadLog() {
+        if (file_log_handler_ == nullptr) {
+            ADD_FAILURE() << "the test has no log file";
+            return {};
+        }
+        LOG_FLUSH();
+        std::ifstream file(file_log_handler_->GetFilename(), std::ios::binary);
+        EXPECT_TRUE(file.is_open());
+        return std::string((std::istreambuf_iterator<char>(file)),
+                           std::istreambuf_iterator<char>());
+    }
+
+    /// One PKT_TX or PKT_RX line of the log
+    struct PacketLine {
+        bool received = false;
+        unsigned node = 0;  ///< The node that wrote the line
+        unsigned destination = 0;
+        unsigned source = 0;
+        unsigned type = 0;
+        unsigned size = 0;
+    };
+
+    /// The PKT_TX and PKT_RX lines of @p log, in order
+    static std::vector<PacketLine> PacketLines(const std::string& log) {
+        std::vector<PacketLine> lines;
+        size_t at = 0;
+        while ((at = log.find("PKT_", at)) != std::string::npos) {
+            PacketLine line;
+            const char* text = log.c_str() + at;
+            // The line starts with the address of the node: "[0x1001] PKT_"
+            if (at < 9 || std::sscanf(text - 9, "[0x%4X] ", &line.node) != 1) {
+                at += 4;
+                continue;
+            }
+            if (std::sscanf(text,
+                            "PKT_TX dst=0x%4X src=0x%4X type=0x%2X size=%u",
+                            &line.destination, &line.source, &line.type,
+                            &line.size) == 4) {
+                lines.push_back(line);
+            } else if (std::sscanf(
+                           text,
+                           "PKT_RX src=0x%4X dst=0x%4X type=0x%2X size=%u",
+                           &line.source, &line.destination, &line.type,
+                           &line.size) == 4) {
+                line.received = true;
+                lines.push_back(line);
+            }
+            at += 4;
+        }
+        return lines;
+    }
+
+    /// Sends from the task context of @p from
+    template <typename Send>
+    auto SendAs(TestNode& from, Send send) {
+        char addr_str[8];
+        snprintf(addr_str, sizeof(addr_str), "0x%04X", from.address);
+        GetRTOS().SetCurrentTaskNodeAddress(addr_str);
+        auto result = send();
+        GetRTOS().SetCurrentTaskNodeAddress("0xFFFF");
+        return result;
+    }
+
+    /// Whether @p to got a message from @p from that holds @p payload
+    static bool GotPayload(const TestNode& to, AddressType from,
+                           const std::vector<uint8_t>& payload) {
+        for (const auto& message : to.received_messages) {
+            const auto data = message.GetPayload();
+            if (message.GetSource() == from &&
+                std::search(data.begin(), data.end(), payload.begin(),
+                            payload.end()) != data.end()) {
+                return true;
+            }
+        }
+        return false;
     }
 
     std::map<AddressType, std::shared_ptr<security::MemorySecurityStore>>
@@ -284,11 +405,11 @@ TEST_F(AuthenticatedModeNetworkTests, LineNetworkFormsAndDelivers) {
         size_t beacons = 0;
         for (const auto& frame :
              virtual_network_.GetSentMessages(node->address)) {
-            if (frame.size() > 6 && frame[4] == 0xC1) {
+            if (frame.size() > 6 && frame[4] == 0xC9) {
                 ++beacons;
                 EXPECT_EQ(frame.size(), 33u);
                 EXPECT_EQ(frame[5], 27);
-                EXPECT_EQ(frame[6] & 0x1F, 0x06);
+                EXPECT_EQ(frame[6] & 0x1F, 0x0E);
             }
         }
         EXPECT_GT(beacons, 0u) << node->name;
@@ -526,7 +647,7 @@ TEST_F(AuthenticatedModeNetworkTests, LargestReliableMessageFillsThePacket) {
     };
 
     // No route: nothing is queued, sealed or reported
-    const size_t reliable_before = CountSentOfType(node, 0x93);
+    const size_t reliable_before = CountSentOfType(node, 0x9B);
     EXPECT_EQ(send_reliable(kNobody, 8).source, 0u);
     EXPECT_FALSE(
         node.protocol->SendData(kNobody, std::vector<uint8_t>{0x01, 0x02}));
@@ -544,11 +665,11 @@ TEST_F(AuthenticatedModeNetworkTests, LargestReliableMessageFillsThePacket) {
 
     // One tagged frame of the full packet size, and no frame for the
     // refused sends
-    EXPECT_EQ(CountSentOfType(node, 0x93), reliable_before + 1);
+    EXPECT_EQ(CountSentOfType(node, 0x9B), reliable_before + 1);
     EXPECT_EQ(CountSentOfType(node, 0x13), 0u);
     size_t longest = 0;
     for (const auto& frame : virtual_network_.GetSentMessages(node.address)) {
-        if (frame.size() > 4 && frame[4] == 0x93) {
+        if (frame.size() > 4 && frame[4] == 0x9B) {
             longest = std::max(longest, frame.size());
         }
     }
@@ -588,7 +709,7 @@ TEST_F(AuthenticatedModeNetworkTests, FrameThatIsNotSealedStaysInTheQueue) {
     SetLinkStatus(manager, node, false);
     AdvanceTime(superframe * 3, superframe * 3, 15, 0, []() { return false; });
     ASSERT_EQ(node.protocol->GetState(), ProtocolState::NORMAL_OPERATION);
-    const size_t data_before = CountSentOfType(node, 0x91);
+    const size_t data_before = CountSentOfType(node, 0x99);
     const uint32_t refused_before =
         node.protocol->GetSecurityStats().tx_seal_refused;
 
@@ -597,7 +718,7 @@ TEST_F(AuthenticatedModeNetworkTests, FrameThatIsNotSealedStaysInTheQueue) {
     ASSERT_TRUE(SendMessage(node, manager, {0x51, 0x02}));
     ASSERT_TRUE(SendMessage(node, manager, {0x51, 0x03}));
     AdvanceTime(superframe, superframe, 15, 0, []() { return false; });
-    EXPECT_EQ(CountSentOfType(node, 0x91), data_before)
+    EXPECT_EQ(CountSentOfType(node, 0x99), data_before)
         << "a data frame left while the node heard no beacon";
     EXPECT_GT(node.protocol->GetSecurityStats().tx_seal_refused,
               refused_before);
@@ -623,7 +744,7 @@ TEST_F(AuthenticatedModeNetworkTests, FrameThatIsNotSealedStaysInTheQueue) {
     const uint32_t more = superframe * 3;
     AdvanceTime(more, more, 15, 0, []() { return false; });
     EXPECT_EQ(from_node(), (std::vector<uint8_t>{0x01, 0x02, 0x03}));
-    EXPECT_EQ(CountSentOfType(node, 0x91), data_before + 3);
+    EXPECT_EQ(CountSentOfType(node, 0x99), data_before + 3);
 }
 
 /**
@@ -649,13 +770,13 @@ TEST_F(AuthenticatedModeNetworkTests, ReadyToSendComesWithTheFloor) {
         return static_cast<bool>(node.protocol->IsReadyToSend(manager.address));
     }));
 
-    const size_t data_before = CountSentOfType(node, 0x91);
+    const size_t data_before = CountSentOfType(node, 0x99);
     manager.received_messages.clear();
     ASSERT_TRUE(SendMessage(node, manager, {0x52, 0x01}));
     EXPECT_TRUE(AdvanceTime(superframe, superframe, 15, 0, [&]() {
         return HasReceivedMessageFrom(manager, node.address);
     })) << "the first message after IsReadyToSend() waited for the floor";
-    EXPECT_EQ(CountSentOfType(node, 0x91), data_before + 1);
+    EXPECT_EQ(CountSentOfType(node, 0x99), data_before + 1);
 }
 
 /**
@@ -705,11 +826,8 @@ TEST_F(AuthenticatedModeNetworkTests, ManagerRestartStartsANewTerm) {
     std::vector<uint32_t> times;
     for (const auto& frame :
          virtual_network_.GetSentMessages(manager.address)) {
-        if (frame.size() == 33 && frame[4] == 0xC1) {
-            times.push_back(static_cast<uint32_t>(frame[21]) |
-                            (static_cast<uint32_t>(frame[22]) << 8) |
-                            (static_cast<uint32_t>(frame[23]) << 16) |
-                            (static_cast<uint32_t>(frame[24]) << 24));
+        if (frame.size() == 33 && frame[4] == 0xC9) {
+            times.push_back(BeaconNetTime(frame));
         }
     }
     ASSERT_GT(times.size(), 4u);
@@ -750,7 +868,7 @@ TEST_F(AuthenticatedModeNetworkTests, ElectionGivesANewManagerAndANewTerm) {
     const uint32_t age = GetSuperframeDuration(first) * 20;
     AdvanceTime(age, age, 15, 0, []() { return false; });
     const size_t claims_before =
-        CountSentOfType(second, 0xC7) + CountSentOfType(third, 0xC7);
+        CountSentOfType(second, 0xCF) + CountSentOfType(third, 0xCF);
     const uint32_t rejoins_before =
         second.protocol->GetSecurityStats().late_beacon_rejoins +
         third.protocol->GetSecurityStats().late_beacon_rejoins;
@@ -774,7 +892,7 @@ TEST_F(AuthenticatedModeNetworkTests, ElectionGivesANewManagerAndANewTerm) {
     TestNode& member = &winner == &second ? third : second;
 
     // The claim went out sealed, and the winner runs a new term
-    EXPECT_GT(CountSentOfType(second, 0xC7) + CountSentOfType(third, 0xC7),
+    EXPECT_GT(CountSentOfType(second, 0xCF) + CountSentOfType(third, 0xCF),
               claims_before);
     EXPECT_EQ(CountSentOfType(second, 0x47) + CountSentOfType(third, 0x47), 0u);
     // The next term of the network, whatever random place the winner's
@@ -830,7 +948,7 @@ TEST_F(AuthenticatedModeNetworkTests, NodeWithoutATermClaimsNothing) {
 
     const uint32_t age = GetSuperframeDuration(first) * 20;
     AdvanceTime(age, age, 15, 0, []() { return false; });
-    const size_t claims_before = CountSentOfType(spent, 0xC7);
+    const size_t claims_before = CountSentOfType(spent, 0xCF);
 
     ShutdownNode(first);
     const uint32_t timeout = GetSuperframeDuration(third) * 80;
@@ -840,7 +958,7 @@ TEST_F(AuthenticatedModeNetworkTests, NodeWithoutATermClaimsNothing) {
                spent.protocol->GetNetworkManager() == third.address;
     })) << "the node with a term did not become the manager of both";
 
-    EXPECT_EQ(CountSentOfType(spent, 0xC7), claims_before);
+    EXPECT_EQ(CountSentOfType(spent, 0xCF), claims_before);
     EXPECT_EQ(CountEvents(spent, SecurityEvent::kTermSpaceExhausted), 1u);
     ExpectDelivery(spent, third);
 }
@@ -884,7 +1002,7 @@ TEST_F(AuthenticatedModeNetworkTests, ThirdForgedFrameOfASlotCostsNoTagCheck) {
             static_cast<uint8_t>(node.address >> 8),
             static_cast<uint8_t>(manager.address & 0xFF),
             static_cast<uint8_t>(manager.address >> 8),
-            0x91,
+            0x99,
             0x0A,
             static_cast<uint8_t>(node.address & 0xFF),
             static_cast<uint8_t>(node.address >> 8),
@@ -997,7 +1115,7 @@ TEST_F(AuthenticatedModeNetworkTests, ForgedAndRecordedBeaconsMoveNothing) {
         std::vector<uint8_t> beacon;
         for (const auto& frame :
              virtual_network_.GetSentMessages(manager.address)) {
-            if (frame.size() == 33 && frame[4] == 0xC1) {
+            if (frame.size() == 33 && frame[4] == 0xC9) {
                 beacon = frame;
             }
         }
@@ -1037,9 +1155,10 @@ TEST_F(AuthenticatedModeNetworkTests, ForgedAndRecordedBeaconsMoveNothing) {
     const uint32_t slot_ms_before = GetSlotDuration(node);
     security::SecurityStats before = node.protocol->GetSecurityStats();
 
-    // Forged: twice the slots, another slot duration, the next network time
+    // Forged: other bytes where the encrypted slot count, slot duration
+    // and network time are
     std::vector<uint8_t> forged = recorded;
-    forged[10] = static_cast<uint8_t>(forged[10] * 2);
+    forged[10] = static_cast<uint8_t>(forged[10] ^ 0x01);
     forged[12] = static_cast<uint8_t>(forged[12] + 40);
     forged[21] = static_cast<uint8_t>(forged[21] + 1);
     const uint32_t gap = GetTimeOnAirOverhead(33) + 6;
@@ -1179,7 +1298,7 @@ TEST_F(AuthenticatedModeNetworkTests, RepeatedBeaconsForManySuperframes) {
     EXPECT_EQ(normal, kRounds);
     EXPECT_EQ(after.late_beacon_rejoins, before.late_beacon_rejoins);
     EXPECT_GT(after.beacon_late, before.beacon_late);
-    EXPECT_EQ(CountSentOfType(leaf, 0xC7), 0u);
+    EXPECT_EQ(CountSentOfType(leaf, 0xCF), 0u);
     EXPECT_EQ(relay.protocol->GetSecurityStats().join_no_challenge, 0u);
     ExpectDelivery(leaf, manager);
 }
@@ -1272,10 +1391,7 @@ TEST_F(AuthenticatedModeNetworkTests, ErasedStoreStartsAtOtherPlaces) {
     // No beacon of the second life carries a network time of the first
     std::set<uint32_t> first_times;
     const auto time_of = [](const std::vector<uint8_t>& frame) {
-        return static_cast<uint32_t>(frame[21]) |
-               (static_cast<uint32_t>(frame[22]) << 8) |
-               (static_cast<uint32_t>(frame[23]) << 16) |
-               (static_cast<uint32_t>(frame[24]) << 24);
+        return BeaconNetTime(frame);
     };
     for (const auto& frame : first_beacons) {
         first_times.insert(time_of(frame));
@@ -1381,13 +1497,14 @@ TEST_F(AuthenticatedModeNetworkTests, GuardEveryFrameOfAKeyedNodeIsTagged) {
             ++frames;
             // Header of 6 bytes and at least the 4-byte tag
             ASSERT_GE(frame.size(), 10u) << node->name;
-            ASSERT_NE(frame[4] & 0x80, 0)
-                << node->name << " sent a frame without a tag, type 0x"
+            ASSERT_EQ(frame[4] & 0x88, 0x88)
+                << node->name
+                << " sent a frame without a tag or not encrypted, type 0x"
                 << std::hex << static_cast<int>(frame[4]);
             // The size field counts the tag
             ASSERT_EQ(frame.size(), 6u + frame[5]) << node->name;
-            ASSERT_GE(frame[5], frame[4] == 0xC1 ? 8 : 4) << node->name;
-            types.insert(frame[4] & 0x7F);
+            ASSERT_GE(frame[5], frame[4] == 0xC9 ? 8 : 4) << node->name;
+            types.insert(frame[4] & 0x77);
         }
         EXPECT_GT(frames, 10u) << node->name;
     }
@@ -1410,10 +1527,10 @@ TEST_F(AuthenticatedModeNetworkTests, GuardEveryFrameOfAKeyedNodeIsTagged) {
 /**
  * @brief Second: no frame without a valid tag reaches the services of a
  * node with a key. A transmitter without the key sends well-formed data,
- * routing and join frames to a member while it listens, each once in plain
- * and once with the tagged layout and a wrong tag. The application gets no
- * data, the routing table gets no route, no join request is passed on and
- * none is answered.
+ * routing and join frames to a member while it listens, each once in plain,
+ * once with the layout of the mode and a wrong tag, and once with a tag and
+ * without the encryption bit. The application gets no data, the routing
+ * table gets no route, no join request is passed on and none is answered.
  */
 TEST_F(AuthenticatedModeNetworkTests, GuardNoFrameWithoutAValidTagIsUsed) {
     using SlotType = types::protocols::lora_mesh::SlotAllocation::SlotType;
@@ -1460,13 +1577,14 @@ TEST_F(AuthenticatedModeNetworkTests, GuardNoFrameWithoutAValidTagIsUsed) {
         ASSERT_EQ(plain[4] & 0x80, 0);
         frames.push_back(plain);
         frames.push_back(WithWrongTag(plain));
+        frames.push_back(WithTagOnlyLayout(plain));
     }
 
     const int listen_slot = FirstSlotOfType(node, SlotType::CONTROL_RX);
     ASSERT_GE(listen_slot, 0) << "the member has no control receive slot";
-    const size_t requests_before = CountSentOfType(node, 0xC2);
+    const size_t requests_before = CountSentOfType(node, 0xCA);
     const size_t answers_before =
-        CountSentOfType(node, 0xC3) + CountSentOfType(manager, 0xC3);
+        CountSentOfType(node, 0xCB) + CountSentOfType(manager, 0xCB);
     node.received_messages.clear();
     const security::SecurityStats before = node.protocol->GetSecurityStats();
 
@@ -1498,22 +1616,421 @@ TEST_F(AuthenticatedModeNetworkTests, GuardNoFrameWithoutAValidTagIsUsed) {
         EXPECT_NE(route.GetAddress(), 0x1077);
         EXPECT_NE(route.GetAddress(), forger.address);
     }
-    EXPECT_EQ(CountSentOfType(node, 0xC2), requests_before);
-    EXPECT_EQ(CountSentOfType(node, 0xC3) + CountSentOfType(manager, 0xC3),
+    EXPECT_EQ(CountSentOfType(node, 0xCA), requests_before);
+    EXPECT_EQ(CountSentOfType(node, 0xCB) + CountSentOfType(manager, 0xCB),
               answers_before);
     const security::SecurityStats after = node.protocol->GetSecurityStats();
-    // Each of the four plain frames was counted as dropped, and each of
-    // the four tagged ones was refused, at the tag check or before it
+    // Each of the four plain frames was counted as dropped. Each of the
+    // four in the layout of the mode was refused, at the tag check or
+    // before it. Each of the four with a tag and without the encryption bit
+    // was refused by its type byte.
     EXPECT_EQ(after.rx_plain_dropped - before.rx_plain_dropped, 4u);
     EXPECT_GE(after.rx_auth_failed - before.rx_auth_failed, 1u);
+    EXPECT_GE(after.rx_malformed - before.rx_malformed, 4u);
     EXPECT_EQ((after.rx_auth_failed - before.rx_auth_failed) +
                   (after.rx_gate_refused - before.rx_gate_refused) +
                   (after.rx_malformed - before.rx_malformed),
-              4u);
+              8u);
 
     // The member still works with its manager
     ExpectDelivery(node, manager);
     ExpectDelivery(manager, node);
+}
+
+/**
+ * @brief Third: nothing a listener could read leaves a node with a key.
+ * Four nodes in a line send application data of every kind over three
+ * hops: a message to one node (twice, with the same bytes), a broadcast, a
+ * reliable message and a group message. Every frame any of them sent is
+ * searched for the payloads, for the addresses in the header and, in the
+ * beacons, for the network id and the manager. The frames of the same
+ * message on the three hops, and of the same payload sent twice, share no
+ * bytes. The log of the run holds none of the payloads. Lean: not
+ * modelled.
+ */
+TEST_F(AuthenticatedModeNetworkTests, GuardNoReadableContentLeavesAKeyedNode) {
+    constexpr AddressType kGroup = 0x8001;
+    auto& manager =
+        CreateAuthenticatedNode("Manager", 0x1001, NodeRole::NETWORK_MANAGER);
+    auto& near = CreateAuthenticatedNode("Near", 0x1002, NodeRole::NODE_ONLY);
+    auto& far = CreateAuthenticatedNode("Far", 0x1003, NodeRole::NODE_ONLY);
+    auto& leaf = CreateAuthenticatedNode("Leaf", 0x1004, NodeRole::NODE_ONLY);
+    const std::vector<TestNode*> all = {&manager, &near, &far, &leaf};
+    for (TestNode* first : all) {
+        for (TestNode* second : all) {
+            if (first->address < second->address) {
+                SetLinkStatus(*first, *second,
+                              second->address - first->address == 1);
+            }
+        }
+    }
+    StartUntilManager(manager);
+    ASSERT_TRUE(StartNode(near));
+    ASSERT_TRUE(WaitUntilJoined(near, manager)) << "near did not join";
+    ASSERT_TRUE(StartNode(far));
+    ASSERT_TRUE(WaitUntilJoined(far, manager, 6)) << "far did not join";
+    ASSERT_TRUE(StartNode(leaf));
+    ASSERT_TRUE(WaitUntilJoined(leaf, manager, 12)) << "leaf did not join";
+    // Routes over three hops take some superframes
+    const uint32_t routes_timeout = GetSuperframeDuration(manager) * 30;
+    ASSERT_TRUE(AdvanceTime(
+        routes_timeout, routes_timeout, 15, 0,
+        [&]() {
+            return static_cast<bool>(
+                       leaf.protocol->IsReadyToSend(manager.address)) &&
+                   static_cast<bool>(
+                       manager.protocol->IsReadyToSend(leaf.address));
+        }))
+        << "leaf to manager: "
+        << leaf.protocol->IsReadyToSend(manager.address).GetErrorMessage()
+        << ", manager to leaf: "
+        << manager.protocol->IsReadyToSend(leaf.address).GetErrorMessage();
+    ExpectDelivery(leaf, manager);
+    ExpectDelivery(manager, leaf);
+
+    const std::vector<uint8_t> to_one = {0x7B, 0x1E, 0xD4, 0x53, 0xA9, 0x0C,
+                                         0xE7, 0x62, 0x38, 0xBF, 0x95, 0x4A};
+    const std::vector<uint8_t> to_all = {0xC6, 0x2F, 0x81, 0xDA, 0x17, 0x6E,
+                                         0xB3, 0x09, 0xF4, 0x5D, 0xA2, 0x7C};
+    const std::vector<uint8_t> reliable = {0x39, 0xE2, 0x8D, 0x46, 0xFB, 0x10,
+                                           0x65, 0xCE, 0x97, 0x2A, 0xD1, 0x7F};
+    const std::vector<uint8_t> to_group = {0x84, 0x3D, 0xF6, 0x1B, 0xC0, 0x59,
+                                           0xAE, 0x72, 0x07, 0xEB, 0x90, 0x35};
+    const uint32_t timeout = GetSuperframeDuration(manager) * 10 + 2000;
+    const auto wait_for = [&](const TestNode& to, const TestNode& from,
+                              const std::vector<uint8_t>& payload) {
+        return AdvanceTime(timeout, timeout, 15, 0, [&]() {
+            return GotPayload(to, from.address, payload);
+        });
+    };
+
+    // To one node over three hops, twice with the same bytes
+    for (int round = 0; round < 2; ++round) {
+        manager.received_messages.clear();
+        ASSERT_TRUE(SendMessage(leaf, manager, to_one));
+        ASSERT_TRUE(wait_for(manager, leaf, to_one)) << "round " << round;
+    }
+    // A broadcast, heard by the neighbour
+    far.received_messages.clear();
+    ASSERT_TRUE(
+        SendAs(leaf, [&]() { return leaf.protocol->SendBroadcast(to_all); }));
+    EXPECT_TRUE(wait_for(far, leaf, to_all)) << "broadcast";
+    // A reliable message over three hops
+    manager.received_messages.clear();
+    leaf.delivery_outcomes.clear();
+    ASSERT_EQ(SendAs(leaf,
+                     [&]() {
+                         return leaf.protocol->SendReliable(manager.address,
+                                                            reliable, 3);
+                     })
+                  .source,
+              leaf.address);
+    EXPECT_TRUE(wait_for(manager, leaf, reliable)) << "reliable";
+    AdvanceTime(timeout, timeout, 15, 0,
+                [&]() { return !leaf.delivery_outcomes.empty(); });
+    // A group message to a member three hops away
+    ASSERT_TRUE(
+        SendAs(manager, [&]() { return manager.protocol->JoinGroup(kGroup); }));
+    Step(GetSuperframeDuration(manager) * 4);
+    manager.received_messages.clear();
+    ASSERT_TRUE(SendAs(
+        leaf, [&]() { return leaf.protocol->SendGroup(kGroup, to_group); }));
+    EXPECT_TRUE(wait_for(manager, leaf, to_group)) << "group";
+    Step(GetSuperframeDuration(manager) * 2);
+
+    // Every frame on the air
+    const std::vector<const std::vector<uint8_t>*> payloads = {
+        &to_one, &to_all, &reliable, &to_group};
+    const std::set<uint16_t> addresses = {0x1001, 0x1002, 0x1003,
+                                          0x1004, 0xFFFF, kGroup};
+    std::set<uint8_t> types;
+    size_t frames = 0;
+    size_t header_looks_plain = 0;
+    size_t beacons = 0;
+    size_t beacon_looks_plain = 0;
+    for (const TestNode* node : all) {
+        for (const auto& frame :
+             virtual_network_.GetSentMessages(node->address)) {
+            ++frames;
+            ASSERT_GE(frame.size(), 10u) << node->name;
+            ASSERT_EQ(frame[4] & 0x88, 0x88)
+                << node->name << " sent a frame that is not encrypted";
+            types.insert(frame[4]);
+            for (const auto* payload : payloads) {
+                for (size_t at = 0; at + 4 <= payload->size(); ++at) {
+                    ASSERT_EQ(std::search(frame.begin(), frame.end(),
+                                          payload->begin() + at,
+                                          payload->begin() + at + 4),
+                              frame.end())
+                        << node->name << " sent payload bytes in clear, type 0x"
+                        << std::hex << static_cast<int>(frame[4]);
+                }
+            }
+            const uint16_t destination =
+                static_cast<uint16_t>(frame[0] | (frame[1] << 8));
+            const uint16_t source =
+                static_cast<uint16_t>(frame[2] | (frame[3] << 8));
+            if (addresses.count(destination) != 0 ||
+                addresses.count(source) != 0) {
+                ++header_looks_plain;
+            }
+            if (frame[4] == 0xC9 && frame.size() == 33) {
+                ++beacons;
+                const std::vector<uint8_t> clear = ClearBeacon(frame);
+                // Network id and manager address, as a key holder reads them
+                EXPECT_EQ(clear[14] | (clear[15] << 8), manager.address);
+                if ((frame[8] == clear[8] && frame[9] == clear[9]) ||
+                    (frame[14] == clear[14] && frame[15] == clear[15])) {
+                    ++beacon_looks_plain;
+                }
+                // The version byte is the one field that is not encrypted
+                EXPECT_EQ(frame[6], clear[6]);
+                EXPECT_EQ(frame[6] & 0x1F, 0x0E);
+            }
+        }
+    }
+    EXPECT_GT(frames, 200u);
+    EXPECT_GT(beacons, 20u);
+    // 6 values in 2 places of 65,536: a few frames in ten thousand look
+    // like a plain header by chance
+    EXPECT_LE(header_looks_plain, 3u) << "of " << frames << " frames";
+    EXPECT_LE(beacon_looks_plain, 1u) << "of " << beacons << " beacons";
+    // Beacon, join request, both join answers, routing, the four kinds of
+    // data and the acknowledgement of the reliable message
+    for (const uint8_t type :
+         {0xC9, 0xCA, 0xCB, 0xBA, 0x99, 0x9A, 0x9B, 0x9C, 0xA9}) {
+        EXPECT_EQ(types.count(type), 1u)
+            << "no frame of type 0x" << std::hex << static_cast<int>(type);
+    }
+
+    // The message to one node: 6 header bytes, 4 of routing, 12 of payload
+    // and the tag. It was sent twice and crossed three hops, so each of
+    // the three senders sent it at least twice, and no two of those frames
+    // share their bytes.
+    std::vector<std::vector<uint8_t>> copies;
+    for (const TestNode* node : {&leaf, &far, &near}) {
+        size_t own = 0;
+        for (const auto& frame :
+             virtual_network_.GetSentMessages(node->address)) {
+            if (frame.size() == 26 && frame[4] == 0x99) {
+                copies.push_back(frame);
+                ++own;
+            }
+        }
+        EXPECT_GE(own, 2u) << node->name;
+    }
+    for (size_t i = 0; i < copies.size(); ++i) {
+        for (size_t j = i + 1; j < copies.size(); ++j) {
+            size_t same = 0;
+            for (size_t at = 0; at < 26; ++at) {
+                if (at != 4 && at != 5 && copies[i][at] == copies[j][at]) {
+                    ++same;
+                }
+            }
+            EXPECT_LE(same, 3u) << "copies " << i << " and " << j;
+        }
+    }
+
+    // Every node opened what it heard
+    for (const TestNode* node : all) {
+        const security::SecurityStats stats =
+            node->protocol->GetSecurityStats();
+        EXPECT_GT(stats.rx_accepted, 10u) << node->name;
+        EXPECT_EQ(stats.rx_auth_failed, 0u) << node->name;
+    }
+
+    // The log, with the lines in which the radio channel of the test
+    // prints every frame as it is on the air, holds none of the payloads
+    std::string log = ReadLog();
+    ASSERT_GT(log.size(), 10000u) << "the log is not being written";
+    ASSERT_NE(log.find("Transmitting message from"), std::string::npos);
+    std::transform(log.begin(), log.end(), log.begin(), [](unsigned char c) {
+        return static_cast<char>(std::tolower(c));
+    });
+    for (const auto* payload : payloads) {
+        for (size_t at = 0; at + 4 <= payload->size(); ++at) {
+            for (const char* format : {"%02x", "%02x ", "%02x:", "%02x,",
+                                       "0x%02x,", "0x%02x, ", "0x%02x "}) {
+                std::string text;
+                for (size_t i = 0; i < 4; ++i) {
+                    char part[8];
+                    std::snprintf(part, sizeof(part), format,
+                                  (*payload)[at + i]);
+                    text += part;
+                }
+                while (!text.empty() &&
+                       (text.back() == ' ' || text.back() == ':' ||
+                        text.back() == ',')) {
+                    text.pop_back();
+                }
+                EXPECT_EQ(log.find(text), std::string::npos)
+                    << "payload bytes from " << at << " as \"" << text << "\"";
+            }
+        }
+    }
+}
+
+/**
+ * @brief The packet lines in the log of a network with a key are those of
+ * a network without one. Two networks of three nodes in a line, one plain
+ * and one with a key, form and exchange the same data on one channel,
+ * out of range of each other. A PKT_TX line names the destination and the
+ * source of a frame before it is encrypted, so the lines of the two
+ * networks name the same frames between the same nodes. They differ in
+ * the two bits of the type byte and in the size. Every PKT_RX line of the
+ * network with a key matches a frame that one of its nodes sent, and names
+ * a frame that the plain network logs as received as well. Lean: not
+ * modelled.
+ */
+TEST_F(AuthenticatedModeNetworkTests,
+       PacketLinesOfAKeyedNetworkNameTheSameFrames) {
+    auto& manager =
+        CreateAuthenticatedNode("Manager", 0x1001, NodeRole::NETWORK_MANAGER);
+    auto& relay = CreateAuthenticatedNode("Relay", 0x1002, NodeRole::NODE_ONLY);
+    auto& leaf = CreateAuthenticatedNode("Leaf", 0x1003, NodeRole::NODE_ONLY);
+    auto& plain_manager =
+        CreateNode("PlainManager", 0x2001, NodeRole::NETWORK_MANAGER);
+    auto& plain_relay = CreateNode("PlainRelay", 0x2002, NodeRole::NODE_ONLY);
+    auto& plain_leaf = CreateNode("PlainLeaf", 0x2003, NodeRole::NODE_ONLY);
+    const std::vector<TestNode*> all = {
+        &manager, &relay, &leaf, &plain_manager, &plain_relay, &plain_leaf};
+    for (TestNode* first : all) {
+        for (TestNode* second : all) {
+            if (first->address < second->address) {
+                SetLinkStatus(*first, *second,
+                              second->address - first->address == 1);
+            }
+        }
+    }
+    for (TestNode* head : {&manager, &plain_manager}) {
+        StartUntilManager(*head);
+    }
+    ASSERT_TRUE(StartNode(relay));
+    ASSERT_TRUE(StartNode(plain_relay));
+    ASSERT_TRUE(WaitUntilJoined(relay, manager));
+    ASSERT_TRUE(WaitUntilJoined(plain_relay, plain_manager));
+    ASSERT_TRUE(StartNode(leaf));
+    ASSERT_TRUE(StartNode(plain_leaf));
+    ASSERT_TRUE(WaitUntilJoined(leaf, manager, 6));
+    ASSERT_TRUE(WaitUntilJoined(plain_leaf, plain_manager, 6));
+    ExpectDelivery(leaf, manager);
+    ExpectDelivery(manager, leaf);
+    ExpectDelivery(plain_leaf, plain_manager);
+    ExpectDelivery(plain_manager, plain_leaf);
+    Step(GetSuperframeDuration(manager) * 2);
+
+    const std::vector<PacketLine> lines = PacketLines(ReadLog());
+    // A frame as its line names it: the node that wrote the line,
+    // destination, source and plain type, with the addresses of the plain
+    // network moved onto the other one
+    using Named = std::tuple<unsigned, unsigned, unsigned, unsigned>;
+    const auto moved = [](unsigned address) {
+        return address >= 0x2000 && address < 0x3000 ? address - 0x1000
+                                                     : address;
+    };
+    std::set<Named> keyed_sent;
+    std::set<Named> plain_sent;
+    std::set<Named> keyed_received;
+    std::set<Named> plain_received;
+    std::set<std::tuple<unsigned, unsigned, unsigned, unsigned>> keyed_exact;
+    size_t keyed_sent_lines = 0;
+    size_t keyed_received_lines = 0;
+    const std::set<unsigned> keyed_addresses = {0x1001, 0x1002, 0x1003};
+    for (const PacketLine& line : lines) {
+        const bool keyed = keyed_addresses.count(line.node) == 1;
+        if (!keyed) {
+            ASSERT_EQ(line.type & 0x80, 0u)
+                << "node 0x" << std::hex << line.node;
+            (line.received ? plain_received : plain_sent)
+                .insert({moved(line.node), moved(line.destination),
+                         moved(line.source), line.type});
+            continue;
+        }
+        // The type byte is the one on the air, with both bits
+        ASSERT_EQ(line.type & 0x88, 0x88u);
+        // The addresses are those of the nodes, not encrypted bytes
+        ASSERT_EQ(keyed_addresses.count(line.source), 1u)
+            << "source 0x" << std::hex << line.source;
+        ASSERT_TRUE(keyed_addresses.count(line.destination) == 1 ||
+                    line.destination == 0xFFFF)
+            << "destination 0x" << std::hex << line.destination;
+        const Named named = {line.node, line.destination, line.source,
+                             line.type & ~0x88u};
+        if (line.received) {
+            ++keyed_received_lines;
+            keyed_received.insert(named);
+            EXPECT_EQ(keyed_exact.count({line.destination, line.source,
+                                         line.type, line.size}),
+                      1u)
+                << "a received frame that no line names as sent, type 0x"
+                << std::hex << line.type;
+        } else {
+            ++keyed_sent_lines;
+            keyed_sent.insert(named);
+            keyed_exact.insert(
+                {line.destination, line.source, line.type, line.size});
+        }
+    }
+    // One line per frame sent
+    size_t keyed_frames = 0;
+    for (const TestNode* node : {&manager, &relay, &leaf}) {
+        keyed_frames += virtual_network_.GetSentMessages(node->address).size();
+    }
+    EXPECT_EQ(keyed_sent_lines, keyed_frames);
+    EXPECT_GT(keyed_received_lines, 20u);
+    EXPECT_GT(keyed_sent.size(), 8u);
+    const auto describe = [](const std::set<Named>& frames) {
+        std::string text;
+        for (const Named& frame : frames) {
+            char part[64];
+            std::snprintf(part, sizeof(part),
+                          "[%04X: dst %04X src %04X type %02X] ",
+                          std::get<0>(frame), std::get<1>(frame),
+                          std::get<2>(frame), std::get<3>(frame));
+            text += part;
+        }
+        return text;
+    };
+    EXPECT_EQ(keyed_sent, plain_sent) << "keyed: " << describe(keyed_sent)
+                                      << "\nplain: " << describe(plain_sent);
+    // A node with a key writes a PKT_RX line for a frame it opened. The
+    // radio of a plain node writes one for every frame it hears. The two
+    // differ in the frames a node with a key refuses without decrypting
+    // them: here join frames that are for another node or that it hears
+    // before it is a member. Those have a PKT_RX_REFUSED line, which has
+    // no addresses.
+    std::set<Named> only_plain;
+    for (const Named& frame : plain_received) {
+        if (keyed_received.count(frame) == 0) {
+            only_plain.insert(frame);
+        }
+    }
+    for (const Named& frame : keyed_received) {
+        EXPECT_EQ(plain_received.count(frame), 1u)
+            << "keyed: " << describe(keyed_received)
+            << "\nplain: " << describe(plain_received);
+    }
+    for (const Named& frame : only_plain) {
+        EXPECT_TRUE(std::get<3>(frame) == 0x42 || std::get<3>(frame) == 0x43)
+            << describe(only_plain);
+    }
+    EXPECT_LE(only_plain.size(), 4u) << describe(only_plain);
+    const std::string log = ReadLog();
+    size_t refused = 0;
+    for (size_t at = log.find("PKT_RX_REFUSED"); at != std::string::npos;
+         at = log.find("PKT_RX_REFUSED", at + 1)) {
+        ++refused;
+        const std::string line = log.substr(at, log.find('\n', at) - at);
+        EXPECT_EQ(line.find("src="), std::string::npos) << line;
+        EXPECT_EQ(line.find("dst="), std::string::npos) << line;
+        EXPECT_EQ(line.rfind("PKT_RX_REFUSED type=0x", 0), 0u) << line;
+        // The reason is a word
+        const size_t reason = line.find(" reason=");
+        ASSERT_NE(reason, std::string::npos) << line;
+        EXPECT_TRUE(std::isalpha(static_cast<unsigned char>(line[reason + 8])))
+            << line;
+    }
+    EXPECT_GT(refused, 0u);
 }
 
 /**
@@ -1545,7 +2062,7 @@ TEST_F(AuthenticatedModeNetworkTests, LogCarriesNoKeyAndNoTag) {
     // A frame with a wrong tag, so the refusal is in the log as well
     std::vector<uint8_t> forged;
     for (const auto& frame : virtual_network_.GetSentMessages(leaf.address)) {
-        if (frame.size() > 10 && frame[4] == 0x91) {
+        if (frame.size() > 10 && frame[4] == 0x99) {
             forged = frame;
         }
     }
@@ -1732,7 +2249,7 @@ TEST_F(AuthenticatedModeNetworkTests, SenderLateInItsSlotKeepsTheFrameQueued) {
 
     // While the callback holds the task, the application queues a message
     const security::SecurityStats before = node.protocol->GetSecurityStats();
-    const size_t data_before = CountSentOfType(node, 0x91);
+    const size_t data_before = CountSentOfType(node, 0x99);
     ASSERT_TRUE(SendMessage(node, manager, {0x5A, 0x01}));
     while (static_cast<int32_t>(GetRTOS().getTickCount() - wake_at) <
            static_cast<int32_t>(guard_ms + 20)) {
@@ -1741,7 +2258,7 @@ TEST_F(AuthenticatedModeNetworkTests, SenderLateInItsSlotKeepsTheFrameQueued) {
     EXPECT_EQ(node.protocol->GetCurrentSlot(), tx_slot);
     EXPECT_EQ(node.protocol->GetSecurityStats().tx_late_start,
               before.tx_late_start + 1);
-    EXPECT_EQ(CountSentOfType(node, 0x91), data_before)
+    EXPECT_EQ(CountSentOfType(node, 0x99), data_before)
         << "a frame was sent later than a receiver accepts";
     EXPECT_FALSE(HasReceivedMessageFrom(manager, node.address));
 
@@ -1937,7 +2454,7 @@ TEST_F(AuthenticatedModeNetworkTests, BudgetRenewalKeepsSlotsAndRoutes) {
     relay.protocol->GetNetworkServiceForTest()->SetAwakeClockTolerancePpm(
         500000u / (8 * total_slots));
     const uint32_t writes_before = stores_[relay.address]->store_count();
-    const size_t requests_before = CountSentOfType(relay, 0xC2);
+    const size_t requests_before = CountSentOfType(relay, 0xCA);
 
     // One message a superframe in each direction across the relay
     constexpr uint32_t kRounds = 30;
@@ -1968,7 +2485,7 @@ TEST_F(AuthenticatedModeNetworkTests, BudgetRenewalKeepsSlotsAndRoutes) {
     AdvanceTime(settle, settle, 15, 0, []() { return false; });
 
     const security::SecurityStats stats = relay.protocol->GetSecurityStats();
-    const size_t requests = CountSentOfType(relay, 0xC2) - requests_before;
+    const size_t requests = CountSentOfType(relay, 0xCA) - requests_before;
     const size_t up = manager.received_messages.size();
     const size_t down = leaf.received_messages.size();
     std::cout << "[ RENEWAL  ] superframe " << superframe_ms << " ms of "

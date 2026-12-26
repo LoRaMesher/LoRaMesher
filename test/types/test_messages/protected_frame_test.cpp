@@ -81,16 +81,23 @@ TEST(ProtectedFrameTest, PlainEntryRefusesEveryProtectedType) {
         EXPECT_FALSE(
             BaseMessage::CreateFromSerialized(Frame(raw | 0x80, 8), false))
             << "type " << int(raw);
+        // The type byte of an encrypted frame
+        EXPECT_FALSE(BaseMessage::CreateFromSerialized(Frame(raw | 0x88, 8)))
+            << "type " << int(raw);
+        EXPECT_FALSE(
+            BaseMessage::CreateFromSerialized(Frame(raw | 0x88, 8), false))
+            << "type " << int(raw);
     }
 }
 
 /**
  * @brief Rule F1. The entry of a node in authenticated mode takes a frame
- * with bit 7 set and keeps the type byte and the tag as they were sent.
+ * with bit 7 and bit 3 set and keeps every byte as it was sent: the type
+ * byte, the encrypted addresses and payload, and the tag.
  */
 TEST(ProtectedFrameTest, ProtectedEntryKeepsTheFrameAsSent) {
     for (const MessageType type : kEveryType) {
-        const uint8_t raw = static_cast<uint8_t>(type) | 0x80;
+        const uint8_t raw = static_cast<uint8_t>(type) | 0x88;
         const std::vector<uint8_t> frame = Frame(raw, 9);
         auto message = BaseMessage::CreateFromSerialized(frame, true);
         ASSERT_TRUE(message.has_value()) << "type " << int(raw);
@@ -103,18 +110,25 @@ TEST(ProtectedFrameTest, ProtectedEntryKeepsTheFrameAsSent) {
 }
 
 /**
- * @brief Rule F2. A protected type with the reserved bit 3 set, an unknown
- * type under bit 7 and a length that differs from the header are refused.
+ * @brief Rule F2. A protected type without bit 3, which is the layout of
+ * firmware that tags and does not encrypt, an unknown type under the two
+ * bits and a length that differs from the header are refused.
  */
-TEST(ProtectedFrameTest, ProtectedEntryRefusesReservedBitAndBadLength) {
-    // DATA with bit 3 set under the protected bit
-    EXPECT_FALSE(BaseMessage::CreateFromSerialized(Frame(0x99, 8), true));
+TEST(ProtectedFrameTest, ProtectedEntryRefusesOtherLayoutAndBadLength) {
+    ASSERT_TRUE(BaseMessage::CreateFromSerialized(Frame(0x99, 8), true));
+    // DATA with a tag and without the encryption bit, for every type
+    EXPECT_FALSE(BaseMessage::CreateFromSerialized(Frame(0x91, 8), true));
+    for (const MessageType type : kEveryType) {
+        const uint8_t raw = static_cast<uint8_t>(type) | 0x80;
+        EXPECT_FALSE(BaseMessage::CreateFromSerialized(Frame(raw, 8), true))
+            << "type " << int(raw);
+    }
     // No main type
-    EXPECT_FALSE(BaseMessage::CreateFromSerialized(Frame(0x81, 8), true));
+    EXPECT_FALSE(BaseMessage::CreateFromSerialized(Frame(0x89, 8), true));
     // Subtype 0
-    EXPECT_FALSE(BaseMessage::CreateFromSerialized(Frame(0x90, 8), true));
+    EXPECT_FALSE(BaseMessage::CreateFromSerialized(Frame(0x98, 8), true));
 
-    std::vector<uint8_t> frame = Frame(0x91, 8);
+    std::vector<uint8_t> frame = Frame(0x99, 8);
     frame.push_back(0x00);
     EXPECT_FALSE(BaseMessage::CreateFromSerialized(frame, true));
     frame.resize(frame.size() - 2);
@@ -140,7 +154,8 @@ TEST(ProtectedFrameTest, ProtectedEntryParsesPlainFramesUnchanged) {
 
 /**
  * @brief Rule B1, section 3.2. The beacon of authenticated mode carries the
- * PROTECTED and BEACON_TAG8 flags and 4 bytes of network time at the end:
+ * PROTECTED, BEACON_TAG8 and ENCRYPTED flags and 4 bytes of network time at
+ * the end:
  * 19 bytes of payload, 25 bytes before the tag and 33 bytes on the air.
  */
 TEST(ProtectedFrameTest, BeaconWithNetTimeIs25BytesBeforeTheTag) {
@@ -153,8 +168,10 @@ TEST(ProtectedFrameTest, BeaconWithNetTimeIs25BytesBeforeTheTag) {
     EXPECT_EQ(bytes[5], 19);
     EXPECT_EQ(bytes[6], wire::MakeVerFlags(wire::kWireVersion,
                                            wire::kAuthenticatedLayoutFlags));
-    EXPECT_EQ(wire::kAuthenticatedLayoutFlags,
-              wire::kLayoutFlagProtected | wire::kLayoutFlagBeaconTag8);
+    EXPECT_EQ(wire::kAuthenticatedLayoutFlags, wire::kLayoutFlagProtected |
+                                                   wire::kLayoutFlagBeaconTag8 |
+                                                   wire::kLayoutFlagEncrypted);
+    EXPECT_EQ(wire::kAuthenticatedLayoutFlags, 0x0E);
     EXPECT_EQ(bytes[21], 0x05);
     EXPECT_EQ(bytes[22], 0x20);
     EXPECT_EQ(bytes[23], 0x00);

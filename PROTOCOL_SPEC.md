@@ -609,7 +609,7 @@ The superframe duration is not transmitted: it is `total_slots * slot_duration_m
 
 **`wire_version`**: 0 is never sent. 1 is this format. 7 is reserved.
 
-**`layout_flags`**: bit 0 is `DATA_BAND_ORDER`, bit 1 is `PROTECTED` (Section 3.4.3), bit 2 is reserved for a beacon with a longer tag, bits 3 and 4 are reserved. A node refuses a network that sets a bit it does not implement. A node in authenticated mode refuses a beacon without `PROTECTED`, and a node with the mode off refuses a beacon with it.
+**`layout_flags`**: bit 0 is `DATA_BAND_ORDER`, bit 1 is `PROTECTED`, bit 2 is `BEACON_TAG8` and bit 3 is `ENCRYPTED` (Section 3.4.3), bit 4 is reserved. A node refuses a network that sets a bit it does not implement. A node in authenticated mode refuses a beacon without all three of `PROTECTED`, `BEACON_TAG8` and `ENCRYPTED`, and a node with the mode off refuses a beacon with one of them.
 
 `DATA_BAND_ORDER` carries a setting of the manager: it is set when the manager lays its data band out in the `INTERLEAVED` order (Section 5.1). A member lays its data band out in the announced order, whatever its own `data_band_order` says, in the same way as it takes `total_slots` from the beacon. A different order is therefore no reason to refuse a network, and the order is no part of `config_hash`.
 
@@ -821,9 +821,9 @@ All messages use little-endian byte order and are serialized using the following
 
 ### 3.4 Authenticated Mode
 
-Authenticated mode adds an authentication tag to every frame: 8 bytes on a sync beacon, 4 bytes on every other frame. The tag is made with a 16-byte network key that is installed on every node. A node that has a network key runs in the mode. A node without one sends and accepts the frames of the sections above, byte for byte. It makes no tag and checks none. It only reads bit 7 of the type to drop tagged frames, and counts them when an event callback is set. There is no other switch. The code of the mode is part of every build unless the library is compiled with `LORAMESHER_ENABLE_AUTHENTICATED_MODE=0`, which leaves it out to save flash. In such a build the functions that take a network key do not compile.
+Authenticated mode adds an authentication tag to every frame, 8 bytes on a sync beacon and 4 bytes on every other frame, and encrypts every frame. Tag and encryption are made with a 16-byte network key that is installed on every node. The encryption adds no byte to a frame. A node that has a network key runs in the mode. A node without one sends and accepts the frames of the sections above, byte for byte. It makes no tag and checks none. It only reads bit 7 of the type to drop tagged frames, and counts them when an event callback is set. There is no other switch. The code of the mode is part of every build unless the library is compiled with `LORAMESHER_ENABLE_AUTHENTICATED_MODE=0`, which leaves it out to save flash. In such a build the functions that take a network key do not compile.
 
-The mode authenticates frames. It does not hide them: every header and every payload stays readable by anyone with a LoRa receiver. Section 3.4.9 lists what the mode does not do.
+The mode authenticates every frame and encrypts it. Of a frame on the air only the type byte, the size byte and the tag are readable without the key, and of a sync beacon the byte with the wire version and the layout flags as well (Section 3.4.2.1). Every node that holds the key reads everything. Section 3.4.9 lists what a listener still learns and what the mode does not do.
 
 #### 3.4.1 Key and tag
 
@@ -831,8 +831,10 @@ The mode authenticates frames. It does not hide them: every header and every pay
 |------|-------|
 | Network key `K_net` | 16 bytes, the same on every node of a network |
 | Tag key | `K_tag = AES-CMAC(K_net, "LMT1" ‖ 0x00)` |
+| Seed key | `K_seed = AES-CMAC(K_net, "LMV1" ‖ 0x00)` |
+| Keystream key | `K_enc = AES-CMAC(K_net, "LME1" ‖ 0x00)` |
 | Tag | The first 4 bytes of `AES-CMAC(K_tag, context ‖ frame ‖ extra)`. The first 8 bytes for a sync beacon. |
-| `frame` | The whole frame as sent, without the tag: the 6-byte header with the protected type and the final `payload_size`, then the payload |
+| `frame` | The whole frame before it is encrypted, without the tag: the 6-byte header with the type as sent and the final `payload_size`, then the payload |
 | `extra` | Empty, except for the final JOIN_RESPONSE (Section 3.4.6) |
 
 The 13-byte `context` is never sent. Sender and receiver each build it from their own state:
@@ -852,34 +854,78 @@ A frame is therefore valid in one slot of one superframe of one network. The sam
 
 | Offset | Size | Field | Notes |
 |--------|------|-------|-------|
-| 0 | 2 | destination | |
-| 2 | 2 | source | |
-| 4 | 1 | type | The plain type with bit 7 set: `DATA` 0x11 is sent as 0x91, `SYNC_BEACON_VERSIONED` 0x41 as 0xC1. Bit 3 is reserved and sent as 0. |
-| 5 | 1 | payload_size | Counts the plain payload and the bytes of the tag |
-| 6 | n | payload | Unchanged |
-| 6 + n | 4 | tag | 8 bytes on a sync beacon (Section 3.4.3) |
+| 0 | 2 | destination | Encrypted |
+| 2 | 2 | source | Encrypted |
+| 4 | 1 | type | The plain type with bit 7 (tag) and bit 3 (encrypted) set: `DATA` 0x11 is sent as 0x99, `SYNC_BEACON_VERSIONED` 0x41 as 0xC9. Not encrypted. |
+| 5 | 1 | payload_size | Counts the plain payload and the bytes of the tag. Not encrypted. |
+| 6 | n | payload | Encrypted. The content is unchanged. |
+| 6 + n | 4 | tag | 8 bytes on a sync beacon (Section 3.4.3). Not encrypted. |
 
 The largest frame on the air stays `max_packet_size`, so slot durations do not change. The largest application payload is 4 bytes smaller. `GetMaxDataPayloadSize()` reports it.
 
-A node with the mode off refuses every frame whose type has bit 7 set, before any other parsing. A node with the mode on refuses every frame without bit 7, and every protected frame with bit 3 set, an unknown type or a length that does not match `payload_size`.
+A node with the mode off refuses every frame whose type has bit 7 set, before any other parsing. A node with the mode on refuses every frame without bit 7, and every frame with bit 7 and without bit 3, with an unknown type or with a length that does not match `payload_size`. Both bits are part of the tagged bytes, so a frame cannot be moved from one layout to the other.
+
+##### 3.4.2.1 Encryption
+
+A sender makes a frame in this order:
+
+1. It sets the two type bits and the final `payload_size` and computes the tag over the frame as it is, nothing encrypted (Section 3.4.1).
+2. It computes the seed: `seed = AES-CMAC(K_seed, context ‖ type ‖ payload_size ‖ tag)`, 16 bytes, and sets byte 15 to 0. `context` is the 13 bytes of the tag. For a sync beacon it is the domain byte 0x02 followed by 12 zero bytes.
+3. It makes the keystream: block `i` is `AES(K_enc, seed with byte 15 = i)`, from `i = 0`. This is AES-128 in counter mode with the seed as the first counter block. A frame needs at most 16 blocks.
+4. It XORs the keystream over the destination and the source (bytes 0 to 3) and then, going on in the keystream, over the bytes from offset 6 up to the tag. In a sync beacon it starts at offset 7.
+
+What stays readable, and why:
+
+| Bytes | Why not encrypted |
+|--------|--------|
+| type (offset 4) | The receiver needs it before any key operation: it tells a tagged frame from a plain one, gives the length of the tag (8 bytes for a sync beacon, 4 bytes otherwise) and tells the beacon domain 0x02 from the others, and lets a node with the mode off drop the frame. The type does not tell domain 0x03 from domain 0x01: a `JOIN_RESPONSE` is the last hop of a join answer, with domain 0x03, when the frame is 25 bytes long, and an ordinary frame of domain 0x01 when it is 19 bytes long (Section 3.4.6). The length of a tag is fixed by the domain, 8 bytes with domain 0x02 and 4 bytes with the two others, and a tag of another length is not computed or checked. |
+| payload_size (offset 5) | The receiver checks it against the length of the frame before any key operation. The LoRa header carries the length of the frame in clear anyway. |
+| tag (last 4 or 8 bytes) | It is the input of the seed, so it must be readable before the frame is decrypted. |
+| `ver_flags` of a sync beacon (offset 6) | A receiver refuses another wire version and another layout without any key operation, and a later layout can change what follows. |
+
+Everything else is encrypted in every frame type: destination and source, next hop, hop limit and sequence numbers, the payload of the application, routing entries, every field of the join and slot frames, the claim, the acknowledgement, and in a sync beacon the network id, the manager, the slot table, the hop count, the delay and the network time.
+
+A receiver handles a tagged frame in this order: length and type bits, the checks on time, slot and marks that use only the receiver's own state (Section 3.4.4), the cap on checks per slot, then it decrypts the frame, then it checks the tag over the decrypted frame. Only a frame whose tag verified is parsed, filtered by destination, counted in the statistics of the network or written to the log with its addresses. A frame that is not accepted leaves no decrypted byte behind: it is overwritten when its tag fails, and also when its tag verified and the frame is then refused for its content.
+
+A sync beacon is decrypted from its own bytes, because its seed uses no field of the network. A node that knows nothing of the network therefore reads a beacon with the key alone. It then takes the network id, the manager and the network time from the decrypted beacon and checks the tag with them. These three fields are the only decrypted bytes that are read before a tag has verified, and they are used for nothing but the context of that check. A beacon costs a key operation as soon as its length, type and `ver_flags` fit. The `config_hash` is encrypted and is compared after the tag.
+
+**Why the tag is computed first and the keystream from the tag.** The context of a frame names the network, its manager, the superframe and the slot. It does not name the transmitter, whose address is in no frame, and several nodes send in one slot in the subslots of the sync and discovery slots. A keystream made from the context alone would be the same for all of them, and the XOR of two frames encrypted with one keystream is the XOR of their contents. The seed therefore also takes the tag, which depends on every byte of the frame. Two frames get the same keystream only when context, type, size and tag are all the same:
+
+| Case | Keystream |
+|--------|--------|
+| The same payload sent again in a later slot or superframe | New: the context differs |
+| A relay forwards a frame | New: the relay decrypts the frame it accepted and seals it again in its own slot |
+| Two nodes send different frames in one slot (subslots) | Different unless the two tags of 4 bytes are equal, a chance of 1 in 4.3 billion per pair of frames with one type and size |
+| One node, two frames in one slot | Does not happen: a node seals one frame per slot (Section 3.4.4). If it did, the line above holds. |
+| A network time used a second time (erased store, key installed again, Section 3.4.9) | As two frames in one slot: different frames get different keystreams unless their tags are equal |
+| The same frame, byte for byte, in the same context | The same bytes on the air. A listener learns that the two are equal and nothing else. |
+| JOIN_REQUEST of two joiners in one slot | Different frames (source and challenge differ), so as the line for two nodes |
+| Final JOIN_RESPONSE | The challenge is part of the tag, so answers to different requests differ in their keystream as well |
+| Two sync beacons | Different unless their tags of 8 bytes are equal: the seed of a beacon holds nothing else. A forwarded beacon differs from the original in its source and its hop count, so its tag is new. |
+
+When two different frames do get one keystream, a listener learns the XOR of the two. No key and no other frame is affected.
+
+The receiver decrypts before it checks the tag. A wrong frame therefore costs the seed and the keystream on top of the tag, and the cap on checks per slot limits that cost as it limits the tag checks. The decrypted bytes of a frame that fails are not used and are overwritten.
+
+A node with the key decodes a frame it captured off the air with the same steps: it needs the frame and, for every frame but a sync beacon, the context (network id, manager address, network time and slot number at the moment the frame was sent). It gets the first three from a sync beacon, which decrypts with the key alone, and the slot number from the time of the frame after that beacon and the slot duration.
 
 #### 3.4.3 Network time and the sync beacon
 
 The network time is one 32-bit number: a 20-bit term in the upper bits and a 12-bit superframe counter in the lower bits. Only the network manager advances it, by one per superframe. A manager that starts (first start, restart, won election) takes a term above every term it has stored or followed, and writes it to flash before it sends anything. When the superframe counter reaches 4095 the manager moves to the next term. A node that would pass the last term (1,048,575) refuses the manager role and raises `kTermSpaceExhausted`.
 
-A node in authenticated mode sends the sync beacon (Section 3.2.4) with the layout flags `PROTECTED` (bit 1, value 0x02) and `BEACON_TAG8` (bit 2, value 0x04), 4 bytes of network time and a tag of 8 bytes:
+A node in authenticated mode sends the sync beacon (Section 3.2.4) with the layout flags `PROTECTED` (bit 1, value 0x02), `BEACON_TAG8` (bit 2, value 0x04) and `ENCRYPTED` (bit 3, value 0x08), 4 bytes of network time and a tag of 8 bytes:
 
 | Offset | Size | Field | Notes |
 |--------|------|-------|-------|
-| 0 | 21 | sync beacon | Type 0xC1, `payload_size` 27, `layout_flags` 0x06 |
-| 21 | 4 | net_time | Network time of the superframe that this beacon opens |
+| 0 | 21 | sync beacon | Type 0xC9, `payload_size` 27, `layout_flags` 0x0E. Encrypted but for type, size and `ver_flags`. |
+| 21 | 4 | net_time | Network time of the superframe that this beacon opens. Encrypted. |
 | 25 | 8 | tag | Context domain 0x02, slot 0 |
 
 The beacon is 33 bytes on the air. Its tag is longer than the tag of other frames because a beacon is not bound to a slot of the receiver: a forged data frame is good for one slot, and a forged beacon with a far network time would be good on every node until the key changes (Section 3.4.9). The tag covers the `hop_count` and the `propagation_delay_ms` that the transmitter wrote, so each forwarding node makes a new tag. A relay copies `net_time` unchanged and forwards one beacon per network time and manager. It keeps the mark of the manager it follows apart from the mark of one other manager, so a second manager with a higher time does not stop the forwarding for the first.
 
-Both flags are always set in the mode and there is no option for a shorter beacon tag. A tagged beacon without both flags is refused.
+The three flags are always set in the mode and there is no option for a shorter beacon tag or for a beacon that is not encrypted. A tagged beacon without all three is refused.
 
-A tagged beacon is checked in this order: size, `wire_version`, layout flags, `config_hash`, the cap on checks per slot (Section 3.4.4), then the tag. A beacon that fails one of the first four costs no AES operation.
+A tagged beacon is checked in this order: size, `wire_version`, layout flags, the cap on checks per slot (Section 3.4.4), then it is decrypted and its tag is checked, then the `config_hash`. A beacon that fails one of the first three costs no AES operation. A beacon whose tag verifies and whose `config_hash` is another one is refused and is no failed check.
 
 | Frame, 125 kHz, CR 4/5 | Plain | In the mode | SF7 plain | SF7 in the mode | SF10 plain | SF10 in the mode |
 |--------|------|------|------|------|------|------|
@@ -1023,15 +1069,15 @@ The final `JOIN_RESPONSE` (the one addressed to the joining node) carries the ti
 
 | Offset | Size | Field | Notes |
 |--------|------|-------|-------|
-| 0 | 15 | join response | Type 0xC3, `payload_size` 19 |
+| 0 | 15 | join response | Type 0xCB, `payload_size` 19 |
 | 15 | 2 | rx_offset_ms | Offset of the start of the request in the sponsor's slot |
 | 17 | 3 | age_ms | Time from the start of the request to the start of this answer, on the sponsor's clock |
 | 20 | 1 | distance | Hops from the sponsor to the manager, 0 for the manager itself |
 | 21 | 4 | tag | Context domain 0x03, the challenge as `extra` |
 
-It is 25 bytes on the air. A join answer on any earlier hop is an ordinary frame of 19 bytes. A sponsor drops the answer when the age does not fit its 3 bytes (4.6 hours). The discovery subslots are sized for the 25-byte answer.
+It is 25 bytes on the air and encrypted like every frame, the timing values included. A join answer on any earlier hop is an ordinary frame of 19 bytes. The length tells the two apart before the frame is decrypted. A frame of one length whose decrypted fields belong to the other is refused after the tag check. A sponsor drops the answer when the age does not fit its 3 bytes (4.6 hours). The discovery subslots are sized for the 25-byte answer.
 
-The joining node accepts the answer only with its own pending challenge. A recorded answer to an earlier request fails the check. An answer to the request just before the pending one is a true frame that came late: it is ignored, counted in `join_stale`, and does not count as a failed check. This also holds while a newer challenge is made and its request is not yet sent. A final answer that fails is therefore checked against two challenges, which costs two CMAC operations and counts as one check. An answer that verifies and is taken uses its challenge up. An accepting answer that verifies and whose timing values are then refused (an age longer than the wait, a renewal sponsor that is not nearer) is counted in `timing_proof_refused` and leaves the challenge open, so another sponsor can still answer it with a proof that holds. Only a holder of the key can make such an answer. The node hands the answer to the protocol as the plain 15-byte frame.
+A node decrypts a final answer only while it has a challenge open, and accepts it only with that challenge. The destination of the answer is encrypted, so a node that waits for an answer also decrypts the final answers to other nodes that it hears. Such an answer does not verify with its challenge. Nothing tells it from a forged or recorded answer, so all of them are ignored and counted in `join_other_answers`, and none counts as a failed check. An answer to the request just before the pending one is a true frame that came late: it is ignored and counted in `join_stale`. This also holds while a newer challenge is made and its request is not yet sent. A final answer that does not verify is therefore checked against two challenges, which costs the keystream and two CMAC operations and counts as one check. An answer that verifies and is addressed to another node, which takes two nodes with the same challenge, is refused. An answer that verifies and is taken uses its challenge up. An accepting answer that verifies and whose timing values are then refused (an age longer than the wait, a renewal sponsor that is not nearer) is counted in `timing_proof_refused` and leaves the challenge open, so another sponsor can still answer it with a proof that holds. Only a holder of the key can make such an answer. The node hands the answer to the protocol as the plain 15-byte frame.
 
 #### 3.4.7 Mixed networks
 
@@ -1039,9 +1085,11 @@ A node with a network key and a node without one ignore each other. Neither join
 
 Each side reports the other once: `kPlainNetworkOnChannel` after plain frames in 3 superframes in a row, `kProtectedNetworkOnChannel` on a node with the mode off (only if a callback is set). Two networks with different keys count each other's frames as failed checks.
 
+Firmware that tags frames and does not encrypt them (bit 3 of the type clear) and firmware that encrypts do not work together, also with the same key. Each refuses every frame of the other by its type byte, before any key operation, and counts it in `rx_malformed`. Neither sees the beacons of the other, so the two form two networks on one channel. All nodes of a network must run the same of the two.
+
 #### 3.4.8 Counters and events
 
-`GetSecurityStats()` returns counters of sealed, accepted, failed, refused and dropped frames. For a first run on hardware the ones to watch are `late_beacon_rejoins`, `timing_renewals_asked`, `timing_renewals`, `timing_proof_refused`, `timing_rejoins`, `rx_auth_failed`, `rx_check_cap`, `rx_late_start`, `tx_late_start`, `join_no_challenge`, `deferred_writes`, `timing_drift_us` (the drift part of the budget now) and `seal_task_stack_free` (the lowest free stack of the protocol task, in the unit of the platform). Failed tag checks are also counted in flash per key. The node raises `kAuthFailuresNotice` at 1,024, `kAuthFailuresWarning` at 65,536 and `kKeyChangeRecommended` at 1,048,576. No count makes the node stop accepting frames. `kTermsConsumedFast` is raised when 16 or more terms are used within 24 hours. A manager counts the terms it starts and a member the terms of the beacons it follows. A node without a network counts none.
+`GetSecurityStats()` returns counters of sealed, accepted, failed, refused and dropped frames. For a first run on hardware the ones to watch are `late_beacon_rejoins`, `timing_renewals_asked`, `timing_renewals`, `timing_proof_refused`, `timing_rejoins`, `rx_auth_failed`, `rx_check_cap`, `rx_late_start`, `tx_late_start`, `join_no_challenge`, `join_other_answers`, `deferred_writes`, `timing_drift_us` (the drift part of the budget now) and `seal_task_stack_free` (the lowest free stack of the protocol task, in the unit of the platform). Failed tag checks are also counted in flash per key. The node raises `kAuthFailuresNotice` at 1,024, `kAuthFailuresWarning` at 65,536 and `kKeyChangeRecommended` at 1,048,576. No count makes the node stop accepting frames. `kTermsConsumedFast` is raised when 16 or more terms are used within 24 hours. A manager counts the terms it starts and a member the terms of the beacons it follows. A node without a network counts none.
 
 A stored record that cannot be decoded (wrong size, magic, version or CRC) stops the node: the configuration fails with `kSecurityRecordCorrupt` and nothing is written. When the application sets `setSecurityRecordRecovery(true)`, the node writes a record with the last term (1,048,575) as its reserved term, a boot number from the random source of the platform (24 bits) and no failed checks, and raises `kSecurityRecordReplaced` when it starts. Such a node joins and works as a member. It refuses the manager role with `kTermSpaceExhausted`, because the terms it used before are not known: it sends no `NM_CLAIM`, starts no election and creates no network, and joins the network of another node. A resume snapshot is not applied in that start. A store that cannot be read at all fails the configuration in both cases and is never written.
 
@@ -1053,7 +1101,13 @@ A node that finds a resume snapshot at boot and cannot erase it does not resume 
 
 #### 3.4.9 Limits
 
-- The mode does not encrypt. Anyone with a LoRa receiver can read every payload and every header.
+- The encryption is for the network as a whole. Every node that holds the key reads every frame, and so does anyone who extracts the key from one device. A relay decrypts what it forwards. An application that needs its data hidden from other nodes of its network must encrypt its payload itself.
+- A listener without the key still learns: the type of every frame (beacon, data, routing, join, claim, acknowledgement), its length, its tag, when it was sent and how strong, and from the timing the slot pattern, the superframe length, roughly how many nodes send and which transmissions follow one another. It reads the wire version and the layout flags of every sync beacon, the data band order among them. It cannot read addresses or the network id, so it tells two networks apart only by their timing. It sees when the same frame is sent twice in the same slot of the same superframe.
+- Types and lengths add up to more. The length of a `ROUTE_TABLE` frame gives the number of routes of its sender. A join is visible by its types, and its answer is 19 bytes on each relay hop and 25 bytes on the last hop, so a listener counts the hops and sees the moment a node is taken in or renews its timing. An `NM_CLAIM` on the air says that the manager was lost. The four data types and `ACK` show which traffic is unicast, broadcast, reliable or group traffic. A transmitter is named by its place in the superframe, since its data slot and its control slot are the same in every superframe. A frame of an unusual length can be followed from slot to slot, which shows its route. An application that needs to hide the size of its data pads its payload.
+- Two different frames get the same keystream when they are sent in the same slot of the same superframe with the same type and length and their 4-byte tags are equal (1 in 4.3 billion per such pair). A context holds few frames, one per node and slot, which keeps the number of pairs small. A listener then learns the XOR of the two frames. It sees that it happened, since type, length and tag are readable.
+- The seed of a sync beacon holds no field of the network, because a node must decrypt a beacon before it knows the network. So all sync beacons sent under one key, in all networks that use the key and for as long as it is used, share one seed context, and two of them get the same keystream when their 8-byte tags are equal. For n beacons the chance of one such pair is about n² / 2^65: about 1.5 in 100,000 for the 23 million beacons that a network of 50 nodes sends in a year with 250 ms slots and a superframe of 272 slots, and even odds at about 5.1 billion beacons, which 200 such networks under one key send in about a year. A key is therefore used for one network and not for a whole product.
+- A recorded or forged final join answer is not told from the answer to another node. It is counted in `join_other_answers` and does not raise `rx_auth_failed`, so it is outside the counts of failed checks and their events. It does use one check of its slot. A node that has counted 64 of them under one open challenge raises `kJoinAnswersNotVerified` once for that challenge. The count is kept in RAM.
+- A network of the same key with another shared configuration is recognised only after its beacon was decrypted and checked.
 - Every node that holds the key can forge any frame of any other node, including beacons and election claims. One key protects the whole network. Whoever extracts it from one device has it for all.
 - One device cannot be removed. To exclude a device, a new key must be installed on all the others. There is no key change over the air.
 - The tag has 4 bytes on every frame but the sync beacon. One forged frame is accepted with a chance of 1 in 4.3 billion per attempt, and a forged frame is good for one slot. A receiver checks at most 2 tags per data or control slot, so an attacker who sends all day gets 691,200 tries per day on one receiver with 250 ms slots: a chance of 1.6 in 10,000 per day and about 5.7 % per year. With 500 ms slots it is 0.8 in 10,000 per day and 2.9 % per year, with 1 s slots 0.4 in 10,000 and 1.5 %. Such an attack fills the channel and shows in `rx_auth_failed`. A node only counts the failed checks that it hears itself.
@@ -1062,8 +1116,7 @@ A node that finds a resume snapshot at boot and cannot erase it does not resume 
 - Recorded beacons of networks that are gone can delay a node that looks for a network. Each recorded network id costs the node one join round. With recordings of more than 4 network ids under the same key, sent in turn just before each beacon of the live network, the list of paused networks overflows and the live network may not be asked. A node that may become manager then creates its own network after 3 counted rounds, and the two networks stay apart until a restart.
 - The mode has run in host tests only, where a frame has no latency between the task and the radio. The latency of real radios is not measured (Section 3.4.3.1). Until it is, a guard time at the default of 50 ms or above is required, and a board whose latency per frame is above half the guard time makes its nodes join again after each join.
 - A frame that is received at the very end of a slot and handled after the change into a data or control receive slot is judged by the start limit of the new slot and can be refused although it was in time. Beacons and final join answers have no start limit.
-- The boot number of a joining node is sent in clear in its challenge. A listener learns how often a node has started.
-- Jamming and traffic analysis (who sends, when, how much) are outside the protection.
+- Jamming and traffic analysis (when a transmitter sends and how much) are outside the protection.
 - A relay that repeats a frame inside its own slot is not prevented. In a data or control slot the repeat must start within the limit of Section 3.4.4 (256 ms after a proof with a 50 ms guard time). A receiver that cannot hear the sender then takes the frame as heard directly, which can give it a neighbour and routes that do not exist. A late copy of a beacon that a node followed and forwarded has gone out before an earlier copy corrects the node.
 - A node that holds the key and misbehaves is not detected. As a sponsor it can report any timing in a join answer.
 - A recorded frame can be accepted up to `B = guard time + 2 × drift` late (Section 3.4.3.1): one guard time and a few milliseconds after a timing proof, and less than one guard time and one slot at any time. Whoever keeps the true beacons away from a node can feed it recorded ones a little later each time inside that limit. Each frame is still accepted only once.

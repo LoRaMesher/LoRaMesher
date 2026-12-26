@@ -46,9 +46,14 @@ inline constexpr size_t kBeaconNetTimeSize = 4;
 /// kLayoutFlagProtected.
 inline constexpr uint8_t kLayoutFlagBeaconTag8 = 0x04;
 
+/// Layout flag bit 3: the frames of the network are encrypted. Set in
+/// every beacon of a network in authenticated mode, together with the two
+/// flags before it.
+inline constexpr uint8_t kLayoutFlagEncrypted = 0x08;
+
 /// Layout flags of a beacon in authenticated mode
 inline constexpr uint8_t kAuthenticatedLayoutFlags =
-    kLayoutFlagProtected | kLayoutFlagBeaconTag8;
+    kLayoutFlagProtected | kLayoutFlagBeaconTag8 | kLayoutFlagEncrypted;
 
 /// Bytes of tag at the end of a beacon with kLayoutFlagBeaconTag8
 inline constexpr size_t kBeaconTagSize = 8;

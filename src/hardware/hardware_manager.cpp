@@ -120,11 +120,16 @@ Result HardwareManager::SendMessage(const BaseMessage& message) {
                       "Hardware not running");
     }
 
-    LOG_INFO("PKT_TX dst=0x%04X src=0x%04X type=0x%02X size=%u",
-             message.GetHeader().GetDestination(),
-             message.GetHeader().GetSource(),
-             static_cast<unsigned>(message.GetHeader().GetType()),
-             static_cast<unsigned>(message.GetTotalSize()));
+    // The addresses of a frame with an authentication tag are encrypted.
+    // The protocol writes the line of such a frame from the plain fields.
+    if (!message_type::IsProtectedType(
+            static_cast<uint8_t>(message.GetHeader().GetType()))) {
+        LOG_INFO("PKT_TX dst=0x%04X src=0x%04X type=0x%02X size=%u",
+                 message.GetHeader().GetDestination(),
+                 message.GetHeader().GetSource(),
+                 static_cast<unsigned>(message.GetHeader().GetType()),
+                 static_cast<unsigned>(message.GetTotalSize()));
+    }
 
     auto serialized_data = message.Serialize();
     if (!serialized_data) {

@@ -44,11 +44,24 @@ void SecureZero(std::span<uint8_t> buffer) {
     }
 }
 
+void CmacSubkey(IAes128Block& cipher, AesBlock& subkey) {
+    subkey.fill(0);
+    cipher.EncryptBlock(subkey.data(), subkey.data());
+    DoubleBlock(subkey);
+}
+
 void Cmac(IAes128Block& cipher, std::span<const std::span<const uint8_t>> parts,
           AesBlock& mac) {
     AesBlock subkey{};
-    cipher.EncryptBlock(subkey.data(), subkey.data());
-    DoubleBlock(subkey);
+    CmacSubkey(cipher, subkey);
+    CmacWithSubkey(cipher, subkey, parts, mac);
+    SecureZero(subkey);
+}
+
+void CmacWithSubkey(IAes128Block& cipher, const AesBlock& first_subkey,
+                    std::span<const std::span<const uint8_t>> parts,
+                    AesBlock& mac) {
+    AesBlock subkey = first_subkey;
 
     // The state holds the bytes of the block that is being filled. A full
     // block is encrypted only when one more byte follows, so the last

@@ -391,8 +391,9 @@ Result SecurityEngine::StartTerm(uint16_t network_id, const Schedule& schedule,
     MirrorTimingDrift();
     distance_ = 0;
     proof_.reset();
-    forward_marks_[0] = ForwardMark{};
-    forward_marks_[1] = ForwardMark{};
+    for (ForwardMark& mark : forward_marks_) {
+        mark = ForwardMark{};
+    }
     SetAnchor(net_time, schedule);
     NoteTerm(*term, now_ms);
     return Result::Success();
@@ -743,16 +744,39 @@ void SecurityEngine::KeepScheduleAfterProof(const Schedule& schedule,
 }
 
 SecurityEngine::ForwardMark& SecurityEngine::ForwardMarkOf(uint16_t owner) {
-    const size_t index = owner == member_.owner ? 0 : 1;
-    ForwardMark& mark = forward_marks_[index];
-    if (!mark.valid || mark.owner != owner) {
-        // A manager that was held and is followed now keeps its mark
-        const ForwardMark& other = forward_marks_[1 - index];
-        const uint32_t high =
-            other.valid && other.owner == owner ? other.high : 0;
-        mark = ForwardMark{true, owner, high};
+    ForwardMark* free_entry = nullptr;
+    for (ForwardMark& mark : forward_marks_) {
+        if (mark.valid && mark.owner == owner) {
+            return mark;
+        }
+        if (!mark.valid && free_entry == nullptr) {
+            free_entry = &mark;
+        }
     }
-    return mark;
+    ForwardMark* entry = free_entry;
+    while (entry == nullptr) {
+        // The entries are taken in turn. The mark of the manager the node
+        // follows stays.
+        ForwardMark& candidate = forward_marks_[forward_mark_next_];
+        forward_mark_next_ =
+            static_cast<uint8_t>((forward_mark_next_ + 1) % kForwardMarks);
+        if (candidate.owner != member_.owner) {
+            entry = &candidate;
+        }
+    }
+    *entry = ForwardMark{};
+    entry->valid = true;
+    entry->owner = owner;
+    return *entry;
+}
+
+uint32_t SecurityEngine::beacon_fwd_high() const {
+    for (const ForwardMark& mark : forward_marks_) {
+        if (mark.valid && mark.sent && mark.owner == member_.owner) {
+            return mark.high;
+        }
+    }
+    return 0;
 }
 
 void SecurityEngine::AnchorToBeacon(uint32_t net_time, uint32_t rx_ms,
@@ -799,6 +823,7 @@ std::optional<uint32_t> SecurityEngine::NewJoinChallenge() {
     if (challenge) {
         previous_challenge_ = pending_challenge_;
         pending_challenge_ = challenge;
+        answers_not_verified_ = 0;
     } else if (join_challenge_.Exhausted() && !challenges_reported_) {
         challenges_reported_ = true;
         Raise(SecurityEvent::kJoinChallengesExhausted, 0);
@@ -831,11 +856,14 @@ SealStatus SecurityEngine::SealBeacon(std::vector<uint8_t>& frame,
     }
     const uint32_t net_time = ReadUint32(frame, kBeaconNetTimeOffset);
     // One beacon per network time and owner. A manager's own beacons have
-    // their own mark, a forwarded beacon the mark of its owner.
+    // their own mark, a forwarded beacon the mark of its owner. A mark
+    // says by a flag that a beacon was sent, so time 0 is a time like any
+    // other.
     const bool own_beacon = is_manager_ && owner == node_address_;
-    uint32_t& sent_high =
-        own_beacon ? own_beacon_high_ : ForwardMarkOf(owner).high;
-    if (sent_high != 0 && net_time <= sent_high) {
+    ForwardMark* const forward = own_beacon ? nullptr : &ForwardMarkOf(owner);
+    uint32_t& sent_high = own_beacon ? own_beacon_high_ : forward->high;
+    bool& sent = own_beacon ? own_beacon_sent_ : forward->sent;
+    if (sent && net_time <= sent_high) {
         return SealStatus::kDropped;
     }
     TagContext context;
@@ -847,7 +875,14 @@ SealStatus SecurityEngine::SealBeacon(std::vector<uint8_t>& frame,
         Count(&SecurityStats::tx_seal_refused);
         return SealStatus::kRefused;
     }
+    if (!tagger_.Crypt(context, frame, kBeaconTagSize)) {
+        // Nothing leaves the node with a tag and a readable body
+        StripTag(frame, kBeaconTagSize);
+        Count(&SecurityStats::tx_seal_refused);
+        return SealStatus::kRefused;
+    }
     sent_high = net_time;
+    sent = true;
     Count(&SecurityStats::tx_sealed);
     return SealStatus::kSealed;
 }
@@ -855,7 +890,7 @@ SealStatus SecurityEngine::SealBeacon(std::vector<uint8_t>& frame,
 SealStatus SecurityEngine::Seal(std::vector<uint8_t>& frame,
                                 uint32_t tx_start_ms, uint32_t airtime_ms) {
     if (frame.size() < kFrameHeaderSize ||
-        (frame[kFrameTypeOffset] & kProtectedTypeBit) != 0) {
+        (frame[kFrameTypeOffset] & kSealedTypeBits) != 0) {
         return SealStatus::kDropped;
     }
     const MessageType type = static_cast<MessageType>(frame[kFrameTypeOffset]);
@@ -937,7 +972,13 @@ SealStatus SecurityEngine::Seal(std::vector<uint8_t>& frame,
         frame[kFramePayloadSizeOffset] = static_cast<uint8_t>(
             frame[kFramePayloadSizeOffset] + kTimingEchoSize);
     }
-    if (!tagger_.Seal(context, frame, extra)) {
+    bool sealed = tagger_.Seal(context, frame, extra);
+    if (sealed && !tagger_.Crypt(context, frame)) {
+        // Nothing leaves the node with a tag and a readable body
+        StripTag(frame);
+        sealed = false;
+    }
+    if (!sealed) {
         if (answered) {
             // The frame leaves this call as it came
             frame.resize(frame.size() - kTimingEchoSize);
@@ -963,20 +1004,17 @@ OpenStatus SecurityEngine::OpenBeacon(std::vector<uint8_t>& frame,
         Count(&SecurityStats::rx_malformed);
         return OpenStatus::kMalformed;
     }
+    // The version and the layout flags are the one field of a beacon that
+    // is not encrypted. The layout must be the protected and encrypted one
+    // with the long beacon tag, with no flag this firmware does not know.
     const uint8_t ver_flags = frame[kBeaconVerFlagsOffset];
-    const uint8_t config_hash = frame[kBeaconConfigHashOffset];
-    // The layout must be the protected one with the long beacon tag, with
-    // no flag this firmware does not know
     const uint8_t layout_flags = wire::GetLayoutFlags(ver_flags);
     const uint8_t known_flags =
         wire::kSupportedLayoutFlags | wire::kAuthenticatedLayoutFlags;
     if (wire::GetWireVersion(ver_flags) != wire::kWireVersion ||
         (layout_flags & wire::kAuthenticatedLayoutFlags) !=
             wire::kAuthenticatedLayoutFlags ||
-        (layout_flags & ~known_flags) != 0 ||
-        (config_hash != 0 && config_hash_ != 0 &&
-         config_hash != config_hash_) ||
-        gate_.locked()) {
+        (layout_flags & ~known_flags) != 0 || gate_.locked()) {
         Count(&SecurityStats::rx_gate_refused);
         return OpenStatus::kGateRefused;
     }
@@ -986,15 +1024,29 @@ OpenStatus SecurityEngine::OpenBeacon(std::vector<uint8_t>& frame,
     }
     gate_.CountCheck();
 
-    // The context of a beacon is read from the beacon itself
+    // A beacon is decrypted from its own bytes alone, and the context of
+    // its tag is then read from the beacon itself. No field is used before
+    // the tag has verified.
     TagContext context;
     context.domain = TagDomain::kBeacon;
+    if (!tagger_.Crypt(context, frame, kBeaconTagSize)) {
+        CountFailure();
+        return OpenStatus::kAuthFailed;
+    }
     context.network_id = ReadUint16(frame, kBeaconNetworkIdOffset);
     context.owner = ReadUint16(frame, kBeaconManagerOffset);
     context.net_time = ReadUint32(frame, kBeaconNetTimeOffset);
     if (!tagger_.Verify(context, frame, {}, kBeaconTagSize)) {
+        FrameTagger::WipeBody(frame, kBeaconTagSize);
         CountFailure();
         return OpenStatus::kAuthFailed;
+    }
+    const uint8_t config_hash = frame[kBeaconConfigHashOffset];
+    if (config_hash != 0 && config_hash_ != 0 && config_hash != config_hash_) {
+        // A network of the same key with another shared configuration
+        FrameTagger::WipeBody(frame, kBeaconTagSize);
+        Count(&SecurityStats::rx_gate_refused);
+        return OpenStatus::kGateRefused;
     }
     StripTag(frame, kBeaconTagSize);
     Count(&SecurityStats::rx_accepted);
@@ -1005,8 +1057,9 @@ OpenStatus SecurityEngine::OpenFinalJoinResponse(std::vector<uint8_t>& frame,
                                                  uint32_t rx_start_ms,
                                                  uint8_t check_cap) {
     // A joined node has a challenge open only while it renews its timing
-    // budget
-    if (ReadUint16(frame, 0) != node_address_ || !pending_challenge_) {
+    // budget. Without an open challenge no final answer is for this node,
+    // and none is decrypted.
+    if (!pending_challenge_) {
         return OpenStatus::kIgnored;
     }
     if (!gate_.HasCheckLeft(check_cap)) {
@@ -1028,6 +1081,12 @@ OpenStatus SecurityEngine::OpenFinalJoinResponse(std::vector<uint8_t>& frame,
     context.net_time = stamp->net_time;
     context.slot = stamp->slot;
     const auto challenge = EncodeChallenge(*pending_challenge_);
+    // The keystream does not depend on the challenge, so the frame is
+    // decrypted once and its tag checked against both challenges
+    if (!tagger_.Crypt(context, frame)) {
+        CountFailure();
+        return OpenStatus::kAuthFailed;
+    }
     if (!tagger_.Verify(context, frame, challenge)) {
         if (previous_challenge_ &&
             tagger_.Verify(context, frame,
@@ -1035,11 +1094,29 @@ OpenStatus SecurityEngine::OpenFinalJoinResponse(std::vector<uint8_t>& frame,
             // The answer to the request before this one: true, and of no
             // use any more
             previous_challenge_.reset();
+            FrameTagger::WipeBody(frame);
             Count(&SecurityStats::join_stale);
             return OpenStatus::kIgnored;
         }
-        CountFailure();
-        return OpenStatus::kAuthFailed;
+        // The answer to another node's request carries a tag made with
+        // that node's challenge and cannot verify here. Nothing tells it
+        // from a forged frame, so it has a counter of its own and is no
+        // failed check.
+        FrameTagger::WipeBody(frame);
+        Count(&SecurityStats::join_other_answers);
+        if (answers_not_verified_ < kJoinAnswersNotVerifiedNotice &&
+            ++answers_not_verified_ == kJoinAnswersNotVerifiedNotice) {
+            Raise(SecurityEvent::kJoinAnswersNotVerified,
+                  answers_not_verified_);
+        }
+        return OpenStatus::kIgnored;
+    }
+    if (ReadUint16(frame, 0) != node_address_ || !IsFinalJoinResponse(frame)) {
+        // A key holder made a frame of this shape that is no final answer
+        // to this node
+        FrameTagger::WipeBody(frame);
+        Count(&SecurityStats::rx_malformed);
+        return OpenStatus::kMalformed;
     }
 
     const uint32_t answered_challenge = *pending_challenge_;
@@ -1066,6 +1143,7 @@ OpenStatus SecurityEngine::OpenFinalJoinResponse(std::vector<uint8_t>& frame,
         if (!measured || !nearer) {
             // The challenge stays open: another sponsor may still answer
             // it with a proof that holds
+            FrameTagger::WipeBody(frame);
             Count(&SecurityStats::timing_proof_refused);
             return OpenStatus::kGateRefused;
         }
@@ -1133,7 +1211,7 @@ OpenStatus SecurityEngine::Open(std::vector<uint8_t>& frame, uint32_t rx_end_ms,
             break;
     }
     const MessageType type =
-        static_cast<MessageType>(frame[kFrameTypeOffset] & ~kProtectedTypeBit);
+        static_cast<MessageType>(frame[kFrameTypeOffset] & ~kSealedTypeBits);
     if (!HasProtectedForm(type)) {
         Count(&SecurityStats::rx_malformed);
         return OpenStatus::kMalformed;
@@ -1141,6 +1219,8 @@ OpenStatus SecurityEngine::Open(std::vector<uint8_t>& frame, uint32_t rx_end_ms,
     if (type == MessageType::SYNC_BEACON) {
         return OpenBeacon(frame, check_cap);
     }
+    // From here to the tag check only the type byte, the size and the tag
+    // of the frame are read. Every other byte is encrypted.
 
     const uint32_t rx_start_ms = rx_end_ms - airtime_ms;
     FrameKind kind = FrameKind::kOrdinary;
@@ -1154,10 +1234,7 @@ OpenStatus SecurityEngine::Open(std::vector<uint8_t>& frame, uint32_t rx_end_ms,
             Count(&SecurityStats::rx_malformed);
             return OpenStatus::kMalformed;
         }
-        if (IsFinalJoinResponse(frame) != with_echo) {
-            Count(&SecurityStats::rx_malformed);
-            return OpenStatus::kMalformed;
-        }
+        // The answer on its last hop is told by its length
         if (with_echo) {
             return OpenFinalJoinResponse(frame, rx_start_ms, check_cap);
         }
@@ -1191,11 +1268,22 @@ OpenStatus SecurityEngine::Open(std::vector<uint8_t>& frame, uint32_t rx_end_ms,
     context.owner = member_.owner;
     context.net_time = stamp->net_time;
     context.slot = stamp->slot;
+    if (!tagger_.Crypt(context, frame)) {
+        CountFailure();
+        return OpenStatus::kAuthFailed;
+    }
     if (!tagger_.Verify(context, frame, {})) {
+        FrameTagger::WipeBody(frame);
         CountFailure();
         return OpenStatus::kAuthFailed;
     }
     gate_.RecordOpen(*stamp, tag);
+    if (type == MessageType::JOIN_RESPONSE && IsFinalJoinResponse(frame)) {
+        // A last hop without the timing proof
+        FrameTagger::WipeBody(frame);
+        Count(&SecurityStats::rx_malformed);
+        return OpenStatus::kMalformed;
+    }
 
     const uint16_t sponsor = type == MessageType::JOIN_REQUEST
                                  ? ReadUint16(frame, kJoinRequestSponsorOffset)
@@ -1245,7 +1333,7 @@ std::array<uint8_t, SecurityEngine::kSnapshotSize> SecurityEngine::Capture() {
     put32(gate_.seen());
     put32(gate_.floor());
     put16(member_.owner);
-    put32(forward_marks_[0].high);
+    put32(beacon_fwd_high());
     put32(fail_counter_.count());
     bytes[offset++] = gate_.ExportFlags();
     // The timing budget goes on through the sleep
@@ -1301,8 +1389,16 @@ bool SecurityEngine::Restore(std::span<const uint8_t> snapshot,
     member_.owner = owner;
     member_.seen = seen;
     member_.candidate = BeaconCandidate{};
-    forward_marks_[0] = ForwardMark{true, owner, beacon_fwd_high};
-    forward_marks_[1] = ForwardMark{};
+    for (ForwardMark& mark : forward_marks_) {
+        mark = ForwardMark{};
+    }
+    // The snapshot holds the mark of the followed manager as one number,
+    // with 0 for no beacon forwarded. No manager opens network time 0: a
+    // term is 1 or above.
+    forward_marks_[0].valid = true;
+    forward_marks_[0].sent = beacon_fwd_high != 0;
+    forward_marks_[0].owner = owner;
+    forward_marks_[0].high = beacon_fwd_high;
     timing_ = TimingState{};
     timing_.shift_ms = timing_shift;
     timing_.drift_us = timing_drift;

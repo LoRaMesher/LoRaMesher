@@ -642,6 +642,13 @@ Result LoRaMeshProtocol::SendOrKeepQueued(
         return Result(LoraMesherErrorCode::kSerializationError,
                       "Sealed frame cannot be parsed");
     }
+    // The line the hardware writes for a plain frame, with the addresses
+    // as they are before the frame is encrypted
+    LOG_INFO("PKT_TX dst=0x%04X src=0x%04X type=0x%02X size=%u",
+             message->GetHeader().GetDestination(),
+             message->GetHeader().GetSource(),
+             static_cast<unsigned>(sealed->GetHeader().GetType()),
+             static_cast<unsigned>(sealed->GetTotalSize()));
     return hardware_->SendMessage(*sealed);
 }
 
@@ -665,9 +672,21 @@ void LoRaMeshProtocol::DispatchReceivedMessage(const BaseMessage& message,
     }
     const uint32_t airtime_ms =
         hardware_->getTimeOnAir(static_cast<uint8_t>(frame->size()));
-    if (security_engine_->Open(*frame, reception_timestamp, airtime_ms,
-                               tag_check_cap_, start_limit_ms_) !=
-        security::OpenStatus::kAccepted) {
+    const size_t air_size = frame->size();
+    const unsigned air_type =
+        air_size > 4 ? static_cast<unsigned>((*frame)[4]) : 0u;
+    const security::OpenStatus status =
+        security_engine_->Open(*frame, reception_timestamp, airtime_ms,
+                               tag_check_cap_, start_limit_ms_);
+    if (status != security::OpenStatus::kAccepted) {
+        // The addresses of a frame that was not opened are not known: the
+        // line has its type byte and its size, and why it was not opened
+        LOG_INFO(
+            "PKT_RX_REFUSED type=0x%02X size=%u rssi=%.1f snr=%.1f "
+            "reason=%s",
+            air_type, static_cast<unsigned>(air_size),
+            static_cast<double>(rssi), static_cast<double>(snr),
+            security::OpenStatusName(status));
         return;
     }
     auto plain = BaseMessage::CreateFromSerialized(*frame);
@@ -675,6 +694,14 @@ void LoRaMeshProtocol::DispatchReceivedMessage(const BaseMessage& message,
         security_engine_->CountMalformed(1);
         return;
     }
+    // The line the radio writes for a plain frame, with the decrypted
+    // addresses
+    LOG_INFO(
+        "PKT_RX src=0x%04X dst=0x%04X type=0x%02X size=%u rssi=%.1f snr=%.1f",
+        static_cast<unsigned>(plain->GetHeader().GetSource()),
+        static_cast<unsigned>(plain->GetHeader().GetDestination()), air_type,
+        static_cast<unsigned>(air_size), static_cast<double>(rssi),
+        static_cast<double>(snr));
     network_service_->ProcessReceivedMessage(*plain, reception_timestamp, rssi,
                                              snr);
 }
