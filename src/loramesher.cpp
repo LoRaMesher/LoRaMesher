@@ -321,6 +321,19 @@ void LoraMesher::SetDataCallbackEx(DataReceivedExCallback callback) {
     }
 }
 
+void LoraMesher::SetIncompatibleNetworkCallback(
+    IncompatibleNetworkCallback callback) {
+    auto mesh_protocol = GetLoRaMeshProtocol();
+    if (mesh_protocol) {
+        mesh_protocol->SetIncompatibleNetworkCallback(std::move(callback));
+    }
+}
+
+uint32_t LoraMesher::GetIncompatibleBeaconCount() const {
+    auto mesh_protocol = GetLoRaMeshProtocol();
+    return mesh_protocol ? mesh_protocol->GetIncompatibleBeaconCount() : 0;
+}
+
 void LoraMesher::SetNodeCapabilities(uint8_t capabilities) {
     auto mesh_protocol = GetLoRaMeshProtocol();
     if (mesh_protocol) {

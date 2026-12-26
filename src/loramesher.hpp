@@ -322,6 +322,28 @@ class LoraMesher {
      */
     void SetDataCallbackEx(DataReceivedExCallback callback);
 
+    /// Callback that reports a network whose sync beacons this node refuses
+    using IncompatibleNetworkCallback =
+        std::function<void(const wire::IncompatibleNetwork&)>;
+
+    /**
+     * @brief Set callback for networks this node hears and cannot join
+     *
+     * Reports, once per network and reason, a sync beacon with another
+     * format, wire version, layout flag or shared slot configuration than
+     * this node. The node does not synchronise to such a network.
+     *
+     * @warning Runs on the protocol task; keep it short.
+     *
+     * @param callback Function to call with the network and the reason
+     */
+    void SetIncompatibleNetworkCallback(IncompatibleNetworkCallback callback);
+
+    /**
+     * @brief Number of sync beacons refused as incompatible since Start()
+     */
+    uint32_t GetIncompatibleBeaconCount() const;
+
     /**
      * @brief Get current routing table with raw entry data
      *

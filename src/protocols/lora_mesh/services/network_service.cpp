@@ -214,6 +214,7 @@ SlotScheduler::Context NetworkService::MakeSlotContext() const {
     ctx.reserved_control_slot_max = GetHighestReservedControlSlot();
     ctx.no_received_sync_beacon_count = no_received_sync_beacon_count_;
     ctx.slots = config_.slots;
+    ctx.slots.data_band_order = data_band_order_in_use_;
     ctx.now_ms = GetRTOS().getTickCount();
     ctx.direct_reception_window_ms =
         superframe_service_ ? kDirectReceptionWindowSuperframes *
@@ -234,6 +235,8 @@ SyncBeaconService::Context NetworkService::MakeSyncContext() const {
     ctx.guard_time_ms = config_.guard_time_ms;
     ctx.slot_count = GetSlotCount();
     ctx.allocated_control_slots = GetAllocatedControlSlots();
+    ctx.layout_flags = AnnouncedLayoutFlags();
+    ctx.config_hash = config_.slots.ConfigHash();
     return ctx;
 }
 
@@ -751,6 +754,8 @@ storage::NetworkSnapshot NetworkService::CaptureSnapshot() const {
     snapshot.network_depth = current_network_depth_;
     snapshot.superframe_duration_ms =
         superframe_service_ ? superframe_service_->GetSuperframeDuration() : 0;
+    snapshot.interleaved_data_band =
+        data_band_order_in_use_ == DataBandOrder::INTERLEAVED;
     if (!snapshot.was_network_manager) {
         return snapshot;
     }
@@ -824,6 +829,11 @@ Result NetworkService::ApplySnapshot(const storage::NetworkSnapshot& snapshot) {
             "member control slots",
             snapshot.network_id, control_slot_reservations_.size());
     } else if (!snapshot.was_network_manager && superframe_ms > 0) {
+        // A member keeps the order its manager announced. A manager lays
+        // the band out in its configured order.
+        data_band_order_in_use_ = snapshot.interleaved_data_band
+                                      ? DataBandOrder::INTERLEAVED
+                                      : DataBandOrder::ASCENDING;
         // The network comes back hop by hop: each relay must rejoin before
         // the nodes behind it hear a beacon again
         const uint64_t hops = static_cast<uint64_t>(snapshot.network_depth) + 2;
@@ -905,6 +915,9 @@ Result NetworkService::ApplyResumeSnapshot(
         is_synchronized_ = true;
         selected_sponsor_ = 0;
         current_network_depth_ = snapshot.network.network_depth;
+        data_band_order_in_use_ = snapshot.network.interleaved_data_band
+                                      ? DataBandOrder::INTERLEAVED
+                                      : DataBandOrder::ASCENDING;
         number_of_slots_per_superframe_ = member.slots_per_superframe;
         beacon_node_count_ = member.beacon_node_count;
         my_control_slot_index_ = member.control_slot_index;
@@ -1272,6 +1285,7 @@ Result NetworkService::ProcessReceivedMessage(const BaseMessage& message,
             return ProcessSlotAllocation(message, reception_timestamp);
 
         case MessageType::SYNC_BEACON:
+        case MessageType::SYNC_BEACON_LEGACY:
             return ProcessSyncBeacon(message, reception_timestamp);
 
         case MessageType::NM_CLAIM:
@@ -1368,6 +1382,7 @@ Result NetworkService::Configure(const NetworkConfig& config) {
         std::lock_guard<std::mutex> lock(network_mutex_);
         config_ = config;
         config_.slots = config.slots.Sanitized();
+        data_band_order_in_use_ = config_.slots.data_band_order;
     }
     node_address_ = config.node_address;
     node_role_ = config.node_role;
@@ -1521,6 +1536,9 @@ Result NetworkService::CreateNetwork() {
         return Result(LoraMesherErrorCode::kInvalidState,
                       "Superframe service not available");
     }
+
+    // The manager lays the data band out in its own configured order
+    data_band_order_in_use_ = config_.slots.data_band_order;
 
     Result result = superframe_service_->StopSuperframe();
     if (!result.IsSuccess()) {
@@ -3289,6 +3307,10 @@ uint32_t NetworkService::GetJoinTimeout() {
 
 namespace {
 
+/// Offset of the manager address in the payload of the 2.0.0 sync beacon,
+/// after network id, slot count and slot duration
+constexpr size_t kLegacyBeaconManagerOffset = 6;
+
 /**
  * @brief Whether a sync beacon's schedule parameters are internally consistent
  *
@@ -3314,8 +3336,113 @@ bool IsPlausibleSyncBeacon(const SyncBeaconMessage& beacon) {
 
 }  // namespace
 
+wire::IncompatibleNetwork NetworkService::CheckBeaconCompatibility(
+    const BaseMessage& message) const {
+    wire::IncompatibleNetwork info;
+    if (message.GetType() == MessageType::SYNC_BEACON_LEGACY) {
+        // Only the network and its manager are read from a beacon of
+        // release 2.0.0, never its timing
+        const auto payload = message.GetPayload();
+        if (payload.size() >= kLegacyBeaconManagerOffset + 2) {
+            info.network_id = static_cast<uint16_t>(
+                payload[0] | (static_cast<uint16_t>(payload[1]) << 8));
+            info.network_manager = static_cast<AddressType>(
+                payload[kLegacyBeaconManagerOffset] |
+                (static_cast<uint16_t>(payload[kLegacyBeaconManagerOffset + 1])
+                 << 8));
+        }
+        info.reason = wire::BeaconRefusal::kLegacyFormat;
+        info.seen = 0;
+        info.expected = wire::kWireVersion;
+        return info;
+    }
+
+    if (message.GetPayload().size() !=
+        SyncBeaconHeader::SyncBeaconFieldsSize()) {
+        info.reason = wire::BeaconRefusal::kSize;
+        info.seen = static_cast<uint8_t>(message.GetPayload().size());
+        info.expected =
+            static_cast<uint8_t>(SyncBeaconHeader::SyncBeaconFieldsSize());
+        return info;
+    }
+
+    auto beacon = SyncBeaconMessage::CreateFromBaseMessage(message);
+    if (!beacon) {
+        return info;
+    }
+    info.network_id = beacon->GetNetworkId();
+    info.network_manager = beacon->GetNetworkManager();
+
+    const SyncBeaconHeader& header = beacon->GetHeader();
+    if (header.GetWireVersion() != wire::kWireVersion) {
+        info.reason = wire::BeaconRefusal::kWireVersion;
+        info.seen = header.GetWireVersion();
+        info.expected = wire::kWireVersion;
+    } else if ((header.GetLayoutFlags() & ~wire::kSupportedLayoutFlags) != 0) {
+        // A flag this firmware does not implement
+        info.reason = wire::BeaconRefusal::kLayoutFlags;
+        info.seen = header.GetLayoutFlags();
+        info.expected = wire::kSupportedLayoutFlags;
+    } else if (header.GetConfigHash() != wire::kConfigHashUnchecked &&
+               header.GetConfigHash() != config_.slots.ConfigHash()) {
+        info.reason = wire::BeaconRefusal::kConfigHash;
+        info.seen = header.GetConfigHash();
+        info.expected = config_.slots.ConfigHash();
+    }
+    return info;
+}
+
+uint8_t NetworkService::AnnouncedLayoutFlags() const {
+    return data_band_order_in_use_ == DataBandOrder::INTERLEAVED
+               ? wire::kLayoutFlagDataBandOrder
+               : uint8_t{0};
+}
+
+void NetworkService::ReportIncompatibleNetwork(
+    const wire::IncompatibleNetwork& info) {
+    if (incompatible_beacon_count_ < UINT32_MAX) {
+        ++incompatible_beacon_count_;
+    }
+    for (const auto& reported : reported_incompatible_) {
+        if (reported.reason == info.reason &&
+            reported.network_id == info.network_id) {
+            return;
+        }
+    }
+    reported_incompatible_[next_reported_incompatible_] = info;
+    next_reported_incompatible_ =
+        (next_reported_incompatible_ + 1) % reported_incompatible_.size();
+
+    LOG_WARNING(
+        "Incompatible network 0x%04X (manager 0x%04X): reason %d, beacon "
+        "value %u, expected %u",
+        info.network_id, info.network_manager, static_cast<int>(info.reason),
+        static_cast<unsigned>(info.seen), static_cast<unsigned>(info.expected));
+    if (incompatible_network_callback_) {
+        incompatible_network_callback_(info);
+    }
+}
+
+void NetworkService::SetIncompatibleNetworkCallback(
+    IncompatibleNetworkCallback callback) {
+    incompatible_network_callback_ = std::move(callback);
+}
+
+uint32_t NetworkService::GetIncompatibleBeaconCount() const {
+    return incompatible_beacon_count_;
+}
+
 Result NetworkService::ProcessSyncBeacon(const BaseMessage& message,
                                          uint32_t reception_timestamp) {
+    // A beacon of another format, version, layout or configuration changes
+    // no state
+    const wire::IncompatibleNetwork incompatible =
+        CheckBeaconCompatibility(message);
+    if (incompatible.reason != wire::BeaconRefusal::kNone) {
+        ReportIncompatibleNetwork(incompatible);
+        return Result::Success();
+    }
+
     // A manager never synchronizes to another node's superframe. It reacts to
     // a beacon in two cases: a foreign network (merge path), and its own
     // network announced under another manager.
@@ -3503,6 +3630,20 @@ Result NetworkService::ProcessSyncBeacon(const BaseMessage& message,
             params_changed = true;
             LOG_DEBUG("Updated beacon_node_count_ to %d from sync beacon",
                       beacon_node_count_);
+        }
+
+        // The data band is laid out in the order the manager announces,
+        // whatever this node's own configuration says
+        const DataBandOrder announced_order =
+            (sync_beacon.GetHeader().GetLayoutFlags() &
+             wire::kLayoutFlagDataBandOrder) != 0
+                ? DataBandOrder::INTERLEAVED
+                : DataBandOrder::ASCENDING;
+        if (announced_order != data_band_order_in_use_) {
+            data_band_order_in_use_ = announced_order;
+            params_changed = true;
+            LOG_INFO("Data band order %d taken from the sync beacon",
+                     static_cast<int>(announced_order));
         }
 
         if (params_changed) {
@@ -4135,6 +4276,9 @@ void NetworkService::ResetNetworkState() {
     ResetJoinRounds();
     settled_superframes_ = 0;
     relayed_joiner_ = 0;
+    incompatible_beacon_count_ = 0;
+    reported_incompatible_ = {};
+    next_reported_incompatible_ = 0;
     sleep_tally_ = {};
     reliable_messaging_->Reset();
     message_cache_.Reset();

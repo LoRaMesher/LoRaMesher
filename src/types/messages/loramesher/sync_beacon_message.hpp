@@ -110,6 +110,14 @@ class SyncBeaconMessage : public IConvertibleToBaseMessage {
      */
     void UpdatePropagationDelay(uint32_t propagation_delay_ms);
 
+    /**
+     * @brief Selects the versioned layout and sets its two leading bytes
+     *
+     * @param ver_flags Wire version in bits 7 to 5, layout flags in bits 4 to 0
+     * @param config_hash Hash of the shared configuration
+     */
+    void SetVersioned(uint8_t ver_flags, uint8_t config_hash);
+
     // Calculated/derived field getters
     uint32_t GetSuperframeDuration() const;
 

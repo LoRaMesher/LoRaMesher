@@ -90,35 +90,27 @@ std::optional<SyncBeaconMessage> SyncBeaconMessage::CreateFromBaseMessage(
     const BaseMessage& msg) {
     auto payload = msg.GetPayload();
 
-    if (payload.size() < SyncBeaconHeader::SyncBeaconFieldsSize()) {
-        LOG_ERROR("Payload too small for sync beacon fields: %zu < %zu",
+    // The layout has one exact size
+    if (msg.GetType() != MessageType::SYNC_BEACON ||
+        payload.size() != SyncBeaconHeader::SyncBeaconFieldsSize()) {
+        LOG_ERROR("Sync beacon payload of %zu bytes, expected %zu",
                   payload.size(), SyncBeaconHeader::SyncBeaconFieldsSize());
         return std::nullopt;
     }
 
     utils::ByteDeserializer deserializer(payload);
-
-    auto network_id = deserializer.ReadUint16();
-    auto total_slots = deserializer.ReadUint16();
-    auto slot_duration_ms = deserializer.ReadUint16();
-    auto network_manager = deserializer.ReadUint16();
-    auto hop_count = deserializer.ReadUint8();
-    auto propagation_delay_ms = deserializer.ReadUint32();
-    auto max_hops = deserializer.ReadUint8();
-    auto node_count = deserializer.ReadUint8();
-
-    if (!network_id || !total_slots || !slot_duration_ms || !network_manager ||
-        !hop_count || !propagation_delay_ms || !max_hops || !node_count) {
+    auto header =
+        SyncBeaconHeader::DeserializeFields(msg.GetHeader(), deserializer);
+    if (!header) {
         LOG_ERROR("Failed to read sync beacon fields from payload");
         return std::nullopt;
     }
 
-    SyncBeaconHeader header(msg.GetDestination(), msg.GetSource(), *network_id,
-                            *total_slots, *slot_duration_ms, *network_manager,
-                            *hop_count, *propagation_delay_ms, *max_hops,
-                            *node_count);
+    return SyncBeaconMessage(*header);
+}
 
-    return SyncBeaconMessage(header);
+void SyncBeaconMessage::SetVersioned(uint8_t ver_flags, uint8_t config_hash) {
+    header_.SetVersioned(ver_flags, config_hash);
 }
 
 // Core synchronization field getters (optimized)
@@ -214,7 +206,7 @@ BaseMessage SyncBeaconMessage::ToBaseMessage() const {
     if (!result.IsSuccess()) {
         LOG_ERROR("Failed to serialize sync beacon header");
         return BaseMessage(header_.GetDestination(), header_.GetSource(),
-                           MessageType::SYNC_BEACON, {});
+                           header_.GetType(), {});
     }
 
     // Create the base message from the serialized bytes (includes full header)
@@ -223,7 +215,7 @@ BaseMessage SyncBeaconMessage::ToBaseMessage() const {
     if (!base_message.has_value()) {
         LOG_ERROR("Failed to create base message from sync beacon message");
         return BaseMessage(header_.GetDestination(), header_.GetSource(),
-                           MessageType::SYNC_BEACON, {});
+                           header_.GetType(), {});
     }
 
     return base_message.value();

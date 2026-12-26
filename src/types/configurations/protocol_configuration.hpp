@@ -103,8 +103,8 @@ enum class NodeRole : uint8_t {
 class LoRaMeshProtocolConfig : public BaseProtocolConfig {
    public:
     /// Largest hop count the protocol supports; also bounds the network depth
-    /// a sync beacon may announce.
-    static constexpr uint8_t kMaxHopsLimit = 16;
+    /// a sync beacon may announce. The beacon carries the value in 4 bits.
+    static constexpr uint8_t kMaxHopsLimit = wire::kMaxPackedHops;
 
     /// Network depth a node accepts unless configured otherwise: a route, and
     /// a join, more than this many hops from the network manager is refused
@@ -656,7 +656,7 @@ class LoRaMeshProtocolConfig : public BaseProtocolConfig {
             return "Max hops must be at least 1";
         }
         if (max_hops_ > kMaxHopsLimit) {
-            return "Max hops too large (maximum 16)";
+            return "Max hops too large (maximum 15)";
         }
         if (guard_time_ms_ < 10) {
             return "Guard time too short (minimum 10ms)";

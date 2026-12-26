@@ -10,11 +10,22 @@ summary, see [CHANGELOG.md](CHANGELOG.md).
 
 ## 2.0.0 → 3.0.0
 
-> **Network upgrade is all-or-nothing.** The sync beacon grows from 20 to 21
-> bytes (`total_slots` is a 16-bit field). A 2.0.0 node does not reject the
-> new beacon, it misreads it, so 2.0.0 and 3.0.0 nodes cannot share a network.
-> Flash every node in one window.
+> **Network upgrade is all-or-nothing.** The sync beacon has a new type
+> (`0x41`, was `0x46`) and a new layout of 21 bytes with a wire version, layout
+> flags and a hash of the slot configuration. A 2.0.0 node does not handle the
+> new type, so it never sees a 3.0.0 network. A 3.0.0 node refuses the old
+> beacon and reports the network with reason `kLegacyFormat`. 2.0.0 and 3.0.0
+> nodes cannot share a network. Flash every node in one window.
 
+- `max_hops` is at most 15 (was 16). `Validate()` refuses 16.
+- Every node of a network must use the same `default_data_slots`,
+  `max_data_slots`, `max_network_nodes`, `discovery_slots_per_hop` and
+  `min_superframe_slots`. A node with another value refuses the network and
+  reports it through `SetIncompatibleNetworkCallback()` with reason
+  `kConfigHash`. Set the callback while you update a network: it names the
+  network a node does not join and why.
+- The data band order (`setDataBandOrder()`) is taken from the manager. A
+  member needs no setting.
 - Application code that uses `LoraMesher` and `LoRaMeshProtocolConfig` keeps
   compiling. Code that fills `INetworkService::NetworkConfig` directly sets
   the slot limits through its `slots` member (`cfg.slots.max_network_nodes`).

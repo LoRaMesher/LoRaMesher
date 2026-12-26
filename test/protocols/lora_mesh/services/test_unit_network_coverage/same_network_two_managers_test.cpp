@@ -185,9 +185,9 @@ TEST_F(SameNetworkTwoManagersTest, ManagerIgnoresImplausibleBeacon) {
     BecomeManager(*manager);
     const uint16_t network = manager->service->GetNetworkId();
 
-    // A beacon that announces a depth beyond the protocol limit
+    // A beacon whose sync band does not fit the superframe it announces
     auto beacon = SyncBeaconMessage::CreateOriginal(
-        0xFFFF, kLowManager, network, 20, 1000, kLowManager, 0, 200, 2);
+        0xFFFF, kLowManager, network, 10, 1000, kLowManager, 0, 12, 2);
     ASSERT_TRUE(beacon.has_value());
     Deliver(*manager, beacon->ToBaseMessage());
 

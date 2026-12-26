@@ -676,6 +676,18 @@ void LoRaMeshProtocol::SetDataReceivedExCallback(
     }
 }
 
+void LoRaMeshProtocol::SetIncompatibleNetworkCallback(
+    lora_mesh::NetworkService::IncompatibleNetworkCallback callback) {
+    if (network_service_) {
+        network_service_->SetIncompatibleNetworkCallback(std::move(callback));
+    }
+}
+
+uint32_t LoRaMeshProtocol::GetIncompatibleBeaconCount() const {
+    return network_service_ ? network_service_->GetIncompatibleBeaconCount()
+                            : 0;
+}
+
 Result LoRaMeshProtocol::Pause() {
     // The protocol task would wait for itself to park
     if (task_gate_.IsCurrentTask()) {
