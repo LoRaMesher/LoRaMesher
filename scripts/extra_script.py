@@ -103,9 +103,21 @@ def keeps_exceptions(environment):
     defines = environment.Flatten(environment.get("CPPDEFINES", []))
     return any(str(d).split("=")[0] == "LORAMESHER_KEEP_EXCEPTIONS" for d in defines)
 
-if current_platform == "espressif32" and not keeps_exceptions(env):
+library_without_exceptions = (
+    current_platform == "espressif32" and not keeps_exceptions(env))
+if library_without_exceptions:
     env.Append(CXXFLAGS=["-fno-exceptions"])
     print("LoRaMesher: library compiled with -fno-exceptions")
+
+# True when this repository is the project being built, and not a library of
+# another project. Its sources are then compiled with the project environment.
+def is_library_repository(environment):
+    manifest = os.path.join(environment.subst("$PROJECT_DIR"), "library.json")
+    try:
+        with open(manifest, encoding="utf-8") as f:
+            return '"name": "LoRaMesher"' in f.read()
+    except OSError:
+        return False
 
 for lb in env.GetLibBuilders():
     set_platform_cpp_standard(lb.env, current_platform)
@@ -127,6 +139,8 @@ for lb in env.GetLibBuilders():
 
 Import("projenv")
 set_platform_cpp_standard(projenv, current_platform)
+if library_without_exceptions and is_library_repository(env):
+    projenv.Append(CXXFLAGS=["-fno-exceptions"])
 if current_platform in ["native", "test_native"]:
     for e in [projenv, global_env]:
         e.Replace(CC=NATIVE_CC, CXX=NATIVE_CXX, LINK="clang++")
