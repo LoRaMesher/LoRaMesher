@@ -837,6 +837,7 @@ void DistanceVectorRoutingTable::ReserveWorkingMemory() {
     std::lock_guard<std::mutex> lock(table_mutex_);
     slice_priority_scratch_.reserve(nodes_.capacity());
     slice_normal_scratch_.reserve(nodes_.capacity());
+    feasible_.reserve(kMaxFeasibleDistances);
 }
 
 void DistanceVectorRoutingTable::SetMaxNodes(size_t max_nodes) {

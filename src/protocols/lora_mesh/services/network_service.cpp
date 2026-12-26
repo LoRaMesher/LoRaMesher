@@ -353,15 +353,19 @@ size_t NetworkService::RemoveInactiveNodes() {
 
     // The manager derives the control band from the indices in its routing
     // table: note them, so the index of a node that is removed stays held
-    std::vector<ControlSlotReservation> indexed_nodes;
+    // The list is a member with reserved room and the visitor is passed by
+    // reference, so this step takes no memory from the heap.
+    std::vector<ControlSlotReservation>& indexed_nodes = indexed_nodes_scratch_;
+    indexed_nodes.clear();
     if (state_ == ProtocolState::NETWORK_MANAGER) {
-        routing_table_->ForEachNode([&](const NetworkNodeRoute& node) {
+        const auto note_index = [&](const NetworkNodeRoute& node) {
             if (node.control_slot_index != 0xFF) {
                 indexed_nodes.push_back({node.GetAddress(),
                                          node.control_slot_index,
                                          current_time + scaled_node_timeout});
             }
-        });
+        };
+        routing_table_->ForEachNode(std::cref(note_index));
     }
 
     size_t nodes_removed = routing_table_->RemoveInactiveNodes(
@@ -2330,6 +2334,14 @@ void NetworkService::ReserveWorkingMemory() {
     }
     routing_slice_scratch_.reserve(RoutingTableMessage::kMaxRoutingEntries);
     pending_joins_.reserve(kMaxPendingJoins);
+    // One entry for each node the routing table has room for
+    const size_t node_capacity = expectation_nodes_scratch_.capacity();
+    indexed_nodes_scratch_.reserve(node_capacity);
+    depth_records_.reserve(node_capacity);
+    {
+        std::lock_guard<std::mutex> lock(reservations_mutex_);
+        control_slot_reservations_.reserve(node_capacity);
+    }
     if (slot_scheduler_) {
         slot_scheduler_->ReserveWorkingMemory();
     }

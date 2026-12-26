@@ -865,9 +865,9 @@ class NetworkService : public INetworkService {
      * @brief Allocate now the working memory the service uses while it runs
      *
      * Reserves the copies of the routing table, the routing slice, the
-     * list of join requests that wait for the next superframe and the
-     * buffers of the routing table and of the slot scheduler for a full
-     * table. Called when the protocol starts, so that the first use of each
+     * list of join requests that wait for the next superframe, the depth
+     * records, the held control slots and the buffers of the routing table
+     * and of the slot scheduler for a full table. Called when the protocol starts, so that the first use of each
      * buffer takes no memory from the heap.
      */
     void ReserveWorkingMemory();
@@ -2479,6 +2479,9 @@ class NetworkService : public INetworkService {
     /// lapses; guarded by reservations_mutex_
     std::vector<ControlSlotReservation> control_slot_reservations_;
     mutable std::mutex reservations_mutex_;
+    /// Indexed nodes noted before the routing table is aged; guarded by
+    /// network_mutex_
+    std::vector<ControlSlotReservation> indexed_nodes_scratch_;
 
     /// Resume the network of a warm-restarted manager
     Result ResumeNetworkAsManager();
