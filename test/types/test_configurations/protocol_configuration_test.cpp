@@ -156,8 +156,9 @@ TEST_F(LoRaMeshConfigTest, NodeRoleGetterSetter) {
 }
 
 TEST_F(LoRaMeshConfigTest, NodeCapabilities) {
+    // Every bit is kept but the one reserved for a later release
     config_.setNodeCapabilities(0xFF);
-    EXPECT_EQ(config_.getNodeCapabilities(), 0xFF);
+    EXPECT_EQ(config_.getNodeCapabilities(), 0xFD);
 }
 
 // ---- ProtocolConfig wrapper tests ----

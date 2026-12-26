@@ -532,11 +532,11 @@ TEST_F(LoraMeshProtocolCoverageTest, ConfigureWithCapabilities) {
     auto protocol = CreateInitialized();
 
     LoRaMeshProtocolConfig config(0x1001);
-    config.setNodeCapabilities(0x03);
+    config.setNodeCapabilities(0x05);
     Result result = protocol->Configure(config);
     EXPECT_TRUE(result);
 
-    EXPECT_EQ(protocol->GetLocalNodeCapabilities(), 0x03u);
+    EXPECT_EQ(protocol->GetLocalNodeCapabilities(), 0x05u);
 }
 
 // ---------------------------------------------------------------------------
