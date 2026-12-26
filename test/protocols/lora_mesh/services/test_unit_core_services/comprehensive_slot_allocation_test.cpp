@@ -2019,7 +2019,7 @@ TEST_F(RoutingLogServiceTest, SentFrameIsLoggedAfterTheRadioTookIt) {
     // Building the frame and running its pre-send hook write nothing
     service->WriteDeferredRoutingLog(true);
     EXPECT_EQ(log.Count("RT_TX"), 0u);
-    frame->InvokePreSendCallback();
+    frame->ToBaseMessage().InvokePreSendCallback();
     EXPECT_EQ(log.Count("RT_TX"), 0u);
 
     service->WriteDeferredRoutingLog(true);
@@ -2041,7 +2041,7 @@ TEST_F(RoutingLogServiceTest, FrameTheRadioRefusedHasNoSentLine) {
 
     auto frame = service->CreateRoutingTableMessage(0xFFFF);
     ASSERT_NE(frame, nullptr);
-    frame->InvokePreSendCallback();
+    frame->ToBaseMessage().InvokePreSendCallback();
     service->WriteDeferredRoutingLog(false);
     service->WriteDeferredRoutingLog(true);
 
@@ -2057,11 +2057,11 @@ TEST_F(RoutingLogServiceTest, OnlyTheFrameBuiltLastIsLogged) {
     ASSERT_NE(older, nullptr);
     ASSERT_NE(newer, nullptr);
 
-    older->InvokePreSendCallback();
+    older->ToBaseMessage().InvokePreSendCallback();
     service->WriteDeferredRoutingLog(true);
     EXPECT_EQ(log.Count("RT_TX"), 0u);
 
-    newer->InvokePreSendCallback();
+    newer->ToBaseMessage().InvokePreSendCallback();
     service->WriteDeferredRoutingLog(true);
     EXPECT_EQ(log.Count("RT_TX"), 1u);
 }
@@ -2116,7 +2116,7 @@ TEST_F(RoutingLogServiceTest, SwitchOffWritesNoRoutingLine) {
     service->ProcessRoutingTableMessage(FrameFromNeighbor(kLocal), 5000);
     auto frame = service->CreateRoutingTableMessage(0xFFFF);
     ASSERT_NE(frame, nullptr);
-    frame->InvokePreSendCallback();
+    frame->ToBaseMessage().InvokePreSendCallback();
     service->SendSyncBeacon();
     service->WriteDeferredRoutingLog(true);
 
@@ -2133,7 +2133,7 @@ TEST_F(RoutingLogServiceTest, LevelAboveInfoWritesNoRoutingLine) {
     service->ProcessRoutingTableMessage(FrameFromNeighbor(), 5000);
     auto frame = service->CreateRoutingTableMessage(0xFFFF);
     ASSERT_NE(frame, nullptr);
-    frame->InvokePreSendCallback();
+    frame->ToBaseMessage().InvokePreSendCallback();
     service->WriteDeferredRoutingLog(true);
 
     EXPECT_EQ(log.Count("RT_"), 0u);
