@@ -25,6 +25,7 @@
 #include "protocols/lora_mesh/services/superframe_service.hpp"
 #include "types/configurations/network_preset.hpp"
 #include "types/messages/loramesher/routing_table_message.hpp"
+#include "types/messages/wire_version.hpp"
 #include "utils/lora_airtime.hpp"
 
 #ifdef ARDUINO
@@ -206,6 +207,86 @@ TEST_P(RoutingSliceCapacityTest, FrameCarriesWhatItsSlotHasRoomFor) {
     // than the largest data packet, which the slot is sized for
     EXPECT_LE(largest_toa, hardware_->getTimeOnAir(packet_size_));
     EXPECT_LE(largest_frame, packet_size_);
+}
+
+// The manager plans its time on air per superframe from the largest routing
+// table frame a node can send. The test builds the frames of a node that
+// knows every other node of a network, with and without the bytes of
+// authenticated mode, and checks that no frame is larger than the plan says
+// and that the planned time covers the beacon, the largest frame built and
+// the data slots.
+TEST_P(RoutingSliceCapacityTest, DutyPlanCoversTheLargestFrameANodeBuilds) {
+    const NetworkPresetConfig& config = GetParam().config;
+    const uint8_t data_slots =
+        config.protocol.getSlotConfig().default_data_slots;
+    const auto time_on_air = [this](uint8_t size) {
+        return hardware_->getTimeOnAir(size);
+    };
+    for (const size_t overhead : {size_t{0}, size_t{4}}) {
+        for (const int nodes : {2, 3, 5, 9, 16, 30, 50}) {
+            SCOPED_TRACE(testing::Message()
+                         << "overhead " << overhead << ", nodes " << nodes);
+            auto queue = std::make_shared<MessageQueueService>(10);
+            auto superframe = std::make_shared<SuperframeService>(
+                superframe_slots_, slot_ms_);
+            NetworkService service(kNodeAddress, queue, superframe, hardware_);
+            INetworkService::NetworkConfig cfg;
+            cfg.node_address = kNodeAddress;
+            cfg.max_hops = 5;
+            cfg.max_packet_size = packet_size_;
+            cfg.guard_time_ms = guard_ms_;
+            cfg.route_timeout_ms = config.protocol.getRouteTimeout();
+            cfg.slots.default_data_slots = 1;
+            cfg.slots.max_network_nodes = 50;
+            cfg.frame_overhead = static_cast<uint8_t>(overhead);
+            ASSERT_TRUE(service.Configure(cfg));
+
+            // Every other node is a neighbour that sends a routing frame
+            // before each frame of this node, so entries of every kind
+            // appear: full ones, refresh ones and the mix
+            size_t largest_on_air = 0;
+            for (uint8_t round = 1; round <= 40; ++round) {
+                for (int i = 1; i < nodes; ++i) {
+                    auto heard = RoutingTableMessage::Create(
+                        0xFFFF, static_cast<AddressType>(0x2000 + i), 0, round,
+                        {}, 0, 1, static_cast<uint8_t>(i));
+                    ASSERT_TRUE(heard.has_value());
+                    ASSERT_TRUE(service.ProcessReceivedMessage(
+                        heard->ToBaseMessage(), GetRTOS().getTickCount()));
+                }
+                auto frame = service.CreateRoutingTableMessage();
+                ASSERT_NE(frame, nullptr);
+                ASSERT_TRUE(frame->InvokePreSendCallback());
+                largest_on_air =
+                    std::max(largest_on_air, frame->GetTotalSize() + overhead);
+            }
+
+            const uint8_t planned_frame = LargestRoutingFrameSize(
+                static_cast<uint8_t>(nodes), packet_size_, overhead, guard_ms_,
+                slot_ms_, time_on_air);
+            const size_t beacon_extra =
+                overhead != 0 ? wire::kAuthenticatedBeaconExtra : 0;
+            const uint32_t planned_ms = ComputeManagerTxTimeMs(
+                static_cast<uint8_t>(nodes), data_slots, packet_size_,
+                guard_ms_, slot_ms_, time_on_air, beacon_extra, overhead);
+            const uint32_t sent_ms =
+                time_on_air(static_cast<uint8_t>(24 + beacon_extra)) +
+                time_on_air(static_cast<uint8_t>(largest_on_air)) +
+                data_slots * time_on_air(packet_size_);
+            if (nodes == 16 || nodes == 50) {
+                printf(
+                    "[DUTY] case=%s overhead=%zu nodes=%d packet=%u "
+                    "largest_frame_built=%zu planned_frame=%u "
+                    "planned_ms=%u sent_ms=%u\n",
+                    GetParam().name, overhead, nodes, packet_size_,
+                    largest_on_air, planned_frame, planned_ms, sent_ms);
+                fflush(stdout);
+            }
+            EXPECT_LE(largest_on_air, planned_frame);
+            EXPECT_LE(largest_on_air, packet_size_);
+            EXPECT_GE(planned_ms, sent_ms);
+        }
+    }
 }
 
 INSTANTIATE_TEST_SUITE_P(

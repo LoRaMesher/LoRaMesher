@@ -230,7 +230,8 @@ SlotPlan PlanFor(const RadioConfig& radio,
         SyncSlotsPerLayerFor(radio, protocol, slot_duration_ms);
     input.nm_tx_time_ms = ComputeManagerTxTimeMs(
         input.control_slots, slots.default_data_slots,
-        EffectiveMaxPacketSize(radio, protocol),
+        EffectiveMaxPacketSize(radio, protocol), protocol.getGuardTime(),
+        slot_duration_ms,
         [&radio](uint8_t size) { return TimeOnAirMs(radio, size); },
         frame_overhead != 0 ? wire::kAuthenticatedBeaconExtra : 0,
         frame_overhead);

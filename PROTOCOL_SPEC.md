@@ -1076,9 +1076,9 @@ behind the schedule its sponsor had at the proof. A recorded frame is accepted o
 
 | Network | Slot | Time between renewals | Airtime of one renewal on the last hop |
 |--------|------|------|------|
-| `BALANCED`, SF7 | 250 ms | 39 minutes (34 superframes of 274 slots) | 0.12 s |
+| `BALANCED`, SF7 | 250 ms | 39 minutes (37 superframes of 251 slots) | 0.12 s |
 | SF10, 44 slots | 900 ms | 2.3 hours (213 superframes) | 0.78 s |
-| `LONG_RANGE`, SF12 | 1,750 ms | 4.6 hours (22 superframes of 414 slots) | 2.8 s |
+| `LONG_RANGE`, SF12 | 1,750 ms | 4.6 hours (35 superframes of 264 slots) | 2.8 s |
 
 **Sleeping nodes.** A sleep clock of 3,000 ppm uses the budget up in 165 slot times. `Validate()` refuses a network key on a node that sleeps (deep sleep policy on, or a prepare-sleep callback) when the sleep clock uses the budget up in fewer than 16 of the largest superframes: `500,000 / ((sleep clock ppm + 20) × max_superframe_slots) < 16`. With 512 slots the sleep clock must be within 41 ppm, which a 32 kHz crystal is. The larger of `clock_drift_ppm` and `calibrated_drift_ppm` counts. A sleep clock that is worse than its declared figure puts the true beacon outside the budget, and the node joins again after two such beacons.
 
@@ -2027,12 +2027,12 @@ What each preset gives a network of 10 nodes, 3 hops deep, at coding rate 4/5
 
 | Preset | Slot (ms) | Superframe (slots) | Superframe (s) | Messages per node and hour | Payload (bytes) | Awake slots of an idle leaf | Manager TX duty cycle | Superframe at the maximum node count (s) |
 |--------|-----------|--------------------|----------------|----------------------------|-----------------|-----------------------------|-----------------------|------------------------------------------|
-| `BALANCED` | 250 | 274 | 68.5 | 158 | 75 | 11.7 % | 1.00 % | 91.0 |
-| `BATTERY_SENSOR` | 250 | 288 | 72.0 | 50 | 44 | 9.0 % | 0.47 % | 72.0 |
-| `LOW_LATENCY` | 250 | 136 | 34.0 | 106 | 44 | 19.1 % | 1.00 % | 43.25 |
-| `HIGH_THROUGHPUT` | 500 | 502 | 251.0 | 86 | 232 | 7.8 % | 1.00 % | 254.5 |
-| `LONG_RANGE` | 1750 | 414 | 724.5 | 5 | 20 | 6.8 % | 1.00 % | 889.0 |
-| `LARGE_NETWORK` | 300 | 258 | 77.4 | 140 | 96 | 12.4 % | 1.00 % | 99.9 |
+| `BALANCED` | 250 | 251 | 62.75 | 172 | 75 | 12.7 % | 1.00 % | 62.75 |
+| `BATTERY_SENSOR` | 250 | 288 | 72.0 | 50 | 44 | 9.0 % | 0.37 % | 72.0 |
+| `LOW_LATENCY` | 250 | 108 | 27.0 | 133 | 44 | 24.1 % | 0.99 % | 27.0 |
+| `HIGH_THROUGHPUT` | 500 | 506 | 253.0 | 85 | 232 | 7.7 % | 1.00 % | 256.0 |
+| `LONG_RANGE` | 1750 | 264 | 462.0 | 8 | 20 | 10.6 % | 1.00 % | 462.0 |
+| `LARGE_NETWORK` | 300 | 256 | 76.8 | 141 | 96 | 12.5 % | 1.00 % | 95.7 |
 
 The leaf of the "awake slots" column hears 2 neighbours. Its awake slots are
 its sync beacon slots (that of the manager, those of the hop layer before
@@ -2046,10 +2046,9 @@ own no data slot (`default_data_slots` of 0, or
 routing table frame sent `kTxStartLatencyBudgetMs` into a slot does not end
 inside it, or when `max_superframe_slots` cannot keep the Network Manager
 within `target_duty_cycle` with `max_network_nodes` nodes. The last check
-refuses `BALANCED` and `LARGE_NETWORK` at SF10, SF11 and SF12 above 17, 12
-and 11 nodes, and `HIGH_THROUGHPUT` at every spreading factor above 7. With
-a network key the sync beacon is 36 bytes, and the check also refuses
-`HIGH_THROUGHPUT` above 11 nodes and `BATTERY_SENSOR` at SF12 above 24 nodes.
+refuses `HIGH_THROUGHPUT` at every spreading factor above 7. With a network
+key the sync beacon is 36 bytes, and the check also refuses
+`HIGH_THROUGHPUT` at SF7 above 10 nodes.
 
 For a frequency between 863 and 870 MHz `Validate()` also requires the channel
 (centre frequency plus and minus half the bandwidth) to lie inside one row of
@@ -2684,7 +2683,7 @@ Required Active Slots:
 Power-Optimized Superframe (TX-time-based, configurable):
 - Target TX Duty Cycle   = configurable (default 1%, range 0.1%–100%)
 - Min Sleep Fraction     = configurable (default 30%, range 0%–90%)
-- NM TX Time = ToA(sync_beacon) + ToA(routing_table) + default_data_slots × ToA(max_packet)
+- NM TX Time = ToA(sync_beacon) + ToA(largest routing frame) + default_data_slots × ToA(max_packet)
 - Minimum Total Slots (TX)    = ceil(NM_TX_time_ms / (slot_duration_ms × target_duty_cycle))
 - Minimum Total Slots (Sleep) = ceil(total_active_slots / (1 − min_sleep_fraction))
 - Superframe Size = min(max(Minimum Total Slots (TX), min_superframe_slots,
@@ -2694,6 +2693,19 @@ Power-Optimized Superframe (TX-time-based, configurable):
 - SLEEP Slots = Superframe Size − Total Active
 - Actual TX Duty Cycle = NM_TX_time_ms / (Superframe Size × slot_duration_ms)
 ```
+
+`NM TX Time` is what the manager can send in one superframe (`ComputeManagerTxTimeMs`). The sync
+beacon is 24 bytes, 36 with a network key. The largest routing frame is the headers (13 bytes), a
+full entry of 11 bytes for every other node and the tag with a network key, and never more than
+the frame a node builds: `LargestRoutingFrameSize` takes the bytes for entries from
+`RoutingFrameEntryBytes`, the function `NetworkService::ComputeBroadcastEntryBytes` uses to build
+the frame (Section 4.6), so the plan and the sender share one size rule. A frame names a
+destination once, in a full or in a shorter refresh entry, so no frame is larger. Each data slot of
+the manager is counted with a packet of `max_packet_size`. Not counted are the frames the manager
+sends in discovery slots, the answers to nodes that join or renew their timing proof, and the claim
+of an election: they are sent only while a node asks or while no manager is known. The partition
+heal adds no frame. A forwarder sends the same three kinds of frame (a beacon of the same size, one
+routing frame, its data slots), so the figure holds for every node.
 
 The TX-only metric ensures slot count scales with *transmit* time rather than total active slots,
 giving a physically meaningful duty cycle independent of how many nodes are listening. The
@@ -2857,12 +2869,12 @@ Flag bit 0 of an open reliable message is exponential backoff, bit 1 an attempt 
 queued and waits to be repeated, bit 2 that this attempt is a retransmission.
 
 A member with a few neighbours saves about 300 bytes. With no reliable message open, the largest
-snapshot of a member is `747 + 5 × S + 66 × N` bytes (`ResumeSnapshotCodec::WorstCaseSize`), for a
+snapshot of a member is `747 + 5 × S + 67 × N` bytes (`ResumeSnapshotCodec::WorstCaseSize`), for a
 superframe of `S` slots and `N` nodes that each have a route with link statistics and round-trip
 time and a sequence stream, with the delivery-stream and duplicate caches full. The slot table is
-saved whole, SLEEP slots included. In the 4 096 bytes of an `RtcStateStore` that is 43 nodes at 100
+saved whole, SLEEP slots included. In the 4 096 bytes of an `RtcStateStore` that is 42 nodes at 100
 slots, 33 at 223 slots and 11 at 512 slots. 50 nodes with the 156 active slots of their one-hop
-network already take 4 827 bytes. `Configure` computes the size for `max_network_nodes` and
+network already take 4 877 bytes. `Configure` computes the size for `max_network_nodes` and
 `max_superframe_slots` when deep sleep is enabled, compares it with `IStateStore::Capacity()` and
 logs a warning with both sizes and the number of nodes that always fits
 (`LoRaMeshProtocol::CheckResumeStateCapacity`). The check does not refuse the configuration: a

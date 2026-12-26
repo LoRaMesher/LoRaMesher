@@ -1664,30 +1664,10 @@ size_t NetworkService::ComputeBroadcastEntryBytes() const {
     static_assert(LoRaMeshProtocolConfig::kMinPacketSize ==
                       header_overhead + RoutingTableEntry::Size(),
                   "kMinPacketSize must hold a routing frame with one entry");
-    const size_t plain_size = config_.max_packet_size - config_.frame_overhead;
-    if (plain_size <= header_overhead) {
-        return 0;
-    }
-    size_t bytes =
-        std::min<size_t>(plain_size - header_overhead,
-                         BaseMessage::kMaxPayloadSize -
-                             RoutingTableHeader::RoutingTableFieldsSize());
-
-    // The frame must also fit the control slot's airtime when the node gets
-    // to transmit late in the slot; a frame that does not is skipped
-    const uint32_t slot_ms =
-        superframe_service_ ? superframe_service_->GetSlotDuration() : 0;
-    if (slot_ms == 0) {
-        return bytes;
-    }
-    while (bytes > RoutingTableEntry::Size() &&
-           !FitsInSlot(kTxStartLatencyBudgetMs, config_.guard_time_ms,
-                       CalculateTimeOnAir(static_cast<uint8_t>(
-                           header_overhead + bytes + config_.frame_overhead)),
-                       slot_ms)) {
-        --bytes;
-    }
-    return bytes;
+    return RoutingFrameEntryBytes(
+        config_.max_packet_size, config_.frame_overhead, config_.guard_time_ms,
+        superframe_service_ ? superframe_service_->GetSlotDuration() : 0,
+        [this](uint8_t size) { return CalculateTimeOnAir(size); });
 }
 
 size_t NetworkService::ComputeBroadcastSliceCapacity() const {
@@ -2200,6 +2180,8 @@ uint32_t NetworkService::CalculateNMTxTimeMs(uint8_t rt_node_count,
         config_.frame_overhead != 0 ? wire::kAuthenticatedBeaconExtra : 0;
     return ComputeManagerTxTimeMs(
         rt_node_count, nm_data_slots, config_.max_packet_size,
+        config_.guard_time_ms,
+        superframe_service_ ? superframe_service_->GetSlotDuration() : 0,
         [this](uint8_t size) { return CalculateTimeOnAir(size); }, beacon_extra,
         config_.frame_overhead);
 }

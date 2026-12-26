@@ -10,6 +10,7 @@
 #include <cmath>
 
 #include "types/messages/base_header.hpp"
+#include "types/messages/base_message.hpp"
 #include "types/messages/loramesher/routing_table_entry.hpp"
 #include "types/messages/loramesher/routing_table_header.hpp"
 #include "types/messages/loramesher/sync_beacon_header.hpp"
@@ -160,20 +161,60 @@ uint8_t AuthenticatedMaxPacketSize(
     return size;
 }
 
+size_t RoutingFrameEntryBytes(
+    uint8_t max_packet_size, size_t frame_overhead, uint32_t guard_time_ms,
+    uint32_t slot_duration_ms,
+    const std::function<uint32_t(uint8_t)>& time_on_air) {
+    constexpr size_t header_overhead =
+        BaseHeader::Size() + RoutingTableHeader::RoutingTableFieldsSize();
+    if (max_packet_size <= frame_overhead + header_overhead) {
+        return 0;
+    }
+    size_t bytes =
+        std::min<size_t>(max_packet_size - frame_overhead - header_overhead,
+                         BaseMessage::kMaxPayloadSize -
+                             RoutingTableHeader::RoutingTableFieldsSize());
+    if (slot_duration_ms == 0) {
+        return bytes;
+    }
+    // The frame must also fit the control slot's airtime when the node gets
+    // to transmit late in the slot; a frame that does not is skipped
+    while (bytes > RoutingTableEntry::Size() &&
+           !FitsInSlot(kTxStartLatencyBudgetMs, guard_time_ms,
+                       time_on_air(static_cast<uint8_t>(
+                           header_overhead + bytes + frame_overhead)),
+                       slot_duration_ms)) {
+        --bytes;
+    }
+    return bytes;
+}
+
+uint8_t LargestRoutingFrameSize(
+    uint8_t node_count, uint8_t max_packet_size, size_t frame_overhead,
+    uint32_t guard_time_ms, uint32_t slot_duration_ms,
+    const std::function<uint32_t(uint8_t)>& time_on_air) {
+    const size_t other_nodes = node_count > 0 ? node_count - 1 : 0;
+    const size_t entry_bytes = std::min(
+        other_nodes * RoutingTableEntry::Size(),
+        RoutingFrameEntryBytes(max_packet_size, frame_overhead, guard_time_ms,
+                               slot_duration_ms, time_on_air));
+    return static_cast<uint8_t>(std::min<size_t>(
+        BaseHeader::Size() + RoutingTableHeader::RoutingTableFieldsSize() +
+            entry_bytes + frame_overhead,
+        255));
+}
+
 uint32_t ComputeManagerTxTimeMs(
     uint8_t node_count, uint8_t data_slots, uint8_t max_packet_size,
+    uint32_t guard_time_ms, uint32_t slot_duration_ms,
     const std::function<uint32_t(uint8_t)>& time_on_air, size_t beacon_extra,
     size_t frame_overhead) {
     const uint8_t sync_size = static_cast<uint8_t>(
         BaseHeader::Size() + SyncBeaconHeader::SyncBeaconFieldsSize() +
         beacon_extra);
-    // Bytes the plan books in the routing table frame for every other node
-    static constexpr size_t kPlannedBytesPerNode = 10;
-    const uint8_t rt_entries = (node_count > 0) ? node_count - 1 : 0;
-    const uint8_t rt_size = static_cast<uint8_t>(std::min(
-        BaseHeader::Size() + RoutingTableHeader::RoutingTableFieldsSize() +
-            rt_entries * kPlannedBytesPerNode + frame_overhead,
-        static_cast<size_t>(255)));
+    const uint8_t rt_size =
+        LargestRoutingFrameSize(node_count, max_packet_size, frame_overhead,
+                                guard_time_ms, slot_duration_ms, time_on_air);
     return time_on_air(sync_size) + time_on_air(rt_size) +
            data_slots * time_on_air(max_packet_size);
 }

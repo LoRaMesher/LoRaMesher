@@ -46,18 +46,18 @@ struct DocumentedPreset {
 };
 
 constexpr DocumentedPreset kDocumented[] = {
-    {NetworkPreset::BALANCED, 7, 3, 75, 250, 274, 68500, 158, 11.7F, 1.00F, 33,
-     91000},
-    {NetworkPreset::BATTERY_SENSOR, 7, 1, 44, 250, 288, 72000, 50, 9.0F, 0.47F,
+    {NetworkPreset::BALANCED, 7, 3, 75, 250, 251, 62750, 172, 12.7F, 1.00F, 33,
+     62750},
+    {NetworkPreset::BATTERY_SENSOR, 7, 1, 44, 250, 288, 72000, 50, 9.0F, 0.37F,
      50, 72000},
-    {NetworkPreset::LOW_LATENCY, 7, 1, 44, 250, 136, 34000, 106, 19.1F, 1.00F,
-     16, 43250},
-    {NetworkPreset::HIGH_THROUGHPUT, 7, 6, 232, 500, 502, 251000, 86, 7.8F,
-     1.00F, 12, 254500},
-    {NetworkPreset::LONG_RANGE, 12, 1, 20, 1750, 414, 724500, 5, 6.8F, 1.00F,
-     15, 889000},
-    {NetworkPreset::LARGE_NETWORK, 7, 3, 96, 300, 258, 77400, 140, 12.4F, 1.00F,
-     50, 99900},
+    {NetworkPreset::LOW_LATENCY, 7, 1, 44, 250, 108, 27000, 133, 24.1F, 0.99F,
+     16, 27000},
+    {NetworkPreset::HIGH_THROUGHPUT, 7, 6, 232, 500, 506, 253000, 85, 7.7F,
+     1.00F, 12, 256000},
+    {NetworkPreset::LONG_RANGE, 12, 1, 20, 1750, 264, 462000, 8, 10.6F, 1.00F,
+     15, 462000},
+    {NetworkPreset::LARGE_NETWORK, 7, 3, 96, 300, 256, 76800, 141, 12.5F, 1.00F,
+     50, 95700},
 };
 
 /// Largest packet of LONG_RANGE at each spreading factor, with the slot it
@@ -71,10 +71,10 @@ struct LongRangeStep {
 };
 
 constexpr LongRangeStep kLongRangeSteps[] = {
-    {9, 39, 400, 80400},
-    {10, 34, 600, 144000},
-    {11, 31, 1050, 304500},
-    {12, 30, 1750, 560000},
+    {9, 39, 400, 74000},
+    {10, 34, 600, 127800},
+    {11, 31, 1050, 263550},
+    {12, 30, 1750, 462000},
 };
 
 /// Preset and spreading factor that cannot keep the 1 % duty cycle, with the
@@ -86,17 +86,11 @@ struct RefusedCombination {
 };
 
 constexpr RefusedCombination kRefused[] = {
-    {NetworkPreset::BALANCED, 10, 17},
-    {NetworkPreset::BALANCED, 11, 12},
-    {NetworkPreset::BALANCED, 12, 11},
     {NetworkPreset::HIGH_THROUGHPUT, 8, 0},
     {NetworkPreset::HIGH_THROUGHPUT, 9, 0},
     {NetworkPreset::HIGH_THROUGHPUT, 10, 0},
     {NetworkPreset::HIGH_THROUGHPUT, 11, 0},
     {NetworkPreset::HIGH_THROUGHPUT, 12, 0},
-    {NetworkPreset::LARGE_NETWORK, 10, 17},
-    {NetworkPreset::LARGE_NETWORK, 11, 12},
-    {NetworkPreset::LARGE_NETWORK, 12, 11},
 };
 
 const RefusedCombination* FindRefused(NetworkPreset preset, uint8_t sf) {
@@ -222,6 +216,7 @@ TEST(NetworkPresetTest, EstimateFollowsTheSuperframePlan) {
                                       config.protocol.getGuardTime());
             input.nm_tx_time_ms = ComputeManagerTxTimeMs(
                 8, input.config.default_data_slots, packet,
+                config.protocol.getGuardTime(), input.slot_duration_ms,
                 [&config](uint8_t size) {
                     return TimeOnAirMs(config.radio, size);
                 });
@@ -290,6 +285,7 @@ TEST(NetworkPresetTest, AuthenticatedModeCountsTheTagAndTheNetworkTime) {
             input.slot_duration_ms = figures.slot_duration_ms;
             input.nm_tx_time_ms = ComputeManagerTxTimeMs(
                 8, input.config.default_data_slots, figures.max_packet_size,
+                plain.protocol.getGuardTime(), input.slot_duration_ms,
                 [&plain](uint8_t size) {
                     return TimeOnAirMs(plain.radio, size);
                 },
@@ -303,16 +299,15 @@ TEST(NetworkPresetTest, AuthenticatedModeCountsTheTagAndTheNetworkTime) {
                 plain_figures.manager_duty_cycle * plain_figures.superframe_ms);
 
             // A preset that is valid with the mode off is valid with the
-            // mode on, but for two whose manager is at the duty cycle limit
-            // with the 24-byte beacon: the 36-byte beacon of the mode takes
-            // them over it, and Validate() names the node count that works
+            // mode on, but for the one whose manager is at the duty cycle
+            // limit with the 24-byte beacon: the 36-byte beacon of the mode
+            // takes it over the limit, and Validate() names the node count
+            // that works
             const bool over_the_limit_with_a_key =
-                (preset == NetworkPreset::HIGH_THROUGHPUT && sf == 7) ||
-                (preset == NetworkPreset::BATTERY_SENSOR && sf == 12);
+                preset == NetworkPreset::HIGH_THROUGHPUT && sf == 7;
             if (over_the_limit_with_a_key) {
                 EXPECT_TRUE(plain.Validate().empty());
-                const uint8_t fitting =
-                    preset == NetworkPreset::HIGH_THROUGHPUT ? 11 : 24;
+                const uint8_t fitting = 10;
                 EXPECT_NE(
                     authenticated.Validate().find(
                         "set at most " + std::to_string(fitting) + " nodes"),
@@ -452,7 +447,7 @@ TEST(NetworkPresetTest, RejectsSpreadingFactorsOutsideTheRange) {
 
 TEST(NetworkPresetTest, AHigherDutyCycleNeedsASubBandThatAllowsIt) {
     NetworkPresetConfig config =
-        NetworkPresetConfig::Create(NetworkPreset::BALANCED, 12);
+        NetworkPresetConfig::Create(NetworkPreset::HIGH_THROUGHPUT, 12);
     ASSERT_FALSE(config.IsValid());
 
     // 869.9 MHz lies in a 1 % sub-band
@@ -575,8 +570,8 @@ TEST(NetworkPresetTest, DocumentedVariantsOfLowLatency) {
            static_cast<unsigned>(figures.superframe_slots),
            static_cast<double>(figures.radio_on_fraction * 100.0F));
     EXPECT_EQ(figures.slot_duration_ms, 200U);
-    EXPECT_EQ(figures.superframe_slots, 46U);
-    EXPECT_EQ(figures.superframe_ms, 9200U);
+    EXPECT_EQ(figures.superframe_slots, 47U);
+    EXPECT_EQ(figures.superframe_ms, 9400U);
 
     // 10 % sub-band, no sleep floor
     NetworkPresetConfig busy =

@@ -114,14 +114,56 @@ uint8_t AuthenticatedMaxPacketSize(
     const std::function<uint32_t(uint8_t)>& time_on_air_ms);
 
 /**
+ * @brief Bytes a routing table frame has for its entries
+ *
+ * What the largest packet leaves after the headers and the bytes added to
+ * every frame, cut down to what ends inside the slot when the node starts
+ * kTxStartLatencyBudgetMs late and waits the guard time (at least one full
+ * entry). The node that builds a routing table frame and the plan of the
+ * manager's time on air both take the size from here.
+ *
+ * @param max_packet_size Largest packet (bytes)
+ * @param frame_overhead Bytes added to every frame
+ * @param guard_time_ms Guard time waited before a transmission (ms)
+ * @param slot_duration_ms Slot duration (ms), 0 to leave the slot out
+ * @param time_on_air Time on air (ms) of a packet of the given size
+ * @return Bytes for entries, 0 when the headers do not fit the packet
+ */
+size_t RoutingFrameEntryBytes(
+    uint8_t max_packet_size, size_t frame_overhead, uint32_t guard_time_ms,
+    uint32_t slot_duration_ms,
+    const std::function<uint32_t(uint8_t)>& time_on_air);
+
+/**
+ * @brief Largest routing table frame of a node, in bytes on the air
+ *
+ * The headers, the bytes added to every frame and the entries: a full
+ * entry for every other node, and no more than RoutingFrameEntryBytes().
+ * A frame names a destination once, in a full entry or in a shorter
+ * refresh entry, so no frame of a network of @p node_count nodes is
+ * larger.
+ *
+ * @param node_count Nodes of the network, the sender included
+ */
+uint8_t LargestRoutingFrameSize(
+    uint8_t node_count, uint8_t max_packet_size, size_t frame_overhead,
+    uint32_t guard_time_ms, uint32_t slot_duration_ms,
+    const std::function<uint32_t(uint8_t)>& time_on_air);
+
+/**
  * @brief Time on air the Network Manager plans for itself per superframe
  *
- * One sync beacon, one routing table frame with an entry for every other
- * node (limited to 255 bytes) and one largest packet per data slot it owns.
+ * One sync beacon, the largest routing table frame it can send
+ * (LargestRoutingFrameSize()) and one largest packet per data slot it
+ * owns. Frames it sends in discovery slots, the answers to nodes that
+ * join or renew their timing proof, are not planned: they are sent only
+ * while a node asks.
  *
  * @param node_count Nodes of the network, the manager included
  * @param data_slots Data slots the manager owns
  * @param max_packet_size Largest packet (bytes)
+ * @param guard_time_ms Guard time waited before a transmission (ms)
+ * @param slot_duration_ms Slot duration (ms), 0 to leave the slot out
  * @param time_on_air Time on air (ms) of a packet of the given size
  * @param beacon_extra Bytes a sync beacon carries beyond the plain layout
  * @param frame_overhead Bytes added to every frame (the routing table frame
@@ -130,6 +172,7 @@ uint8_t AuthenticatedMaxPacketSize(
  */
 uint32_t ComputeManagerTxTimeMs(
     uint8_t node_count, uint8_t data_slots, uint8_t max_packet_size,
+    uint32_t guard_time_ms, uint32_t slot_duration_ms,
     const std::function<uint32_t(uint8_t)>& time_on_air,
     size_t beacon_extra = 0, size_t frame_overhead = 0);
 
