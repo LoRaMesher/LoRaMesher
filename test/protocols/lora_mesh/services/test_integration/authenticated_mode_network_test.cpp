@@ -2470,6 +2470,23 @@ TEST_F(AuthenticatedModeNetworkTests, BudgetRenewalKeepsSlotsAndRoutes) {
     ExpectDelivery(leaf, manager);
     ExpectDelivery(manager, leaf);
 
+    // The depth the network advertises settles some superframes after the
+    // last join, and the superframe gets shorter with it. The test measures
+    // on a layout that has been the same for 10 superframes.
+    uint32_t superframes_at_rest = 0;
+    uint32_t last_duration_ms = GetSuperframeDuration(manager);
+    for (uint32_t i = 0; i < 60 && superframes_at_rest < 10; ++i) {
+        AdvanceTime(last_duration_ms, last_duration_ms, 15, 0,
+                    []() { return false; });
+        const uint32_t duration_ms = GetSuperframeDuration(manager);
+        const bool same = duration_ms == last_duration_ms &&
+                          GetSuperframeDuration(relay) == duration_ms &&
+                          GetSuperframeDuration(leaf) == duration_ms;
+        superframes_at_rest = same ? superframes_at_rest + 1 : 0;
+        last_duration_ms = duration_ms;
+    }
+    ASSERT_GE(superframes_at_rest, 10u) << "the layout kept changing";
+
     const uint32_t superframe_ms = GetSuperframeDuration(manager);
     const auto control_slot_of = [&](AddressType address) {
         uint8_t index = 0xFF;

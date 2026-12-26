@@ -45,11 +45,11 @@ class JoinRequestInTransitTests : public RoutingTestFixture {
  * @brief A node that names a member as its sponsor and is also heard by
  * the manager joins with its first request
  *
- * The joiner hears the beacon of the member first and takes it as sponsor.
- * The manager is in range as well and hears the request on its first hop.
- * The request is on its way to the sponsor, so the manager leaves it alone
- * and answers the copy the sponsor sends on. The answer then reaches a
- * sponsor that is listening.
+ * The joiner hears the member and not the manager, so it takes the member
+ * as sponsor and keeps it. The manager does hear the joiner, and so it
+ * hears the request on its first hop. The request is on its way to the
+ * sponsor, so the manager leaves it alone and answers the copy the sponsor
+ * sends on. The answer then reaches a sponsor that is listening.
  */
 TEST_F(JoinRequestInTransitTests, ManagerInRangeLeavesTheRequestToItsSponsor) {
     auto& manager = CreateManagerNode("Manager", 0x1000);
@@ -73,8 +73,9 @@ TEST_F(JoinRequestInTransitTests, ManagerInRangeLeavesTheRequestToItsSponsor) {
     ASSERT_TRUE(AdvanceTime(timeout, timeout, kStepMs, 0, [&]() {
         return joiner.protocol->GetState() == ProtocolState::JOINING;
     }));
-    // From here on the manager hears the joiner as well
-    SetLinkStatus(manager, joiner, true);
+    // From here on the manager hears the joiner. The joiner still hears
+    // only the member: a joiner that hears the manager asks it directly.
+    SetDirectionalLink(joiner, manager, true);
 
     // The manager answers after the sponsor has sent the request on: the
     // sponsor is then done with its own frame and listens

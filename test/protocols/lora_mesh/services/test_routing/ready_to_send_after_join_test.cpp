@@ -213,10 +213,14 @@ TEST_F(ReadyToSendAfterJoinTests, AcceptedMessagesAroundAJoinArrive) {
     std::vector<Flow> flows = {
         {kJoiner, 1}, {kJoiner, 2}, {1, kJoiner}, {2, kJoiner}};
     const uint32_t superframe = SuperframeMs();
-    const uint32_t beacon_phase = BeaconPhaseMs();
+    uint32_t beacon_phase = BeaconPhaseMs();
     ASSERT_GT(beacon_phase, 0u);
     uint32_t next_id = 1;
     for (uint32_t elapsed = 0; elapsed < 6 * superframe; elapsed += kStepMs) {
+        // The join makes the network one hop deeper and adds a beacon slot.
+        // The joiner rebuilds its table at the beacon of the node it
+        // follows, so the spread is the phase of the longest layout seen.
+        beacon_phase = std::max(beacon_phase, BeaconPhaseMs());
         for (Flow& flow : flows) {
             const bool ready =
                 static_cast<bool>(net_[flow.from]->protocol->IsReadyToSend(
