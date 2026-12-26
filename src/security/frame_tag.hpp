@@ -109,7 +109,10 @@ class FrameTagger {
      *
      * Sets the two type bits, adds the tag size to payload_size and
      * appends the tag of @p tag_size bytes. The body is not encrypted yet:
-     * Crypt() does that. The buffer is unchanged when the call fails.
+     * Crypt() does that. The buffer is unchanged when the call fails. The
+     * tag size must be the one of the domain of the context: kBeaconTagSize
+     * for a beacon and kTagSize for every other frame. Seal(), Verify(),
+     * Crypt() and KeystreamSeed() refuse another pairing.
      */
     bool Seal(const TagContext& context, std::vector<uint8_t>& frame,
               std::span<const uint8_t> extra, size_t tag_size = kTagSize) const;

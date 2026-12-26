@@ -878,7 +878,7 @@ What stays readable, and why:
 
 | Bytes | Why not encrypted |
 |--------|--------|
-| type (offset 4) | The receiver needs it before any key operation: it tells a tagged frame from a plain one, gives the length of the tag (8 or 4 bytes) and the domain of the context, and lets a node with the mode off drop the frame. |
+| type (offset 4) | The receiver needs it before any key operation: it tells a tagged frame from a plain one, gives the length of the tag (8 bytes for a sync beacon, 4 bytes otherwise) and tells the beacon domain 0x02 from the others, and lets a node with the mode off drop the frame. The type does not tell domain 0x03 from domain 0x01: a `JOIN_RESPONSE` is the last hop of a join answer, with domain 0x03, when the frame is 25 bytes long, and an ordinary frame of domain 0x01 when it is 19 bytes long (Section 3.4.6). The length of a tag is fixed by the domain, 8 bytes with domain 0x02 and 4 bytes with the two others, and a tag of another length is not computed or checked. |
 | payload_size (offset 5) | The receiver checks it against the length of the frame before any key operation. The LoRa header carries the length of the frame in clear anyway. |
 | tag (last 4 or 8 bytes) | It is the input of the seed, so it must be readable before the frame is decrypted. |
 | `ver_flags` of a sync beacon (offset 6) | A receiver refuses another wire version and another layout without any key operation, and a later layout can change what follows. |

@@ -646,6 +646,62 @@ TEST(FrameEncryption, FrameLongerThanTheRadioCarriesIsRefused) {
     EXPECT_TRUE(tagger.Crypt(context, frame));
 }
 
+// The domain fixes the tag length: 8 bytes with the beacon domain, 4 bytes
+// with every other one. The tagger refuses a call that pairs them another
+// way. Lean: Seal.risk_tag_input_without_domain_is_ambiguous.
+TEST(FrameEncryption, TagLengthBelongsToTheDomain) {
+    FrameTagger tagger;
+    ASSERT_TRUE(tagger.SetNetworkKey(test::kVectorNetworkKey));
+    TagContext ordinary;
+    ordinary.network_id = 0xBEEF;
+    ordinary.owner = 0x0A01;
+    ordinary.net_time = 0x2005;
+    ordinary.slot = 12;
+    TagContext final_answer = ordinary;
+    final_answer.domain = TagDomain::kFinalJoinResponse;
+    TagContext beacon = ordinary;
+    beacon.domain = TagDomain::kBeacon;
+    beacon.slot = 0;
+    const std::vector<uint8_t> plain = Hex("010a030a1109020a052a68656c6c6f");
+
+    // Seal
+    for (const TagContext& context : {ordinary, final_answer}) {
+        std::vector<uint8_t> frame = plain;
+        EXPECT_FALSE(tagger.Seal(context, frame, {}, kBeaconTagSize));
+        EXPECT_EQ(frame, plain);
+        EXPECT_TRUE(tagger.Seal(context, frame, {}, kTagSize));
+    }
+    std::vector<uint8_t> short_beacon = plain;
+    EXPECT_FALSE(tagger.Seal(beacon, short_beacon, {}, kTagSize));
+    EXPECT_EQ(short_beacon, plain);
+    std::vector<uint8_t> long_beacon = plain;
+    ASSERT_TRUE(tagger.Seal(beacon, long_beacon, {}, kBeaconTagSize));
+    std::vector<uint8_t> frame = plain;
+    ASSERT_TRUE(tagger.Seal(ordinary, frame, {}));
+
+    // Verify
+    EXPECT_TRUE(tagger.Verify(ordinary, frame, {}, kTagSize));
+    EXPECT_FALSE(tagger.Verify(ordinary, frame, {}, kBeaconTagSize));
+    EXPECT_TRUE(tagger.Verify(beacon, long_beacon, {}, kBeaconTagSize));
+    EXPECT_FALSE(tagger.Verify(beacon, long_beacon, {}, kTagSize));
+
+    // Crypt and the seed
+    std::vector<uint8_t> copy = frame;
+    EXPECT_FALSE(tagger.Crypt(ordinary, copy, kBeaconTagSize));
+    EXPECT_EQ(copy, frame);
+    copy = long_beacon;
+    EXPECT_FALSE(tagger.Crypt(beacon, copy, kTagSize));
+    EXPECT_EQ(copy, long_beacon);
+    EXPECT_TRUE(tagger.Crypt(beacon, copy, kBeaconTagSize));
+    std::array<uint8_t, kKeystreamSeedSize> seed{};
+    const std::vector<uint8_t> tag4 = Hex("01020304");
+    const std::vector<uint8_t> tag8 = Hex("0102030405060708");
+    EXPECT_TRUE(tagger.KeystreamSeed(ordinary, 0x99, 13, tag4, seed));
+    EXPECT_FALSE(tagger.KeystreamSeed(ordinary, 0x99, 13, tag8, seed));
+    EXPECT_TRUE(tagger.KeystreamSeed(beacon, 0xC9, 27, tag8, seed));
+    EXPECT_FALSE(tagger.KeystreamSeed(beacon, 0xC9, 27, tag4, seed));
+}
+
 }  // namespace
 }  // namespace security
 }  // namespace loramesher

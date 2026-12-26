@@ -138,10 +138,22 @@ bool FrameTagger::ComputeTag(const TagContext& context,
     return backend_->CmacParts(tag_key_, parts, tag) == CryptoStatus::kOk;
 }
 
+namespace {
+
+/// The domain fixes the tag length: 8 bytes for a beacon, 4 bytes for every
+/// other frame. The tag input ends with the frame and the extra bytes, and
+/// this pairing is what tells where one ends and the other starts.
+bool TagSizeFitsDomain(const TagContext& context, size_t tag_size) {
+    return tag_size ==
+           (context.domain == TagDomain::kBeacon ? kBeaconTagSize : kTagSize);
+}
+
+}  // namespace
+
 bool FrameTagger::Seal(const TagContext& context, std::vector<uint8_t>& frame,
                        std::span<const uint8_t> extra, size_t tag_size) const {
     if (frame.size() < kFrameHeaderSize ||
-        (tag_size != kTagSize && tag_size != kBeaconTagSize) ||
+        !TagSizeFitsDomain(context, tag_size) ||
         frame.size() + tag_size > kMaxFrameSize ||
         (frame[kFrameTypeOffset] & kSealedTypeBits) != 0 ||
         frame.size() != kFrameHeaderSize + frame[kFramePayloadSizeOffset]) {
@@ -170,7 +182,7 @@ bool FrameTagger::Verify(const TagContext& context,
                          std::span<const uint8_t> extra,
                          size_t tag_size) const {
     if (ClassifyFrame(frame) != FrameShape::kProtected ||
-        (tag_size != kTagSize && tag_size != kBeaconTagSize) ||
+        !TagSizeFitsDomain(context, tag_size) ||
         frame[kFramePayloadSizeOffset] < tag_size) {
         return false;
     }
@@ -187,7 +199,7 @@ bool FrameTagger::KeystreamSeed(
     const TagContext& context, uint8_t type, uint8_t size,
     std::span<const uint8_t> tag,
     std::array<uint8_t, kKeystreamSeedSize>& seed) const {
-    if (!has_key_ || (tag.size() != kTagSize && tag.size() != kBeaconTagSize)) {
+    if (!has_key_ || !TagSizeFitsDomain(context, tag.size())) {
         return false;
     }
     TagContext seed_context = context;
@@ -216,8 +228,7 @@ bool FrameTagger::Crypt(const TagContext& context, std::span<uint8_t> frame,
     static_assert(kMaxFrameSize <= 256 * kAesBlockSize,
                   "block counter of one byte too short");
     if (ClassifyFrame(frame) != FrameShape::kProtected ||
-        frame.size() > kMaxFrameSize ||
-        (tag_size != kTagSize && tag_size != kBeaconTagSize) ||
+        frame.size() > kMaxFrameSize || !TagSizeFitsDomain(context, tag_size) ||
         frame[kFramePayloadSizeOffset] < tag_size) {
         return false;
     }
