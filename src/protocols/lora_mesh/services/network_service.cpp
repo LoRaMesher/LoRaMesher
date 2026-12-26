@@ -1078,16 +1078,15 @@ void NetworkService::BookTimingDriftBeforeSleep() {
 void NetworkService::RenewTimingBudgetIfDue() {
     if (!security_engine_ || !superframe_service_ ||
         state_ != ProtocolState::NORMAL_OPERATION) {
-        timing_renewal_pending_ = false;
+        timing_renewal_.Reset();
         return;
     }
     if (!security_engine_->TimingRenewalDue(
             superframe_service_->GetSlotDuration())) {
-        timing_renewal_pending_ = false;
+        timing_renewal_.Reset();
         return;
     }
-    if (timing_renewal_pending_ && timing_renewal_wait_ > 0) {
-        --timing_renewal_wait_;
+    if (!timing_renewal_.RequestNow(node_address_, GetRTOS().getTickCount())) {
         return;
     }
     const std::optional<uint32_t> challenge =
@@ -1117,8 +1116,7 @@ void NetworkService::RenewTimingBudgetIfDue() {
         return;
     }
     security_engine_->CountRenewalAsked();
-    timing_renewal_pending_ = true;
-    timing_renewal_wait_ = kTimingRenewalRetrySuperframes - 1;
+    timing_renewal_.RequestSent(node_address_, GetRTOS().getTickCount());
     LOG_INFO("Timing budget: renewal requested through 0x%04X", sponsor);
 }
 
@@ -1146,6 +1144,8 @@ void NetworkService::ApplyTimingProof() {
         // correction
         security_engine_->KeepScheduleAfterProof(GetSecuritySchedule(),
                                                  proof->lateness_ms);
+        LOG_INFO("Timing proof: schedule was %" PRId32 " ms late, kept",
+                 proof->lateness_ms);
         return;
     }
     // The schedule moves to the sponsor's: the superframe that holds this
@@ -1238,9 +1238,7 @@ const char* NetworkService::GetSleepHold() const {
     if (settled_superframes_ < kSettleSuperframes) {
         return "settling after joining";
     }
-    if (timing_renewal_pending_ &&
-        timing_renewal_wait_ + kTimingRenewalAwakeSuperframes >=
-            kTimingRenewalRetrySuperframes) {
+    if (timing_renewal_.StayAwake()) {
         // The answer to a timing renewal is timed on the tick counter, so
         // the node stays awake for it
         return "renewing the timing proof";
@@ -2518,10 +2516,10 @@ Result NetworkService::ProcessJoinResponse(const BaseMessage& message,
 
     // The answer to a request that renewed the timing budget: the node
     // never left, so only a changed control slot is taken from it
-    if (state_ == ProtocolState::NORMAL_OPERATION && timing_renewal_pending_ &&
-        message.GetSource() == network_manager_) {
+    if (state_ == ProtocolState::NORMAL_OPERATION &&
+        timing_renewal_.pending() && message.GetSource() == network_manager_) {
         if (join_response_opt->GetStatus() == JoinResponseStatus::ACCEPTED) {
-            timing_renewal_pending_ = false;
+            timing_renewal_.Reset();
             RestartTimingStep();
             const uint8_t control_slot =
                 join_response_opt->GetControlSlotIndex();
