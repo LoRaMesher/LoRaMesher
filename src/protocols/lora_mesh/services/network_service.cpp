@@ -1086,7 +1086,7 @@ void NetworkService::RenewTimingBudgetIfDue() {
         timing_renewal_.Reset();
         return;
     }
-    if (!timing_renewal_.RequestNow(node_address_, GetRTOS().getTickCount())) {
+    if (!timing_renewal_.RequestNow()) {
         return;
     }
     const std::optional<uint32_t> challenge =
@@ -1116,7 +1116,7 @@ void NetworkService::RenewTimingBudgetIfDue() {
         return;
     }
     security_engine_->CountRenewalAsked();
-    timing_renewal_.RequestSent(node_address_, GetRTOS().getTickCount());
+    timing_renewal_.RequestSent(node_address_);
     LOG_INFO("Timing budget: renewal requested through 0x%04X", sponsor);
 }
 
