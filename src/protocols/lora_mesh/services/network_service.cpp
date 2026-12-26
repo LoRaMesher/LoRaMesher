@@ -3784,6 +3784,12 @@ Result NetworkService::PerformNMElection() {
             SetDiscoverySlots();
             SetState(ProtocolState::DISCOVERY);
         }
+        if (created && state_ == ProtocolState::NETWORK_MANAGER) {
+            // Another member may have been elected at the same instant
+            superframes_since_election_ = 0;
+            last_announced_layout_ = 0;
+            listens_after_election_ = true;
+        }
         return created;
     }
     return Result::Success();
@@ -4689,8 +4695,35 @@ void NetworkService::AnchorSecurityToBeacon(
                                      GetSecuritySchedule());
 }
 
+bool NetworkService::ListensForAnotherManager() const {
+    const uint8_t started = superframes_since_election_;
+    // The first superframe always carries the beacon, so the nodes that
+    // lost the manager find the network again at once
+    if (!listens_after_election_ || started < 2 ||
+        state_ != ProtocolState::NETWORK_MANAGER) {
+        return false;
+    }
+    const uint32_t announced = last_announced_layout_;
+    if (announced != 0 && announced != AnnouncedLayoutKey()) {
+        // The members wait for this beacon to follow the new layout
+        return false;
+    }
+    return ManagerListensInTurn(node_address_,
+                                static_cast<uint8_t>(started - 2));
+}
+
+uint32_t NetworkService::AnnouncedLayoutKey() const {
+    return (static_cast<uint32_t>(GetSlotCount()) << 16) |
+           (static_cast<uint32_t>(current_network_depth_) << 8) |
+           GetAllocatedControlSlots() | 0x80000000u;
+}
+
 Result NetworkService::SendSyncBeacon() {
-    return sync_beacon_service_->SendSyncBeacon(MakeSyncContext());
+    Result result = sync_beacon_service_->SendSyncBeacon(MakeSyncContext());
+    if (result && listens_after_election_) {
+        last_announced_layout_ = AnnouncedLayoutKey();
+    }
+    return result;
 }
 
 Result NetworkService::ForwardSyncBeacon(
@@ -4746,6 +4779,15 @@ Result NetworkService::HandleSuperframeStart() {
     // Sync beacon transmission is handled by slot-based processing
     // in ProcessSlotMessages() when SYNC_BEACON_TX slot is encountered.
     // This prevents duplicate transmissions at superframe start.
+    if (listens_after_election_) {
+        if (state_ != ProtocolState::NETWORK_MANAGER ||
+            superframes_since_election_ > kManagerListenSuperframes) {
+            listens_after_election_ = false;
+        } else {
+            ++superframes_since_election_;
+        }
+    }
+
     if (state_ == ProtocolState::NETWORK_MANAGER &&
         network_manager_ == node_address_) {
         if (PruneControlSlotReservations()) {
@@ -5238,6 +5280,8 @@ void NetworkService::ResetNetworkState() {
     election_deadline_ms_.reset();
     election_priority_ = 0xFF;
     nm_election_start_ms_.reset();
+    listens_after_election_ = false;
+    superframes_since_election_ = 0;
     surrendered_in_election_ = false;
     surrender_discovery_retries_ = 0;
 

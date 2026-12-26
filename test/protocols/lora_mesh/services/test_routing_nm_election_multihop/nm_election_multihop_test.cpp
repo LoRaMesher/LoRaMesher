@@ -18,6 +18,7 @@
 
 #include <gtest/gtest.h>
 
+#include <cstdlib>
 #include <map>
 #include <string>
 #include <vector>
@@ -37,14 +38,16 @@ class NMElectionMultiHopTests : public RoutingTestFixture {
 
     /// What Observe() saw since the manager loss
     struct Observation {
-        uint32_t start_tick_ms = 0;     ///< Tick of the manager loss
-        uint32_t superframe_ms = 0;     ///< Superframe before the loss
-        bool manager_seen = false;      ///< A survivor became manager
-        uint32_t first_manager_ms = 0;  ///< When the first one appeared
-        bool split_seen = false;        ///< Two managers coexisted
-        uint32_t split_first_ms = 0;    ///< First instant with two managers
-        uint32_t split_last_ms = 0;     ///< Last instant with two managers
-        int managers_now = 0;           ///< Managers at the last step
+        uint32_t start_tick_ms = 0;         ///< Tick of the manager loss
+        uint32_t superframe_ms = 0;         ///< Superframe before the loss
+        bool manager_seen = false;          ///< A survivor became manager
+        uint32_t first_manager_ms = 0;      ///< When the first one appeared
+        bool split_seen = false;            ///< Two managers coexisted
+        uint32_t split_first_ms = 0;        ///< First instant with two managers
+        uint32_t split_last_ms = 0;         ///< Last instant with two managers
+        int managers_now = 0;               ///< Managers at the last step
+        uint32_t one_manager_since_ms = 0;  ///< Start of the current time
+                                            ///< with exactly one manager
         uint32_t manager_switches = 0;  ///< Member changes of followed manager
         std::map<AddressType, ProtocolState> last_state;
         std::map<AddressType, AddressType> last_followed;
@@ -132,6 +135,9 @@ class NMElectionMultiHopTests : public RoutingTestFixture {
                 obs.split_first_ms = since_loss_ms;
             }
             obs.split_last_ms = since_loss_ms;
+        }
+        if (managers == 1 && obs.managers_now != 1) {
+            obs.one_manager_since_ms = since_loss_ms;
         }
         obs.managers_now = managers;
     }
@@ -230,10 +236,16 @@ class NMElectionMultiHopTests : public RoutingTestFixture {
 // other; M hears both. M has the weakest priority of the three, so it yields
 // to the first claim it hears.
 //
-// Disabled: A and B keep the superframe phase of the lost network, so they
-// send their beacons in the same instant. M receives neither, and no node
-// learns that the network has two managers. Run with
-// --gtest_also_run_disabled_tests to print the timeline.
+// Disabled: neither A nor B hears the claim of the other, so both become
+// manager, which this test does not accept. They keep the superframe phase
+// of the lost network. In the superframes in which one of them listens in
+// its beacon slot M receives the beacon of the other and joins it, and a
+// manager only learns of the other through a beacon that M forwards. Over
+// seeds 1 to 14 and 42 the network was back to one manager in 12 runs, 5.5
+// to 20 superframes after the second manager appeared, and still had two
+// after 40 superframes in 3 runs (seeds 5, 10 and 42), so no bound holds
+// for this topology. Run with --gtest_also_run_disabled_tests to print the
+// timeline.
 // ---------------------------------------------------------------------------
 
 TEST_F(NMElectionMultiHopTests, DISABLED_HiddenClaimantsEndWithOneManager) {
@@ -292,13 +304,13 @@ TEST_F(NMElectionMultiHopTests, DISABLED_HiddenClaimantsEndWithOneManager) {
 // one superframe after both nodes manage a network. From then on A and B are
 // in mutual range.
 //
-// Disabled: A and B keep the superframe phase of the lost network, so each
-// sends its beacon while the other sends its own and neither hears a beacon
-// of the other. Run with --gtest_also_run_disabled_tests to print the
-// timeline.
+// A and B keep the superframe phase of the lost network, so each would send
+// its beacon while the other sends its own. In the superframes after its
+// election each of them listens in the beacon slot in turns, hears the
+// other, and the one with the higher address yields.
 // ---------------------------------------------------------------------------
 
-TEST_F(NMElectionMultiHopTests, DISABLED_OneWayLinkEndsWithOneManager) {
+TEST_F(NMElectionMultiHopTests, OneWayLinkEndsWithOneManager) {
     auto& nm = CreateNode("NM", 0x1000, NodeRole::NETWORK_MANAGER);
     auto& a = CreateNode("A", 0x1002, NodeRole::AUTO);
     auto& b = CreateNode("B", 0x1080, NodeRole::AUTO);
@@ -428,8 +440,10 @@ TEST_F(NMElectionMultiHopTests, DistantNodeWaitsForItsRelayToRejoin) {
 // superframe. D waits for a beacon forwarded by R. With 13 members the
 // superframe is longer than the discovery window of a node.
 //
-// Disabled by default: 14 nodes take several minutes of real time. Run with
-// --gtest_also_run_disabled_tests.
+// Disabled: the result depends on the seed. With seed 42 it passes in about
+// 12 s. Over seeds 1 to 6 two runs ended with one manager (never two, and
+// two for 2.8 superframes) and four still had two managers 10 superframes
+// after the second one appeared. Run with --gtest_also_run_disabled_tests.
 // ---------------------------------------------------------------------------
 
 TEST_F(NMElectionMultiHopTests, DISABLED_ManyOrphansEndWithOneManager) {
@@ -526,6 +540,108 @@ TEST_F(NMElectionMultiHopTests,
                  obs);
     ExpectOneManager(obs);
 }
+
+// ---------------------------------------------------------------------------
+// Members whose election backoffs end in the same superframe.
+//
+//   NM (0x0001), A (0x0002), B (0x0003) and optionally C (0x1003): full mesh
+//
+// A, B and C are AUTO and have the same election priority. They lose the
+// manager in the same superframe, so their backoffs can end at the same
+// superframe start and their claims go out in the same slot. When two
+// claims also share the subslot, neither claimant hears the other and both
+// create the network, with the superframe phase of the lost one.
+// ---------------------------------------------------------------------------
+
+class ElectionSameInstantTests
+    : public NMElectionMultiHopTests,
+      public ::testing::WithParamInterface<uint32_t> {
+   protected:
+    /// Superframes in which a second manager may exist
+    static constexpr double kMaxSplitSuperframes = 4.0;
+
+    void RunOrphans(const char* scenario, bool with_third) {
+        UseTestSeed(GetParam());
+        auto& nm = CreateNode("NM", 0x0001, NodeRole::NETWORK_MANAGER);
+        auto& a = CreateNode("A", 0x0002, NodeRole::AUTO);
+        auto& b = CreateNode("B", 0x0003, NodeRole::AUTO);
+        std::vector<TestNode*> all = {&nm, &a, &b};
+        if (with_third) {
+            all.push_back(&CreateNode("C", 0x1003, NodeRole::AUTO));
+        }
+        for (size_t i = 0; i < all.size(); i++) {
+            for (size_t j = i + 1; j < all.size(); j++) {
+                SetLinkStatus(*all[i], *all[j], true);
+            }
+        }
+        for (auto* node : all) {
+            ASSERT_TRUE(StartNode(*node));
+        }
+        ASSERT_TRUE(WaitForNetworkFormation(all, all.size() - 1))
+            << "Initial network did not form";
+        AdvanceTime(GetSuperframeDuration(a) * 3);
+
+        ShutdownNode(nm);
+
+        std::vector<TestNode*> survivors(all.begin() + 1, all.end());
+        Observation obs = BeginObservation(survivors);
+        Observe(survivors, obs, ElectionBudgetMs(obs.superframe_ms, 1), false);
+        Observe(survivors, obs, kObservedSuperframes * obs.superframe_ms,
+                false);
+
+        size_t members = 0;
+        for (auto* node : survivors) {
+            if (node->protocol->GetState() == ProtocolState::NORMAL_OPERATION) {
+                members++;
+            }
+        }
+        const double sf = obs.superframe_ms;
+        std::cout << "[ELECT] scenario=" << scenario << " seed=" << GetParam()
+                  << " split=" << (obs.split_seen ? 1 : 0) << " split_sf="
+                  << (obs.split_seen
+                          ? (obs.split_last_ms - obs.split_first_ms) / sf
+                          : 0.0)
+                  << " managers_end=" << obs.managers_now
+                  << " members_end=" << members
+                  << " first_manager_sf=" << obs.first_manager_ms / sf
+                  << " one_manager_sf=" << obs.one_manager_since_ms / sf
+                  << std::endl;
+
+        PrintSummary(scenario, obs);
+        EXPECT_TRUE(obs.manager_seen) << "No survivor took over the network";
+        EXPECT_EQ(obs.managers_now, 1);
+        ExpectOneManagerWithin(obs, kMaxSplitSuperframes);
+        EXPECT_EQ(members, survivors.size() - 1)
+            << "Not every other survivor is a member again";
+    }
+};
+
+TEST_P(ElectionSameInstantTests, TwoOrphansEndWithOneManager) {
+    RunOrphans("two-orphans", false);
+}
+
+TEST_P(ElectionSameInstantTests, ThreeOrphansEndWithOneManager) {
+    RunOrphans("three-orphans", true);
+}
+
+/// Seeds of the sweep: LORAMESHER_ELECTION_SWEEP=<count> runs seeds 1..count
+std::vector<uint32_t> ElectionSeeds() {
+    std::vector<uint32_t> seeds;
+    const char* sweep = std::getenv("LORAMESHER_ELECTION_SWEEP");
+    const int count = sweep ? std::atoi(sweep) : 0;
+    if (count > 0) {
+        for (int seed = 1; seed <= count; seed++) {
+            seeds.push_back(static_cast<uint32_t>(seed));
+        }
+    } else {
+        // With these seeds two claims go out in the same subslot
+        seeds = {2, 9, 10};
+    }
+    return seeds;
+}
+
+INSTANTIATE_TEST_SUITE_P(Seeds, ElectionSameInstantTests,
+                         ::testing::ValuesIn(ElectionSeeds()));
 
 }  // namespace test
 }  // namespace loramesher

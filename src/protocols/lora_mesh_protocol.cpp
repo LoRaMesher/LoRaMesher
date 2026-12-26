@@ -2346,6 +2346,20 @@ void LoRaMeshProtocol::ProcessSlotMessages(SlotAllocation::SlotType slot_type) {
         case SlotAllocation::SlotType::SYNC_BEACON_TX: {
             auto state = network_service_->GetState();
 
+            if (state == lora_mesh::INetworkService::ProtocolState::
+                             NETWORK_MANAGER &&
+                network_service_->ListensForAnotherManager()) {
+                // The beacon of another manager elected for this network
+                // would arrive in this slot
+                result = hardware_->setState(radio::RadioState::kReceive);
+                if (!result) {
+                    LOG_WARNING(
+                        "Failed to set radio to receive in the "
+                        "beacon slot: %s",
+                        result.GetErrorMessage().c_str());
+                }
+                break;
+            }
             if (state ==
                 lora_mesh::INetworkService::ProtocolState::NETWORK_MANAGER) {
                 result = network_service_->SendSyncBeacon();

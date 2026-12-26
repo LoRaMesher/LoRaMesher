@@ -397,6 +397,50 @@ class NetworkService : public INetworkService {
     const char* GetDeepSleepBlocker() const;
 
     /**
+     * @brief Whether an elected manager listens in this superframe's
+     *        beacon slot in place of sending its beacon
+     *
+     * Two members elected at the same instant for one network keep the
+     * superframe phase of the lost network: each sends its beacon while the
+     * other sends its own, and neither learns of the other. After the
+     * first superframe of its network, which always carries the beacon, a
+     * manager therefore leaves out some of its beacons for
+     * kManagerListenSuperframes superframes and listens. Superframes are
+     * taken in pairs, one pair per address bit from the lowest: a manager
+     * whose bit is 1 listens in the first superframe of the pair and one
+     * whose bit is 0 in the second. Two managers with different addresses
+     * so hear each other's beacon within the pair of the lowest bit in
+     * which they differ, and the one with the higher address yields. A
+     * manager never leaves out more than two beacons in a row, and never
+     * the beacon of a superframe whose layout differs from the one of its
+     * last beacon: its members take the layout from that beacon.
+     *
+     * @return true if the beacon slot of this superframe is for listening
+     */
+    bool ListensForAnotherManager() const;
+
+    /**
+     * @brief Whether a manager with @p address listens in superframe
+     *        @p turn after its election (0 = the first one)
+     *
+     * @return true for the listening superframe of the pair of address bit
+     *         turn / 2, false for the other one and for every turn from
+     *         kManagerListenSuperframes on
+     */
+    static bool ManagerListensInTurn(AddressType address, uint8_t turn) {
+        if (turn >= kManagerListenSuperframes) {
+            return false;
+        }
+        const bool address_bit = ((address >> (turn / 2)) & 1u) != 0;
+        const bool first_of_pair = (turn % 2) == 0;
+        return address_bit == first_of_pair;
+    }
+
+    /// Superframes after an election in which the new manager takes turns
+    /// between its beacon and listening: two per address bit
+    static constexpr uint8_t kManagerListenSuperframes = 32;
+
+    /**
      * @brief True if a sync beacon arrived in the current superframe
      *
      * A beacon up to half a superframe before the node's own superframe
@@ -2129,6 +2173,20 @@ class NetworkService : public INetworkService {
         0xFF;  ///< Our election priority (lower = higher priority)
     /// Tick count when NM_ELECTION began (empty when not electing)
     std::optional<uint32_t> nm_election_start_ms_;
+    /// Superframes started since this node was elected manager, counted up
+    /// to kManagerListenSuperframes + 1 (0 = not elected, or before the
+    /// first superframe start)
+    std::atomic<uint8_t> superframes_since_election_{0};
+    /// True from the election until the listening superframes are over
+    std::atomic<bool> listens_after_election_{false};
+    /// Layout announced by the last beacon this manager sent since its
+    /// election, see AnnouncedLayoutKey() (0 = no beacon sent yet)
+    std::atomic<uint32_t> last_announced_layout_{0};
+
+    /// Slot count, depth and control slots a beacon sent now would
+    /// announce, packed into one value that is never 0
+    uint32_t AnnouncedLayoutKey() const;
+
     bool surrendered_in_election_ =
         false;  ///< True if this node yielded to a higher-priority claimant
     uint8_t surrender_discovery_retries_ =
