@@ -4427,7 +4427,7 @@ Result NetworkService::ProcessNMClaim(const BaseMessage& message) {
         }
         if (claimant_outranks_us) {
             LOG_INFO(
-                "Claimant 0x%04X priority 0x%02X beats ours 0x%02X — "
+                "Claimant 0x%04X priority 0x%02X beats ours 0x%02X: "
                 "yielding network 0x%04X",
                 claimant, their_priority, election_priority_,
                 network_id_.load());
