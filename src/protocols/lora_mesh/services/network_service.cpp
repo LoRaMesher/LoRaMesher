@@ -368,6 +368,13 @@ Result NetworkService::ProcessRoutingTableMessage(const BaseMessage& message,
     if (!routing_msg_opt.has_value()) {
         LOG_ERROR("Failed to deserialize routing table from 0x%04X",
                   message.GetSource());
+        if (RoutingLogEnabled()) {
+            utils::RoutingFrameLogInfo info;
+            info.received = true;
+            info.peer = message.GetSource();
+            info.result = utils::RoutingFrameResult::kUndecodable;
+            utils::LogRoutingFrame(info, nullptr, nullptr, 0);
+        }
         return Result::Error(LoraMesherErrorCode::kSerializationError);
     }
     const auto& routing_msg = routing_msg_opt.value();
@@ -382,6 +389,10 @@ Result NetworkService::ProcessRoutingTableMessage(const BaseMessage& message,
             "Ignoring routing table from 0x%04X: it follows manager 0x%04X "
             "(ours: 0x%04X)",
             source, network_manager, network_manager_.load());
+        LogRoutingFrameReceived(
+            routing_msg, source,
+            routing_msg.GetReceptionQualityFor(node_address_),
+            utils::RoutingFrameResult::kOtherNetwork, nullptr);
         return Result::Success();
     }
 
@@ -392,7 +403,7 @@ Result NetworkService::ProcessRoutingTableMessage(const BaseMessage& message,
         routing_msg.GetSourceAllocatedDataSlots();
     uint8_t source_control_slot_index = routing_msg.GetSourceControlSlotIndex();
 
-    LOG_INFO(
+    LOG_DEBUG(
         "Received routing table update from 0x%04X: version %d, %zu entries at "
         "timestamp %" PRIu32 " (caps: 0x%02X, data_slots: %d)",
         source, table_version, entries.size(), reception_timestamp,
@@ -438,12 +449,30 @@ Result NetworkService::ProcessRoutingTableMessage(const BaseMessage& message,
         rotation_steps <= 1 ? 1u : std::min<size_t>(255u, 2u * rotation_steps));
 
     // Delegate routing table processing to the routing table implementation
+    std::array<utils::RouteVerdict, RoutingTableMessage::kMaxRoutingEntries>
+        verdicts;
+    const bool log_frame = RoutingLogEnabled();
     bool routes_updated = routing_table_->ProcessRoutingTableMessage(
         source, entries, reception_timestamp, local_link_quality,
         config_.max_hops, source_capabilities, source_allocated_data_slots,
-        rssi, snr, remote_absent_threshold);
+        rssi, snr, remote_absent_threshold,
+        log_frame ? std::span<utils::RouteVerdict>(verdicts)
+                  : std::span<utils::RouteVerdict>());
 
     routing_changed |= routes_updated;
+
+    if (log_frame) {
+        // The table leaves every verdict unset when it does not take routes
+        // from this sender
+        const bool evaluated =
+            entries.empty() ||
+            verdicts[0] != utils::RouteVerdict::kNotEvaluated;
+        LogRoutingFrameReceived(
+            routing_msg, source, local_link_quality,
+            evaluated ? utils::RoutingFrameResult::kApplied
+                      : utils::RoutingFrameResult::kSourceNotDirect,
+            verdicts.data());
+    }
 
     // A neighbour's own report of its control slot index is authoritative;
     // the data band assigns its slots by that index.
@@ -489,6 +518,64 @@ Result NetworkService::ProcessRoutingTableMessage(const BaseMessage& message,
     }
 
     return Result::Success();
+}
+
+bool NetworkService::RoutingLogEnabled() const {
+    return config_.routing_log && utils::RoutingLogCompiledAndVisible();
+}
+
+void NetworkService::LogRoutingFrameReceived(
+    const RoutingTableMessage& message, AddressType source,
+    uint8_t reception_quality, utils::RoutingFrameResult result,
+    const utils::RouteVerdict* verdicts) {
+    if (!RoutingLogEnabled()) {
+        return;
+    }
+    const auto& entries = message.GetEntries();
+    utils::RoutingFrameLogInfo info;
+    info.received = true;
+    info.peer = source;
+    info.network_manager = message.GetNetworkManager();
+    info.table_version = message.GetTableVersion();
+    info.control_slot_index = message.GetSourceControlSlotIndex();
+    info.capabilities = message.GetSourceCapabilities();
+    info.data_slots = message.GetSourceAllocatedDataSlots();
+    info.reception_quality = reception_quality;
+    info.result = result;
+    const size_t count = std::min<size_t>(
+        entries.size(), RoutingTableMessage::kMaxRoutingEntries);
+    utils::LogRoutingFrame(info, entries.data(), verdicts, count);
+}
+
+void NetworkService::WriteDeferredRoutingLog(bool radio_accepted) {
+    if (!RoutingLogEnabled()) {
+        return;
+    }
+
+    utils::ManagerCounts previous;
+    utils::ManagerCounts current;
+    bool first = false;
+    const bool counts_changed =
+        sync_beacon_service_ && sync_beacon_service_->TakeAnnouncedCountsChange(
+                                    previous, current, first);
+
+    RoutingTxLog sent_frame;
+    const bool frame_sent = routing_tx_sent_.exchange(false);
+    if (frame_sent) {
+        std::lock_guard<std::mutex> lock(network_mutex_);
+        sent_frame = routing_tx_log_;
+        routing_tx_version_ = kNoRoutingTxLog;
+    }
+
+    if (counts_changed) {
+        utils::LogManagerCounts(previous, current, first);
+    }
+    if (frame_sent && radio_accepted) {
+        utils::LogRoutingFrame(sent_frame.info, sent_frame.entries.data(),
+                               nullptr, sent_frame.count);
+    }
+    routing_table_->LogTableIfDue(GetRTOS().getTickCount(),
+                                  config_.routing_log_table_interval_ms);
 }
 
 Result NetworkService::SendRoutingTableUpdate() {
@@ -1471,9 +1558,34 @@ std::unique_ptr<BaseMessage> NetworkService::CreateRoutingTableMessage(
 
     RoutingTableMessage routing_msg = std::move(routing_msg_opt.value());
 
+    // Keep what the frame says for its RT_TX line, which is written after
+    // the frame is handed to the radio
+    routing_tx_sent_ = false;
+    routing_tx_version_ = kNoRoutingTxLog;
+    if (RoutingLogEnabled()) {
+        utils::RoutingFrameLogInfo& info = routing_tx_log_.info;
+        info.received = false;
+        info.peer = destination;
+        info.network_manager = network_manager_;
+        info.table_version = table_version_;
+        info.control_slot_index = my_control_slot_index_;
+        info.capabilities = local_capabilities;
+        info.data_slots = local_data_slots;
+        const size_t count =
+            std::min(entries.size(), routing_tx_log_.entries.size());
+        std::copy_n(entries.begin(), count, routing_tx_log_.entries.begin());
+        routing_tx_log_.count = static_cast<uint8_t>(count);
+        routing_tx_version_ = table_version_;
+    }
+
     auto message = std::make_unique<BaseMessage>(routing_msg.ToBaseMessage());
-    message->SetPreSendCallback([this](BaseMessage&) {
+    const uint8_t version = table_version_;
+    message->SetPreSendCallback([this, version](BaseMessage&) {
         routing_table_->NotifyLocalRoutingBroadcast();
+        // Only the frame built last has its entries kept
+        if (routing_tx_version_ == version) {
+            routing_tx_sent_ = true;
+        }
     });
     return message;
 }
