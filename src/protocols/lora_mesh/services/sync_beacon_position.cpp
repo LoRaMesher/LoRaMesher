@@ -105,7 +105,8 @@ uint8_t SyncPositionGroup(uint8_t max_nodes, uint8_t control_slot_index,
 
 SyncBeaconPosition PickSyncBeaconPosition(
     uint8_t max_nodes, uint8_t slots_per_layer, uint8_t subslots,
-    uint8_t control_slot_index, uint16_t address, uint8_t superframe_counter) {
+    uint8_t control_slot_index, uint16_t address, uint8_t superframe_counter,
+    bool fixed_in_group) {
     const uint8_t groups = SyncPositionGroups(max_nodes);
     const uint8_t per_slot = std::max<uint8_t>(subslots, 1);
     const uint16_t positions =
@@ -129,8 +130,9 @@ SyncBeaconPosition PickSyncBeaconPosition(
             count++;
         }
     }
-    const uint16_t hash =
-        SubslotScheduler::MixAddressFrame(address, superframe_counter);
+    const uint16_t hash = fixed_in_group ? address
+                                         : SubslotScheduler::MixAddressFrame(
+                                               address, superframe_counter);
     const uint16_t position =
         static_cast<uint16_t>(first + (count > 0 ? hash % count : 0));
 

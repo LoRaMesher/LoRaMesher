@@ -105,11 +105,15 @@ struct SyncBeaconPosition {
  *        kNoControlSlotIndex: the low byte of the address then stands in
  * @param address Address of the node
  * @param superframe_counter Counter of the sync beacon being forwarded
+ * @param fixed_in_group true takes the position inside the group from the
+ *        address alone (the ADDRESS_MODULO strategy), false from a hash of
+ *        the address and the counter
  * @return SyncBeaconPosition Slot of the layer and subslot
  */
 SyncBeaconPosition PickSyncBeaconPosition(
     uint8_t max_nodes, uint8_t slots_per_layer, uint8_t subslots,
-    uint8_t control_slot_index, uint16_t address, uint8_t superframe_counter);
+    uint8_t control_slot_index, uint16_t address, uint8_t superframe_counter,
+    bool fixed_in_group = false);
 
 }  // namespace lora_mesh
 }  // namespace protocols

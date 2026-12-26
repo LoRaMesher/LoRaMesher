@@ -277,10 +277,10 @@ class AuthenticatedModeNetworkTests : public LoRaMeshTestFixture {
     /// Network time of a sync beacon off the air
     static uint32_t BeaconNetTime(const std::vector<uint8_t>& beacon) {
         const std::vector<uint8_t> clear = ClearBeacon(beacon);
-        return static_cast<uint32_t>(clear[21]) |
-               (static_cast<uint32_t>(clear[22]) << 8) |
-               (static_cast<uint32_t>(clear[23]) << 16) |
-               (static_cast<uint32_t>(clear[24]) << 24);
+        return static_cast<uint32_t>(clear[24]) |
+               (static_cast<uint32_t>(clear[25]) << 8) |
+               (static_cast<uint32_t>(clear[26]) << 16) |
+               (static_cast<uint32_t>(clear[27]) << 24);
     }
 
     /// The log of the test so far
@@ -1160,7 +1160,7 @@ TEST_F(AuthenticatedModeNetworkTests, ForgedAndRecordedBeaconsMoveNothing) {
     std::vector<uint8_t> forged = recorded;
     forged[10] = static_cast<uint8_t>(forged[10] ^ 0x01);
     forged[12] = static_cast<uint8_t>(forged[12] + 40);
-    forged[21] = static_cast<uint8_t>(forged[21] + 1);
+    forged[24] = static_cast<uint8_t>(forged[24] + 1);
     const uint32_t gap = GetTimeOnAirOverhead(36) + 6;
     virtual_network_.TransmitMessage(forger.address, forged);
     step(gap);

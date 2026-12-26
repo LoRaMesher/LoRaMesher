@@ -117,7 +117,9 @@ class ReadyToSendAfterJoinTests : public RoutingTestFixture {
     uint32_t SuperframeMs() { return GetSuperframeDuration(*net_[0]); }
 
     /// Time the sync beacon slots take at the start of a superframe, for
-    /// the node that has most of them
+    /// the node that has most of them, and one slot before them: a join
+    /// that completes in the last slot of a superframe is followed by the
+    /// beacon slots with no data slot in between
     uint32_t BeaconPhaseMs() {
         uint32_t most_beacon_slots = 0;
         for (const TestNode* node : net_) {
@@ -130,7 +132,7 @@ class ReadyToSendAfterJoinTests : public RoutingTestFixture {
             }
             most_beacon_slots = std::max(most_beacon_slots, beacon_slots);
         }
-        return most_beacon_slots * net_[0]->protocol->GetSlotDuration();
+        return (most_beacon_slots + 1) * net_[0]->protocol->GetSlotDuration();
     }
 
     bool RunUntil(uint32_t timeout_ms, std::function<bool()> condition) {
@@ -255,9 +257,9 @@ TEST_F(ReadyToSendAfterJoinTests, AcceptedMessagesAroundAJoinArrive) {
         printf(
             "[JOIN] node %d -> node %d: ready %.2f superframes after the "
             "join, lost %d of %zu accepted messages, ready without a "
-            "listener for %u ms\n",
+            "listener for %u ms (beacon phase %u ms)\n",
             flow.from, flow.to, ready_after, lost, flow.ids.size(),
-            flow.ready_unheard_ms);
+            flow.ready_unheard_ms, beacon_phase);
         EXPECT_EQ(lost, 0) << "node " << flow.from << " to node " << flow.to;
         EXPECT_EQ(flow.ready_unheard_ms, 0u)
             << "node " << flow.from << " reported ready towards node "

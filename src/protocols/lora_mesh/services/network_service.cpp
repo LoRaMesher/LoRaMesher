@@ -4660,7 +4660,9 @@ SyncBeaconPosition NetworkService::GetSyncForwardPosition() const {
     const uint8_t max_nodes = config_.slots.max_network_nodes;
     return PickSyncBeaconPosition(
         max_nodes, SyncSlotsPerLayer(SyncPositionGroups(max_nodes), subslots),
-        subslots, my_control_slot_index_, node_address_, superframe_counter_);
+        subslots, my_control_slot_index_, node_address_, superframe_counter_,
+        config_.sync_subslots.strategy ==
+            types::protocols::lora_mesh::SubslotAssignment::ADDRESS_MODULO);
 }
 
 Result NetworkService::ForwardSyncBeacon(

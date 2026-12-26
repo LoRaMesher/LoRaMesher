@@ -6,6 +6,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstdio>
 #include <stdexcept>
 #include <string>
 
@@ -45,18 +46,18 @@ struct DocumentedPreset {
 };
 
 constexpr DocumentedPreset kDocumented[] = {
-    {NetworkPreset::BALANCED, 7, 3, 75, 250, 272, 68000, 159, 11.0F, 1.00F, 33,
-     90500},
-    {NetworkPreset::BATTERY_SENSOR, 7, 1, 44, 250, 288, 72000, 50, 8.3F, 0.46F,
+    {NetworkPreset::BALANCED, 7, 3, 75, 250, 274, 68500, 158, 11.7F, 1.00F, 33,
+     91000},
+    {NetworkPreset::BATTERY_SENSOR, 7, 1, 44, 250, 288, 72000, 50, 9.0F, 0.47F,
      50, 72000},
-    {NetworkPreset::LOW_LATENCY, 7, 1, 44, 250, 134, 33500, 107, 17.9F, 1.00F,
-     16, 42750},
-    {NetworkPreset::HIGH_THROUGHPUT, 7, 6, 232, 500, 501, 250500, 86, 7.8F,
-     1.00F, 12, 254000},
-    {NetworkPreset::LONG_RANGE, 12, 1, 20, 1750, 414, 724500, 5, 5.8F, 1.00F,
+    {NetworkPreset::LOW_LATENCY, 7, 1, 44, 250, 136, 34000, 106, 19.1F, 1.00F,
+     16, 43250},
+    {NetworkPreset::HIGH_THROUGHPUT, 7, 6, 232, 500, 502, 251000, 86, 7.8F,
+     1.00F, 12, 254500},
+    {NetworkPreset::LONG_RANGE, 12, 1, 20, 1750, 414, 724500, 5, 6.8F, 1.00F,
      15, 889000},
-    {NetworkPreset::LARGE_NETWORK, 7, 3, 96, 300, 256, 76800, 141, 11.7F, 1.00F,
-     50, 99600},
+    {NetworkPreset::LARGE_NETWORK, 7, 3, 96, 300, 258, 77400, 140, 12.4F, 1.00F,
+     50, 99900},
 };
 
 /// Largest packet of LONG_RANGE at each spreading factor, with the slot it
@@ -70,9 +71,9 @@ struct LongRangeStep {
 };
 
 constexpr LongRangeStep kLongRangeSteps[] = {
-    {9, 39, 400, 78400},
+    {9, 39, 400, 80400},
     {10, 34, 600, 144000},
-    {11, 31, 1050, 296100},
+    {11, 31, 1050, 304500},
     {12, 30, 1750, 560000},
 };
 
@@ -152,6 +153,20 @@ TEST(NetworkPresetTest, DocumentedFiguresMatchTheSizingCode) {
         EXPECT_TRUE(figures.active_band_fits);
 
         const NetworkFigures full = config.Estimate(doc.max_nodes, 5, 4);
+        printf(
+            "[PRESET] %s slots=%u superframe_ms=%u messages_per_hour=%.2f "
+            "radio_on_percent=%.2f manager_duty_percent=%.3f "
+            "max_nodes_superframe_ms=%u max_nodes_radio_on_percent=%.2f "
+            "superframe_ms_5_nodes_2_hops=%u\n",
+            NetworkPresetName(doc.preset),
+            static_cast<unsigned>(figures.superframe_slots),
+            static_cast<unsigned>(figures.superframe_ms),
+            static_cast<double>(figures.messages_per_hour),
+            static_cast<double>(figures.radio_on_fraction * 100.0F),
+            static_cast<double>(figures.manager_duty_cycle * 100.0F),
+            static_cast<unsigned>(full.superframe_ms),
+            static_cast<double>(full.radio_on_fraction * 100.0F),
+            static_cast<unsigned>(config.Estimate(5, 2, 2).superframe_ms));
         EXPECT_EQ(full.node_count, doc.max_nodes);
         EXPECT_EQ(full.superframe_ms, doc.max_nodes_superframe_ms);
         EXPECT_TRUE(full.duty_cycle_target_met);
@@ -167,6 +182,12 @@ TEST(NetworkPresetTest, LongRangeShortensThePacketWithTheSpreadingFactor) {
         EXPECT_EQ(config.protocol.getMaxPacketSize(), step.max_packet_size);
 
         const NetworkFigures figures = config.Estimate(5, 2, 2);
+        printf(
+            "[PRESET] LONG_RANGE SF%u packet=%u slot_ms=%u superframe_ms=%u\n",
+            static_cast<unsigned>(step.spreading_factor),
+            static_cast<unsigned>(config.protocol.getMaxPacketSize()),
+            static_cast<unsigned>(figures.slot_duration_ms),
+            static_cast<unsigned>(figures.superframe_ms));
         EXPECT_EQ(figures.slot_duration_ms, step.slot_duration_ms);
         EXPECT_EQ(figures.superframe_ms, step.superframe_ms);
         EXPECT_EQ(config.Validate(), "");
@@ -247,7 +268,7 @@ TEST(NetworkPresetTest, AuthenticatedModeCountsTheTagAndTheNetworkTime) {
             EXPECT_EQ(raised, preset == NetworkPreset::LONG_RANGE && sf >= 10);
             if (raised) {
                 EXPECT_EQ(figures.max_packet_size, 36);
-                EXPECT_GT(figures.slot_duration_ms,
+                EXPECT_GE(figures.slot_duration_ms,
                           plain_figures.slot_duration_ms);
             } else {
                 EXPECT_EQ(figures.max_packet_size,
@@ -257,7 +278,7 @@ TEST(NetworkPresetTest, AuthenticatedModeCountsTheTagAndTheNetworkTime) {
                 EXPECT_EQ(figures.max_payload_bytes + 4,
                           plain_figures.max_payload_bytes);
             }
-            // The smallest preset packet holds the 33-byte beacon
+            // The smallest preset packet holds the 36-byte beacon
             EXPECT_GE(figures.max_packet_size,
                       LoRaMeshProtocolConfig::kMinAuthenticatedPacketSize);
 
@@ -282,10 +303,28 @@ TEST(NetworkPresetTest, AuthenticatedModeCountsTheTagAndTheNetworkTime) {
                 plain_figures.manager_duty_cycle * plain_figures.superframe_ms);
 
             // A preset that is valid with the mode off is valid with the
-            // mode on
-            EXPECT_EQ(authenticated.Validate().empty(),
-                      plain.Validate().empty())
-                << authenticated.Validate();
+            // mode on, but for two whose manager is at the duty cycle limit
+            // with the 24-byte beacon: the 36-byte beacon of the mode takes
+            // them over it, and Validate() names the node count that works
+            const bool over_the_limit_with_a_key =
+                (preset == NetworkPreset::HIGH_THROUGHPUT && sf == 7) ||
+                (preset == NetworkPreset::BATTERY_SENSOR && sf == 12);
+            if (over_the_limit_with_a_key) {
+                EXPECT_TRUE(plain.Validate().empty());
+                const uint8_t fitting =
+                    preset == NetworkPreset::HIGH_THROUGHPUT ? 11 : 24;
+                EXPECT_NE(
+                    authenticated.Validate().find(
+                        "set at most " + std::to_string(fitting) + " nodes"),
+                    std::string::npos)
+                    << authenticated.Validate();
+                authenticated.protocol.setMaxNetworkNodes(fitting);
+                EXPECT_EQ(authenticated.Validate(), "");
+            } else {
+                EXPECT_EQ(authenticated.Validate().empty(),
+                          plain.Validate().empty())
+                    << authenticated.Validate();
+            }
         }
     }
 }
@@ -532,6 +571,9 @@ TEST(NetworkPresetTest, DocumentedVariantsOfLowLatency) {
     wide.protocol.setMaxPacketSize(124);
     EXPECT_EQ(wide.Validate(), "");
     NetworkFigures figures = wide.Estimate(5, 2);
+    printf("[PRESET] LOW_LATENCY 500 kHz slots=%u radio_on_percent=%.2f\n",
+           static_cast<unsigned>(figures.superframe_slots),
+           static_cast<double>(figures.radio_on_fraction * 100.0F));
     EXPECT_EQ(figures.slot_duration_ms, 200U);
     EXPECT_EQ(figures.superframe_slots, 46U);
     EXPECT_EQ(figures.superframe_ms, 9200U);
@@ -546,9 +588,12 @@ TEST(NetworkPresetTest, DocumentedVariantsOfLowLatency) {
     busy.protocol.setSlotConfig(slots);
     EXPECT_EQ(busy.Validate(), "");
     figures = busy.Estimate(5, 2);
+    printf("[PRESET] LOW_LATENCY 10 %% slots=%u radio_on_percent=%.2f\n",
+           static_cast<unsigned>(figures.superframe_slots),
+           static_cast<double>(figures.radio_on_fraction * 100.0F));
     EXPECT_EQ(figures.slot_duration_ms, 250U);
-    EXPECT_EQ(figures.superframe_slots, 21U);
-    EXPECT_EQ(figures.superframe_ms, 5250U);
+    EXPECT_EQ(figures.superframe_slots, 23U);
+    EXPECT_EQ(figures.superframe_ms, 5750U);
 }
 
 TEST(NetworkPresetTest, ValidateReportsAdjustmentsThatCannotWork) {

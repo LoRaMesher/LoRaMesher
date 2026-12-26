@@ -164,10 +164,25 @@ TEST_F(VersionedBeaconTest, BeaconOfRelease2IsRefusedAsLegacy) {
 
 TEST_F(VersionedBeaconTest, OtherWireVersionIsRefused) {
     ExpectRefused(
-        MakeBeacon(wire::MakeVerFlags(2, 0), OwnHash()).ToBaseMessage(),
+        MakeBeacon(wire::MakeVerFlags(3, 0), OwnHash()).ToBaseMessage(),
         wire::BeaconRefusal::kWireVersion);
-    EXPECT_EQ(LastReport().seen, 2);
+    EXPECT_EQ(LastReport().seen, 3);
     EXPECT_EQ(LastReport().expected, wire::kWireVersion);
+}
+
+// The beacon of wire version 1 has 15 bytes of payload: this version
+// refuses it by its size, before it reads the version
+TEST_F(VersionedBeaconTest, BeaconOfWireVersion1IsRefusedBySize) {
+    const BaseMessage good =
+        MakeBeacon(wire::MakeVerFlags(1, 0), OwnHash()).ToBaseMessage();
+    const std::vector<uint8_t> payload(good.GetPayload().begin(),
+                                       good.GetPayload().begin() + 15);
+    auto version1 = BaseMessage::Create(0xFFFF, kManager,
+                                        MessageType::SYNC_BEACON, payload);
+    ASSERT_TRUE(version1.has_value());
+    ExpectRefused(*version1, wire::BeaconRefusal::kSize);
+    EXPECT_EQ(LastReport().seen, 15);
+    EXPECT_EQ(LastReport().expected, 18);
 }
 
 /**
@@ -178,8 +193,8 @@ TEST_F(VersionedBeaconTest, BeaconWithANetworkTimeIsRefusedBySize) {
     SyncBeaconMessage beacon = MakeBeacon(GoodVerFlags(), OwnHash());
     beacon.SetNetTime(0x00001005);
     ExpectRefused(beacon.ToBaseMessage(), wire::BeaconRefusal::kSize);
-    EXPECT_EQ(LastReport().seen, 19);
-    EXPECT_EQ(LastReport().expected, 15);
+    EXPECT_EQ(LastReport().seen, 22);
+    EXPECT_EQ(LastReport().expected, 18);
 }
 
 TEST_F(VersionedBeaconTest, EveryUnknownLayoutFlagIsRefused) {
@@ -264,8 +279,8 @@ TEST_F(VersionedBeaconTest, WrongPayloadSizeIsRefused) {
                                       MessageType::SYNC_BEACON, payload);
     ASSERT_TRUE(longer.has_value());
     ExpectRefused(*longer, wire::BeaconRefusal::kSize);
-    EXPECT_EQ(LastReport().seen, 16);
-    EXPECT_EQ(LastReport().expected, 15);
+    EXPECT_EQ(LastReport().seen, 19);
+    EXPECT_EQ(LastReport().expected, 18);
 }
 
 TEST_F(VersionedBeaconTest, ReportsANetworkOnceAndCountsEveryBeacon) {

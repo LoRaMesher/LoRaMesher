@@ -65,7 +65,7 @@ class AuthenticatedBeaconServiceTest : public ::testing::Test {
     static constexpr uint32_t kSuperframeMs = kTotalSlots * kSlotMs;
     /// A reception that ends this long after the superframe start began in
     /// the first sync slot
-    static constexpr uint32_t kInBandMs = 340;
+    static constexpr uint32_t kInBandMs = 370;
     /// And this long after it, in the middle of the superframe
     static constexpr uint32_t kOutOfBandMs = 12000;
     static constexpr security::Key128 kKey = {

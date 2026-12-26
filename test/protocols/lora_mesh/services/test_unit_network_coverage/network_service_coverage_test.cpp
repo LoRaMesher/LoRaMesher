@@ -2339,8 +2339,8 @@ class ZeroSlotDurationSyncBeaconTest
             0xFF, 0xFF,        // destination: broadcast
             0x02, 0x00,        // source
             0x41,              // type: SYNC_BEACON
-            0x0F,              // payload size
-            0x20,              // version 1, no layout flag
+            0x12,              // payload size
+            0x40,              // version 2, no layout flag
             0x00,              // configuration hash: not checked
             0x00, 0x00,        // network id
             0x14, 0x00,        // total slots
@@ -2349,6 +2349,9 @@ class ZeroSlotDurationSyncBeaconTest
             0x01,              // hop count 0, max hops 1
             0x00, 0x00, 0x00,  // propagation delay (ms)
             0x01,              // node count
+            0x00,              // superframe counter
+            0x40,              // manager priority
+            0x00,              // manager term
         };
     }
 };

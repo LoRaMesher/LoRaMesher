@@ -42,9 +42,9 @@ enum class NetworkPreset : uint8_t {
      * Mains relays with battery leaves: SF7, packets of 85 bytes, 3 data
      * slots per node.
      *
-     * Superframe 68.0 s (272 slots of 250 ms), up to 68 s per hop, 159
-     * messages of 75 bytes per node and hour, radio on 11.0 %, duty cycle
-     * 1.00 %, up to 33 nodes (superframe 90.5 s).
+     * Superframe 68.5 s (274 slots of 250 ms), up to 69 s per hop, 158
+     * messages of 75 bytes per node and hour, radio on 11.7 %, duty cycle
+     * 1.00 %, up to 33 nodes (superframe 91.0 s).
      *
      * For a mixed network whose relays have power. Wrong for relays on small
      * batteries, for payloads above 75 bytes and for spreading factors above
@@ -57,7 +57,7 @@ enum class NetworkPreset : uint8_t {
      * 1 data slot per node, superframe never under 288 slots.
      *
      * Superframe 72.0 s (288 slots of 250 ms), up to 72 s per hop, 50 messages
-     * of 44 bytes per node and hour, radio on 8.3 %, duty cycle 0.46 %, up to
+     * of 44 bytes per node and hour, radio on 9.0 %, duty cycle 0.47 %, up to
      * 50 nodes (superframe 72.0 s).
      *
      * For sensors that report every few minutes or less often. Wrong for
@@ -69,10 +69,10 @@ enum class NetworkPreset : uint8_t {
      * Commands and alarms at the default range: SF7, packets of 54 bytes,
      * 1 data slot per node, the shortest superframe the duty cycle allows.
      *
-     * Superframe 33.5 s (134 slots of 250 ms), up to 34 s per hop, 107
-     * messages of 44 bytes per node and hour, radio on 17.9 %, duty cycle
-     * 1.00 %, up to 16 nodes (superframe 42.8 s). With 5 nodes, 2 hops deep:
-     * superframe 26.5 s.
+     * Superframe 34.0 s (136 slots of 250 ms), up to 34 s per hop, 106
+     * messages of 44 bytes per node and hour, radio on 19.1 %, duty cycle
+     * 1.00 %, up to 16 nodes (superframe 43.3 s). With 5 nodes, 2 hops deep:
+     * superframe 27.0 s.
      *
      * For small networks that must react within a minute. Wrong for battery
      * leaves, for payloads above 44 bytes and for anything that needs an
@@ -85,9 +85,10 @@ enum class NetworkPreset : uint8_t {
      * Images and files: SF7, the largest packet (242 bytes), 6 data slots
      * per node.
      *
-     * Superframe 250.5 s (501 slots of 500 ms), up to 4.2 min per hop, 86
+     * Superframe 251.0 s (502 slots of 500 ms), up to 4.2 min per hop, 86
      * messages of 232 bytes per node and hour (480 kB per day), radio on
-     * 7.8 %, duty cycle 1.00 %, up to 12 nodes (superframe 254.0 s).
+     * 7.8 %, duty cycle 1.00 %, up to 12 nodes (superframe 254.5 s). With a
+     * network key the sync beacon is longer and the limit is 11 nodes.
      *
      * For camera traps and data loggers. Wrong for commands, for more than
      * 12 nodes and for any other spreading factor: only SF7 keeps the duty
@@ -100,7 +101,7 @@ enum class NetworkPreset : uint8_t {
      * At SF11, SF10 and SF9 the packet is 31, 34 and 39 bytes.
      *
      * Superframe 724.5 s (414 slots of 1750 ms), up to 12.1 min per hop, 5
-     * messages of 20 bytes per node and hour, radio on 5.8 %, duty cycle
+     * messages of 20 bytes per node and hour, radio on 6.8 %, duty cycle
      * 1.00 %, up to 15 nodes (superframe 14.8 min). With 5 nodes, 2 hops
      * deep: superframe 9.3 min.
      *
@@ -114,9 +115,9 @@ enum class NetworkPreset : uint8_t {
      * Up to 50 nodes: SF7, packets of 106 bytes, 3 data slots per node, a
      * data band of up to 255 slots.
      *
-     * Superframe 76.8 s (256 slots of 300 ms), up to 77 s per hop, 141
-     * messages of 96 bytes per node and hour, radio on 11.7 %, duty cycle
-     * 1.00 %, up to 50 nodes (superframe 99.6 s, radio on 21 %).
+     * Superframe 77.4 s (258 slots of 300 ms), up to 77 s per hop, 140
+     * messages of 96 bytes per node and hour, radio on 12.4 %, duty cycle
+     * 1.00 %, up to 50 nodes (superframe 99.9 s, radio on 25 %).
      *
      * For large networks on mains power or large batteries. Wrong for small
      * batteries (every node listens to the control slot of every other

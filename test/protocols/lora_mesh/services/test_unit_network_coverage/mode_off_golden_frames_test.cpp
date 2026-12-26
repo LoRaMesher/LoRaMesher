@@ -4,10 +4,11 @@
  * byte as release 3.0.0 produces them
  *
  * A manager creates a network, a node joins it and sends data. The frames
- * each service queues for transmission are compared with the bytes the same
- * scenario gives on release 3.0.0. The scenario uses no call that is newer
- * than that release, so the expected bytes can be produced again by running
- * this file there.
+ * each service queues for transmission are compared with recorded bytes.
+ * The sync beacon is the 24-byte beacon of wire version 2, with the
+ * superframe counter, the manager's election priority and its term at the
+ * end. The superframe is one slot longer than with the 21-byte beacon, and
+ * the send time inside the reliable frames follows it.
  */
 
 #include <gtest/gtest.h>
@@ -198,11 +199,12 @@ class ModeOffGoldenFramesTest : public ::testing::Test {
 TEST_F(ModeOffGoldenFramesTest, FramesEqualRelease300) {
     RunScenario();
     const Frames expected = {
-        {"manager beacon", "FFFF0010410F20403B21CE005A0A00100000000001"},
+        {"manager beacon", "FFFF0010411240403B21CF005A0A00100000000001014000"},
         {"join request", "001001204206020010001000"},
         {"join response", "0120001043093B2102000000000001"},
-        {"second beacon", "FFFF0010410F20403B21D2005A0A00100100000002"},
-        {"forwarded beacon", "FFFF0120410F20403B21D2005A0A0010115A0A0002"},
+        {"second beacon", "FFFF0010411240403B21D3005A0A00100100000002024000"},
+        {"forwarded beacon",
+         "FFFF0120411240403B21D3005A0A0010115A0A0002024000"},
         {"manager routing table",
          "FFFF001032110010010100020001200180020001000120"},
         {"member routing table",
@@ -210,8 +212,8 @@ TEST_F(ModeOffGoldenFramesTest, FramesEqualRelease300) {
         {"election claim", "FFFF01204704FF023B21"},
         {"data", "00100120110700100AD7C0FFEE"},
         {"broadcast", "FFFF01201207FFFF0AD8C0FFEE"},
-        {"reliable data", "00100120130D00100AD9BF5114C01700C0FFEE"},
-        {"acknowledgement", "01200010210A01200A00BF0014C01700"},
+        {"reliable data", "00100120130D00100AD9BF516ECA1700C0FFEE"},
+        {"acknowledgement", "01200010210A01200A00BF006ECA1700"},
     };
     ASSERT_EQ(frames_.size(), expected.size());
     for (size_t i = 0; i < expected.size(); ++i) {

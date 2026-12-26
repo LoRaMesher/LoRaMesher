@@ -1954,15 +1954,16 @@ What each preset gives a network of 10 nodes, 3 hops deep, at coding rate 4/5
 
 | Preset | Slot (ms) | Superframe (slots) | Superframe (s) | Messages per node and hour | Payload (bytes) | Awake slots of an idle leaf | Manager TX duty cycle | Superframe at the maximum node count (s) |
 |--------|-----------|--------------------|----------------|----------------------------|-----------------|-----------------------------|-----------------------|------------------------------------------|
-| `BALANCED` | 250 | 272 | 68.0 | 159 | 75 | 11.0 % | 1.00 % | 90.5 |
-| `BATTERY_SENSOR` | 250 | 288 | 72.0 | 50 | 44 | 8.3 % | 0.46 % | 72.0 |
-| `LOW_LATENCY` | 250 | 134 | 33.5 | 107 | 44 | 17.9 % | 1.00 % | 42.75 |
-| `HIGH_THROUGHPUT` | 500 | 501 | 250.5 | 86 | 232 | 7.8 % | 1.00 % | 254.0 |
-| `LONG_RANGE` | 1750 | 414 | 724.5 | 5 | 20 | 5.8 % | 1.00 % | 889.0 |
-| `LARGE_NETWORK` | 300 | 256 | 76.8 | 141 | 96 | 11.7 % | 1.00 % | 99.6 |
+| `BALANCED` | 250 | 274 | 68.5 | 158 | 75 | 11.7 % | 1.00 % | 91.0 |
+| `BATTERY_SENSOR` | 250 | 288 | 72.0 | 50 | 44 | 9.0 % | 0.47 % | 72.0 |
+| `LOW_LATENCY` | 250 | 136 | 34.0 | 106 | 44 | 19.1 % | 1.00 % | 43.25 |
+| `HIGH_THROUGHPUT` | 500 | 502 | 251.0 | 86 | 232 | 7.8 % | 1.00 % | 254.5 |
+| `LONG_RANGE` | 1750 | 414 | 724.5 | 5 | 20 | 6.8 % | 1.00 % | 889.0 |
+| `LARGE_NETWORK` | 300 | 258 | 77.4 | 140 | 96 | 12.4 % | 1.00 % | 99.9 |
 
 The leaf of the "awake slots" column hears 2 neighbours. Its awake slots are
-its sync beacon slots, every control slot, its data slots, those of the
+its sync beacon slots (that of the manager, those of the hop layer before
+its own and those of its own layer, Section 5.5.3), every control slot, its data slots, those of the
 neighbours it hears and every discovery slot.
 
 `NetworkPresetConfig::Validate()` refuses a configuration when a node could
@@ -1973,7 +1974,9 @@ routing table frame sent `kTxStartLatencyBudgetMs` into a slot does not end
 inside it, or when `max_superframe_slots` cannot keep the Network Manager
 within `target_duty_cycle` with `max_network_nodes` nodes. The last check
 refuses `BALANCED` and `LARGE_NETWORK` at SF10, SF11 and SF12 above 17, 12
-and 11 nodes, and `HIGH_THROUGHPUT` at every spreading factor above 7.
+and 11 nodes, and `HIGH_THROUGHPUT` at every spreading factor above 7. With
+a network key the sync beacon is 36 bytes, and the check also refuses
+`HIGH_THROUGHPUT` above 11 nodes and `BATTERY_SENSOR` at SF12 above 24 nodes.
 
 For a frequency between 863 and 870 MHz `Validate()` also requires the channel
 (centre frequency plus and minus half the bandwidth) to lie inside one row of
@@ -2320,8 +2323,8 @@ All senders of a slot must divide it the same way, so the count is taken from on
 | Strategy | Formula | When Used |
 |----------|---------|-----------|
 | `ADDRESS_HASH` | `subslot = mix(node_address, superframe_counter) % N` | Sync beacon forwarding (default), inside the position group of the forwarder (see "Sync positions of a hop layer" below) |
-| `ADDRESS_MODULO` | `subslot = node_address % N` | Available for a fixed per-node subslot; not used by default |
-| `RANDOM` | `subslot = random() % N` | Discovery TX (default) — Slotted ALOHA approach; caller provides a hardware-generated random value via `RTOS::GetRandom()`, so each attempt picks a different subslot, resolving collisions probabilistically |
+| `ADDRESS_MODULO` | `subslot = node_address % N` | Available for a fixed per-node place. For sync beacons it fixes the place inside the position group. Not used by default |
+| `RANDOM` | `subslot = random() % N` | Discovery TX (default). A sync beacon forwarder takes one position per superframe, so for sync beacons this strategy acts as `ADDRESS_HASH` — Slotted ALOHA approach; caller provides a hardware-generated random value via `RTOS::GetRandom()`, so each attempt picks a different subslot, resolving collisions probabilistically |
 
 **Radio State Behavior During Subslotted Slots:**
 
