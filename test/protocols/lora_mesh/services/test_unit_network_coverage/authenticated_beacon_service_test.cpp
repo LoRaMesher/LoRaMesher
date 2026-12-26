@@ -495,15 +495,20 @@ TEST_F(AuthenticatedBeaconServiceTest, UsedUpBudgetLeadsToAJoinAndAnEvent) {
  * The answer to a timing renewal is timed on the node's tick counter from
  * the request on, and a deep sleep ends that count. So a member holds its
  * sleeps for two superframes after each renewal request, and sleeps again
- * until it sends the next one.
+ * until it sends the next one. The next one follows after four superframes
+ * and the wait of its own that the member draws.
  */
 TEST_F(AuthenticatedBeaconServiceTest, MemberHoldsItsSleepsForARenewalAnswer) {
-    service_->SetAwakeClockTolerancePpm(1000);
+    // A budget whose last quarter holds the longest wait of a repetition
+    service_->SetAwakeClockTolerancePpm(500);
     const uint32_t first_request =
-        3 * security::SuperframesPerRenewal(1000, kTotalSlots) / 4 + 1;
+        3 * security::SuperframesPerRenewal(500, kTotalSlots) / 4 + 1;
+
+    const uint32_t gap = TimingRenewalSchedule::kRetrySuperframes +
+                         TimingRenewalSchedule::RetrySpread(kMember, 0);
 
     std::vector<bool> held;
-    for (uint32_t superframe = 1; superframe <= first_request + 5;
+    for (uint32_t superframe = 1; superframe <= first_request + gap + 1;
          ++superframe) {
         NextSuperframe();
         mock_->advanceTime(kInBandMs + 10);
@@ -520,9 +525,11 @@ TEST_F(AuthenticatedBeaconServiceTest, MemberHoldsItsSleepsForARenewalAnswer) {
             << superframe;
     }
     // Free to sleep until the request, awake for two superframes after it,
-    // free for two, and awake again from the request that follows
-    const std::vector<bool> expected_tail = {false, true, true, false,
-                                             false, true, true};
+    // free until the request that follows, and awake again from there
+    std::vector<bool> expected_tail = {false, true, true};
+    expected_tail.resize(1 + gap, false);
+    expected_tail.push_back(true);
+    expected_tail.push_back(true);
     ASSERT_GE(held.size(), expected_tail.size());
     EXPECT_EQ(std::vector<bool>(held.end() - expected_tail.size(), held.end()),
               expected_tail);

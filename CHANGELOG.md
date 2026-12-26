@@ -64,8 +64,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `LORAMESHER_RX_REPORT_LATENCY_COMP_MS` set fixed numbers for a board
   that was measured.
 - Members whose timing renewal falls due in the same superframe no longer
-  ask in the same slot every time: each waits none or one superframe of its
-  own before a request, and four to seven before it repeats one.
+  repeat an unanswered request in the same slot every time: each waits
+  four to seven superframes, a number of its own each time.
 - The mode is new. It has run in host tests and for three hours on 16
   boards with one radio and one modulation (SX1276, SF10, 125 kHz). It is
   not yet recommended for field use.
