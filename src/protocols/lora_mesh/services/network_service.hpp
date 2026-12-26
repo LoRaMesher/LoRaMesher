@@ -21,6 +21,7 @@
 #include "protocols/lora_mesh/services/reliable_messaging.hpp"
 #include "protocols/lora_mesh/services/slot_scheduler.hpp"
 #include "protocols/lora_mesh/services/sync_beacon_service.hpp"
+#include "protocols/lora_mesh/services/timing_renewal_schedule.hpp"
 #include "protocols/reliability/reliable_delivery.hpp"
 #include "security/security_engine.hpp"
 #include "types/application/application_types.hpp"
@@ -2085,16 +2086,9 @@ class NetworkService : public INetworkService {
     uint32_t awake_clock_ppm_ = security::kAwakeClockTolerancePpm;
     /// The last timing synchronization moved the schedule
     bool schedule_moved_by_beacon_ = false;
-    /// Superframes between two requests of one renewal: a request and its
-    /// answer cross a multi-hop network in that time
-    static constexpr uint8_t kTimingRenewalRetrySuperframes = 4;
-    /// Superframes after a renewal request in which the node does not sleep
-    static constexpr uint8_t kTimingRenewalAwakeSuperframes = 2;
-    /// A join request that renews the timing budget is waiting for its
-    /// answer
-    bool timing_renewal_pending_ = false;
-    /// Superframes until the request is sent again
-    uint8_t timing_renewal_wait_ = 0;
+    /// The join requests that renew the timing budget: when the next one
+    /// is sent and whether one is waiting for its answer
+    TimingRenewalSchedule timing_renewal_;
     /// How far ahead of the network the schedule was left at the last beacon
     /// (drifts below the resync threshold are not corrected)
     int32_t schedule_offset_ms_ = 0;

@@ -78,6 +78,59 @@ inline uint32_t CalculateTimeOnAirMs(
 }
 
 /**
+ * @brief Least time from the last symbol of a frame on the air to the
+ * receive interrupt of the radio, in microseconds
+ *
+ * The demodulator reports a frame most of one symbol after its end. This
+ * is a lower bound: seven eighths of the symbol time less 0.8 ms. At
+ * 125 kHz that is 0.1, 1.0, 2.8, 6.4, 13.5 and 27.9 ms for SF7 to SF12,
+ * each at or below the figures published for the SX127x (0, 1.6, 3.3,
+ * 7.0, 13.6 and 31.2 ms) by at most 3.3 ms.
+ *
+ * @param spreading_factor Spreading factor (5-12)
+ * @param bandwidth_khz Signal bandwidth in kHz
+ * @return The latency in microseconds, 0 for a bandwidth of 0 or less
+ */
+inline uint32_t DemodulatorReportLatencyUs(uint8_t spreading_factor,
+                                           float bandwidth_khz) {
+    if (bandwidth_khz <= 0.0f || spreading_factor > 12) {
+        return 0;
+    }
+    const float symbol_us =
+        static_cast<float>(uint32_t(1) << spreading_factor) * 1000.0f /
+        bandwidth_khz;
+    const float latency_us = symbol_us * 7.0f / 8.0f - 800.0f;
+    return latency_us > 0.0f ? static_cast<uint32_t>(latency_us + 0.5f) : 0;
+}
+
+/// Part of the latency of a frame that is taken off whatever the
+/// modulation, in microseconds. Half of what boards showed (10 ms on
+/// SX1276 with an ESP32 from the tick the sender takes to the first symbol
+/// plus from the receive interrupt to the tick of the receive event): a
+/// frame must never be taken for faster than it was, so the value stays
+/// below the latency of a board that is quicker than the measured ones.
+inline constexpr uint32_t kFrameFixedLatencyUs = 5000;
+
+/**
+ * @brief Latency of a frame between two nodes that is safe to take off
+ * its receive tick, in milliseconds
+ *
+ * Counted from the tick the sender takes to the tick of the receive
+ * event, beyond the time on air. Below the true latency by design: 5 ms
+ * at SF7, 11 ms at SF10 (17 ms measured) and 32 ms at SF12, all at
+ * 125 kHz.
+ *
+ * @param spreading_factor Spreading factor (5-12)
+ * @param bandwidth_khz Signal bandwidth in kHz
+ * @return The latency in milliseconds
+ */
+inline uint32_t FrameLatencyMs(uint8_t spreading_factor, float bandwidth_khz) {
+    return (kFrameFixedLatencyUs +
+            DemodulatorReportLatencyUs(spreading_factor, bandwidth_khz)) /
+           1000u;
+}
+
+/**
  * @brief Compute the LoRa time-on-air in microseconds, rounded up.
  *
  * Same equation as CalculateTimeOnAirMs() with the symbol count kept in whole

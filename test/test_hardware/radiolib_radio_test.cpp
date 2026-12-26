@@ -172,6 +172,14 @@ TEST_F(RadioLibRadioTest, ConfigurationSucceeds) {
 }
 
 /**
+ * @brief A simulated radio reports a frame at its end: nothing is taken
+ * off its receive ticks, whatever the modulation. Lean: not modelled.
+ */
+TEST_F(RadioLibRadioTest, SimulatedRadioHasNoFrameLatency) {
+    EXPECT_EQ(radio_->getFrameLatencyMs(), 0u);
+}
+
+/**
  * @brief Test starting reception mode
  */
 TEST_F(RadioLibRadioTest, StartReceiveSucceeds) {

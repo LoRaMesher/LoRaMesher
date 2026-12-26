@@ -8,25 +8,15 @@
 #include <cstdint>
 
 /**
- * @brief Time from the tick the protocol task takes before a transmission
- * to the first symbol on the air, in ms
+ * @brief Part of the latency of a frame that is booked on the sender, in ms
  *
- * A board measurement. The tick of a transmission is moved later by this
- * value before it is used for timing. Default 0: not compensated.
+ * The tick of a transmission is moved later by this value before it is
+ * used for timing. The latency of a frame is taken off as one sum at the
+ * receiver (see LORAMESHER_RX_REPORT_LATENCY_COMP_MS), so the default is 0.
+ * A build that measured both ends of its board apart can set both values.
  */
 #ifndef LORAMESHER_TX_START_LATENCY_COMP_MS
 #define LORAMESHER_TX_START_LATENCY_COMP_MS 0
-#endif
-
-/**
- * @brief Time from the last symbol of a frame on the air to the tick the
- * radio event gets, in ms
- *
- * A board measurement. The receive tick of every frame is moved earlier by
- * this value before it is used for timing. Default 0: not compensated.
- */
-#ifndef LORAMESHER_RX_REPORT_LATENCY_COMP_MS
-#define LORAMESHER_RX_REPORT_LATENCY_COMP_MS 0
 #endif
 
 namespace loramesher {
@@ -37,9 +27,23 @@ namespace lora_mesh {
 inline constexpr uint32_t kTxStartLatencyCompMs =
     LORAMESHER_TX_START_LATENCY_COMP_MS;
 
-/// LORAMESHER_RX_REPORT_LATENCY_COMP_MS as a typed value
+/**
+ * @brief Fixed latency of a frame taken off its receive tick, in ms
+ *
+ * Without LORAMESHER_RX_REPORT_LATENCY_COMP_MS the radio gives the value
+ * for its modulation (IHardwareManager::getFrameLatencyMs()): the receive
+ * tick of every frame is moved earlier by it before it is used for timing.
+ * A build that defines the macro uses that number for every modulation,
+ * 0 included.
+ */
+#ifdef LORAMESHER_RX_REPORT_LATENCY_COMP_MS
+inline constexpr bool kRxReportLatencyIsFixed = true;
 inline constexpr uint32_t kRxReportLatencyCompMs =
     LORAMESHER_RX_REPORT_LATENCY_COMP_MS;
+#else
+inline constexpr bool kRxReportLatencyIsFixed = false;
+inline constexpr uint32_t kRxReportLatencyCompMs = 0;
+#endif
 
 /// Time kept free at the end of a slot for the receiver to process the packet
 /// (SPI transfer, interrupt latency, queue insertion), in ms

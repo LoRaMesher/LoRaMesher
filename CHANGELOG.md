@@ -57,12 +57,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `Validate()` refuses a network key together with a guard time below
   50 ms. The first beacon after a join looks late by about twice the
   latency of a frame between the task and the radio and is followed only
-  within one guard time. `LORAMESHER_TX_START_LATENCY_COMP_MS` and
-  `LORAMESHER_RX_REPORT_LATENCY_COMP_MS` (0 by default) take measured
-  latencies off the ticks of sent and received frames.
-- The mode is new and has run in host tests only. It is not yet
-  recommended for field use until the latency of the radio has been
-  measured on boards.
+  within one guard time. The radio gives a lower bound of that latency
+  for its modulation (11 ms at SF10 and 125 kHz, where boards showed
+  17 ms) and the protocol takes it off the tick of every received frame.
+  `LORAMESHER_TX_START_LATENCY_COMP_MS` and
+  `LORAMESHER_RX_REPORT_LATENCY_COMP_MS` set fixed numbers for a board
+  that was measured.
+- Members whose timing renewal falls due in the same superframe no longer
+  ask in the same slot every time: each waits none or one superframe of its
+  own before a request, and four to seven before it repeats one.
+- The mode is new. It has run in host tests and for three hours on 16
+  boards with one radio and one modulation (SX1276, SF10, 125 kHz). It is
+  not yet recommended for field use.
 - A node in the mode that gets to its data or control slot later than the
   guard time plus 100 ms keeps the frame for its next slot
   (`tx_late_start`), because a receiver would refuse it.

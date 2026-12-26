@@ -166,6 +166,14 @@ uint32_t HardwareManager::getTimeOnAir(uint8_t length) {
     return radio_->getTimeOnAir(length);
 }
 
+uint32_t HardwareManager::getFrameLatencyMs() {
+    if (!is_initialized_) {
+        return 0;
+    }
+
+    return radio_->getFrameLatencyMs();
+}
+
 uint32_t HardwareManager::GetFrameAirtimeUs(uint8_t length) const {
     return airtime::CalculateTimeOnAirUs(
         radio_config_.getSpreadingFactor(), radio_config_.getBandwidth(),

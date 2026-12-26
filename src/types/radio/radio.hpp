@@ -283,6 +283,17 @@ class IRadio {
     virtual uint32_t getTimeOnAir(uint8_t length) = 0;
 
     /**
+     * @brief Latency of a frame between two nodes with this radio that is
+     * safe to take off a receive tick, in milliseconds
+     *
+     * A lower bound of the time from the tick the sender takes before a
+     * transmission to the first symbol, plus from the last symbol to the
+     * tick of the receive event. 0 for a radio that reports a frame at
+     * its end, such as a simulated one.
+     */
+    virtual uint32_t getFrameLatencyMs() { return 0; }
+
+    /**
      * @brief Whether received frames with an authentication tag are passed on
      *
      * Off by default: such a frame is dropped at the type check and counted.
