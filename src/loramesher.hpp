@@ -541,8 +541,7 @@ class LoraMesher {
      *  - NODE_ONLY/AUTO -> NETWORK_MANAGER while already joined: the node
      *    broadcasts NM_CLAIM with its new priority; an incumbent NM with a
      *    worse priority surrenders and the network re-elects the claimant.
-     *    This is same-network election, independent of the disabled
-     *    cross-network merge.
+     *    This is an election inside one network.
      *  - NETWORK_MANAGER -> NODE_ONLY/AUTO while acting as NM: the node
      *    surrenders and enters DISCOVERY; the rest of the network runs an
      *    election to pick a new NM (~5 superframes of disruption).
@@ -550,9 +549,8 @@ class LoraMesher {
      * Typical use: boot all nodes as NODE_ONLY; promote one to
      * NETWORK_MANAGER from an external event (e.g. Wi-Fi connect).
      *
-     * Do not switch nodes to AUTO: while cross-network merge is disabled, an
-     * election among AUTO nodes can split the mesh into networks that never
-     * merge.
+     * Do not switch nodes to AUTO: an election among AUTO nodes can split
+     * the mesh into networks that stay separate.
      *
      * @param role Desired NodeRole
      * @return Result Success if queued; error if LoraMesher is not running

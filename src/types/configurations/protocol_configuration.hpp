@@ -83,9 +83,9 @@ class BaseProtocolConfig {
  *
  * Controls how a node behaves during network discovery and formation.
  *
- * @warning Do not deploy AUTO until cross-network merge is implemented
- * (kNetworkMergeEnabled is false): losing the Network Manager starts an
- * election that can split the mesh into networks that never merge again.
+ * @warning Do not deploy AUTO: losing the Network Manager starts an
+ * election that can split the mesh into networks, and separate networks
+ * stay separate.
  * Configure one node as NETWORK_MANAGER and the others as NODE_ONLY. AUTO
  * remains the default for compatibility, and Start() logs a warning for it.
  */
@@ -485,8 +485,8 @@ class LoRaMeshProtocolConfig : public BaseProtocolConfig {
     /**
      * @brief Set the node role for network formation
      *
-     * Use NETWORK_MANAGER on exactly one node and NODE_ONLY on the others;
-     * AUTO is unsafe while cross-network merge is disabled (see NodeRole).
+     * Use NETWORK_MANAGER on exactly one node and NODE_ONLY on the others.
+     * AUTO can split the mesh into networks that stay separate (see NodeRole).
      *
      * @param role Node role (AUTO, NETWORK_MANAGER, or NODE_ONLY)
      */

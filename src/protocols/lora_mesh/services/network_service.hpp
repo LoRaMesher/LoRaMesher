@@ -51,11 +51,6 @@ namespace lora_mesh {
 /// enters FAULT_RECOVERY
 static const uint8_t kMaxNoReceivedSyncBeacons = 5;
 
-/// Cross-network NM merge (Path A) is disabled: its detection depends on the
-/// TDMA phase of the two networks and can converge to the wrong NM. See
-/// docs/todo_network_merge.md.
-static constexpr bool kNetworkMergeEnabled = false;
-
 /// Discovery windows a surrendered node keeps listening for the election
 /// winner before assuming it is gone and re-forming its own network. Each
 /// window is one discovery timeout (~a few superframes); this must cover the
@@ -1549,17 +1544,6 @@ class NetworkService : public INetworkService {
      * @brief Build a read-only context snapshot for the sync-beacon service.
      */
     SyncBeaconService::Context MakeSyncContext() const;
-
-    /**
-     * @brief Handle a foreign-network sync beacon (NM state only)
-     *
-     * Called when the NM receives a SYNC_BEACON from a different network.
-     * Broadcasts an NM_CLAIM so the foreign NM can compare election priorities
-     * and the lower-priority network surrenders gracefully.
-     *
-     * @param beacon The foreign sync beacon
-     */
-    void HandleForeignBeacon(const SyncBeaconMessage& beacon);
 
     /**
      * @brief Whether this manager gives its network up to another manager
