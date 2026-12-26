@@ -47,10 +47,14 @@ jobs:
         PLATFORMIO_BUILD_FLAGS="-DLORAMESHER_ENABLE_AUTHENTICATED_MODE=0" \
           pio run -e ttgo-lora32-v1
 
-    # The library and the simple example with C++ exceptions off, the
-    # default of ESP-IDF
+    # The examples above build the library without C++ exceptions, its
+    # default on ESP32. These two steps build every source without them, the
+    # default of ESP-IDF, and the library with them.
     - name: Build ESP32 without exceptions
       run: pio run -e esp32_no_exceptions
+
+    - name: Build ESP32 with exceptions in the library
+      run: pio run -e esp32_exceptions
 
   # The suites run in 4 jobs. scripts/lmtest.sh lists them, longest first,
   # and shard k takes every fourth one, so a new suite needs no change here.
