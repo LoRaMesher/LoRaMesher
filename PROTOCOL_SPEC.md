@@ -457,7 +457,7 @@ This ensures collision-free CONTROL slot allocation, prevents index inflation on
 **Sponsor-Based Join Flow**:
 1. Joining node selects sponsor (first sync beacon sender)
 2. JOIN_REQUEST routed via sponsor to Network Manager
-3. Network Manager sends JOIN_RESPONSE to sponsor with target_address=joining_node
+3. Network Manager sends JOIN_RESPONSE to sponsor with target_address=joining_node. It answers only a JOIN_REQUEST whose next_hop is 0 or its own address. A request it hears with another next_hop is still on its way to that node and is ignored, so the answer leaves after the sponsor has sent its forward and the sponsor is listening when it arrives.
 4. Sponsor forwards response to final target (joining node)
 
 #### 3.2.2 Routing Messages

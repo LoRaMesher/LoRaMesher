@@ -806,6 +806,11 @@ Other changes:
 - A manager answers only join requests addressed to it, a node that left the
   manager role no longer answers them, and a joiner accepts a join response
   only from the manager it is joining (#171).
+- A manager that hears a sponsored join request on its first hop leaves it
+  to the sponsor and answers the copy the sponsor sends on. It used to answer
+  the first copy in the discovery slot in which the sponsor was sending its
+  forward, so the sponsor missed the answer and the node did not join until
+  it chose the manager as sponsor.
 - A manager no longer admits a node for which no control slot index is left
   (#174).
 - A repeated join request, a re-join and a pending join are each counted once

@@ -2586,7 +2586,17 @@ Result NetworkService::ProcessJoinRequest(const BaseMessage& message,
         return Result::Success();
     }
 
-    // sponsor_address = sponsor_address == node_address_ ? 0 : sponsor_address;
+    // A request that names another node as its next hop is on its way to
+    // that node, which sends it on. The manager answers the copy that is
+    // handed to it, so its answer leaves after the sponsor has transmitted
+    // and finds the sponsor listening.
+    if (next_hop != 0 && next_hop != node_address_) {
+        LOG_DEBUG(
+            "Join request from 0x%04X heard on its way to 0x%04X, left to "
+            "that node",
+            source, next_hop);
+        return Result::Success();
+    }
 
     // Now we're the network manager, process the join request
     auto requested_slots = join_request_opt->GetRequestedSlots();
