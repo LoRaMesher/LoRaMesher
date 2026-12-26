@@ -78,6 +78,8 @@ class RoutingTableUnitTest : public ::testing::Test {
         entry.link_quality = link_quality;
         entry.allocated_data_slots = 0;
         entry.capabilities = 0;
+        // A node names the destination itself as next hop of a direct route
+        entry.next_hop = hop_count == 1 ? dest : 0;
         return entry;
     }
 
@@ -894,7 +896,7 @@ TEST_F(RoutingTableUnitTest, StickyCapabilitiesUseLastNonZeroNotOrLatch) {
 // =============================================================================
 
 TEST_F(RoutingTableUnitTest,
-       ProcessRoutingMessageInactiveEntryWorseHopsReActivates) {
+       ProcessRoutingMessageInactiveEntryWorseHopsStaysInactive) {
     // Add kRemoteNode via kNeighbor1 with 2 hops total
     std::vector<RoutingTableEntry> entries1;
     entries1.push_back(CreateEntry(kRemoteNode, 1, kGoodQuality));
@@ -920,23 +922,12 @@ TEST_F(RoutingTableUnitTest,
     EXPECT_FALSE(it_before->is_active);
     EXPECT_EQ(it_before->routing_entry.hop_count, 2);
 
-    // Process with WORSE hops (3+1=4 > 2) — first message: recovery_counter=1
+    // A path of 3+1=4 hops from another neighbour, twice: longer than any
+    // this node has held, so it may run through this node
     std::vector<RoutingTableEntry> entries2;
     entries2.push_back(CreateEntry(kRemoteNode, 3, kGoodQuality));
     routing_table_->ProcessRoutingTableMessage(
         kNeighbor2, entries2, kCurrentTime + 5001, kGoodQuality, kMaxHops);
-
-    {
-        const auto& nodes_mid = routing_table_->GetNodesCopy();
-        auto it_mid = std::find_if(
-            nodes_mid.begin(), nodes_mid.end(), [](const NetworkNodeRoute& n) {
-                return n.routing_entry.destination == kRemoteNode;
-            });
-        ASSERT_NE(it_mid, nodes_mid.end());
-        EXPECT_FALSE(it_mid->is_active);  // not yet (hysteresis)
-    }
-
-    // Second message: recovery_counter=2 → re-activate preserving hop_count=2
     routing_table_->ProcessRoutingTableMessage(
         kNeighbor2, entries2, kCurrentTime + 5002, kGoodQuality, kMaxHops);
 
@@ -946,9 +937,9 @@ TEST_F(RoutingTableUnitTest,
             return n.routing_entry.destination == kRemoteNode;
         });
     ASSERT_NE(it_after, nodes_after.end());
-    EXPECT_TRUE(it_after->is_active);
-    EXPECT_EQ(it_after->routing_entry.hop_count, 2);  // preserved
-    EXPECT_EQ(it_after->next_hop, kNeighbor1);        // preserved
+    EXPECT_FALSE(it_after->is_active);
+    EXPECT_EQ(it_after->routing_entry.hop_count, 2);
+    EXPECT_EQ(it_after->next_hop, kNeighbor1);
 }
 
 TEST_F(RoutingTableUnitTest,
@@ -1792,6 +1783,28 @@ TEST_F(RoutingTableUnitTest, GetRoutingEntriesEmptyWhenAllInactive) {
 // =============================================================================
 // FindNextHop ETX Cost Selection Tests
 // =============================================================================
+
+// The neighbour's path of two hops is not its own measurement: it may have
+// learned it from this node, and its next hop may route through this node.
+TEST_F(RoutingTableUnitTest, LongerPathOfBetterQualityDoesNotReplaceDirect) {
+    AddDirectNeighbor(kNeighbor1, kPoorQuality);
+    for (int i = 0; i < 4; ++i) {
+        std::vector<RoutingTableEntry> empty;
+        routing_table_->ProcessRoutingTableMessage(
+            kNeighbor2, empty, kCurrentTime + i, kGoodQuality, kMaxHops);
+    }
+
+    // Three hops at quality 200 (cost 983) against one hop at quality 50
+    // (cost 1310)
+    RoutingTableEntry relayed = CreateEntry(kNeighbor1, 2, kGoodQuality);
+    relayed.next_hop = kNeighbor3;
+    ReceiveRoutingMessage(kNeighbor2, {relayed}, kGoodQuality);
+
+    EXPECT_EQ(routing_table_->FindNextHop(kNeighbor1), kNeighbor1);
+    auto route = routing_table_->FindNode(kNeighbor1);
+    ASSERT_TRUE(route.has_value());
+    EXPECT_EQ(route->routing_entry.hop_count, 1);
+}
 
 TEST_F(RoutingTableUnitTest, FindNextHopPrefersLowerCostOverFewerHops) {
     // Direct neighbor with poor quality (1 hop, quality 50)

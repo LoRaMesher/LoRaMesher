@@ -168,6 +168,8 @@ class DistanceVectorRoutingTable : public IRoutingTable {
 
     void Clear() override;
 
+    void FollowManager(AddressType manager) override;
+
     // Statistics and diagnostics
 
     std::string GetStatistics() const override;
@@ -206,6 +208,22 @@ class DistanceVectorRoutingTable : public IRoutingTable {
         uint32_t timestamp;            ///< Time the advertisement arrived
         /// Whether it arrived as an entry of a routing table message
         bool from_routing_message;
+        /// Whether the advertising neighbour names the destination itself as
+        /// its next hop, one hop away
+        bool first_hand = false;
+    };
+
+    /**
+     * @brief Smallest hop count this node has held for one destination
+     *
+     * See IsFeasible(). Kept while the node holds an active route to the
+     * destination and for a hold time after it lost the last one.
+     */
+    struct FeasibleDistance {
+        AddressType address;
+        uint8_t hops;
+        bool routeless;            ///< No active route at the last cleanup
+        uint32_t routeless_since;  ///< First cleanup without an active route
     };
 
     /**
@@ -452,17 +470,88 @@ class DistanceVectorRoutingTable : public IRoutingTable {
     /**
      * @brief Count a longer advertisement for an inactive route
      *
-     * Once reactivation_threshold_ advertisements are counted the route is
-     * re-activated: as stored while its next hop is alive, otherwise through
-     * the advertising neighbour. In a routing message the longer path of the
-     * route's own next hop also replaces the stored one.
+     * An entry of a routing message counts only if it is feasible, and
+     * after reactivation_threshold_ of them the route goes through the
+     * advertising neighbour. For a route given by the join path the route is
+     * re-activated as stored while its next hop is alive, otherwise through
+     * the advertising neighbour.
      *
      * @param node Stored inactive route of the advertised destination
      * @param advertisement The advertised route
+     * @param feasible Result of IsFeasible() for this advertisement
      * @return bool True if the route was re-activated
      */
     bool CountAdvertisementForInactiveRoute(
-        NodeRoute& node, const RouteAdvertisement& advertisement);
+        NodeRoute& node, const RouteAdvertisement& advertisement,
+        bool feasible);
+
+    /// Answer of IsFeasible()
+    enum class Feasibility : uint8_t {
+        kNo,         ///< The neighbour's path may run through this node
+        kYes,        ///< Not longer than a path this node has held
+        kAfterHold,  ///< Longer, and this node had no route for the hold time
+    };
+
+    /**
+     * @brief Whether this node may route to a destination through the
+     *        advertising neighbour
+     *
+     * The next hops of all nodes towards one destination form no ring as
+     * long as every node only moves to a neighbour that is closer to the
+     * destination than the node itself has been. So an entry of a routing
+     * message is feasible when the hop count through the neighbour is not
+     * above the smallest hop count this node holds for the destination,
+     * when the neighbour reaches the destination directly, or when it comes
+     * from the next hop of an active route with a path that is not longer.
+     *
+     * A longer path is feasible once this node has had no active route to
+     * the destination for the hold time (see ReleaseFeasibleDistances()):
+     * no node has this node as its next hop by then, so the smallest hop
+     * count can start again from the path taken. A destination this node
+     * holds no hop count for is feasible through any neighbour. Routes
+     * given by the join path and by sync beacons are not judged here.
+     *
+     * A change of manager ends the routes through the manager that is no
+     * longer followed, together with their hop counts (see
+     * FollowManager()).
+     *
+     * @param node Stored route of the destination, nullptr if there is none
+     * @param advertisement The advertised route
+     * @return Feasibility kNo if the route must not be taken
+     */
+    Feasibility IsFeasible(const NodeRoute* node,
+                           const RouteAdvertisement& advertisement) const;
+
+    /**
+     * @brief Log that a node without a route refused an offered one
+     *
+     * At most one line per kRefusalLogPeriodMs, whatever the destination.
+     */
+    void LogRefusedRoute(const RouteAdvertisement& advertisement,
+                         const FeasibleDistance& held) const;
+
+    /**
+     * @brief Set the held hop count to that of a longer path taken after
+     *        the hold time
+     */
+    void RaiseHeldHops(AddressType destination, uint8_t hop_count);
+
+    /**
+     * @brief Note the hop count of a route this node now holds
+     */
+    void NoteHeldHops(AddressType destination, uint8_t hop_count);
+
+    /**
+     * @brief Forget the smallest hop count of destinations lost long enough
+     *
+     * A node that loses its route stops advertising it. A route with this
+     * node as next hop is kept fresh only by that advertisement, so it
+     * expires one route timeout later. The hold time is one and a half
+     * route timeouts, counted from the first cleanup without an active
+     * route. After it the smallest hop count is forgotten.
+     */
+    void ReleaseFeasibleDistances(uint32_t current_time,
+                                  uint32_t route_timeout_ms);
 
     /**
      * @brief Replace the stored route by the advertised one
@@ -559,6 +648,17 @@ class DistanceVectorRoutingTable : public IRoutingTable {
         nodes_;                           ///< Routing table
     size_t max_nodes_;                    ///< Maximum number of nodes
     uint8_t max_hops_ = kDefaultMaxHops;  ///< Longest accepted route
+    /// Most destinations with a remembered smallest hop count
+    static constexpr size_t kMaxFeasibleDistances = 128;
+    std::vector<FeasibleDistance> feasible_;
+    /// One and a half times the route timeout of the last cleanup
+    uint32_t hold_level_ms_ = 0;
+    /// Shortest time between two lines of LogRefusedRoute()
+    static constexpr uint32_t kRefusalLogPeriodMs = 60000;
+    mutable uint32_t last_refusal_log_ms_ = 0;
+    mutable bool refusal_logged_ = false;
+    /// Manager this node follows, 0 before the first one
+    AddressType followed_manager_ = 0;
     RouteUpdateCallback route_callback_;  ///< Route update callback
     /// When true, RTENTRY log lines include capabilities and data-slot fields.
     bool log_capabilities_ = false;
