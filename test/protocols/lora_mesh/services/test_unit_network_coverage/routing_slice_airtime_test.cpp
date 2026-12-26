@@ -105,7 +105,12 @@ TEST_F(RoutingSliceAirtimeTest, SliceFitsTheControlSlotAfterAStartDelay) {
  * entries without the tag, the slice has five.
  */
 TEST_F(RoutingSliceAirtimeTest, SliceLeavesAirtimeForTheTag) {
-    constexpr uint32_t kTightSlotMs = 910;
+    // A slot that ends exactly where a frame of six entries without a tag
+    // does when the node starts as late as the budget allows
+    const uint32_t kTightSlotMs =
+        kTxStartLatencyBudgetMs + kGuardMs +
+        static_cast<uint32_t>(MessageSize(6)) * kToaPerByteMs +
+        kRxProcessingMarginMs;
     constexpr size_t kTagSize = 4;
     size_t capacity[2] = {0, 0};
     for (const size_t overhead : {size_t{0}, kTagSize}) {

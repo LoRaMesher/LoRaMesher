@@ -1815,6 +1815,16 @@ start_latency (60) + guard_time + ToA(slice) + rx_processing_margin (20) ≤ slo
 
 The start latency budget (`kTxStartLatencyBudgetMs`) does not decide where a frame may end. The check before every transmission (§5.7.7) uses the time the node really reached the slot, and skips a frame that would end later than `slot_duration − 20 ms`. The budget decides how often a full slice is skipped: a node that reaches its control slot later than 60 ms sends that slice in the next superframe. On 16 boards the transmission started 49 to 50 ms after the slot start in the median (the 50 ms guard time and no measurable latency), 85 ms at the 99.9th percentile and 100 ms at the latest, which is a latency of 50 ms.
 
+Why 60 ms and what a later start does. On 16 boards the 99th percentile of the start was 52 to 60 ms after the slot start and the latest start seen was 97 ms. A larger budget covers more of that tail and costs entries wherever the slot is short: 90 ms gives `BALANCED` 3 entries per frame where 60 ms gives 5. A frame is never sent to end late. A node that reaches its control slot later than the frame allows skips the frame and sends it one superframe later. With 125 kHz, coding rate 4/7, a 50 ms guard time and frames of the largest admitted size:
+
+| Settings | Slot | Largest frame admitted | Latest start that still sends it | A start 97 ms late |
+|---|---|---|---|---|
+| SF7, 51 byte packets | 250 ms | 43 bytes, 114 ms | 66 ms | frame skipped, sent one superframe later |
+| SF10, 51 byte packets | 900 ms | 49 bytes, 739 ms | 91 ms | frame skipped, sent one superframe later |
+| SF12, 51 byte packets | 3300 ms | 50 bytes, 2957 ms | 273 ms | frame sent |
+
+A smaller frame is sent from a later start, since the check uses the size of the frame at hand. The cost of the tail is therefore one routing frame of one node delayed by one superframe, about once in a hundred control slots or less by the measured percentiles.
+
 Entries per frame with the default guard time of 50 ms and coding rate 4/5 (the header is 13 bytes and an entry 10):
 
 | Settings | Largest packet | Slot | Room in the packet | Entries per frame | Frame |

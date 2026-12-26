@@ -225,6 +225,75 @@ INSTANTIATE_TEST_SUITE_P(
         return std::string(info.param.name);
     });
 
+// ---------------------------------------------------------------------------
+// Frame sizes the start latency budget admits
+// ---------------------------------------------------------------------------
+
+struct BudgetCase {
+    uint8_t spreading_factor;
+    uint8_t packet_size;
+    /// Slot of that packet size with a 50 ms guard time
+    uint32_t slot_ms;
+    /// Largest frame that passes the fit rule
+    uint8_t largest_frame;
+    /// Whether that frame is still sent in its slot when the node reaches
+    /// the slot 97 ms late, the latest start seen on 16 boards
+    bool sent_after_97_ms;
+};
+
+class StartLatencyBudgetTest : public ::testing::TestWithParam<BudgetCase> {};
+
+// 125 kHz, coding rate 4/7, guard time 50 ms: the slot follows from the
+// largest packet, and a frame is admitted when it ends inside the slot
+// after a start kTxStartLatencyBudgetMs late and the guard time
+TEST_P(StartLatencyBudgetTest, LargestFrameTheBudgetAdmits) {
+    static constexpr uint32_t kGuardMs = 50;
+    const BudgetCase& budget_case = GetParam();
+    AirtimeOnlyHardware radio(RadioConfig(
+        RadioType::kSx1276, 869.9F, budget_case.spreading_factor, 125.0F, 7));
+    const uint32_t slot_ms = ComputeSlotDurationMs(
+        radio.getTimeOnAir(budget_case.packet_size), kGuardMs);
+    uint8_t largest = 0;
+    for (uint8_t size = 1; size <= budget_case.packet_size; ++size) {
+        if (FitsInSlot(kTxStartLatencyBudgetMs, kGuardMs,
+                       radio.getTimeOnAir(size), slot_ms)) {
+            largest = size;
+        }
+        if (size == 255) {
+            break;
+        }
+    }
+    const uint32_t toa_ms = radio.getTimeOnAir(largest);
+    printf(
+        "[BUDGET] sf=%u packet=%u slot_ms=%u budget_ms=%u largest_frame=%u "
+        "toa_ms=%u latest_start_covered_ms=%u\n",
+        budget_case.spreading_factor, budget_case.packet_size, slot_ms,
+        kTxStartLatencyBudgetMs, largest, toa_ms,
+        slot_ms - kRxProcessingMarginMs - toa_ms - kGuardMs);
+    fflush(stdout);
+
+    EXPECT_EQ(kTxStartLatencyBudgetMs, 60u);
+    EXPECT_EQ(slot_ms, budget_case.slot_ms);
+    EXPECT_EQ(largest, budget_case.largest_frame);
+    // The check before a transmission uses the real start: a frame that
+    // would end after the slot minus the receiver margin is not sent
+    EXPECT_EQ(FitsInSlot(97, kGuardMs, toa_ms, slot_ms),
+              budget_case.sent_after_97_ms);
+}
+
+INSTANTIATE_TEST_SUITE_P(
+    Settings, StartLatencyBudgetTest,
+    ::testing::Values(BudgetCase{7, 51, 250, 43, false},
+                      BudgetCase{7, 255, 700, 255, false},
+                      BudgetCase{10, 51, 900, 49, false},
+                      BudgetCase{10, 255, 3250, 254, false},
+                      BudgetCase{12, 51, 3300, 50, true},
+                      BudgetCase{12, 255, 12500, 255, false}),
+    [](const ::testing::TestParamInfo<BudgetCase>& info) {
+        return "sf" + std::to_string(info.param.spreading_factor) + "_packet" +
+               std::to_string(info.param.packet_size);
+    });
+
 }  // namespace test
 }  // namespace lora_mesh
 }  // namespace protocols
