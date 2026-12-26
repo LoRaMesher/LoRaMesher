@@ -951,9 +951,9 @@ class LoRaMeshProtocol : public Protocol {
      * @brief Latest start of a frame after the start of a slot of a type
      *
      * In a data or control slot one node sends. It waits one guard time
-     * after the slot start and may start up to kTxStartLatencyBudgetMs
+     * after the slot start and may start up to kStartLimitLatencyMs
      * later (SenderStartLimitMs, which the sender keeps). A frame that
-     * starts later than two guard times, that budget and the node's
+     * starts later than two guard times, that latency and the node's
      * lateness bound is refused there. Slots with subslots
      * have no limit, and neither has a slot that ends before the limit.
      *

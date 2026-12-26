@@ -1861,6 +1861,8 @@ The TDMA system organizes time into power-optimized superframes with multi-hop s
 │ Slot │ Type           │ Purpose              │ Power State                   │
 │ ──────────────────────────────────────────────────────────────────────────  │
 │  0   │ SYNC_BEACON_TX │ NM original beacon   │ TX (Network Manager only)     │
+The start limit of authenticated mode (Section 3.4.3) is a separate number and stays at 100 ms (`kStartLimitLatencyMs`): with a key a frame of any type that the node reaches more than 100 ms after its slot start waits for the node's next slot.
+
 │  1   │ SYNC_BEACON_TX │ 1-hop forwarding     │ TX (1-hop nodes only)         │
 │  2   │ SYNC_BEACON_TX │ 2-hop forwarding     │ TX (2-hop nodes only)         │
 │  3   │ CONTROL_TX     │ NM routing table     │ TX (Network Manager)          │

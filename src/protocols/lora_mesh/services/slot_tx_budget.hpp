@@ -57,6 +57,14 @@ inline constexpr uint32_t kRxProcessingMarginMs = 20;
 /// is skipped and not where a message may end.
 inline constexpr uint32_t kTxStartLatencyBudgetMs = 60;
 
+/// Delay from a slot's start until a node gets to transmit in it that the
+/// start limit of authenticated mode allows, in ms. A sender that is later
+/// keeps the frame for its next slot, and a receiver refuses a frame that
+/// starts later than this, two guard times and its lateness bound. It is
+/// larger than kTxStartLatencyBudgetMs, which only sizes routing frames, so
+/// that a start between the two is still sent.
+inline constexpr uint32_t kStartLimitLatencyMs = 100;
+
 /**
  * @brief Whether a transmission fits in a slot
  *
@@ -80,7 +88,7 @@ inline constexpr bool FitsInSlot(uint32_t time_in_slot_ms, uint32_t guard_ms,
  * sender's own clock
  *
  * The sender waits one guard time after its slot start and may start up to
- * kTxStartLatencyBudgetMs later. A receiver allows one more guard time for
+ * kStartLimitLatencyMs later. A receiver allows one more guard time for
  * the error between the two clocks.
  *
  * @param guard_ms Guard time
@@ -91,9 +99,9 @@ inline constexpr bool FitsInSlot(uint32_t time_in_slot_ms, uint32_t guard_ms,
 inline constexpr uint32_t SenderStartLimitMs(uint32_t guard_ms,
                                              uint32_t slot_ms) {
     return guard_ms != 0 && static_cast<uint64_t>(2) * guard_ms +
-                                    kTxStartLatencyBudgetMs <
+                                    kStartLimitLatencyMs <
                                 slot_ms
-               ? guard_ms + kTxStartLatencyBudgetMs
+               ? guard_ms + kStartLimitLatencyMs
                : 0;
 }
 
