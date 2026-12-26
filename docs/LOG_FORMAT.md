@@ -105,6 +105,23 @@ Captures made before `via` was added end at `size=` (`PKT_TX`) or `snr=`
 (`PKT_RX`), and captures made before `off` was added end at `res=`. The
 tools read all three.
 
+The longest possible packet line is a `PKT_RX` of 163 characters without
+the `[INFO] [0x....] ` prefix, longer than the 127 characters of other log
+lines. A usual `PKT_TX` is about 115 characters and a usual `PKT_RX` about
+140.
+
+### One transmission in three captures
+
+A routing frame sent by `0x1001` and heard by `0x1000` and `0x1002`. The
+sending line and both reception lines carry `fid=B8BC`. `off` shows that the
+frame left 50 ms into slot 4 and was fully received about 121 ms into it.
+
+```
+[0x1001] PKT_TX dst=0xFFFF src=0x1001 type=0x32 size=33 via=- seq=- slot=4 sf=4 t=1032049 res=ok off=50 fid=B8BC
+[0x1000] PKT_RX src=0x1001 dst=0xFFFF type=0x32 size=33 rssi=-100.0 snr=0.0 via=- seq=- slot=4 sf=4 t=1032121 res=ok off=121 fid=B8BC
+[0x1002] PKT_RX src=0x1001 dst=0xFFFF type=0x32 size=33 rssi=-100.0 snr=0.0 via=- seq=- slot=4 sf=3 t=1032121 res=ok off=123 fid=B8BC
+```
+
 ### Message types
 
 | `type` | Name | | `type` | Name |
