@@ -377,6 +377,16 @@ class SecurityEngine {
                                      turn_of_node, superframes_since_proof);
     }
 
+    /// What this superframe is for a repeated request of the node with the
+    /// number @p turn_of_node in a network of @p node_count nodes
+    RenewalTurn TimingRenewalTurn(uint32_t slot_ms, uint32_t turn_of_node,
+                                  uint32_t node_count,
+                                  uint32_t superframes_since_proof) const {
+        return security::TimingRenewalTurn(timing_, slot_ms, gate_.seen(),
+                                           turn_of_node, node_count,
+                                           superframes_since_proof);
+    }
+
     /**
      * @brief Ties the network time of a followed beacon to the schedule
      *
@@ -688,6 +698,13 @@ class SecurityEngine {
     bool TimingRenewalAskNow(uint32_t /*slot_ms*/, uint32_t /*turn_of_node*/,
                              uint32_t /*superframes_since_proof*/) const {
         return false;
+    }
+
+    RenewalTurn TimingRenewalTurn(uint32_t /*slot_ms*/,
+                                  uint32_t /*turn_of_node*/,
+                                  uint32_t /*node_count*/,
+                                  uint32_t /*superframes_since_proof*/) const {
+        return RenewalTurn::kNoTurns;
     }
 
     TimingState timing() const { return TimingState{}; }

@@ -525,6 +525,57 @@ TEST_F(AuthenticatedBeaconServiceTest, FirstRenewalRequestWaitsForTheTurn) {
 }
 
 /**
+ * A member whose renewal request gets no answer repeats it in its own turn
+ * until three quarters of the budget are used, so 16 superframes after the
+ * request before, and never in the turn of another member. From three
+ * quarters on it repeats after the wait it draws, and has at least three
+ * more requests before the budget ends. Lean: not modelled.
+ */
+TEST_F(AuthenticatedBeaconServiceTest, RepeatedRenewalRequestWaitsForTheTurn) {
+    service_->SetAwakeClockTolerancePpm(100);
+    const uint32_t budget = security::SuperframesPerRenewal(100, kTotalSlots);
+    ASSERT_EQ(budget, 250u);
+    const uint32_t three_quarters = 3 * budget / 4;
+
+    std::vector<uint32_t> in_turns;
+    std::vector<uint32_t> after;
+    uint32_t asked = engine_->GetStats().timing_renewals_asked;
+    for (uint32_t superframe = 1; superframe + 2 < budget; ++superframe) {
+        NextSuperframe();
+        mock_->advanceTime(kInBandMs);
+        ASSERT_TRUE(Receive(Beacon(TimeNow())));
+        ASSERT_EQ(service_->GetState(), ProtocolState::NORMAL_OPERATION);
+        const uint32_t now_asked = engine_->GetStats().timing_renewals_asked;
+        if (now_asked == asked) {
+            continue;
+        }
+        ASSERT_EQ(now_asked, asked + 1);
+        asked = now_asked;
+        if (superframe <= three_quarters) {
+            EXPECT_TRUE(security::IsRenewalTurn(
+                TimeNow(), service_->GetMyControlSlotIndex()))
+                << superframe;
+            in_turns.push_back(superframe);
+        } else {
+            after.push_back(superframe);
+        }
+    }
+    ASSERT_GE(in_turns.size(), 3u);
+    EXPECT_GT(in_turns[0], budget / 2);
+    for (size_t i = 1; i < in_turns.size(); ++i) {
+        EXPECT_EQ(in_turns[i] - in_turns[i - 1], security::kRenewalTurns) << i;
+    }
+    ASSERT_GE(after.size(), 3u);
+    for (size_t i = 1; i < after.size(); ++i) {
+        const uint32_t gap = after[i] - after[i - 1];
+        EXPECT_GE(gap, TimingRenewalSchedule::kRetrySuperframes) << i;
+        EXPECT_LT(gap, TimingRenewalSchedule::kRetrySuperframes +
+                           TimingRenewalSchedule::kRetrySpreadSuperframes)
+            << i;
+    }
+}
+
+/**
  * The answer to a timing renewal is timed on the node's tick counter from
  * the request on, and a deep sleep ends that count. So a member holds its
  * sleeps for two superframes after each renewal request, and sleeps again

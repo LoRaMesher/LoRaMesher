@@ -7,6 +7,26 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+- A member that repeats a timing renewal request no longer sends it in the
+  superframe in which another member sends its first request. Members ask
+  by turns, one superframe in every 16 by control slot index, and a
+  repeated request went out four to seven superframes after the one
+  before, which is the turn of a member that joined later. On 16 boards
+  one member that lost an answer on a weak link met the requests of three
+  others, and one of those then needed two more requests. Between half and
+  three quarters of the budget a member now repeats only in its own turn,
+  so 16 superframes after the request before. Above 16 nodes the repeat
+  uses a round as long as the node count rounded up to a multiple of 16
+  (32 superframes for 17 to 32 nodes), in which every control slot index
+  has a superframe to itself, so two members that share a turn for the
+  first request repeat in different superframes. From three quarters of
+  the budget on, and in networks that use no turns (a superframe of more
+  than 195 slots, a sleep clock), a request is repeated after four to
+  seven superframes as before. A member whose requests are never answered
+  sends at least 13 of them before its budget ends with a superframe of
+  39 to 43 slots, at least 6 with 118 slots and at least 3 with 195 slots.
+
 ## [3.0.0] - 2026-12-24
 
 ### BREAKING
