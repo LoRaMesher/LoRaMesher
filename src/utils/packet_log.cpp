@@ -54,7 +54,39 @@ size_t AppendTenths(char* buf, size_t buf_size, size_t offset, const char* name,
                   tenths < 0 ? "-" : "", magnitude / 10, magnitude % 10);
 }
 
+/// One step of CRC-16/CCITT-FALSE (polynomial 0x1021).
+uint16_t Crc16Step(uint16_t crc, uint8_t byte) {
+    crc = static_cast<uint16_t>(crc ^ (static_cast<uint16_t>(byte) << 8));
+    for (int bit = 0; bit < 8; ++bit) {
+        crc = static_cast<uint16_t>((crc & 0x8000u) != 0 ? (crc << 1) ^ 0x1021u
+                                                         : crc << 1);
+    }
+    return crc;
+}
+
 }  // namespace
+
+uint16_t FrameId(const BaseMessage& message) {
+    // The header bytes in the order they are sent: destination and source
+    // (low byte first), type, payload size
+    const auto payload = message.GetPayload();
+    const AddressType destination = message.GetDestination();
+    const AddressType source = message.GetSource();
+    const uint8_t header[] = {static_cast<uint8_t>(destination & 0xFF),
+                              static_cast<uint8_t>(destination >> 8),
+                              static_cast<uint8_t>(source & 0xFF),
+                              static_cast<uint8_t>(source >> 8),
+                              static_cast<uint8_t>(message.GetType()),
+                              static_cast<uint8_t>(payload.size())};
+    uint16_t crc = 0xFFFF;
+    for (uint8_t byte : header) {
+        crc = Crc16Step(crc, byte);
+    }
+    for (uint8_t byte : payload) {
+        crc = Crc16Step(crc, byte);
+    }
+    return crc;
+}
 
 void DescribePacket(const BaseMessage& message, PacketLogRecord& record) {
     const MessageType type = message.GetType();
@@ -62,6 +94,7 @@ void DescribePacket(const BaseMessage& message, PacketLogRecord& record) {
     record.source = message.GetSource();
     record.destination = message.GetDestination();
     record.size = message.GetTotalSize();
+    record.frame_id = FrameId(message);
     record.has_route_fields = false;
 
     size_t sequence_offset = 0;
@@ -132,6 +165,10 @@ size_t FormatPacketLogLine(const PacketLogRecord& record, char* buf,
     } else {
         offset = Append(buf, buf_size, offset, " res=err%d", record.result);
     }
+
+    offset =
+        Append(buf, buf_size, offset, " off=%" PRIu32 " fid=%04X",
+               record.slot_offset_ms, static_cast<unsigned>(record.frame_id));
     return offset;
 }
 

@@ -33,15 +33,32 @@ struct PacketLogRecord {
     float rssi_dbm = 0.0f;          ///< RSSI of a received frame
     float snr_db = 0.0f;            ///< SNR of a received frame
     int result = kResultOk;         ///< kResultOk or a LoraMesherErrorCode
+    uint32_t slot_offset_ms = 0;    ///< Time from the start of the slot
+    uint16_t frame_id = 0;          ///< FrameId() of the frame
 };
 
 /// Size of a buffer that holds any packet log line with its terminator.
-constexpr size_t kPacketLogLineSize = 160;
+constexpr size_t kPacketLogLineSize = 192;
+
+/**
+ * @brief Short identifier of a frame, the same at its sender and receivers
+ *
+ * CRC-16/CCITT-FALSE of the frame as it is on the air: the six header bytes
+ * and the payload. It costs no byte on the air. A frame that is relayed
+ * changes on each hop, so each hop has its own identifier. Two different
+ * frames share an identifier once in 65536 on average, so a tool also uses
+ * the time and the source to pair a reception with its transmission.
+ *
+ * @param message The frame sent or received
+ * @return uint16_t The identifier
+ */
+uint16_t FrameId(const BaseMessage& message);
 
 /**
  * @brief Fill the fields of a record that come from the frame itself
  *
- * Sets type, source, destination and size, and for the frame types that carry
+ * Sets type, source, destination, size and frame identifier, and for the
+ * frame types that carry
  * a next hop and a sequence number (DATA, DATA_RELIABLE, DATA_BROADCAST,
  * DATA_GROUP and ACK) those two fields as well.
  *

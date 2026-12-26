@@ -50,6 +50,8 @@ PacketLogRecord SentData() {
     record.slot = 5;
     record.superframe = 7;
     record.time_ms = 1025800;
+    record.slot_offset_ms = 52;
+    record.frame_id = 0x3A7C;
     return record;
 }
 
@@ -65,6 +67,8 @@ PacketLogRecord ReceivedBeacon() {
     record.time_ms = 1000107;
     record.rssi_dbm = -100.0f;
     record.snr_db = 0.0f;
+    record.slot_offset_ms = 107;
+    record.frame_id = 0x00B4;
     return record;
 }
 
@@ -90,13 +94,14 @@ class LastLineHandler : public LogHandler {
 TEST(PacketLogFormat, SentDataFrame) {
     EXPECT_EQ(Line(SentData()),
               "PKT_TX dst=0x1002 src=0x1000 type=0x11 size=13 via=0x1001 "
-              "seq=229 slot=5 sf=7 t=1025800 res=ok");
+              "seq=229 slot=5 sf=7 t=1025800 res=ok off=52 fid=3A7C");
 }
 
 TEST(PacketLogFormat, ReceivedFrameWithoutRouteFields) {
     EXPECT_EQ(Line(ReceivedBeacon()),
               "PKT_RX src=0x1000 dst=0xFFFF type=0x41 size=21 rssi=-100.0 "
-              "snr=0.0 via=- seq=- slot=0 sf=1 t=1000107 res=ok");
+              "snr=0.0 via=- seq=- slot=0 sf=1 t=1000107 res=ok off=107 "
+              "fid=00B4");
 }
 
 TEST(PacketLogFormat, ReceivedDataFrame) {
@@ -106,7 +111,8 @@ TEST(PacketLogFormat, ReceivedDataFrame) {
     record.snr_db = 9.25f;
     EXPECT_EQ(Line(record),
               "PKT_RX src=0x1000 dst=0x1002 type=0x11 size=13 rssi=-71.5 "
-              "snr=9.3 via=0x1001 seq=229 slot=5 sf=7 t=1025800 res=ok");
+              "snr=9.3 via=0x1001 seq=229 slot=5 sf=7 t=1025800 res=ok off=52 "
+              "fid=3A7C");
 }
 
 TEST(PacketLogFormat, FailedResultCarriesTheErrorCode) {
@@ -115,7 +121,8 @@ TEST(PacketLogFormat, FailedResultCarriesTheErrorCode) {
     const std::string line = Line(record);
     const std::string expected_end =
         " res=err" +
-        std::to_string(static_cast<int>(LoraMesherErrorCode::kInvalidState));
+        std::to_string(static_cast<int>(LoraMesherErrorCode::kInvalidState)) +
+        " off=52 fid=3A7C";
     ASSERT_GE(line.size(), expected_end.size());
     EXPECT_EQ(line.substr(line.size() - expected_end.size()), expected_end);
 }
@@ -145,9 +152,12 @@ TEST(PacketLogFormat, LongestLineFitsTheBuffer) {
     record.rssi_dbm = -200.5f;
     record.snr_db = -100.5f;
     record.result = 1000;
+    record.slot_offset_ms = UINT32_MAX;
+    record.frame_id = 0xFFFF;
     const std::string line = Line(record);
     EXPECT_LT(line.size(), kPacketLogLineSize - 1);
-    EXPECT_EQ(line.substr(line.size() - 12), " res=err1000");
+    EXPECT_EQ(line.substr(line.size() - 36),
+              " res=err1000 off=4294967295 fid=FFFF");
 }
 
 TEST(PacketLogFormat, SmallBufferIsTerminated) {
@@ -194,7 +204,7 @@ TEST(PacketLogFormat, DocumentedPatternMatchesEveryField) {
         "type=0x([0-9A-F]{2}) size=(\\d+)"
         "(?: rssi=(-?\\d+\\.\\d) snr=(-?\\d+\\.\\d))?"
         " via=(-|0x[0-9A-F]{4}) seq=(-|\\d+) slot=(\\d+) sf=(\\d+) t=(\\d+) "
-        "res=(ok|err\\d+)$");
+        "res=(ok|err\\d+) off=(\\d+) fid=([0-9A-F]{4})$");
     std::smatch match;
 
     const std::string tx = Line(SentData());
@@ -206,6 +216,8 @@ TEST(PacketLogFormat, DocumentedPatternMatchesEveryField) {
     EXPECT_EQ(match[11], "7");
     EXPECT_EQ(match[12], "1025800");
     EXPECT_EQ(match[13], "ok");
+    EXPECT_EQ(match[14], "52");
+    EXPECT_EQ(match[15], "3A7C");
 
     const std::string rx = Line(ReceivedBeacon());
     ASSERT_TRUE(std::regex_search(rx, match, documented)) << rx;
@@ -234,6 +246,42 @@ TEST(PacketLogDescribe, DataFrameHasNextHopAndSequence) {
         EXPECT_EQ(record.next_hop, 0x1001);
         EXPECT_EQ(record.sequence, 229);
     }
+}
+
+// The identifier is the CRC-16/CCITT-FALSE of the bytes handed to the radio,
+// so a receiver that rebuilds the frame from those bytes gets the same value.
+TEST(PacketLogDescribe, FrameIdIsTheCrcOfTheBytesOnAir) {
+    const std::vector<uint8_t> payload = {1, 2, 3};
+    auto data = DataMessage::Create(0x1002, 0x1000, 0x1001, payload, 10, 229,
+                                    MessageType::DATA);
+    ASSERT_TRUE(data.has_value());
+    const BaseMessage sent = data->ToBaseMessage();
+    const auto on_air = sent.Serialize();
+    ASSERT_TRUE(on_air.has_value());
+
+    uint16_t crc = 0xFFFF;
+    for (uint8_t byte : *on_air) {
+        crc = static_cast<uint16_t>(crc ^ (static_cast<uint16_t>(byte) << 8));
+        for (int bit = 0; bit < 8; ++bit) {
+            crc = static_cast<uint16_t>(
+                (crc & 0x8000u) != 0 ? (crc << 1) ^ 0x1021u : crc << 1);
+        }
+    }
+    EXPECT_EQ(utils::FrameId(sent), crc);
+
+    const auto received = BaseMessage::CreateFromSerialized(*on_air);
+    ASSERT_TRUE(received.has_value());
+    EXPECT_EQ(utils::FrameId(*received), utils::FrameId(sent));
+
+    PacketLogRecord record;
+    DescribePacket(*received, record);
+    EXPECT_EQ(record.frame_id, crc);
+
+    // The next hop of a relayed copy differs, and so does its identifier
+    auto relayed = DataMessage::Create(0x1002, 0x1000, 0x1002, payload, 9, 229,
+                                       MessageType::DATA);
+    ASSERT_TRUE(relayed.has_value());
+    EXPECT_NE(utils::FrameId(relayed->ToBaseMessage()), crc);
 }
 
 TEST(PacketLogDescribe, BroadcastFrameHasSequence) {

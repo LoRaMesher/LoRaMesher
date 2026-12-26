@@ -121,6 +121,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   them out, `LoRaMeshProtocolConfig::setRoutingLog(false)` turns them off for
   a node, and `setRoutingLogTableIntervalMs()` sets the dump interval. Format
   and cost are in `docs/ROUTING_LOG.md`.
+- `PKT_TX` and `PKT_RX` end with `off` (milliseconds into the slot) and
+  `fid`, a 16-bit identifier computed from the frame bytes on air. The
+  sender and every receiver of one transmission write the same `fid`, so the
+  lines of several captures pair without comparing clocks. Nothing is added
+  to the frame.
 
 ### Changed
 
@@ -339,7 +344,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   says so and describes how to make one network out of two. The debug line
   of a manager that hears another network now reads `Ignoring SYNC_BEACON of
   network 0x.... (ours: 0x....): separate networks stay separate`.
-
 
 ## [3.0.0] - 2026-12-24
 

@@ -1571,12 +1571,15 @@
                 (typeValue.startsWith('0x') ? parseInt(typeValue, 16) : parseInt(typeValue, 10)) : 
                 typeValue;
             
-            const typeName = MessageTypeName[numType];
+            // A frame of a network with a key has bits 7 and 3 set in its type
+            const keyed = (numType & 0x80) !== 0;
+            const plainType = keyed ? (numType & ~0x88) : numType;
+            const typeName = MessageTypeName[plainType];
             if (!typeName) {
                 return { name: 'UNKNOWN', category: 'unknown', cssClass: direction === 'received' ? 'unknown-rx' : 'unknown' };
             }
             
-            const mainType = getMainType(numType);
+            const mainType = getMainType(plainType);
             let category, cssClass;
             
             switch (mainType) {
@@ -1594,11 +1597,11 @@
                     break;
                 case MessageType.SYSTEM_MSG:
                     category = 'system';
-                    if (numType === MessageType.SYNC_BEACON || numType === MessageType.SYNC) {
+                    if (plainType === MessageType.SYNC_BEACON || plainType === MessageType.SYNC) {
                         cssClass = direction === 'received' ? 'beacon-rx' : 'beacon';
-                    } else if (numType === MessageType.NM_CLAIM) {
+                    } else if (plainType === MessageType.NM_CLAIM) {
                         cssClass = direction === 'received' ? 'nm-claim-rx' : 'nm-claim';
-                    } else if (numType === MessageType.JOIN_REQUEST || numType === MessageType.JOIN_RESPONSE) {
+                    } else if (plainType === MessageType.JOIN_REQUEST || plainType === MessageType.JOIN_RESPONSE) {
                         cssClass = direction === 'received' ? 'join-rx' : 'join';
                     } else {
                         cssClass = direction === 'received' ? 'system-rx' : 'system';
@@ -1666,7 +1669,8 @@
         function getMainType(t){return t&0xF0;}
         function getMessageTypeInfo(typeValue,direction){
             direction=direction||'transmitted';
-            const n=typeof typeValue==='string'?(typeValue.startsWith('0x')?parseInt(typeValue,16):parseInt(typeValue,10)):typeValue;
+            const raw=typeof typeValue==='string'?(typeValue.startsWith('0x')?parseInt(typeValue,16):parseInt(typeValue,10)):typeValue;
+            const n=(raw&0x80)?(raw&~0x88):raw;
             const name=MessageTypeName[n];
             if(!name)return{name:'UNKNOWN',category:'unknown',cssClass:direction==='received'?'unknown-rx':'unknown'};
             const mt=getMainType(n);

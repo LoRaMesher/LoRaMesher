@@ -135,6 +135,15 @@ const checks = {
         }
     },
 
+    'a frame of a network with a key keeps its name'() {
+        const r = parse([
+            '[1000050 ms] [INFO] [0x1000] PKT_TX dst=0xFFFF src=0x1000 type=0xC9 size=33 via=- seq=- slot=0 sf=1 t=1000050 res=ok',
+            '[1000900 ms] [INFO] [0x1000] PKT_TX dst=0x1002 src=0x1000 type=0x99 size=30 via=0x1001 seq=4 slot=3 sf=1 t=1000900 res=ok',
+        ].join('\n'));
+        assert.deepStrictEqual(r.messages.map(m => m.typeName), ['SYNC_BEACON', 'DATA']);
+        assert.strictEqual(r.messages[0].type, 'beacon');
+    },
+
     'slot table rows without prefix continue the line above'() {
         const r = parse([
             '[1000000 ms] [DEBUG] [0x1000] SlotTable[16] NM=1000 hop=0:',

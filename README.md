@@ -725,11 +725,11 @@ At run time `loramesher::LOG.SetLogLevel(loramesher::LogLevel::kError)` raises t
 
 A log line holds up to 127 characters. Every `LOG_*` call is checked by the compiler as a `printf` format, so a mismatch between a format and its arguments is a build warning.
 
-Every frame sent and every frame received has one INFO line, `PKT_TX` or `PKT_RX`, with the frame type, source, destination, next hop, sequence number, size, slot, superframe, node clock, RSSI and SNR on reception, and the result:
+Every frame sent and every frame received has one INFO line, `PKT_TX` or `PKT_RX`, with the frame type, source, destination, next hop, sequence number, size, slot, superframe, node clock, RSSI and SNR on reception, the result, the offset in the slot and a frame identifier that is the same on the sender and on every node that heard the frame:
 
 ```
-[INFO] [0x1000] PKT_TX dst=0x1002 src=0x1000 type=0x11 size=13 via=0x1001 seq=229 slot=6 sf=4 t=1033050 res=ok
-[INFO] [0x1001] PKT_RX src=0x1000 dst=0x1002 type=0x11 size=13 rssi=-100.0 snr=0.0 via=0x1001 seq=229 slot=6 sf=4 t=1033097 res=ok
+[INFO] [0x1000] PKT_TX dst=0x1002 src=0x1000 type=0x11 size=13 via=0x1001 seq=247 slot=6 sf=4 t=1033050 res=ok off=50 fid=F488
+[INFO] [0x1001] PKT_RX src=0x1000 dst=0x1002 type=0x11 size=13 rssi=-100.0 snr=0.0 via=0x1001 seq=247 slot=6 sf=4 t=1033097 res=ok off=98 fid=F488
 ```
 
 The format of these and of the other lines the analysis tools read is fixed in [docs/LOG_FORMAT.md](docs/LOG_FORMAT.md). `python tools/lm_trace.py node1.log node2.log` turns the captures of several nodes into one per-packet timeline (see [tools/README.md](tools/README.md)), and `log_analyzer.html` shows them over time.

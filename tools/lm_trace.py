@@ -34,6 +34,20 @@ TYPE_NAMES = {
 }
 # Frames followed hop by hop: they have a destination node and a sequence.
 FLOW_TYPES = {0x11, 0x13}
+# A frame of a network with a key has these two bits set in its type byte.
+KEYED_TYPE_BITS = 0x88
+
+
+def plain_type(type_):
+    """The message type of a type byte, with or without a network key."""
+    return type_ & ~KEYED_TYPE_BITS if type_ & 0x80 else type_
+
+
+def type_name(type_):
+    name = TYPE_NAMES.get(plain_type(type_))
+    if name is None:
+        return f'0x{type_:02X}'
+    return name + '*' if type_ & 0x80 else name
 BROADCAST = 'FFFF'
 
 ANSI_RE = re.compile(r'\x1b\[[0-9;]*m')
@@ -53,7 +67,7 @@ PKT_RE = re.compile(
     r'type=0x([0-9A-Fa-f]+) size=(\d+)'
     r'(?: rssi=(-?\d+\.?\d*) snr=(-?\d+\.?\d*))?'
     r'(?: via=(-|0x[0-9A-Fa-f]+) seq=(-|\d+) slot=(\d+) sf=(\d+) t=(\d+) '
-    r'res=(\w+))?')
+    r'res=(\w+)(?: off=(\d+) fid=([0-9A-Fa-f]{4}))?)?')
 
 
 @dataclass
@@ -75,16 +89,26 @@ class Packet:
     slot: int = None
     superframe: int = None
     result: str = None
+    offset_ms: int = None   # off= field, ms into the slot
+    fid: str = None         # fid= field, the same for one transmission
     file: str = ''
     line_no: int = 0
 
     @property
     def type_name(self):
-        return TYPE_NAMES.get(self.type, f'0x{self.type:02X}')
+        return type_name(self.type)
 
     def key(self):
         """What a transmission and its receptions have in common."""
         return (self.type, self.src, self.dst, self.size, self.seq, self.via)
+
+    def same_frame(self, other):
+        """False when both lines carry a frame identifier and they differ.
+
+        Lines of captures made before fid= was added have none and are
+        paired on key() alone.
+        """
+        return self.fid is None or other.fid is None or self.fid == other.fid
 
 
 @dataclass
@@ -165,6 +189,9 @@ def parse_file(path):
                 packet.superframe = int(m.group(12))
                 packet.node_ms = int(m.group(13))
                 packet.result = m.group(14)
+            if m.group(15) is not None:
+                packet.offset_ms = int(m.group(15))
+                packet.fid = m.group(16).upper()
             packets.append(packet)
     return packets
 
@@ -190,7 +217,7 @@ def node_clock_offsets(packets, bucket_ms=20):
         if p.direction != 'RX' or p.node_ms is None:
             continue
         for tx in tx_by_key.get(p.key(), ())[:400]:
-            if tx.node != p.node:
+            if tx.node != p.node and p.same_frame(tx):
                 diffs[(tx.node, p.node)].append(p.node_ms - tx.node_ms)
 
     def most_agreed(values):
@@ -284,7 +311,8 @@ def match_transmissions(packets, window_ms=3000.0, early_ms=150.0):
             t = candidates[index]
             if p.time_ms - t.tx.time_ms > window_ms:
                 break
-            if t.tx.node != p.node and all(h.node != p.node for h in t.heard):
+            if (t.tx.node != p.node and p.same_frame(t.tx)
+                    and all(h.node != p.node for h in t.heard)):
                 best = t
                 break
             index -= 1
@@ -311,7 +339,7 @@ def build_flows(transmissions):
     """Follows each data frame (source, destination, sequence) hop by hop."""
     flows = defaultdict(list)
     for t in transmissions:
-        if t.tx.type in FLOW_TYPES and t.tx.seq is not None:
+        if plain_type(t.tx.type) in FLOW_TYPES and t.tx.seq is not None:
             flows[(t.tx.src, t.tx.dst, t.tx.seq, t.tx.type)].append(t)
 
     results = []
@@ -339,7 +367,7 @@ def build_flows(transmissions):
             attempts[(sender, target)] += 1
         results.append({
             'src': src, 'dst': dst, 'seq': seq,
-            'type': TYPE_NAMES.get(type_, hex(type_)),
+            'type': type_name(type_),
             'first_ms': hops[0].tx.time_ms, 'delivered_ms': delivered_ms,
             'outcome': outcome, 'where': lost_at, 'path': path,
             'retransmissions': sum(n - 1 for n in attempts.values()),
