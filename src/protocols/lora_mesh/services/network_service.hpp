@@ -1390,6 +1390,12 @@ class NetworkService : public INetworkService {
     Result SetJoiningSlots();
 
     /**
+     * @brief Whether the manager this node follows is an active direct
+     *        neighbour: a frame of the manager itself was received
+     */
+    bool HearsManagerDirectly() const;
+
+    /**
      * @brief Broadcast slot allocation to all nodes
      * 
      * Only network manager can broadcast allocation.

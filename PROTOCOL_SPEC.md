@@ -3474,6 +3474,21 @@ void SelectSponsor(AddressType beacon_sender) {
 }
 ```
 
+**Manager in direct range**: the sponsor is chosen from the first beacon, before the joiner knows
+whether it hears the manager. Three rules keep a join from depending on that choice:
+- When the joiner sends a JOIN_REQUEST and the manager is an active direct neighbour in its routing
+  table (a beacon or routing table of the manager itself was received), it names the manager as
+  sponsor and the request is a direct one.
+- A manager that overhears a JOIN_REQUEST on its way to a sponsor (`next_hop` is the sponsor and
+  the sponsor is another node) does not answer it. The sponsor relays that request in the next
+  discovery slot, and an answer sent in the same slot would be on the air together with the relayed
+  copy. The manager answers the relayed copy, whose `next_hop` leads to the manager.
+- A joiner acts on a JOIN_RESPONSE whose `target_address` is its own address, whatever the
+  destination. It hears the answer the manager sends to the sponsor when the manager is in range,
+  and the copy the sponsor forwards otherwise.
+
+A node that is named as sponsor and is not in NORMAL_OPERATION does not relay the request.
+
 #### 6.4.2 Sponsor-Based Join Sequence
 
 ```mermaid

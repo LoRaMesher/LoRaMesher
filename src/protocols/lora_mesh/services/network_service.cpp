@@ -1433,7 +1433,7 @@ uint8_t NetworkService::GetHighestReservedControlSlot() const {
 }
 
 Result NetworkService::StartJoining(AddressType /* manager_address */,
-                                    uint32_t join_timeout_ms) {
+                                    uint32_t /* join_timeout_ms */) {
     // Check if already successfully joined a network (in normal operation)
     if (GetState() == ProtocolState::NORMAL_OPERATION) {
         return Result(LoraMesherErrorCode::kInvalidState,
@@ -1456,8 +1456,8 @@ Result NetworkService::StartJoining(AddressType /* manager_address */,
     joining_start_time_ = GetRTOS().getTickCount();
 
     LOG_INFO("Starting network joining, timeout: %" PRIu32
-             " ms, current time: %" PRIu32 " ms",
-             join_timeout_ms, joining_start_time_);
+             " superframes of the network, current time: %" PRIu32 " ms",
+             kJoinTimeoutSuperframes, joining_start_time_);
 
     // Set power-efficient slot allocation for joining
     Result slot_result = SetJoiningSlots();
@@ -1489,6 +1489,11 @@ uint8_t NetworkService::DrawJoinBackoff() const {
     uint8_t exponent =
         std::clamp<uint8_t>(join_retry_count_, 1, kMaxJoinBackoffExponent);
     return static_cast<uint8_t>(GetRTOS().GetRandom() % (1u << exponent));
+}
+
+bool NetworkService::HearsManagerDirectly() const {
+    const auto manager = routing_table_->FindNode(network_manager_);
+    return manager && manager->IsDirectNeighbor();
 }
 
 bool NetworkService::IsSponsoredJoin() const {
@@ -2273,6 +2278,16 @@ Result NetworkService::SendJoinRequest(AddressType manager_address,
         }
     }
 
+    // A sponsor relays the request of a joiner the manager cannot hear. A
+    // joiner that hears the manager itself asks it without one.
+    if (IsSponsoredJoin() && HearsManagerDirectly()) {
+        LOG_INFO(
+            "Manager 0x%04X is in direct range: asking it without sponsor "
+            "0x%04X",
+            manager_address, selected_sponsor_);
+        selected_sponsor_ = network_manager_;
+    }
+
     // In authenticated mode the request carries a challenge that the final
     // answer must match
     std::vector<uint8_t> additional_info;
@@ -2351,6 +2366,13 @@ Result NetworkService::ProcessJoinRequest(const BaseMessage& message,
         // If we are the designated sponsor, forward to network manager via routing table
         if (sponsor_address != 0 && sponsor_address == node_address_ &&
             next_hop == node_address_) {
+            if (state_ != ProtocolState::NORMAL_OPERATION) {
+                LOG_INFO(
+                    "Not relaying join request from 0x%04X: this node is "
+                    "not in the network (state %d)",
+                    source, static_cast<int>(state_.load()));
+                return Result::Success();
+            }
             LOG_INFO("Acting as sponsor for join request from 0x%04X", source);
             return ForwardJoinRequest(*join_request_opt);
         }
@@ -2386,6 +2408,18 @@ Result NetworkService::ProcessJoinRequest(const BaseMessage& message,
 
     LOG_INFO("Join request from 0x%04X: slots=%d, hops=%d", source,
              requested_slots, hop_count);
+
+    // A request on its way to a sponsor was overheard: the sponsor relays it
+    // in the next discovery slot, and an answer sent in that slot would meet
+    // the relayed copy on the air. The relayed copy is the one answered.
+    if (sponsor_address != 0 && sponsor_address != node_address_ &&
+        next_hop == sponsor_address) {
+        LOG_INFO(
+            "Join request from 0x%04X names sponsor 0x%04X: waiting for the "
+            "relayed copy",
+            source, sponsor_address);
+        return Result::Success();
+    }
 
     // Check for duplicate from same source
     for (const auto& pending : pending_joins_) {
@@ -2617,7 +2651,11 @@ Result NetworkService::ProcessJoinResponse(const BaseMessage& message,
         return ForwardJoinResponse(*join_response_opt);
     }
 
-    if (dest != node_address_) {
+    // The answer to a sponsored request is addressed to the sponsor and
+    // names the joiner as target. A joiner that hears it takes it as it is.
+    const bool answers_this_node =
+        dest == node_address_ || target_address == node_address_;
+    if (!answers_this_node) {
         // This response is not for us and we're not on the path
         LOG_DEBUG(
             "Ignoring join response - not intended for us (dest: 0x%04X, "
@@ -4481,6 +4519,10 @@ Result NetworkService::ProcessSyncBeacon(const BaseMessage& message,
             // Continue with joining process even if synchronization fails
         }
         AnchorSecurityToBeacon(sync_beacon, reception_timestamp);
+
+        // The join timeout counts superframes of the network just taken
+        LOG_INFO("Join timeout: %" PRIu32 " ms (%" PRIu32 " superframes)",
+                 GetJoinTimeout(), kJoinTimeoutSuperframes);
 
         no_received_sync_beacon_count_ = 0;  // Reset missed beacon counter
         sync_beacon_outstanding_ = false;

@@ -175,6 +175,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `Network 0x.... is now managed by 0x.... (was 0x....): giving back control
   slot index N and joining it`. `NetworkService::GetManagerChanges()` counts
   these events.
+### Fixed
+- **A node that took a member as sponsor while the manager was in its range
+  could not join in that round.** The manager heard the request directly and
+  answered the sponsor in the same discovery slot in which the sponsor
+  relayed the request, so neither heard the other, and the joiner dropped
+  the answer it did hear because it was addressed to the sponsor. This
+  repeated until the join timeout of 13 superframes. Now a joiner that
+  hears the manager asks it directly, the manager answers only the relayed
+  copy of a sponsored request, and a joiner takes a join response whose
+  target is its own address whatever the destination.
+- The log line of the join start printed a timeout computed from the
+  discovery superframe. `Join timeout: N ms (13 superframes)` is printed
+  after the node has taken the superframe of the network.
+- A node named as sponsor that is not in the network logs
+  `Not relaying join request` and no longer logs that it acts as sponsor.
 
 ## [3.0.0] - 2026-12-24
 
