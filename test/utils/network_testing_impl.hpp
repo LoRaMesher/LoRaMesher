@@ -177,6 +177,14 @@ class IRadioReceiver {
      * @return Current radio state
      */
     virtual loramesher::radio::RadioState GetRadioState() const = 0;
+
+    /**
+     * @brief The frame this radio started has left the air
+     *
+     * Called at the end of the time on air of a transmission made with
+     * VirtualNetwork::TransmitMessage() and report_done.
+     */
+    virtual void TransmitDone() {}
 };
 
 /**
@@ -316,9 +324,12 @@ class VirtualNetwork {
      * @param data Message data
      * @param rssi Signal strength to simulate (-dBm)
      * @param snr Signal-to-noise ratio to simulate (dB)
+     * @param report_done Call TransmitDone() on the radio of the source
+     *        when the time on air of the frame has passed
      */
     void TransmitMessage(uint32_t source, const std::vector<uint8_t>& data,
-                         float rssi = -65.0f, float snr = 8.0f) {
+                         float rssi = -65.0f, float snr = 8.0f,
+                         bool report_done = false) {
         // Store the sent message for testing purposes
         {
             std::lock_guard<std::mutex> lock(sent_messages_mutex_);
@@ -393,6 +404,18 @@ class VirtualNetwork {
             msg.rssi = rssi;
             msg.snr = snr;
             arrivals.push_back(std::move(msg));
+        }
+        if (report_done) {
+            // The end of the frame at its sender, due with the arrivals
+            PendingMessage done;
+            done.source = source;
+            done.destination = source;
+            done.transmit_done = true;
+            done.transmission_start_time = now;
+            done.time_on_air = toa;
+            done.arrival_start = now;
+            done.delivery_time = now + toa;
+            arrivals.push_back(std::move(done));
         }
         TransmitObserver observer = transmit_observer_;
         AddToAirDigest(source, now, data);
@@ -738,6 +761,11 @@ class VirtualNetwork {
             PruneAirLog(now);
         }
 
+        // The end of a frame at its own sender is not a reception
+        if (msg.transmit_done) {
+            return DeliverTransmitDone(msg);
+        }
+
         if (collided) {
             LOG_DEBUG(
                 "[COLLISION] Dropping message from 0x%04X to 0x%04X due to "
@@ -879,6 +907,8 @@ class VirtualNetwork {
         uint32_t delivery_time = 0;  ///< arrival_start + time_on_air
         float rssi = 0.0f;
         float snr = 0.0f;
+        /// Not a frame: the end of the transmission at its sender
+        bool transmit_done = false;
     };
 
     /**
@@ -1056,6 +1086,10 @@ class VirtualNetwork {
             AirInterval{packet_id, source, start, start + toa});
         for (auto& msg : arrivals) {
             msg.packet_id = packet_id;
+            if (msg.transmit_done) {
+                pending_messages_.push_back(std::move(msg));
+                continue;
+            }
             arrivals_[msg.destination].push_back(AirInterval{
                 packet_id, source, msg.arrival_start, msg.delivery_time});
             LOG_DEBUG(
@@ -1118,6 +1152,26 @@ class VirtualNetwork {
             }
         }
         return delivered;
+    }
+
+    /**
+     * @brief Tell the radio of a sender that its frame has left the air
+     *
+     * @return false: no message was accepted by a receiver
+     */
+    bool DeliverTransmitDone(const PendingMessage& msg) {
+        IRadioReceiver* radio = nullptr;
+        {
+            std::lock_guard<std::mutex> lock(nodes_mutex_);
+            auto it = nodes_.find(msg.source);
+            if (it != nodes_.end()) {
+                radio = it->second.radio;
+            }
+        }
+        if (radio) {
+            radio->TransmitDone();
+        }
+        return false;
     }
 
     /**
@@ -1534,6 +1588,70 @@ class RadioToNetworkAdapter : public IRadioReceiver {
 
                     return Result::Success();
                 }));
+
+        // A transmission that returns while the frame is in the air: the
+        // network delivers the frame and, one time on air later, the
+        // interrupt of its end
+        EXPECT_CALL(*radio_, StartSend(testing::_, testing::_))
+            .WillRepeatedly(testing::Invoke(
+                [this, address](const uint8_t* data, size_t len) -> Result {
+                    current_radio_state_ =
+                        loramesher::radio::RadioState::kTransmit;
+                    transmit_done_flag_ = false;
+                    std::vector<uint8_t> packet(data, data + len);
+                    network_.TransmitMessage(address, packet, -65.0f, 8.0f,
+                                             /*report_done=*/true);
+                    return Result::Success();
+                }));
+        EXPECT_CALL(*radio_, SupportsStartSend())
+            .WillRepeatedly(testing::Invoke(
+                [this]() -> bool { return supports_start_send_.load(); }));
+        EXPECT_CALL(*radio_, IsSendDone())
+            .WillRepeatedly(testing::Invoke(
+                [this]() -> bool { return transmit_done_flag_.load(); }));
+        EXPECT_CALL(*radio_, FinishSend())
+            .WillRepeatedly(testing::Invoke([this]() -> Result {
+                transmit_done_flag_ = false;
+                current_radio_state_ = loramesher::radio::RadioState::kIdle;
+                return Result::Success();
+            }));
+        EXPECT_CALL(*radio_, setActionSent(testing::_))
+            .WillRepeatedly(testing::Return(Result::Success()));
+        EXPECT_CALL(*radio_, ClearActionSent())
+            .WillRepeatedly(testing::Return(Result::Success()));
+    }
+
+    /**
+     * @brief Lose the interrupt at the end of the frames sent from now on
+     *
+     * The frames still go on the air. Only StartSend() transmissions have
+     * such an interrupt.
+     *
+     * @param lose True to lose it
+     */
+    void SetLoseTransmitDone(bool lose) { lose_transmit_done_ = lose; }
+
+    /**
+     * @brief Make the radio one that can only send with Send()
+     *
+     * Read by the protocol when it starts.
+     *
+     * @param supported False for a radio without the interrupt at the end
+     *        of a frame
+     */
+    void SetSupportsStartSend(bool supported) {
+        supports_start_send_ = supported;
+    }
+
+    /**
+     * @brief The frame started with StartSend() has left the air
+     */
+    void TransmitDone() override {
+        if (lose_transmit_done_.load()) {
+            return;
+        }
+        transmit_done_flag_ = true;
+        radio_->NotifyProcessingTask();
     }
 
     ~RadioToNetworkAdapter() override {
@@ -1620,6 +1738,11 @@ class RadioToNetworkAdapter : public IRadioReceiver {
     std::atomic<loramesher::radio::RadioState> current_radio_state_{
         loramesher::radio::RadioState::kIdle};  ///< Track current radio state
     RadioConfig radio_config_;  ///< Radio configuration for ToA calculations
+    /// The interrupt flag of the end of a frame, as the radio holds it
+    std::atomic<bool> transmit_done_flag_{false};
+    /// Test switch: the interrupt of the end of a frame never comes
+    std::atomic<bool> lose_transmit_done_{false};
+    std::atomic<bool> supports_start_send_{true};
 };
 
 }  // namespace test

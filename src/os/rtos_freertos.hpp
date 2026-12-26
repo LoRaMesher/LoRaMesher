@@ -5,6 +5,7 @@
 #pragma once
 
 #include "config/system_config.hpp"
+#include "os/tick_conversion.hpp"
 
 #ifdef LORAMESHER_BUILD_ARDUINO
 
@@ -296,12 +297,15 @@ class RTOSFreeRTOS : public RTOS {
     }
 
     QueueResult WaitForNotify(uint32_t timeout) override {
-        if (timeout == MAX_DELAY) {
-            timeout = portMAX_DELAY;
-        }
+        // The timeout is in milliseconds, the RTOS waits in ticks
+        const TickType_t ticks_to_wait =
+            timeout == MAX_DELAY ? portMAX_DELAY
+                                 : static_cast<TickType_t>(MsToTicksRoundedUp(
+                                       timeout, configTICK_RATE_HZ));
 
         // Wait for notification from ISR
-        BaseType_t response = xTaskNotifyWait(pdTRUE, pdFALSE, NULL, timeout);
+        BaseType_t response =
+            xTaskNotifyWait(pdTRUE, pdFALSE, NULL, ticks_to_wait);
         if (response == pdPASS) {
             return QueueResult::kOk;
         } else {

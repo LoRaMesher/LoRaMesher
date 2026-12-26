@@ -84,6 +84,39 @@ class RadioLibRadio : public IRadio {
     Result Send(const uint8_t* data, size_t len) override;
 
     /**
+     * @brief Start a transmission and return while the frame is in the air
+     *
+     * The event callback gets a kTransmitted event from the radio task when
+     * the interrupt of the radio reports the end of the frame. When the
+     * interrupt does not come within the time on air plus
+     * kTransmitDoneMarginMs, the radio is put in standby and the callback
+     * gets a kTransmittedTimeout event. Until one of the two, the radio is
+     * transmitting: another StartSend() or Send() returns kBusyError, and a
+     * StartReceive() or Sleep() is kept and applied when the frame has left.
+     *
+     * @param data Pointer to data buffer
+     * @param len Length of data in bytes
+     * @return Result Success if the transmission started
+     */
+    Result StartSend(const uint8_t* data, size_t len) override;
+
+    /**
+     * @brief Whether the radio module in use can end a transmission by
+     *        interrupt
+     *
+     * @return bool True once a module that supports it is configured
+     */
+    bool SupportsStartSend() override;
+
+    uint32_t GetTransmitRemainingMs() override;
+
+    TransmitStats GetTransmitStats() const override;
+
+    /// Time allowed after the time on air of a frame for the interrupt of
+    /// the radio to report its end
+    static constexpr uint32_t kTransmitDoneMarginMs = 100;
+
+    /**
      * @brief Start the radio in receive mode
      * 
      * @return Result Success if receive mode was started successfully
@@ -346,6 +379,32 @@ class RadioLibRadio : public IRadio {
     void HandleInterrupt();
 
     /**
+     * @brief Ends a transmission whose interrupt did not come in time
+     *
+     * Called by the radio task when its wait ends without an interrupt.
+     * Does nothing while no transmission is in the air or before its
+     * deadline.
+     */
+    void HandleTransmitTimeout();
+
+    /**
+     * @brief Time the radio task waits for the next interrupt
+     *
+     * @return uint32_t Milliseconds to the deadline of the transmission in
+     *         the air, MAX_DELAY when there is none
+     */
+    uint32_t InterruptWaitMs() const;
+
+    /**
+     * @brief Leaves the transmit mode and reports the end of the frame
+     *
+     * The caller holds radio_mutex_.
+     *
+     * @param timed_out True when no interrupt reported the end
+     */
+    void CompleteTransmitLocked(bool timed_out);
+
+    /**
      * @brief Process radio events in a separate task
      * 
      * Task function to process radio events in a separate task to avoid blocking
@@ -405,6 +464,22 @@ class RadioLibRadio : public IRadio {
 
     // Mutex for thread safety
     std::mutex radio_mutex_;
+
+    /// True from StartSend() until the frame has left or timed out
+    std::atomic<bool> transmit_in_air_{false};
+    /// Time by which the interrupt of the transmission in the air is due
+    std::atomic<uint32_t> transmit_deadline_ms_{0};
+    /// State asked for while a frame was in the air. Requires radio_mutex_.
+    RadioState state_after_transmit_{RadioState::kIdle};
+    /// Whether state_after_transmit_ holds a request. Requires radio_mutex_.
+    bool has_state_after_transmit_{false};
+    /// A transmission ended and no state was asked for since. A wake of the
+    /// radio task in that time may belong to the frame that ended. Cleared
+    /// by StartReceive(), Sleep() and StartSend().
+    bool wake_after_transmit_ = false;
+    std::atomic<uint32_t> transmits_started_{0};
+    std::atomic<uint32_t> transmits_completed_{0};
+    std::atomic<uint32_t> transmits_timed_out_{0};
 
     AddressType local_address_{
         0};  ///< Local node address for task identification

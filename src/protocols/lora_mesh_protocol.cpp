@@ -589,6 +589,12 @@ void LoRaMeshProtocol::TrackOtherKindFrames() {
 
 Result LoRaMeshProtocol::SendOrKeepQueued(
     SlotAllocation::SlotType slot_type, MessagePtr stored) {
+    // The radio took a frame while this one waited for its start time: this
+    // one goes back to its queue for the node's next slot
+    if (TransmitStillInTheAir()) {
+        return message_queue_service_->RequeueMessage(slot_type,
+                                                      std::move(stored));
+    }
     // The frame leaves the queue as a message with full-size storage, so
     // its pre-send callback can write to it
     BaseMessage message = stored->ToBaseMessage();
@@ -751,6 +757,7 @@ Result LoRaMeshProtocol::Start() {
     DrainProtocolQueues();
     SetUpMessagePool();
     network_service_->ReserveWorkingMemory();
+    SelectTransmitMode();
 
     Result result = WireCallbacks();
     if (!result) {
@@ -864,6 +871,44 @@ void LoRaMeshProtocol::SetUpMessagePool() {
 
 MessagePoolStats LoRaMeshProtocol::GetMessagePoolStats() const {
     return message_pool_ ? message_pool_->GetStats() : MessagePoolStats{};
+}
+
+LoRaMeshProtocol::InterruptTransmitStats
+LoRaMeshProtocol::GetInterruptTransmitStats() const {
+    InterruptTransmitStats stats;
+    if (hardware_) {
+        const radio::TransmitStats radio_stats = hardware_->GetTransmitStats();
+        stats.started = radio_stats.started;
+        stats.completed = radio_stats.completed;
+        stats.timed_out = radio_stats.timed_out;
+    }
+    stats.deferred = transmits_deferred_.load(std::memory_order_relaxed);
+    return stats;
+}
+
+void LoRaMeshProtocol::SelectTransmitMode() {
+    const TransmitMode mode = config_.getTransmitMode();
+    const bool supported = hardware_->SupportsInterruptDrivenTransmit();
+    interrupt_driven_transmit_ = mode == TransmitMode::kInterruptDriven ||
+                                 (mode == TransmitMode::kAuto && supported);
+    if (mode == TransmitMode::kInterruptDriven && !supported) {
+        LOG_WARNING(
+            "Interrupt-driven transmit is forced, and the radio does "
+            "not report that it can end a transmission by interrupt");
+    } else if (mode == TransmitMode::kAuto && !supported) {
+        LOG_INFO(
+            "Transmit blocks the protocol task: the radio cannot end a "
+            "transmission by interrupt");
+    }
+    hardware_->SetInterruptDrivenTransmit(interrupt_driven_transmit_);
+}
+
+bool LoRaMeshProtocol::TransmitStillInTheAir() {
+    if (!interrupt_driven_transmit_ || !hardware_->IsTransmitting()) {
+        return false;
+    }
+    transmits_deferred_.fetch_add(1, std::memory_order_relaxed);
+    return true;
 }
 
 void LoRaMeshProtocol::RollbackStart() {
@@ -1804,8 +1849,11 @@ void LoRaMeshProtocol::ProcessRadioEvents() {
                 break;
             }
             case radio::RadioEventType::kTransmitted:
+            case radio::RadioEventType::kTransmittedTimeout:
                 // After TX in a listening window (subslotted or RX slot),
                 // return to RX to catch later transmissions in the slot.
+                // A transmission the radio never reported leaves the radio
+                // in the same state. The radio counts it.
                 SetRadioStateAfterEvent(
                     "Failed to set radio to receive after TX in listening "
                     "slot");
@@ -1961,6 +2009,12 @@ Result LoRaMeshProtocol::TrySendGuardedMessage(
     SlotAllocation::SlotType slot_type) {
     uint32_t guard_time_ms = config_.getGuardTime();
 
+    // The frame of the previous slot is still in the air: this slot's frame
+    // stays queued for the node's next slot
+    if (TransmitStillInTheAir()) {
+        return Result::Success();
+    }
+
     auto message = message_queue_service_->ExtractMessageOfType(slot_type);
     if (!message)
         return Result::Success();
@@ -1989,8 +2043,13 @@ Result LoRaMeshProtocol::TrySendGuardedMessage(
         return Result::Success();
     }
 
-    if (guard_time_ms > 0) {
-        GetRTOS().delay(guard_time_ms);
+    // The frame starts one guard time after the slot start, with the
+    // blocking and with the interrupt-driven transmit. The time this
+    // handler already took is part of the guard, not added to it.
+    const uint32_t wait_ms =
+        GuardWaitMs(guard_time_ms, superframe_service_->GetTimeInSlot());
+    if (wait_ms > 0) {
+        GetRTOS().delay(wait_ms);
     }
 
     if (security_engine_ &&
@@ -2040,6 +2099,13 @@ uint16_t LoRaMeshProtocol::ComputeSubslotIdentifier(
 Result LoRaMeshProtocol::TrySendSubslottedMessage(
     SlotAllocation::SlotType slot_type, const lora_mesh::SubslotConfig& config,
     uint16_t identifier) {
+    // A frame of an earlier slot may still be in the air. This slot's frame
+    // can go when that one ends before the subslot starts.
+    const bool frame_in_air =
+        interrupt_driven_transmit_ && hardware_->IsTransmitting();
+    const uint32_t air_remaining_ms =
+        frame_in_air ? hardware_->GetTransmitRemainingMs() : 0;
+
     auto message = message_queue_service_->ExtractMessageOfType(slot_type);
     if (!message)
         return Result::Success();
@@ -2069,6 +2135,13 @@ Result LoRaMeshProtocol::TrySendSubslottedMessage(
             (time_in_slot < subslot_timing.tx_start_offset_ms)
                 ? (subslot_timing.tx_start_offset_ms - time_in_slot)
                 : 0;
+
+        if (frame_in_air && air_remaining_ms >= subslot_delay) {
+            // The frame in the air ends at the subslot start or later
+            transmits_deferred_.fetch_add(1, std::memory_order_relaxed);
+            return message_queue_service_->RequeueMessage(slot_type,
+                                                          std::move(message));
+        }
 
         if (CanFitInSlot(msg_size, subslot_delay)) {
             use_subslot = true;
@@ -2324,6 +2397,13 @@ void LoRaMeshProtocol::SleepThroughSleepRun() {
     if (!result) {
         LOG_ERROR("Failed to set radio to sleep: %s",
                   result.GetErrorMessage().c_str());
+    }
+
+    // A frame still in the air keeps the MCU awake for this slot: the radio
+    // sleeps when the frame has left, and a later slot of the run sleeps
+    // the MCU
+    if (interrupt_driven_transmit_ && hardware_->IsTransmitting()) {
+        return;
     }
 
     // The MCU sleeps once per run of SLEEP slots, through the whole run: a

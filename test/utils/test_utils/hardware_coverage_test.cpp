@@ -3,6 +3,8 @@
  * @brief Unit tests for HardwareManager to increase code coverage
  */
 
+#include <atomic>
+
 #include <gmock/gmock.h>
 #include <gtest/gtest.h>
 #include <memory>
@@ -335,6 +337,75 @@ TEST_P(HardwareManagerSendTest, TheRadioGetsTheBytesOfSerialize) {
     EXPECT_EQ(pool->GetStats().events.high_water_mark, with_pool ? 1u : 0u);
     EXPECT_EQ(pool->GetStats().events.in_use, 0u);
     ::testing::Mock::VerifyAndClearExpectations(&mock);
+}
+
+TEST_F(HardwareManagerTest, InterruptDrivenSendStartsTheSameBytes) {
+    CreateAndInitialize();
+    ASSERT_TRUE(hardware_manager_->Start());
+
+    auto* radio =
+        dynamic_cast<radio::RadioLibRadio*>(hardware_manager_->getRadio());
+    ASSERT_NE(radio, nullptr);
+    auto& mock = radio::GetRadioLibMockForTesting(*radio);
+    std::vector<std::vector<uint8_t>> blocking;
+    std::vector<std::vector<uint8_t>> started;
+    EXPECT_CALL(mock, Send(::testing::_, ::testing::_))
+        .WillRepeatedly([&blocking](const uint8_t* data, size_t len) {
+            blocking.emplace_back(data, data + len);
+            return Result::Success();
+        });
+    EXPECT_CALL(mock, StartSend(::testing::_, ::testing::_))
+        .WillRepeatedly([&started](const uint8_t* data, size_t len) {
+            started.emplace_back(data, data + len);
+            return Result::Success();
+        });
+    EXPECT_CALL(mock, IsSendDone()).WillRepeatedly(::testing::Return(false));
+
+    std::atomic<int> transmitted_events{0};
+    hardware_manager_->setActionReceive([&transmitted_events](
+                                            radio::RadioEventPtr event) {
+        if (event && event->getType() == radio::RadioEventType::kTransmitted) {
+            transmitted_events++;
+        }
+    });
+
+    std::vector<uint8_t> payload(40);
+    for (size_t i = 0; i < payload.size(); i++) {
+        payload[i] = static_cast<uint8_t>(i * 3);
+    }
+    auto msg = BaseMessage::Create(0x1234, 0x5678, MessageType::DATA, payload);
+    ASSERT_TRUE(msg.has_value());
+
+    // The hardware reports what its radio can do
+    EXPECT_FALSE(hardware_manager_->SupportsInterruptDrivenTransmit());
+    EXPECT_CALL(mock, SupportsStartSend())
+        .WillRepeatedly(::testing::Return(true));
+    EXPECT_TRUE(hardware_manager_->SupportsInterruptDrivenTransmit());
+
+    // The default: the call returns with the frame sent and the event made
+    ASSERT_TRUE(hardware_manager_->SendMessage(*msg));
+    EXPECT_EQ(transmitted_events, 1);
+    EXPECT_FALSE(hardware_manager_->IsTransmitting());
+
+    // Interrupt driven: the call returns with the frame in the air and the
+    // event comes from the radio later
+    hardware_manager_->SetInterruptDrivenTransmit(true);
+    ASSERT_TRUE(hardware_manager_->SendMessage(*msg));
+    EXPECT_EQ(transmitted_events, 1);
+    EXPECT_EQ(hardware_manager_->GetTransmitStats().started, 1u);
+
+    ASSERT_EQ(blocking.size(), 1u);
+    ASSERT_EQ(started.size(), 1u);
+    EXPECT_EQ(started[0], blocking[0]);
+    EXPECT_EQ(started[0], *msg->Serialize());
+
+    // Both frames are in the duty cycle ledger
+    EXPECT_EQ(hardware_manager_->GetDutyCycleStatus().frames, 2u);
+
+    // The second frame is still in the air and the radio task asks the
+    // module about it whenever it runs. The task ends here, while the
+    // objects the expectations refer to exist.
+    hardware_manager_.reset();
 }
 
 INSTANTIATE_TEST_SUITE_P(MessagePool, HardwareManagerSendTest,
