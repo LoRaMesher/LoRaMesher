@@ -714,8 +714,11 @@ TEST_F(ByteOperationsTest, SerializerOverflowUint8) {
     ser.WriteUint8(0x01);  // ok
     ser.WriteUint8(0x02);  // ok — fills buffer
 
-    // Next write must throw
-    EXPECT_THROW(ser.WriteUint8(0x03), std::runtime_error);
+    // The next write is refused and the buffer keeps its content
+    EXPECT_NO_THROW(ser.WriteUint8(0x03));
+    EXPECT_TRUE(ser.HasOverflowed());
+    EXPECT_EQ(buf[0], 0x01);
+    EXPECT_EQ(buf[1], 0x02);
 }
 
 /**
@@ -726,7 +729,9 @@ TEST_F(ByteOperationsTest, SerializerOverflowUint16) {
     utils::ByteSerializer ser(buf.data(), buf.size());
 
     // A uint16 needs 2 bytes but buffer is only 1
-    EXPECT_THROW(ser.WriteUint16(0x1234), std::runtime_error);
+    EXPECT_NO_THROW(ser.WriteUint16(0x1234));
+    EXPECT_TRUE(ser.HasOverflowed());
+    EXPECT_EQ(buf[0], 0x00);
 }
 
 /**
@@ -737,7 +742,9 @@ TEST_F(ByteOperationsTest, SerializerOverflowUint32) {
     utils::ByteSerializer ser(buf.data(), buf.size());
 
     // A uint32 needs 4 bytes but buffer is only 3
-    EXPECT_THROW(ser.WriteUint32(0xDEADBEEF), std::runtime_error);
+    EXPECT_NO_THROW(ser.WriteUint32(0xDEADBEEF));
+    EXPECT_TRUE(ser.HasOverflowed());
+    EXPECT_EQ(buf, (std::array<uint8_t, 3>{}));
 }
 
 /**
@@ -748,8 +755,10 @@ TEST_F(ByteOperationsTest, SerializerOverflowWriteBytes) {
     utils::ByteSerializer ser(buf.data(), buf.size());
 
     const uint8_t src_data[] = {0x01, 0x02, 0x03};
-    // 3 bytes into a 2-byte buffer — must throw
-    EXPECT_THROW(ser.WriteBytes(src_data, 3), std::runtime_error);
+    // 3 bytes into a 2-byte buffer: refused as a whole
+    EXPECT_NO_THROW(ser.WriteBytes(src_data, 3));
+    EXPECT_TRUE(ser.HasOverflowed());
+    EXPECT_EQ(buf, (std::array<uint8_t, 2>{}));
 }
 
 /**

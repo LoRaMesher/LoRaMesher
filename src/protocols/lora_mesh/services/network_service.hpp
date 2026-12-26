@@ -528,6 +528,47 @@ class NetworkService : public INetworkService {
     uint8_t GetMyControlSlotIndex() const { return my_control_slot_index_; }
 
     /**
+     * @brief What a range check refused
+     */
+    enum class RangeCheckFailure : uint8_t {
+        /// Sync beacon whose schedule parameters contradict each other
+        kSyncBeacon = 0,
+        /// Join response for another network than the one asked, or accepted
+        /// join response without a control slot index a member can hold
+        kJoinResponse,
+        /// Saved resume state with a value outside what this node can hold
+        kResumeSnapshot,
+        kCount
+    };
+
+    /**
+     * @brief Number of frames or saved states a range check refused
+     *
+     * The counters start at 0 when the service is created and are never
+     * reset. A refused frame is dropped and changes no state.
+     *
+     * @param reason Which check
+     * @return Number of refusals since the service was created
+     */
+    uint32_t GetRangeCheckFailureCount(RangeCheckFailure reason) const {
+        return range_check_failures_[static_cast<size_t>(reason)].load(
+            std::memory_order_relaxed);
+    }
+
+    /**
+     * @brief Whether this node can resume the membership saved in @p snapshot
+     *
+     * Checks the snapshot as ResumeSnapshotCodec::IsValid() does, and its
+     * counts and indices against what this node can hold: the routes fit the
+     * routing table and the control slot index is one a member can hold. A
+     * refused snapshot is counted (RangeCheckFailure::kResumeSnapshot).
+     *
+     * @param snapshot Decoded resume snapshot
+     * @return true if ApplyResumeSnapshot() would not refuse its content
+     */
+    bool IsResumeSnapshotUsable(const storage::ResumeSnapshot& snapshot) const;
+
+    /**
      * @brief Consecutive superframes that ended without a sync beacon
      *        (members only)
      *
@@ -1860,6 +1901,26 @@ class NetworkService : public INetworkService {
 
     bool pending_slot_table_rebuild_ =
         false;  ///< Flag indicating slot table rebuild is deferred to next superframe boundary
+
+    /**
+     * @brief Whether @p index is a control slot index a member can hold
+     *
+     * Index 0 belongs to the Network Manager and 0xFF means unassigned. The
+     * control band of this node has max_network_nodes slots and follows the
+     * sync band of a network of @p network_depth hops in the slot table.
+     */
+    bool IsMemberControlSlotIndex(uint8_t index, uint8_t network_depth) const;
+
+    /// Count one refusal of a range check
+    void CountRangeCheckFailure(RangeCheckFailure reason) const {
+        range_check_failures_[static_cast<size_t>(reason)].fetch_add(
+            1, std::memory_order_relaxed);
+    }
+
+    /// Refusals of each range check since the service was created
+    mutable std::array<std::atomic<uint32_t>,
+                       static_cast<size_t>(RangeCheckFailure::kCount)>
+        range_check_failures_{};
 
     // Control slot assignment
     uint8_t my_control_slot_index_ =

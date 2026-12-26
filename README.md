@@ -50,6 +50,7 @@ You can join LoRaMesher's and LoRaChat's developers and users on **[Discord](htt
   - [Coverage](#profiling--code-coverage-llvm)
   - [XRay Profiling](#function-profiling-llvm-xray)
   - [Static Analysis](#static-analysis-clang-tidy)
+  - [CI Gates](#ci-gates)
   - [Network Stress Test](#network-stress-test)
 - [Contributing](#contributing)
 - [Protocol Design](#protocol-design)
@@ -1092,6 +1093,20 @@ Checks enabled: `clang-analyzer-*`, `bugprone-*`, `cppcoreguidelines-owning-memo
 
 ---
 
+### CI Gates
+
+The workflow `.github/workflows/hardening.yml` runs three jobs on every pull request. Each one is a script you can run locally after `pio pkg install -e test_native_profile`, which downloads RadioLib and GoogleTest:
+
+| Job | Command | Fails the pull request |
+|-----|---------|------------------------|
+| Warnings as errors | `bash scripts/check_warnings.sh` | yes: g++ compiles `src/` with `-Werror` for the warning classes that have no finding (`-Wall -Wextra -Wpedantic -Wshadow -Wformat=2 -Wnull-dereference -Wcast-align -Wduplicated-cond -Wlogical-op`) |
+| clang-tidy | `bash scripts/run_clang_tidy.sh --report-only` | no: the narrow check list of `scripts/clang-tidy-ci.yaml` is reported in the job summary |
+| Robustness replay | `bash test/fuzz/build.sh /tmp/lm-fuzz && bash test/fuzz/replay.sh /tmp/lm-fuzz` | yes, when a stored input outside `test/fuzz/known-failing.txt` makes a harness stop |
+
+The robustness harnesses and the rules for the stored inputs are described in [test/fuzz/README.md](test/fuzz/README.md).
+
+---
+
 ### Network Stress Test
 
 `test/protocols/lora_mesh/services/test_network_stress/` runs a simulated multi-hop mesh under mixed traffic and reports delivery, latency, queue depth and TDMA schedule alignment.
@@ -1196,6 +1211,10 @@ Run the full tests before pushing, they take several minutes but should pass bef
 ```bash
 pio test -e test_native -v"
 ```
+
+### Reporting a Security Problem
+
+Do not open a public issue. [SECURITY.md](SECURITY.md) explains how to report it in private.
 
 ### Conventions
 

@@ -99,7 +99,12 @@ BaseMessage GroupMessage::ToBaseMessage() const {
     size_t total_payload_size = kGroupFieldsSize + payload_.size();
 
     std::array<uint8_t, BaseMessage::kMaxPayloadSize> payload_buf{};
-    utils::ByteSerializer serializer(payload_buf.data(), total_payload_size);
+    if (total_payload_size > payload_buf.size()) {
+        LOG_ERROR("Group message payload too large: %zu > %zu",
+                  total_payload_size, payload_buf.size());
+        return BaseMessage(group_, source_, MessageType::DATA_GROUP, {});
+    }
+    utils::ByteSerializer serializer(payload_buf.data(), payload_buf.size());
 
     serializer.WriteUint16(kBroadcastAddress);  // next_hop
     serializer.WriteUint8(ttl_);
@@ -116,6 +121,12 @@ BaseMessage GroupMessage::ToBaseMessage() const {
 }
 
 std::optional<std::vector<uint8_t>> GroupMessage::Serialize() const {
+    if (GetTotalSize() > BaseMessage::kMaxSerializedSize) {
+        LOG_ERROR("Group message too large: %zu > %zu", GetTotalSize(),
+                  BaseMessage::kMaxSerializedSize);
+        return std::nullopt;
+    }
+
     std::vector<uint8_t> serialized(GetTotalSize());
     utils::ByteSerializer serializer(serialized);
 

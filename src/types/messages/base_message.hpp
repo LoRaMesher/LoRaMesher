@@ -82,6 +82,29 @@ class BaseMessage {
         std::span<const uint8_t> data, bool accept_protected);
 
     /**
+     * @brief Largest serialized frame: a base header and a full payload
+     */
+    static constexpr size_t kMaxSerializedSize =
+        BaseHeader::Size() + kMaxPayloadSize;
+
+    /**
+     * @brief Payload length a serialized frame announces, after checking it
+     *
+     * Reads the payload size field of the base header. The frame is refused
+     * when it is shorter than a base header or longer than
+     * kMaxSerializedSize, when it announces more payload bytes than it
+     * holds, and when it announces fewer than @p min_payload_size. Bytes
+     * after the announced payload are not part of the frame.
+     *
+     * @param data Raw bytes of the serialized frame
+     * @param min_payload_size Smallest payload the message type accepts
+     * @return std::optional<size_t> Announced payload length in bytes, or
+     *         std::nullopt when the frame is refused
+     */
+    static std::optional<size_t> AnnouncedPayloadSize(
+        std::span<const uint8_t> data, size_t min_payload_size = 0);
+
+    /**
      * @brief Constructor
      *
      * @param dest Destination address

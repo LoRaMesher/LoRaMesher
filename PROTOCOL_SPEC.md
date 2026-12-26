@@ -433,6 +433,8 @@ The Network Manager assigns each joining node a unique `control_slot_index` trac
 - Valid indices are `0 .. max_network_nodes - 1`, so a network holds at most `max_network_nodes` nodes, the NM included. When no index is free the NM answers `REJECTED`
 - Value `0xFF` indicates unassigned (used for non-ACCEPTED responses)
 
+**Receiver validation**: A joining node drops a response, whatever its status, whose `network_id` differs from the network of the beacon it answered with its request. It acts on an `ACCEPTED` response only when `control_slot_index` is one a member can hold: not 0 (the NM's index), not `0xFF`, below `max_network_nodes`, and inside the slot table after the sync band. Any other `ACCEPTED` response is dropped as a whole and counted. The node stays in JOINING and retries as if no response had arrived.
+
 This ensures collision-free CONTROL slot allocation, prevents index inflation on re-join, and recycles indices from departed nodes. Each node's CONTROL_TX slot position is: `sync_beacon_slots + control_slot_index`.
 
 **JOIN_RESPONSE Status Codes**:
@@ -639,6 +641,8 @@ From a beacon of type 0x46 a node reads only `network_id` and `network_manager` 
 **Forwarding**: a relay rebuilds the beacon and copies `ver_flags` and `config_hash` unchanged. It never forwards a beacon it refused.
 
 **Release 2.0.0**: a 2.0.0 node has no handler for type 0x41. It logs an unknown message type and changes no state, so it does not see a 3.0.0 network and a 3.0.0 node does not join a 2.0.0 network. A node that hears only refused beacons still creates its own network after the discovery timeout, as it does when it hears nothing. Frames other than the beacon carry no version.
+
+**Receiver validation**: A node discards a received beacon as a whole, adopting none of its fields, when `slot_duration_ms` is 0, when `network_manager` is 0 or the broadcast address, when `max_hops` exceeds the protocol hop limit (16), when `hop_count` exceeds `max_hops`, when `total_slots` exceeds the largest superframe the node can schedule (Section 5.1), or when `total_slots` is non-zero and smaller than `max_hops + 1 + node_count`, the sync band and the control band the beacon itself announces. Every bound comes from the beacon or from a fixed size, none from the `SlotConfig` of the receiver. A discarded beacon is counted.
 
 #### 3.2.5 NM Election Messages
 ```cpp
@@ -1128,6 +1132,8 @@ A node that finds a resume snapshot at boot and cannot erase it does not resume 
 - A key must not be installed a second time. The record of a node keeps the terms of one key only, so under an earlier key the node starts at a random term and a random boot number again, and frames recorded under that key can carry valid times again. The same holds after the store was erased.
 - A renewal is answered only by a node that is nearer to the manager. A member whose neighbours are all at its own distance or further gets no renewal and joins again at the end of its budget.
 - A node that sleeps on a clock worse than the condition of Section 3.4.3.1 cannot use the mode. A node behind neighbours that deep-sleep cannot join or renew.
+
+**Length checks of a parser.** A frame is refused when it is shorter than the BaseHeader, when `payload_size` announces more bytes than follow the header, and when `payload_size` is smaller than the fixed fields of its message type. The typed parsers that take a byte vector also refuse a vector longer than 261 bytes (the 6-byte BaseHeader and a 255-byte payload). Bytes after the announced payload are not part of the frame and are ignored. A message is built or parsed only when its payload fits in 255 bytes, so converting it to a `BaseMessage` or serializing it always stays within the frame.
 
 ---
 
@@ -1975,7 +1981,10 @@ slot table (6 bytes per slot) and its saved schedule (5 bytes per slot). A
 node discards a sync beacon that announces more slots than it can schedule,
 so a network with a larger superframe needs every node built with a limit
 that holds it. When the active bands alone exceed the superframe, the tail of
-the layout is cut off and a warning is logged.
+the layout is cut off and a warning is logged. A node that follows a manager
+takes `total_slots` as announced, also when it is below its own
+`min_superframe_slots`: its slot table never holds more slots than the
+superframe.
 
 `LoRaMeshProtocolConfig::Validate()` rejects slot parameters no network can
 use: `default_data_slots = 0`, `max_network_nodes < 2`,
@@ -2719,7 +2728,10 @@ Eight unicast messages of 239 bytes, the most a node can have open, add 2 144 by
 window with all 254 responders adds up to 788 bytes. When the store refuses a snapshot because it
 is too large, the node does not deep-sleep in that SLEEP run and keeps its state. A snapshot that
 is truncated, fails the CRC, has another magic or version, or is inconsistent is rejected and the
-node starts cold.
+node starts cold. Inconsistent includes a control slot index of 0 or `0xFF` and a slot table with
+more slots than the saved superframe. A snapshot with a control slot index at or above
+`max_network_nodes`, or with more routes than `max_network_nodes`, does not fit the node that
+reads it: it is rejected as a whole and the node starts cold.
 
 **Waking.** `Start()` reads the store once. From the persistent clock (`esp_rtc_get_time_us()` on
 ESP32) it takes the time slept, corrected by the learned clock error. If the node wakes at most
@@ -3676,6 +3688,20 @@ The LoRa PHY ceiling is 255 bytes. LoRaMesher additionally selects an **SF-deriv
 - **Transmission Failure**: Message send failed
 - **Reception Corruption**: Received message corrupted
 - **Resource Exhaustion**: Memory or buffer overflow
+
+#### 8.1.4 Range Checks of Received Values
+
+A handler checks every index and count of a frame against what the frame itself announces,
+against fixed table sizes and against the slot table, before it changes any state. A frame that
+fails is dropped as a whole, the handler returns an error, and a counter is incremented. No log
+line is written above debug level. The same checks apply to a saved resume snapshot.
+`NetworkService::GetRangeCheckFailureCount()` returns the count per check:
+
+| Counter | Refused |
+|---------|---------|
+| `kSyncBeacon` | Sync beacon that fails the receiver validation of Section 3.2.4 |
+| `kJoinResponse` | Join response for another network than the one asked, or `ACCEPTED` join response without a control slot index a member can hold |
+| `kResumeSnapshot` | Resume snapshot with a value outside what the node can hold |
 
 ### 8.2 Error Recovery Mechanisms
 

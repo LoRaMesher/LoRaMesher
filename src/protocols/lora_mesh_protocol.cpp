@@ -1245,6 +1245,13 @@ LoRaMeshProtocol::StartMode LoRaMeshProtocol::RestoreState() {
             LOG_WARNING("Saved resume state is invalid: cold start");
             return StartMode::kCold;
         }
+        // A snapshot with a value outside what this node can hold is not
+        // trusted in any part
+        if (!network_service_->IsResumeSnapshotUsable(*resume)) {
+            LOG_WARNING(
+                "Saved resume state does not fit this node: cold start");
+            return StartMode::kCold;
+        }
         if (ResumeAfterDeepSleep(*resume)) {
             network_service_->ResumeOpenReliableMessages(*resume);
             return StartMode::kResumed;

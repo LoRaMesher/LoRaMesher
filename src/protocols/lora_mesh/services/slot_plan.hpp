@@ -47,7 +47,8 @@ struct SlotPlan {
     /// Superframe size the layout asks for
     SlotCount total_superframe_slots = 0;
     SlotCount sleep_slots = 0;
-    /// Slots of the slot table: never fewer than the announced superframe
+    /// Slots of the slot table: the announced superframe on a node that
+    /// follows one, never fewer than it on the creator
     SlotCount slot_count = 0;
     uint32_t tx_time_ms = 0;
     float actual_tx_duty_cycle = 0.0f;
@@ -60,7 +61,8 @@ struct SlotPlan {
  *
  * The creator of the network sizes the superframe from its duty cycle, the
  * sleep fraction and the churn margin. Every other node takes the announced
- * size. No result exceeds kMaxSuperframeSlots.
+ * size as it is, also when it is below its own min_superframe_slots. No
+ * result exceeds kMaxSuperframeSlots.
  *
  * @param input Layout parameters and network state
  * @return SlotPlan Band sizes and superframe length
