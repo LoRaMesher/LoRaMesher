@@ -251,8 +251,8 @@ bookkeeping around them (the verdict of each entry, the counts the manager
 announced last, the two settings): 1.3 kB of flash on an ESP32 and about
 300 bytes of RAM per node for the copy of the routing frame sent last.
 
-At INFO the lines add 4.9 kB of flash on an ESP32 (570883 to 575831 bytes
-for `examples/simple_example`, measured with every entry listed).
+At INFO the lines add 5.0 kB of flash on an ESP32 (570883 to 575887 bytes
+for `examples/simple_example`).
 
 With the lines compiled in and switched off at run time, each place costs one
 test of the switch.
@@ -262,7 +262,11 @@ With the lines on:
 - No heap allocation. The lines are built in a 640 byte buffer on the stack
   of the protocol task with integer formatting only. On an ESP32 the
   deepest path, a table dump after a transmission, uses 1.3 kB of that
-  stack, and a received frame uses 0.7 kB.
+  stack, and a received frame uses 0.8 kB. The level does not change this:
+  the buffer is the same whether `RT_RX` lists every entry or a few. On the
+  host build the protocol task is 0.6 kB deeper when it writes a routing
+  line than when it writes a packet line, and 0.3 kB less deep than at the
+  deepest other line it writes.
 - The entries of a routing frame are copied (10 bytes each) when the frame is
   built. `RT_TX`, `RT_TABLE` and `NM_COUNTS` are written after the radio call
   returned, so they do not delay the start of a transmission. `RT_RX` is
