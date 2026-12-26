@@ -177,6 +177,51 @@ jobs:
         retention-days: 14
         if-no-files-found: ignore
 
+  # The host suites built with C++ exceptions off (environment
+  # test_native_no_exceptions): the library, the test doubles, the tests and
+  # GoogleTest. Every suite except the five longest ones.
+  no-exceptions:
+    name: Tests without exceptions
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    steps:
+    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+    - name: Set up Python
+      uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+      with:
+        python-version: '3.x'
+
+    - name: Install PlatformIO
+      run: |
+        python -m pip install --upgrade pip
+        pip install platformio==6.1.19
+
+    - name: Install LLVM 18
+      run: |
+        sudo apt-get update -q
+        sudo apt-get install -y llvm-18 clang-18 ccache
+
+    - name: Restore compiler cache
+      uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: ~/.cache/ccache
+        key: ccache-test-native-no-exceptions-${{ github.sha }}
+        restore-keys: ccache-test-native-no-exceptions-
+
+    - name: Run the suites without exceptions
+      run: LM_ENV=test_native_no_exceptions bash scripts/lmtest.sh fast
+
+    - name: Upload the logs of the run
+      if: failure()
+      uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+      with:
+        name: no-exceptions-test-logs
+        path: .pio/lmtest/last/
+        include-hidden-files: true
+        retention-days: 14
+        if-no-files-found: ignore
+
   # Gathers the 4 shards: one summary, one coverage report, and the result
   # of the required check.
   build:
