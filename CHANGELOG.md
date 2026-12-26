@@ -374,6 +374,7 @@ Other changes:
   build with `LOGGER_DISABLE_COLORS`, which had no line end.
 
 ### Added
+- **Room for the bulk transfer of release 3.1.** The message types `0x51` to `0x54` (`0xD9` to `0xDC` with a network key) are reserved for session offer, session answer, bulk data and bulk acknowledge. This release sends none of them. A node that receives one drops it at the radio, counts it in `ProtectedFrameDrops::reserved_type` and does not forward it. Bit `0x02` of the capabilities byte is `NodeCapabilities::BULK_TRANSFER`: no node of this release announces it, and every node passes the capabilities byte of another node on unchanged. PROTOCOL_SPEC.md, Section 3.1.3, has the rule a 3.1 node follows towards a 3.0.0 node.
 - Two halves of one network heal. A network that splits elects a second
   manager in the half that lost the first one. When the halves hear each
   other again every node orders the two managers by what their sync

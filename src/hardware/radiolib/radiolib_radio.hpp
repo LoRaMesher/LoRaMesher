@@ -213,7 +213,8 @@ class RadioLibRadio : public IRadio {
     }
 
     ProtectedFrameDrops GetProtectedFrameDrops() const override {
-        return {protected_refused_.load(), protected_malformed_.load()};
+        return {protected_refused_.load(), protected_malformed_.load(),
+                reserved_type_dropped_.load()};
     }
 
     /**
@@ -445,6 +446,8 @@ class RadioLibRadio : public IRadio {
     std::atomic<uint32_t> protected_refused_{0};
     /// Protected frames of a wrong length dropped while they are accepted
     std::atomic<uint32_t> protected_malformed_{0};
+    /// Frames of a type reserved for a later release, dropped
+    std::atomic<uint32_t> reserved_type_dropped_{0};
 
     // Message queue for received data
     os::QueueHandle_t receive_queue_{nullptr};  // Queue for radio events

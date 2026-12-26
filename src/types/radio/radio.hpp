@@ -27,6 +27,10 @@ struct ProtectedFrameDrops {
     /// Protected frames of a wrong length or with a reserved bit, dropped
     /// while such frames are accepted
     uint32_t malformed = 0;
+    /// Frames of a type reserved for a later release
+    /// (message_type::IsReservedBulkType), plain or with a tag. They are
+    /// not part of the two counts above.
+    uint32_t reserved_type = 0;
 };
 
 /**

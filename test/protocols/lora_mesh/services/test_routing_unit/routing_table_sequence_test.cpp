@@ -20,7 +20,9 @@
 #include <vector>
 
 #include "protocols/lora_mesh/routing/distance_vector_routing_table.hpp"
+#include "types/configurations/protocol_configuration.hpp"
 #include "types/messages/loramesher/routing_table_entry.hpp"
+#include "types/node_capabilities.hpp"
 #include "types/protocols/lora_mesh/network_node_route.hpp"
 
 namespace loramesher {
@@ -103,6 +105,50 @@ TEST_F(RoutingTableSequenceTest,
     const auto entries = table_->GetRoutingEntries(0);
     ASSERT_EQ(entries.size(), 1u);
     EXPECT_EQ(entries[0].sequence, 42);
+}
+
+/**
+ * A node keeps every capability bit another node announces and passes the
+ * byte on as it came, also the bits it has no meaning for. Bit 0x02 is
+ * reserved for the bulk transfer of a later release.
+ */
+TEST_F(RoutingTableSequenceTest, CapabilityBitsOfOtherNodesAreCarriedOn) {
+    const uint8_t announced =
+        NodeCapabilities::GATEWAY | NodeCapabilities::BULK_TRANSFER | 0xA0;
+    RoutingTableEntry entry = Entry(kRemote, 1, 5);
+    entry.capabilities = announced;
+    ASSERT_TRUE(Receive(kNeighborA, 1, {entry}));
+    EXPECT_EQ(Node(kRemote).routing_entry.capabilities, announced);
+
+    bool carried = false;
+    for (const RoutingTableEntry& sent : table_->GetRoutingEntries(0)) {
+        if (sent.destination == kRemote) {
+            carried = true;
+            EXPECT_EQ(sent.capabilities, announced);
+        }
+    }
+    EXPECT_TRUE(carried);
+
+    // The byte survives the frame as well
+    const auto frame = table_->GetNextBroadcastFrame(kLocal, 4, 44);
+    bool in_frame = false;
+    for (const RoutingTableEntry& sent : frame.entries) {
+        if (sent.destination == kRemote) {
+            in_frame = true;
+            EXPECT_EQ(sent.capabilities, announced);
+        }
+    }
+    EXPECT_TRUE(in_frame);
+}
+
+TEST(NodeCapabilitiesTest, ANodeOfThisReleaseNeverAnnouncesBulkTransfer) {
+    EXPECT_EQ(NodeCapabilities::BULK_TRANSFER, 0x02);
+    LoRaMeshProtocolConfig config(0x1000);
+    EXPECT_EQ(config.getNodeCapabilities() & NodeCapabilities::BULK_TRANSFER,
+              0);
+    config.setNodeCapabilities(NodeCapabilities::GATEWAY |
+                               NodeCapabilities::BULK_TRANSFER);
+    EXPECT_EQ(config.getNodeCapabilities(), NodeCapabilities::GATEWAY);
 }
 
 TEST_F(RoutingTableSequenceTest, EntryWithANewSequenceRefreshesTheRoute) {

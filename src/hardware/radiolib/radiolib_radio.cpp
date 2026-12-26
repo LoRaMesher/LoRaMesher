@@ -692,6 +692,17 @@ void RadioLibRadio::HandleInterrupt() {
     const bool is_protected =
         static_cast<size_t>(length) > kTypeOffset &&
         message_type::IsProtectedType(rx_buffer_[kTypeOffset]);
+    // A frame of a type a later release will use is dropped here, so it
+    // never reaches the protocol and is never forwarded
+    if (static_cast<size_t>(length) > kTypeOffset &&
+        message_type::IsReservedBulkType(rx_buffer_[kTypeOffset])) {
+        ++reserved_type_dropped_;
+        LOG_DEBUG("Dropped a frame of the reserved type 0x%02X",
+                  rx_buffer_[kTypeOffset]);
+        current_module_->StartReceive();
+        lock.unlock();
+        return;
+    }
     if (is_protected && !accept_protected) {
         ++protected_refused_;
         LOG_DEBUG("Dropped a frame with an authentication tag");

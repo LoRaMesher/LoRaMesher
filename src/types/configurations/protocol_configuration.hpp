@@ -16,6 +16,7 @@
 #include "types/configurations/radio_configuration.hpp"
 #include "types/configurations/slot_config.hpp"
 #include "types/messages/base_message.hpp"
+#include "types/node_capabilities.hpp"
 #include "types/power/power_types.hpp"
 #include "types/protocols/lora_mesh/subslot_config.hpp"
 #include "types/protocols/protocol.hpp"
@@ -685,10 +686,14 @@ class LoRaMeshProtocolConfig : public BaseProtocolConfig {
     /**
      * @brief Set the node capabilities bitmap
      *
+     * NodeCapabilities::BULK_TRANSFER is reserved for a later release
+     * and is cleared here: a node of this release never announces it.
+     *
      * @param capabilities Node capabilities flags
      */
     void setNodeCapabilities(uint8_t capabilities) {
-        node_capabilities_ = capabilities;
+        node_capabilities_ = static_cast<uint8_t>(
+            capabilities & ~NodeCapabilities::BULK_TRANSFER);
     }
 
     /**

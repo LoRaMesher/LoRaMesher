@@ -366,6 +366,13 @@ enum class MessageType : uint8_t {
     SLOT_ALLOCATION = 0x45, // 0100 0101: Slot allocation response
     SYNC_BEACON_LEGACY = 0x46,  // 0100 0110: Sync beacon of release 2.0.0. Never sent, refused when received
     NM_CLAIM = 0x47,     // 0100 0111: Broadcast during NM election to claim the Network Manager role
+
+    // Bulk transfer (0x5x): reserved for release 3.1, never sent by 3.0.0 (Section 3.1.3)
+    BULK_MSG = 0x50,            // 0101 xxxx: Bulk transfer category
+    BULK_SESSION_OFFER = 0x51,  // 0101 0001: Reserved
+    BULK_SESSION_ANSWER = 0x52, // 0101 0010: Reserved
+    BULK_DATA = 0x53,           // 0101 0011: Reserved
+    BULK_ACK = 0x54,            // 0101 0100: Reserved
 };
 ```
 
@@ -382,6 +389,25 @@ if (main_type == MessageType::SYSTEM_MSG) {
 **Systematic Extension**: New message types can be added systematically within existing categories or by creating new categories.
 
 **Protocol Evolution**: Of the 256 values of the type byte, 16 are defined. The validity check (`message_type::IsValidType`) accepts 60: the four categories `0x1x` to `0x4x` with subtypes 1 to 15. A new subtype in one of these categories passes the check as it is and is dropped by nodes that have no handler for it. A new category, or subtype 0, needs a change of the check on every node.
+
+#### 3.1.3 Types Reserved for Bulk Transfer
+
+Release 3.1 is planned to add a bulk transfer mode: sessions between two nodes that send images, firmware and files with radio settings of their own. Release 3.0.0 sends none of its frames. It reserves the room so that 3.1 nodes can run in a network that still has 3.0.0 nodes.
+
+| Type | Plain | With a network key | Meaning in 3.1 |
+|------|-------|--------------------|----------------|
+| `BULK_SESSION_OFFER` | `0x51` | `0xD9` | A node offers a session |
+| `BULK_SESSION_ANSWER` | `0x52` | `0xDA` | The other node accepts or refuses |
+| `BULK_DATA` | `0x53` | `0xDB` | A block of the transfer |
+| `BULK_ACK` | `0x54` | `0xDC` | Which blocks arrived |
+
+The form with a key is the plain value with the protected bit `0x80` and the encrypted bit `0x08`, as for every type.
+
+**What a 3.0.0 node does with one.** Its radio layer drops the frame before it reaches the protocol, whatever the destination and with or without a key. The node does not answer, does not forward the frame and does not log above DEBUG. It counts the frame in `ProtectedFrameDrops::reserved_type` (`IHardwareManager::GetProtectedFrameDrops()`). `IsValidType()` refuses the four values, so a 3.0.0 node cannot build or send such a frame.
+
+**Capability bit.** Bit `0x02` of the capabilities byte of a routing table entry (Section 3.2.3) is `BULK_TRANSFER`. A 3.0.0 node never sets it for itself: `setNodeCapabilities()` clears it. Every node stores the capabilities byte another node announces and passes it on in its own routing frames as it came, all eight bits, so the bit of a 3.1 node reaches every node of the network through 3.0.0 nodes.
+
+**Rule for a 3.1 node.** A 3.1 node must not open a session with a node that does not announce `BULK_TRANSFER`, and must not send a bulk frame that such a node would have to forward. A route for bulk frames therefore needs the bit on every hop. Towards 3.0.0 nodes a 3.1 node behaves as a 3.0.0 node. A node whose capabilities are not known yet (byte 0, Section 3.2.3) counts as not capable.
 
 ### 3.2 Core Message Types
 
