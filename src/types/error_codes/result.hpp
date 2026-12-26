@@ -42,14 +42,9 @@ class Result {
     * 
     * @param code The error code
     */
-    explicit Result(LoraMesherErrorCode code) {
-        if (code == LoraMesherErrorCode::kSuccess) {
-            has_errors_ = false;
-            return;
-        }
-        AddError(code, LoraMesherErrorCategory::GetInstance().message(
-                           static_cast<int>(code)));
-    }
+    explicit Result(LoraMesherErrorCode code)
+        : has_errors_(code != LoraMesherErrorCode::kSuccess),
+          single_code_(code) {}
 
     /**
     * @brief Construct a new Result with a single error and custom message
@@ -57,7 +52,7 @@ class Result {
     * @param code The error code
     * @param message Custom error message
     */
-    Result(LoraMesherErrorCode code, std::string message) : has_errors_(true) {
+    Result(LoraMesherErrorCode code, std::string message) : has_errors_(false) {
         AddError(code, std::move(message));
     }
 
@@ -74,7 +69,10 @@ class Result {
     * @return LoraMesherErrorCode The error code
     */
     LoraMesherErrorCode getErrorCode() const {
-        return has_errors_ ? errors_[0].code : LoraMesherErrorCode::kSuccess;
+        if (!has_errors_) {
+            return LoraMesherErrorCode::kSuccess;
+        }
+        return errors_.empty() ? single_code_ : errors_[0].code;
     }
 
     /**
@@ -84,6 +82,9 @@ class Result {
     */
     std::vector<LoraMesherErrorCode> GetAllErrorCodes() const {
         std::vector<LoraMesherErrorCode> codes;
+        if (HoldsSingleCode()) {
+            codes.push_back(single_code_);
+        }
         for (const auto& error : errors_) {
             codes.push_back(error.code);
         }
@@ -98,6 +99,9 @@ class Result {
     std::string GetErrorMessage() const {
         if (!has_errors_) {
             return "Success";
+        }
+        if (HoldsSingleCode()) {
+            return DefaultMessage(single_code_);
         }
         std::string combined;
         for (size_t i = 0; i < errors_.size(); ++i) {
@@ -116,6 +120,7 @@ class Result {
     * @param message The error message
     */
     void AddError(LoraMesherErrorCode code, std::string message) {
+        StoreSingleCodeInList();
         has_errors_ = true;
         errors_.emplace_back(code, std::move(message));
     }
@@ -127,6 +132,9 @@ class Result {
     * @return bool True if the error code is present
     */
     bool HasError(LoraMesherErrorCode code) const {
+        if (HoldsSingleCode()) {
+            return single_code_ == code;
+        }
         for (const auto& error : errors_) {
             if (error.code == code) {
                 return true;
@@ -140,7 +148,9 @@ class Result {
     * 
     * @return size_t Number of errors
     */
-    size_t GetErrorCount() const { return errors_.size(); }
+    size_t GetErrorCount() const {
+        return HoldsSingleCode() ? 1 : errors_.size();
+    }
 
     /**
     * @brief Merge another result's errors into this one
@@ -149,7 +159,12 @@ class Result {
     */
     void MergeErrors(const Result& other) {
         if (!other.IsSuccess()) {
+            StoreSingleCodeInList();
             has_errors_ = true;
+            if (other.HoldsSingleCode()) {
+                errors_.emplace_back(other.single_code_,
+                                     DefaultMessage(other.single_code_));
+            }
             errors_.insert(errors_.end(), other.errors_.begin(),
                            other.errors_.end());
         }
@@ -200,7 +215,26 @@ class Result {
     }
 
    private:
+    /// Text of the error category for a code
+    static std::string DefaultMessage(LoraMesherErrorCode code) {
+        return LoraMesherErrorCategory::GetInstance().message(
+            static_cast<int>(code));
+    }
+
+    /// True for a result made from one error code alone. Such a result
+    /// keeps the code in place and holds no heap memory.
+    bool HoldsSingleCode() const { return has_errors_ && errors_.empty(); }
+
+    /// Moves a code kept in place to the list, before the list grows
+    void StoreSingleCodeInList() {
+        if (HoldsSingleCode()) {
+            errors_.emplace_back(single_code_, DefaultMessage(single_code_));
+        }
+    }
+
     bool has_errors_;  ///< Flag indicating if there are any errors
+    /// The error of a result made from a code alone
+    LoraMesherErrorCode single_code_ = LoraMesherErrorCode::kSuccess;
     std::vector<ErrorInfo> errors_;  ///< List of errors
 };
 

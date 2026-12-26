@@ -127,6 +127,16 @@ TEST(SlotPlanTest, MemberTakesTheAnnouncedSuperframe) {
     EXPECT_FLOAT_EQ(plan.actual_tx_duty_cycle, 0.0f);
 }
 
+TEST(SlotPlanTest, MemberFollowsAnAnnouncedSuperframeBelowItsOwnMinimum) {
+    // 3 sync + 3 control + 6 data + 6 discovery in a 15-slot superframe
+    const SlotPlan plan = ComputeSlotPlan(MemberInput(3, 2, 15));
+
+    ASSERT_LT(15u, kMinSuperframeSlots);
+    EXPECT_EQ(plan.total_superframe_slots, 15u);
+    EXPECT_EQ(plan.slot_count, 15u);
+    EXPECT_TRUE(plan.active_band_truncated);
+}
+
 TEST(SlotPlanTest, MemberWithoutABeaconUsesTheSmallestSuperframe) {
     const SlotPlan plan = ComputeSlotPlan(MemberInput(1, 0, 0));
 

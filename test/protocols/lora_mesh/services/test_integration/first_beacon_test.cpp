@@ -302,7 +302,9 @@ TEST_F(FirstBeaconTests, WarmRestartedManagerSendsFirstBeaconWhenItResumes) {
 /**
  * @brief A member elected after the Network Manager vanished keeps the
  * schedule of the network: its first SYNC_BEACON goes out within one
- * superframe, in slot 0, and the following ones a superframe apart.
+ * superframe, in slot 0, and the next one a superframe later. Bit 0 of the
+ * member's address is 0, so it does not listen for another manager in its
+ * second superframe.
  */
 TEST_F(FirstBeaconTests, ElectedSuccessorSendsFirstBeaconWithinOneSuperframe) {
     auto& manager = CreateNode("Manager", 0x1001, NodeRole::NETWORK_MANAGER);

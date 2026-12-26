@@ -175,7 +175,8 @@ class CustomProtocolConfig : public BaseProtocolConfig {
 TEST_F(ProtocolConfigWrapperTest, DefaultIsLoRaMesh) {
     ProtocolConfig cfg;
     EXPECT_EQ(cfg.getProtocolType(), protocols::ProtocolType::kLoraMesh);
-    EXPECT_NO_THROW(cfg.getLoRaMeshConfig());
+    EXPECT_NE(cfg.tryGetLoRaMeshConfig(), nullptr);
+    EXPECT_EQ(&cfg.getLoRaMeshConfig(), cfg.tryGetLoRaMeshConfig());
 }
 
 TEST_F(ProtocolConfigWrapperTest, CreateDefaultIsValid) {
@@ -553,7 +554,7 @@ TEST_F(ProtocolConfigWrapperTest, CopyConstructorOtherTypeKeepsTheType) {
 
     ProtocolConfig copy(original);
     EXPECT_EQ(copy.getProtocolType(), protocols::ProtocolType::kCustomProtocol);
-    EXPECT_THROW(copy.getLoRaMeshConfig(), std::bad_cast);
+    EXPECT_EQ(copy.tryGetLoRaMeshConfig(), nullptr);
 }
 
 TEST_F(ProtocolConfigWrapperTest, CopyAssignmentOtherTypeKeepsTheType) {
@@ -563,7 +564,7 @@ TEST_F(ProtocolConfigWrapperTest, CopyAssignmentOtherTypeKeepsTheType) {
     assigned = original;
     EXPECT_EQ(assigned.getProtocolType(),
               protocols::ProtocolType::kCustomProtocol);
-    EXPECT_THROW(assigned.getLoRaMeshConfig(), std::bad_cast);
+    EXPECT_EQ(assigned.tryGetLoRaMeshConfig(), nullptr);
 }
 
 TEST_F(ProtocolConfigWrapperTest, CopyConstructorLoRaMesh) {
@@ -637,9 +638,15 @@ TEST_F(ProtocolConfigWrapperTest, ConstructFromUniquePtrLoRaMesh) {
     EXPECT_EQ(cfg.getLoRaMeshConfig().getMaxHops(), 11u);
 }
 
-TEST_F(ProtocolConfigWrapperTest, GetLoRaMeshConfigThrowsForAnotherType) {
+TEST_F(ProtocolConfigWrapperTest, GetLoRaMeshConfigForAnotherType) {
     ProtocolConfig cfg(std::make_unique<CustomProtocolConfig>());
-    EXPECT_THROW(cfg.getLoRaMeshConfig(), std::bad_cast);
+    EXPECT_EQ(cfg.tryGetLoRaMeshConfig(), nullptr);
+
+    // The reference form gives a default LoRaMesh configuration
+    const LoRaMeshProtocolConfig defaults;
+    const LoRaMeshProtocolConfig& fallback = cfg.getLoRaMeshConfig();
+    EXPECT_EQ(fallback.getMaxHops(), defaults.getMaxHops());
+    EXPECT_EQ(fallback.getNodeAddress(), defaults.getNodeAddress());
 }
 
 TEST_F(ProtocolConfigWrapperTest, ValidateReturnsEmptyForDefault) {
@@ -822,6 +829,28 @@ TEST_F(LoRaMeshConfigTest,
  * compiling when a member is added. The new member then gets its name here,
  * its line below and its comparison in SlotConfig::operator==.
  */
+TEST_F(LoRaMeshConfigTest, MessagePoolIsOnUnlessTurnedOff) {
+    LoRaMeshProtocolConfig config;
+    EXPECT_TRUE(config.getMessagePoolEnabled());
+    EXPECT_EQ(config.getMessagePoolBlocks(), 0u);
+
+    config.setMessagePoolEnabled(false);
+    EXPECT_FALSE(config.getMessagePoolEnabled());
+}
+
+TEST_F(LoRaMeshConfigTest, TransmitModeSetters) {
+    LoRaMeshProtocolConfig config;
+    // The radio decides unless a mode is forced
+    EXPECT_EQ(config.getTransmitMode(), TransmitMode::kAuto);
+
+    config.setInterruptDrivenTransmit(true);
+    EXPECT_EQ(config.getTransmitMode(), TransmitMode::kInterruptDriven);
+    config.setTransmitModeAuto();
+    EXPECT_EQ(config.getTransmitMode(), TransmitMode::kAuto);
+    config.setInterruptDrivenTransmit(false);
+    EXPECT_EQ(config.getTransmitMode(), TransmitMode::kBlocking);
+}
+
 TEST(SlotConfigTest, EqualityComparesEveryMember) {
     const SlotConfig base;
     SlotConfig probe;

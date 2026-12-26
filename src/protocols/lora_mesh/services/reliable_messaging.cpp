@@ -53,6 +53,13 @@ reliability::Host ReliableMessaging::BuildReliableHost() {
     return host;
 }
 
+MessagePtr ReliableMessaging::NewMessage(BaseMessage&& message) const {
+    if (host_.new_message) {
+        return host_.new_message(std::move(message));
+    }
+    return NewHeapMessage(std::move(message));
+}
+
 uint32_t ReliableMessaging::NowMs() const {
     return host_.now_ms ? host_.now_ms() : 0u;
 }
@@ -192,8 +199,8 @@ Result ReliableMessaging::SendGroup(AddressType group,
 
     message_cache_.Record(host_.node_address, seq, NowMs());
 
-    auto group_msg = GroupMessage::Create(group, host_.node_address, ttl,
-                                          /*flags=*/0, seq, data);
+    auto group_msg = GroupMessage::Build(group, host_.node_address, ttl,
+                                         /*flags=*/0, seq, data);
     if (!group_msg) {
         return Result(LoraMesherErrorCode::kMemoryError,
                       "Failed to create group message");
@@ -202,7 +209,7 @@ Result ReliableMessaging::SendGroup(AddressType group,
     LOG_INFO("Sending GROUP to 0x%04X (ttl=%u, seq=%u, payload_size=%zu)",
              group, ttl, seq, data.size());
 
-    auto base_msg = std::make_unique<BaseMessage>(group_msg->ToBaseMessage());
+    auto base_msg = NewMessage(std::move(*group_msg));
     return host_.enqueue(SlotType::TX, std::move(base_msg));
 }
 
@@ -233,18 +240,18 @@ uint8_t ReliableMessaging::GetStreamEpoch() const {
 
 Result ReliableMessaging::ProcessGroupMessage(
     const BaseMessage& message, uint32_t /* reception_timestamp */) {
-    auto group_msg_opt = GroupMessage::CreateFromBaseMessage(message);
+    auto group_msg_opt = GroupMessage::Parse(message);
     if (!group_msg_opt) {
         LOG_ERROR("Failed to deserialize group message");
         return Result(LoraMesherErrorCode::kSerializationError,
                       "Failed to deserialize group message");
     }
 
-    const GroupMessage& group_msg = *group_msg_opt;
-    AddressType source = group_msg.GetSource();
-    AddressType group = group_msg.GetGroup();
-    uint8_t seq_num = group_msg.GetSeqNum();
-    uint8_t ttl = group_msg.GetTTL();
+    const GroupMessage::View& group_msg = *group_msg_opt;
+    AddressType source = group_msg.source;
+    AddressType group = group_msg.group;
+    uint8_t seq_num = group_msg.seq_num;
+    uint8_t ttl = group_msg.ttl;
 
     // Ignore our own group messages heard back
     if (source == host_.node_address) {
@@ -259,7 +266,7 @@ Result ReliableMessaging::ProcessGroupMessage(
     }
 
     const bool member = IsMemberOfGroup(group);
-    std::span<const uint8_t> payload = group_msg.GetPayload();
+    std::span<const uint8_t> payload = group_msg.payload;
     uint8_t delivered_seq = seq_num;
     bool deliver = member;
 
@@ -296,20 +303,20 @@ Result ReliableMessaging::ProcessGroupMessage(
 
     // Relay the flood regardless of local membership
     if (ttl > 1) {
-        return ForwardGroupMessage(group_msg);
+        return ForwardGroupFrame(message);
     }
 
     return Result::Success();
 }
 
-Result ReliableMessaging::ForwardGroupMessage(const GroupMessage& original) {
-    auto forwarded = GroupMessage::CreateForwarded(original);
+Result ReliableMessaging::ForwardGroupFrame(const BaseMessage& received) {
+    auto forwarded = GroupMessage::BuildForwarded(received);
     if (!forwarded) {
         LOG_WARNING("GROUP TTL expired during forwarding, dropping");
         return Result::Success();
     }
 
-    auto base_msg = std::make_unique<BaseMessage>(forwarded->ToBaseMessage());
+    auto base_msg = NewMessage(std::move(*forwarded));
     return host_.enqueue(SlotType::TX, std::move(base_msg));
 }
 
@@ -401,9 +408,15 @@ Result ReliableMessaging::SendReliableAttempt(
     // Build wire payload:
     // [msg_seq:1][stream_epoch:1][send_ts:4][application payload]
     reliability::ReliablePrefix prefix{id.seq, stream_epoch_, host_.now_ms()};
-    std::vector<uint8_t> wire(reliability::ReliablePrefix::kSize +
-                              payload.size());
-    utils::ByteSerializer serializer(wire.data(), wire.size());
+    const size_t wire_size =
+        reliability::ReliablePrefix::kSize + payload.size();
+    std::array<uint8_t, BaseMessage::kMaxPayloadSize> wire_buffer;
+    if (wire_size > wire_buffer.size()) {
+        return Result(LoraMesherErrorCode::kMemoryError,
+                      "Reliable payload too large");
+    }
+    const std::span<const uint8_t> wire(wire_buffer.data(), wire_size);
+    utils::ByteSerializer serializer(wire_buffer.data(), wire_size);
     prefix.Write(serializer);
     if (!payload.empty()) {
         serializer.WriteBytes(payload.data(), payload.size());
@@ -414,25 +427,25 @@ Result ReliableMessaging::SendReliableAttempt(
     const uint8_t link_seq = message_cache_.NextSeq();
     message_cache_.Record(host_.node_address, link_seq, NowMs());
 
-    std::unique_ptr<BaseMessage> base_msg;
+    MessagePtr base_msg;
     if (IsGroupAddress(dest)) {
-        auto group_msg = GroupMessage::Create(dest, host_.node_address, ttl,
-                                              GroupMessage::kFlagRequestAcks,
-                                              link_seq, wire);
+        auto group_msg =
+            GroupMessage::Build(dest, host_.node_address, ttl,
+                                GroupMessage::kFlagRequestAcks, link_seq, wire);
         if (!group_msg) {
             return Result(LoraMesherErrorCode::kMemoryError,
                           "Failed to create reliable group message");
         }
-        base_msg = std::make_unique<BaseMessage>(group_msg->ToBaseMessage());
+        base_msg = NewMessage(std::move(*group_msg));
     } else {
         auto data_msg =
-            DataMessage::Create(dest, host_.node_address, next_hop, wire, ttl,
-                                link_seq, MessageType::DATA_RELIABLE);
+            DataMessage::Build(dest, host_.node_address, next_hop, wire, ttl,
+                               link_seq, MessageType::DATA_RELIABLE);
         if (!data_msg) {
             return Result(LoraMesherErrorCode::kMemoryError,
                           "Failed to create reliable data message");
         }
-        base_msg = std::make_unique<BaseMessage>(data_msg->ToBaseMessage());
+        base_msg = NewMessage(std::move(*data_msg));
     }
 
     return host_.enqueue(SlotType::TX, std::move(base_msg));
@@ -667,20 +680,19 @@ void ReliableMessaging::EnqueueAck(AddressType dest, uint8_t acked_seq,
     ack.acked_seq = acked_seq;
     ack.flags = was_group ? AckPayload::kFlagWasGroup : 0;
     ack.echo_timestamp = echo_ts;
-    auto ack_bytes = ack.Serialize();
-    std::vector<uint8_t> payload(ack_bytes.begin(), ack_bytes.end());
+    const auto ack_bytes = ack.Serialize();
 
     // ACKs are not de-duplicated and are matched by acked_seq in the payload,
     // so the message seq_num is unused; keep it at 0.
     auto ack_msg =
-        DataMessage::Create(dest, host_.node_address, next_hop, payload, ttl,
-                            /*seq_num=*/0, MessageType::ACK);
+        DataMessage::Build(dest, host_.node_address, next_hop, ack_bytes, ttl,
+                           /*seq_num=*/0, MessageType::ACK);
     if (!ack_msg) {
         LOG_ERROR("Failed to create ACK for 0x%04X seq=%u", dest, acked_seq);
         return;
     }
 
-    auto base_msg = std::make_unique<BaseMessage>(ack_msg->ToBaseMessage());
+    auto base_msg = NewMessage(std::move(*ack_msg));
     Result queue_result = host_.enqueue(SlotType::TX, std::move(base_msg));
     if (!queue_result) {
         LOG_ERROR("Failed to queue ACK for 0x%04X: %s", dest,
@@ -689,18 +701,18 @@ void ReliableMessaging::EnqueueAck(AddressType dest, uint8_t acked_seq,
 }
 
 Result ReliableMessaging::ProcessAckMessage(const BaseMessage& message) {
-    auto ack_msg_opt = DataMessage::CreateFromBaseMessage(message);
+    auto ack_msg_opt = DataMessage::Parse(message);
     if (!ack_msg_opt) {
         LOG_ERROR("Failed to deserialize ACK message");
         return Result(LoraMesherErrorCode::kSerializationError,
                       "Failed to deserialize ACK message");
     }
 
-    const DataMessage& ack_msg = *ack_msg_opt;
-    AddressType next_hop = ack_msg.GetNextHop();
-    AddressType final_dest = ack_msg.GetDestination();
-    AddressType acker = ack_msg.GetSource();
-    uint8_t ttl = ack_msg.GetTTL();
+    const DataMessage::View& ack_msg = *ack_msg_opt;
+    AddressType next_hop = ack_msg.next_hop;
+    AddressType final_dest = ack_msg.destination;
+    AddressType acker = ack_msg.source;
+    uint8_t ttl = ack_msg.ttl;
 
     if (acker == host_.node_address) {
         return Result::Success();
@@ -712,7 +724,7 @@ Result ReliableMessaging::ProcessAckMessage(const BaseMessage& message) {
     }
 
     if (final_dest == host_.node_address) {
-        auto ack = AckPayload::Deserialize(ack_msg.GetPayload());
+        auto ack = AckPayload::Deserialize(ack_msg.payload);
         if (!ack) {
             LOG_ERROR("Malformed ACK payload from 0x%04X", acker);
             return Result(LoraMesherErrorCode::kSerializationError,
@@ -743,7 +755,7 @@ Result ReliableMessaging::ProcessAckMessage(const BaseMessage& message) {
         LOG_WARNING("ACK TTL expired toward 0x%04X, dropping", final_dest);
         return Result::Success();
     }
-    return host_.forward_data_message(ack_msg);
+    return host_.forward_data_frame(message);
 }
 
 void ReliableMessaging::ProcessReliableTimers() {

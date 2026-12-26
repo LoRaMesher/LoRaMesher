@@ -1,0 +1,500 @@
+# LoRaMesh Test Log
+# Generated: 2026-12-24 16:13:56
+# Format: [timestamp] [level] message
+
+[1000000 ms] [INFO] [0xFFFF] === Test Started: BasicRoutingTests_ThreeNodeChain ===
+[1000000 ms] [INFO] [0x1000] Protocol task started
+[1000000 ms] [INFO] [0x1000] LoRaMesh protocol initialized for node 0x1000
+[1000000 ms] [INFO] [0x1000] Network service configured with node address 0x1000, role: 1
+[1000000 ms] [INFO] [0x1001] Protocol task started
+[1000000 ms] [INFO] [0x1001] LoRaMesh protocol initialized for node 0x1001
+[1000000 ms] [INFO] [0x1001] Network service configured with node address 0x1001, role: 2
+[1000000 ms] [INFO] [0x1002] Protocol task started
+[1000000 ms] [INFO] [0x1002] LoRaMesh protocol initialized for node 0x1002
+[1000000 ms] [INFO] [0x1002] Network service configured with node address 0x1002, role: 2
+[1000000 ms] [INFO] [0x1000] Starting hardware
+[1000000 ms] [INFO] [0x1000] Superframe service started - 10 slots, 1000ms per slot
+[1000000 ms] [INFO] [0x1000] Queue for type 5 cleared
+[1000000 ms] [INFO] [0x1000] Node role is NETWORK_MANAGER, creating network immediately
+[1000000 ms] [INFO] [0x1000] Superframe service stopped after 1 completed superframes
+[1000000 ms] [INFO] [0x1000] Created new network as manager 0x1000
+[1000000 ms] [INFO] [0x1000] Network manager set to 0x1000
+[1000000 ms] [INFO] [0x1000] Updated local node data slots to 2
+[1000000 ms] [INFO] [0x1000] Superframe synchronization state set to true
+[1000000 ms] [INFO] [0x1000] Network service state changed to 4
+[1000000 ms] [INFO] [0x1000] Protocol state changed to 4
+[1000000 ms] [INFO] [0x1000] Auto-calculated slot duration: 500 ms (ToA(242)=380 ms + guard=50 ms + margin)
+[1000000 ms] [INFO] [0x1000] Updated slot table: 16 total (6 active: 1 sync + 1 ctrl + 2 disc + 2 data, 10 sleep, 10.8% TX duty cycle)
+[1000000 ms] [INFO] [0x1000] Superframe service started - 16 slots, 500ms per slot
+[1000000 ms] [INFO] [0x1000] Queue for type 8 cleared
+[1000000 ms] [INFO] [0x1000] Slot 0 transition: type=SYNC_BEACON_TX start=1000000 (new superframe)
+[1000000 ms] [INFO] [0x1000] Queued sync beacon for transmission: 16 total slots, 0 max hops
+[1000000 ms] [INFO] [0x1000] LoRaMesh protocol started
+[1000000 ms] [INFO] [0x1001] Starting hardware
+[1000000 ms] [INFO] [0x1001] Superframe service started - 10 slots, 1000ms per slot
+[1000000 ms] [INFO] [0x1001] Queue for type 5 cleared
+[1000000 ms] [INFO] [0x1001] Network service state changed to 1
+[1000000 ms] [INFO] [0x1001] Protocol state changed to 1
+[1000000 ms] [INFO] [0x1001] Updated discovery slots to 10
+[1000000 ms] [INFO] [0x1001] Starting network discovery, timeout: 34561 ms, current time: 1000000 ms
+[1000000 ms] [INFO] [0x1001] LoRaMesh protocol started
+[1000000 ms] [INFO] [0x1002] Starting hardware
+[1000000 ms] [INFO] [0x1001] Queue for type 8 cleared
+[1000000 ms] [INFO] [0x1001] Slot 0 transition: type=DISCOVERY_RX start=1000000 (new superframe)
+[1000000 ms] [INFO] [0x1002] Superframe service started - 10 slots, 1000ms per slot
+[1000000 ms] [INFO] [0x1002] Queue for type 5 cleared
+[1000000 ms] [INFO] [0x1002] Network service state changed to 1
+[1000000 ms] [INFO] [0x1002] Protocol state changed to 1
+[1000000 ms] [INFO] [0x1002] Updated discovery slots to 10
+[1000000 ms] [INFO] [0x1002] Starting network discovery, timeout: 31463 ms, current time: 1000000 ms
+[1000000 ms] [INFO] [0x1002] LoRaMesh protocol started
+[1000000 ms] [INFO] [0x1002] Queue for type 8 cleared
+[1000000 ms] [INFO] [0x1002] Slot 0 transition: type=DISCOVERY_RX start=1000000 (new superframe)
+[1000050 ms] [INFO] [0x1000] PKT_TX dst=0xFFFF src=0x1000 type=0x46 size=21 via=- seq=- slot=0 sf=1 t=1000050 res=ok
+[1000107 ms] [INFO] [0x1001] *** RECEIVED MESSAGE: type 0x46 from 0x1000 to 0xFFFF (my state: 1, timestamp: 1000107) ***
+[1000107 ms] [INFO] [0x1001] Updated network manager to 0x1000 from sync beacon
+[1000107 ms] [INFO] [0x1001] Stored network_id 0xF04B from sync beacon
+[1000107 ms] [INFO] [0x1001] Added node 0x1000 with route via 0x1000, hop count 1
+[1000107 ms] [INFO] [0x1001] Selected sponsor node 0x1000 from first sync beacon received
+[1000107 ms] [INFO] [0x1001] Discovery: Found existing network with id 0xF04B
+[1000107 ms] [INFO] [0x1001] Transitioning from DISCOVERY to JOINING for network 0xF04B
+[1000107 ms] [INFO] [0x1001] Network service state changed to 2
+[1000107 ms] [INFO] [0x1001] Protocol state changed to 2
+[1000107 ms] [INFO] [0x1001] Starting network joining, timeout: 130000 ms, current time: 1000107 ms
+[1000107 ms] [INFO] [0x1001] Updated slot table: 16 total (6 active: 1 sync + 1 ctrl + 2 disc + 2 data, 10 sleep, 0.0% TX duty cycle)
+[1000107 ms] [INFO] [0x1001] Set joining slots: 4 active + 12 sleep = 16 total (25.0% duty cycle) - synchronized with network
+[1000107 ms] [INFO] [0x1001] Node 0x1000 updated: manager=1, capabilities=0x00, data_slots=2
+[1000107 ms] [INFO] [0x1001] Updated network manager to 0x1000
+[1000107 ms] [INFO] [0x1001] Superframe service stopped after 1 completed superframes
+[1000107 ms] [INFO] [0x1001] [TIMING_SYNC] Node 0x1001 synchronization START:
+[1000107 ms] [INFO] [0x1001] [TIMING_SYNC]   external_slot_start_time: 999999 ms
+[1000107 ms] [INFO] [0x1001] [TIMING_SYNC]   external_slot: 0
+[1000107 ms] [INFO] [0x1001] [TIMING_SYNC]   calculated_superframe_start: 999999 ms
+[1000107 ms] [INFO] [0x1001] [TIMING_SYNC] Previous superframe start time: 1000000ms, new start time: 999999ms
+[1000107 ms] [INFO] [0x1001] Synchronized superframe with external timing (drift: -1ms)
+[1000107 ms] [INFO] [0x1001] Superframe service started - 16 slots, 500ms per slot
+[1000107 ms] [INFO] [0x1001] PKT_RX src=0x1000 dst=0xFFFF type=0x46 size=21 rssi=-100.0 snr=0.0 via=- seq=- slot=0 sf=1 t=1000107 res=ok
+[1000499 ms] [INFO] [0x1001] Slot 1 transition: type=CONTROL_RX start=1000499
+[1000500 ms] [INFO] [0x1000] Slot 1 transition: type=CONTROL_TX start=1000500
+[1000550 ms] [INFO] [0x1000] PKT_TX dst=0xFFFF src=0x1000 type=0x32 size=13 via=- seq=- slot=1 sf=1 t=1000550 res=ok
+[1000597 ms] [INFO] [0x1001] *** RECEIVED MESSAGE: type 0x32 from 0x1000 to 0xFFFF (my state: 2, timestamp: 1000597) ***
+[1000597 ms] [INFO] [0x1001] Received routing table update from 0x1000: version 1, 0 entries at timestamp 1000597 (caps: 0x00, data_slots: 2)
+[1000597 ms] [INFO] [0x1001] PKT_RX src=0x1000 dst=0xFFFF type=0x32 size=13 rssi=-100.0 snr=0.0 via=- seq=- slot=1 sf=1 t=1000597 res=ok
+[1000999 ms] [INFO] [0x1001] Slot 2 transition: type=SLEEP start=1000999
+[1001000 ms] [INFO] [0x1000] Slot 2 transition: type=TX start=1001000
+[1001000 ms] [INFO] [0x1002] Slot 1 transition: type=DISCOVERY_RX start=1001000
+[1001499 ms] [INFO] [0x1001] Slot 3 transition: type=SLEEP start=1001499
+[1001500 ms] [INFO] [0x1000] Slot 3 transition: type=TX start=1001500
+[1001999 ms] [INFO] [0x1001] Slot 4 transition: type=SLEEP start=1001999
+[1002000 ms] [INFO] [0x1000] Slot 4 transition: type=SLEEP start=1002000
+[1002000 ms] [INFO] [0x1002] Slot 2 transition: type=DISCOVERY_RX start=1002000
+[1002499 ms] [INFO] [0x1001] Slot 5 transition: type=SLEEP start=1002499
+[1002500 ms] [INFO] [0x1000] Slot 5 transition: type=SLEEP start=1002500
+[1002999 ms] [INFO] [0x1001] Slot 6 transition: type=SLEEP start=1002999
+[1003000 ms] [INFO] [0x1000] Slot 6 transition: type=SLEEP start=1003000
+[1003000 ms] [INFO] [0x1002] Slot 3 transition: type=DISCOVERY_RX start=1003000
+[1003499 ms] [INFO] [0x1001] Slot 7 transition: type=SLEEP start=1003499
+[1003500 ms] [INFO] [0x1000] Slot 7 transition: type=SLEEP start=1003500
+[1003999 ms] [INFO] [0x1001] Slot 8 transition: type=SLEEP start=1003999
+[1004000 ms] [INFO] [0x1000] Slot 8 transition: type=SLEEP start=1004000
+[1004000 ms] [INFO] [0x1002] Slot 4 transition: type=DISCOVERY_RX start=1004000
+[1004499 ms] [INFO] [0x1001] Slot 9 transition: type=SLEEP start=1004499
+[1004500 ms] [INFO] [0x1000] Slot 9 transition: type=SLEEP start=1004500
+[1004999 ms] [INFO] [0x1001] Slot 10 transition: type=SLEEP start=1004999
+[1005000 ms] [INFO] [0x1000] Slot 10 transition: type=SLEEP start=1005000
+[1005000 ms] [INFO] [0x1002] Slot 5 transition: type=DISCOVERY_RX start=1005000
+[1005499 ms] [INFO] [0x1001] Slot 11 transition: type=SLEEP start=1005499
+[1005500 ms] [INFO] [0x1000] Slot 11 transition: type=SLEEP start=1005500
+[1005999 ms] [INFO] [0x1001] Slot 12 transition: type=SLEEP start=1005999
+[1006000 ms] [INFO] [0x1000] Slot 12 transition: type=SLEEP start=1006000
+[1006000 ms] [INFO] [0x1002] Slot 6 transition: type=DISCOVERY_RX start=1006000
+[1006499 ms] [INFO] [0x1001] Slot 13 transition: type=SLEEP start=1006499
+[1006500 ms] [INFO] [0x1000] Slot 13 transition: type=SLEEP start=1006500
+[1006999 ms] [INFO] [0x1001] Slot 14 transition: type=DISCOVERY_TX start=1006999
+[1006999 ms] [INFO] [0x1001] Join request queued for manager 0x1000, requesting 2 slots
+[1007000 ms] [INFO] [0x1000] Slot 14 transition: type=DISCOVERY_RX start=1007000
+[1007000 ms] [INFO] [0x1002] Slot 7 transition: type=DISCOVERY_RX start=1007000
+[1007331 ms] [INFO] [0x1001] PKT_TX dst=0x1000 src=0x1001 type=0x42 size=12 via=- seq=- slot=14 sf=1 t=1007331 res=ok
+[1007373 ms] [INFO] [0x1000] *** RECEIVED MESSAGE: type 0x42 from 0x1001 to 0x1000 (my state: 4, timestamp: 1007373) ***
+[1007373 ms] [INFO] [0x1000] *** PROCESSING JOIN_REQUEST from 0x1001 (state: 4, network_manager: 0x1000) ***
+[1007373 ms] [INFO] [0x1000] Join request from 0x1001: slots=2, hops=0
+[1007373 ms] [INFO] [0x1000] Accepting node 0x1001 with 2 slots (requested 2)
+[1007373 ms] [INFO] [0x1000] Join request from 0x1001 buffered (1/3) for next superframe, allocated 2 slots
+[1007373 ms] [INFO] [0x1000] Assigned new control slot index 1 to joining node 0x1001
+[1007373 ms] [INFO] [0x1000] Join response queued for 0x1001 (we are the sponsor): status=0, slots=2, ctrl_idx=1
+[1007373 ms] [INFO] [0x1000] Added node 0x1001 with route via 0x1001, hop count 1
+[1007373 ms] [INFO] [0x1000] Route to joining node 0x1001 updated: hop_count=1, next_hop=0x1001
+[1007373 ms] [INFO] [0x1000] PKT_RX src=0x1001 dst=0x1000 type=0x42 size=12 rssi=-100.0 snr=0.0 via=- seq=- slot=14 sf=1 t=1007373 res=ok
+[1007373 ms] [INFO] [0x1002] *** RECEIVED MESSAGE: type 0x42 from 0x1001 to 0x1000 (my state: 1, timestamp: 1007373) ***
+[1007373 ms] [INFO] [0x1002] *** PROCESSING JOIN_REQUEST from 0x1001 (state: 1, network_manager: 0x0000) ***
+[1007373 ms] [INFO] [0x1002] PKT_RX src=0x1001 dst=0x1000 type=0x42 size=12 rssi=-100.0 snr=0.0 via=- seq=- slot=7 sf=1 t=1007373 res=ok
+[1007499 ms] [INFO] [0x1001] Slot 15 transition: type=DISCOVERY_RX start=1007499
+[1007500 ms] [INFO] [0x1000] Slot 15 transition: type=DISCOVERY_RX start=1007500
+[1007644 ms] [INFO] [0x1000] PKT_TX dst=0x1001 src=0x1000 type=0x43 size=15 via=- seq=- slot=15 sf=1 t=1007644 res=ok
+[1007691 ms] [INFO] [0x1001] *** RECEIVED MESSAGE: type 0x43 from 0x1000 to 0x1001 (my state: 2, timestamp: 1007691) ***
+[1007691 ms] [INFO] [0x1001] Join response from 0x1000: status=0, network=0xF04B, slots=2
+[1007691 ms] [INFO] [0x1001] Received control slot index 1 from NM
+[1007691 ms] [INFO] [0x1001] Superframe synchronization state set to true
+[1007691 ms] [INFO] [0x1001] Network service state changed to 3
+[1007691 ms] [INFO] [0x1001] Protocol state changed to 3
+[1007691 ms] [INFO] [0x1001] Added local node 0x1001 to network for slot allocation
+[1007691 ms] [INFO] [0x1001] Updated local node data slots to 2
+[1007691 ms] [INFO] [0x1001] Successfully joined network 0xF04B
+[1007691 ms] [INFO] [0x1001] Clearing sponsor 0x1000 - successfully joined network
+[1007691 ms] [INFO] [0x1001] PKT_RX src=0x1000 dst=0x1001 type=0x43 size=15 rssi=-100.0 snr=0.0 via=- seq=- slot=15 sf=1 t=1007691 res=ok
+[1007999 ms] [INFO] [0x1001] Queue for type 8 cleared
+[1007999 ms] [INFO] [0x1001] Slot 0 transition: type=SYNC_BEACON_RX start=1007999 (new superframe)
+[1008000 ms] [INFO] [0x1000] Queue for type 8 cleared
+[1008000 ms] [INFO] [0x1000] Applying 1 pending join request(s) at superframe boundary
+[1008000 ms] [INFO] [0x1000] Re-established route to joining node 0x1001 via 0x1001 (hops=1)
+[1008000 ms] [INFO] [0x1000] Updated slot table: 16 total (9 active: 1 sync + 2 ctrl + 2 disc + 4 data, 7 sleep, 11.0% TX duty cycle)
+[1008000 ms] [INFO] [0x1000] Node 0x1001 successfully added to network with 2 slots
+[1008000 ms] [INFO] [0x1000] Updated network max_hops to 1 from routing table
+[1008000 ms] [INFO] [0x1000] Updated slot table: 18 total (12 active: 2 sync + 2 ctrl + 4 disc + 4 data, 6 sleep, 9.8% TX duty cycle)
+[1008000 ms] [INFO] [0x1000] Slot 0 transition: type=SYNC_BEACON_TX start=1008000 (new superframe)
+[1008000 ms] [INFO] [0x1000] Queued sync beacon for transmission: 18 total slots, 1 max hops
+[1008000 ms] [INFO] [0x1002] Slot 8 transition: type=DISCOVERY_RX start=1008000
+[1008050 ms] [INFO] [0x1000] PKT_TX dst=0xFFFF src=0x1000 type=0x46 size=21 via=- seq=- slot=0 sf=2 t=1008050 res=ok
+[1008107 ms] [INFO] [0x1001] *** RECEIVED MESSAGE: type 0x46 from 0x1000 to 0xFFFF (my state: 3, timestamp: 1008107) ***
+[1008107 ms] [INFO] [0x1001] Updated slot table: 18 total (12 active: 2 sync + 2 ctrl + 4 disc + 4 data, 6 sleep, 0.0% TX duty cycle)
+[1008107 ms] [INFO] [0x1001] Queue for type 8 cleared
+[1008107 ms] [INFO] [0x1001] Queued forwarded sync beacon for transmission
+[1008107 ms] [INFO] [0x1001] Forwarded sync beacon, new hop count 1
+[1008107 ms] [INFO] [0x1001] PKT_RX src=0x1000 dst=0xFFFF type=0x46 size=21 rssi=-100.0 snr=0.0 via=- seq=- slot=0 sf=2 t=1008107 res=ok
+[1008499 ms] [INFO] [0x1001] Slot 1 transition: type=SYNC_BEACON_TX start=1008499
+[1008500 ms] [INFO] [0x1000] Slot 1 transition: type=SLEEP start=1008500
+[1008666 ms] [INFO] [0x1001] PKT_TX dst=0xFFFF src=0x1001 type=0x46 size=21 via=- seq=- slot=1 sf=2 t=1008666 res=ok
+[1008723 ms] [INFO] [0x1002] *** RECEIVED MESSAGE: type 0x46 from 0x1001 to 0xFFFF (my state: 1, timestamp: 1008723) ***
+[1008723 ms] [INFO] [0x1002] Updated network manager to 0x1000 from sync beacon
+[1008723 ms] [INFO] [0x1002] Stored network_id 0xF04B from sync beacon
+[1008723 ms] [INFO] [0x1002] Selected sponsor node 0x1001 from first sync beacon received
+[1008723 ms] [INFO] [0x1002] Discovery: Found existing network with id 0xF04B
+[1008723 ms] [INFO] [0x1002] Transitioning from DISCOVERY to JOINING for network 0xF04B
+[1008723 ms] [INFO] [0x1002] Network service state changed to 2
+[1008723 ms] [INFO] [0x1002] Protocol state changed to 2
+[1008723 ms] [INFO] [0x1002] Starting network joining, timeout: 130000 ms, current time: 1008723 ms
+[1008723 ms] [INFO] [0x1002] Updated slot table: 18 total (12 active: 2 sync + 2 ctrl + 4 disc + 4 data, 6 sleep, 0.0% TX duty cycle)
+[1008723 ms] [INFO] [0x1002] Set joining slots: 8 active + 10 sleep = 18 total (44.4% duty cycle) - synchronized with network
+[1008723 ms] [INFO] [0x1002] Added new node 0x1001 to routing table
+[1008723 ms] [INFO] [0x1002] Node 0x1001 updated: manager=0, capabilities=0x00, data_slots=2
+[1008723 ms] [INFO] [0x1002] Superframe service stopped after 1 completed superframes
+[1008723 ms] [INFO] [0x1002] [TIMING_SYNC] Node 0x1002 synchronization START:
+[1008723 ms] [INFO] [0x1002] [TIMING_SYNC]   external_slot_start_time: 1007998 ms
+[1008723 ms] [INFO] [0x1002] [TIMING_SYNC]   external_slot: 1
+[1008723 ms] [INFO] [0x1002] [TIMING_SYNC]   calculated_superframe_start: 1007998 ms
+[1008723 ms] [INFO] [0x1002] [TIMING_SYNC] Previous superframe start time: 1000000ms, new start time: 1007998ms
+[1008723 ms] [INFO] [0x1002] Synchronized superframe with external timing (drift: -1002ms)
+[1008723 ms] [INFO] [0x1002] Superframe service started - 18 slots, 500ms per slot
+[1008723 ms] [INFO] [0x1002] PKT_RX src=0x1001 dst=0xFFFF type=0x46 size=21 rssi=-100.0 snr=0.0 via=- seq=- slot=8 sf=1 t=1008723 res=ok
+[1008724 ms] [INFO] [0x1002] Slot 1 transition: type=SYNC_BEACON_RX start=1008498
+[1008998 ms] [INFO] [0x1002] Slot 2 transition: type=CONTROL_RX start=1008998
+[1008999 ms] [INFO] [0x1001] Slot 2 transition: type=CONTROL_RX start=1008999
+[1009000 ms] [INFO] [0x1000] Slot 2 transition: type=CONTROL_TX start=1009000
+[1009050 ms] [INFO] [0x1000] PKT_TX dst=0xFFFF src=0x1000 type=0x32 size=23 via=- seq=- slot=2 sf=2 t=1009050 res=ok
+[1009112 ms] [INFO] [0x1001] *** RECEIVED MESSAGE: type 0x32 from 0x1000 to 0xFFFF (my state: 3, timestamp: 1009112) ***
+[1009112 ms] [INFO] [0x1001] Received routing table update from 0x1000: version 2, 1 entries at timestamp 1009112 (caps: 0x00, data_slots: 2)
+[1009112 ms] [INFO] [0x1001] PKT_RX src=0x1000 dst=0xFFFF type=0x32 size=23 rssi=-100.0 snr=0.0 via=- seq=- slot=2 sf=2 t=1009112 res=ok
+[1009498 ms] [INFO] [0x1002] Slot 3 transition: type=CONTROL_RX start=1009498
+[1009499 ms] [INFO] [0x1001] Slot 3 transition: type=CONTROL_TX start=1009499
+[1009500 ms] [INFO] [0x1000] Slot 3 transition: type=CONTROL_RX start=1009500
+[1009549 ms] [INFO] [0x1001] PKT_TX dst=0xFFFF src=0x1001 type=0x32 size=23 via=- seq=- slot=3 sf=2 t=1009549 res=ok
+[1009611 ms] [INFO] [0x1000] *** RECEIVED MESSAGE: type 0x32 from 0x1001 to 0xFFFF (my state: 4, timestamp: 1009611) ***
+[1009611 ms] [INFO] [0x1000] Received routing table update from 0x1001: version 1, 1 entries at timestamp 1009611 (caps: 0x00, data_slots: 2)
+[1009611 ms] [INFO] [0x1000] PKT_RX src=0x1001 dst=0xFFFF type=0x32 size=23 rssi=-100.0 snr=0.0 via=- seq=- slot=3 sf=2 t=1009611 res=ok
+[1009611 ms] [INFO] [0x1002] *** RECEIVED MESSAGE: type 0x32 from 0x1001 to 0xFFFF (my state: 2, timestamp: 1009611) ***
+[1009611 ms] [INFO] [0x1002] Received routing table update from 0x1001: version 1, 1 entries at timestamp 1009611 (caps: 0x00, data_slots: 2)
+[1009611 ms] [INFO] [0x1002] PKT_RX src=0x1001 dst=0xFFFF type=0x32 size=23 rssi=-100.0 snr=0.0 via=- seq=- slot=3 sf=1 t=1009611 res=ok
+[1009998 ms] [INFO] [0x1002] Slot 4 transition: type=SLEEP start=1009998
+[1009999 ms] [INFO] [0x1001] Slot 4 transition: type=RX start=1009999
+[1010000 ms] [INFO] [0x1000] Slot 4 transition: type=TX start=1010000
+[1010498 ms] [INFO] [0x1002] Slot 5 transition: type=SLEEP start=1010498
+[1010499 ms] [INFO] [0x1001] Slot 5 transition: type=RX start=1010499
+[1010500 ms] [INFO] [0x1000] Slot 5 transition: type=TX start=1010500
+[1010998 ms] [INFO] [0x1002] Slot 6 transition: type=SLEEP start=1010998
+[1010999 ms] [INFO] [0x1001] Slot 6 transition: type=TX start=1010999
+[1011000 ms] [INFO] [0x1000] Slot 6 transition: type=RX start=1011000
+[1011498 ms] [INFO] [0x1002] Slot 7 transition: type=SLEEP start=1011498
+[1011499 ms] [INFO] [0x1001] Slot 7 transition: type=TX start=1011499
+[1011500 ms] [INFO] [0x1000] Slot 7 transition: type=RX start=1011500
+[1011998 ms] [INFO] [0x1002] Slot 8 transition: type=SLEEP start=1011998
+[1011999 ms] [INFO] [0x1001] Slot 8 transition: type=SLEEP start=1011999
+[1012000 ms] [INFO] [0x1000] Slot 8 transition: type=SLEEP start=1012000
+[1012498 ms] [INFO] [0x1002] Slot 9 transition: type=SLEEP start=1012498
+[1012499 ms] [INFO] [0x1001] Slot 9 transition: type=SLEEP start=1012499
+[1012500 ms] [INFO] [0x1000] Slot 9 transition: type=SLEEP start=1012500
+[1012998 ms] [INFO] [0x1002] Slot 10 transition: type=SLEEP start=1012998
+[1012999 ms] [INFO] [0x1001] Slot 10 transition: type=SLEEP start=1012999
+[1013000 ms] [INFO] [0x1000] Slot 10 transition: type=SLEEP start=1013000
+[1013498 ms] [INFO] [0x1002] Slot 11 transition: type=SLEEP start=1013498
+[1013499 ms] [INFO] [0x1001] Slot 11 transition: type=SLEEP start=1013499
+[1013500 ms] [INFO] [0x1000] Slot 11 transition: type=SLEEP start=1013500
+[1013998 ms] [INFO] [0x1002] Slot 12 transition: type=SLEEP start=1013998
+[1013999 ms] [INFO] [0x1001] Slot 12 transition: type=SLEEP start=1013999
+[1014000 ms] [INFO] [0x1000] Slot 12 transition: type=SLEEP start=1014000
+[1014498 ms] [INFO] [0x1002] Slot 13 transition: type=SLEEP start=1014498
+[1014499 ms] [INFO] [0x1001] Slot 13 transition: type=SLEEP start=1014499
+[1014500 ms] [INFO] [0x1000] Slot 13 transition: type=SLEEP start=1014500
+[1014998 ms] [INFO] [0x1002] Slot 14 transition: type=DISCOVERY_TX start=1014998
+[1014998 ms] [INFO] [0x1002] Join request queued for manager 0x1000, requesting 2 slots
+[1014999 ms] [INFO] [0x1001] Slot 14 transition: type=DISCOVERY_RX start=1014999
+[1015000 ms] [INFO] [0x1000] Slot 14 transition: type=DISCOVERY_RX start=1015000
+[1015048 ms] [INFO] [0x1002] PKT_TX dst=0x1000 src=0x1002 type=0x42 size=12 via=- seq=- slot=14 sf=1 t=1015048 res=ok
+[1015090 ms] [INFO] [0x1001] *** RECEIVED MESSAGE: type 0x42 from 0x1002 to 0x1000 (my state: 3, timestamp: 1015090) ***
+[1015090 ms] [INFO] [0x1001] *** PROCESSING JOIN_REQUEST from 0x1002 (state: 3, network_manager: 0x1000) ***
+[1015090 ms] [INFO] [0x1001] Acting as sponsor for join request from 0x1002
+[1015090 ms] [INFO] [0x1001] Forwarded join request from 0x1002 to network manager 0x1000 via next hop 0x1000 (sponsor: 0x1001, hop_count: 1)
+[1015090 ms] [INFO] [0x1001] PKT_RX src=0x1002 dst=0x1000 type=0x42 size=12 rssi=-100.0 snr=0.0 via=- seq=- slot=14 sf=2 t=1015090 res=ok
+[1015498 ms] [INFO] [0x1002] Slot 15 transition: type=DISCOVERY_RX start=1015498
+[1015499 ms] [INFO] [0x1001] Slot 15 transition: type=DISCOVERY_RX start=1015499
+[1015500 ms] [INFO] [0x1000] Slot 15 transition: type=DISCOVERY_RX start=1015500
+[1015925 ms] [INFO] [0x1001] PKT_TX dst=0x1000 src=0x1002 type=0x42 size=12 via=- seq=- slot=15 sf=2 t=1015925 res=ok
+[1015967 ms] [INFO] [0x1000] *** RECEIVED MESSAGE: type 0x42 from 0x1002 to 0x1000 (my state: 4, timestamp: 1015967) ***
+[1015967 ms] [INFO] [0x1000] *** PROCESSING JOIN_REQUEST from 0x1002 (state: 4, network_manager: 0x1000) ***
+[1015967 ms] [INFO] [0x1000] Join request from 0x1002: slots=2, hops=1
+[1015967 ms] [INFO] [0x1000] Accepting node 0x1002 with 2 slots (requested 2)
+[1015967 ms] [INFO] [0x1000] Join request from 0x1002 buffered (1/3) for next superframe, allocated 2 slots
+[1015967 ms] [INFO] [0x1000] Assigned new control slot index 2 to joining node 0x1002
+[1015967 ms] [INFO] [0x1000] Join response queued for 0x1002 via external sponsor 0x1001: status=0, slots=2, ctrl_idx=2
+[1015967 ms] [INFO] [0x1000] Added node 0x1002 with route via 0x1001, hop count 2
+[1015967 ms] [INFO] [0x1000] Route to joining node 0x1002 updated: hop_count=2, next_hop=0x1001
+[1015967 ms] [INFO] [0x1000] PKT_RX src=0x1002 dst=0x1000 type=0x42 size=12 rssi=-100.0 snr=0.0 via=- seq=- slot=15 sf=2 t=1015967 res=ok
+[1015967 ms] [INFO] [0x1002] *** RECEIVED MESSAGE: type 0x42 from 0x1002 to 0x1000 (my state: 2, timestamp: 1015967) ***
+[1015967 ms] [INFO] [0x1002] *** PROCESSING JOIN_REQUEST from 0x1002 (state: 2, network_manager: 0x1000) ***
+[1015967 ms] [INFO] [0x1002] PKT_RX src=0x1002 dst=0x1000 type=0x42 size=12 rssi=-100.0 snr=0.0 via=- seq=- slot=15 sf=1 t=1015967 res=ok
+[1015998 ms] [INFO] [0x1002] Slot 16 transition: type=DISCOVERY_RX start=1015998
+[1015999 ms] [INFO] [0x1001] Slot 16 transition: type=DISCOVERY_RX start=1015999
+[1016000 ms] [INFO] [0x1000] Slot 16 transition: type=DISCOVERY_RX start=1016000
+[1016238 ms] [INFO] [0x1000] PKT_TX dst=0x1001 src=0x1000 type=0x43 size=15 via=- seq=- slot=16 sf=2 t=1016238 res=ok
+[1016285 ms] [INFO] [0x1001] *** RECEIVED MESSAGE: type 0x43 from 0x1000 to 0x1001 (my state: 3, timestamp: 1016285) ***
+[1016285 ms] [INFO] [0x1001] Forwarding join response to target node 0x1002
+[1016285 ms] [INFO] [0x1001] Added node 0x1002 with route via 0x1002, hop count 1
+[1016285 ms] [INFO] [0x1001] Forwarded join response to sponsored node 0x1002: status=0, slots=2
+[1016285 ms] [INFO] [0x1001] PKT_RX src=0x1000 dst=0x1001 type=0x43 size=15 rssi=-100.0 snr=0.0 via=- seq=- slot=16 sf=2 t=1016285 res=ok
+[1016498 ms] [INFO] [0x1002] Slot 17 transition: type=DISCOVERY_RX start=1016498
+[1016499 ms] [INFO] [0x1001] Slot 17 transition: type=DISCOVERY_RX start=1016499
+[1016500 ms] [INFO] [0x1000] Slot 17 transition: type=DISCOVERY_RX start=1016500
+[1016737 ms] [INFO] [0x1001] PKT_TX dst=0x1002 src=0x1000 type=0x43 size=15 via=- seq=- slot=17 sf=2 t=1016737 res=ok
+[1016784 ms] [INFO] [0x1000] *** RECEIVED MESSAGE: type 0x43 from 0x1000 to 0x1002 (my state: 4, timestamp: 1016784) ***
+[1016784 ms] [INFO] [0x1000] PKT_RX src=0x1000 dst=0x1002 type=0x43 size=15 rssi=-100.0 snr=0.0 via=- seq=- slot=17 sf=2 t=1016784 res=ok
+[1016784 ms] [INFO] [0x1002] *** RECEIVED MESSAGE: type 0x43 from 0x1000 to 0x1002 (my state: 2, timestamp: 1016784) ***
+[1016784 ms] [INFO] [0x1002] Join response from 0x1000: status=0, network=0xF04B, slots=2
+[1016784 ms] [INFO] [0x1002] Received control slot index 2 from NM
+[1016784 ms] [INFO] [0x1002] Superframe synchronization state set to true
+[1016784 ms] [INFO] [0x1002] Network service state changed to 3
+[1016784 ms] [INFO] [0x1002] Protocol state changed to 3
+[1016784 ms] [INFO] [0x1002] Added local node 0x1002 to network for slot allocation
+[1016784 ms] [INFO] [0x1002] Updated local node data slots to 2
+[1016784 ms] [INFO] [0x1002] Successfully joined network 0xF04B
+[1016784 ms] [INFO] [0x1002] Clearing sponsor 0x1001 - successfully joined network
+[1016784 ms] [INFO] [0x1002] PKT_RX src=0x1000 dst=0x1002 type=0x43 size=15 rssi=-100.0 snr=0.0 via=- seq=- slot=17 sf=1 t=1016784 res=ok
+[1016998 ms] [INFO] [0x1002] Queue for type 8 cleared
+[1016998 ms] [INFO] [0x1002] Slot 0 transition: type=SYNC_BEACON_RX start=1016998 (new superframe)
+[1016999 ms] [INFO] [0x1001] Queue for type 8 cleared
+[1016999 ms] [INFO] [0x1001] Slot 0 transition: type=SYNC_BEACON_RX start=1016999 (new superframe)
+[1017000 ms] [INFO] [0x1000] Queue for type 8 cleared
+[1017000 ms] [INFO] [0x1000] Applying 1 pending join request(s) at superframe boundary
+[1017000 ms] [INFO] [0x1000] Re-established route to joining node 0x1002 via 0x1001 (hops=3)
+[1017000 ms] [INFO] [0x1000] Updated slot table: 22 total (15 active: 2 sync + 3 ctrl + 4 disc + 6 data, 7 sleep, 8.1% TX duty cycle)
+[1017000 ms] [INFO] [0x1000] Node 0x1002 successfully added to network with 2 slots
+[1017000 ms] [INFO] [0x1000] Updated network max_hops to 2 from routing table
+[1017000 ms] [INFO] [0x1000] Updated slot table: 26 total (18 active: 3 sync + 3 ctrl + 6 disc + 6 data, 8 sleep, 6.8% TX duty cycle)
+[1017000 ms] [INFO] [0x1000] Slot 0 transition: type=SYNC_BEACON_TX start=1017000 (new superframe)
+[1017000 ms] [INFO] [0x1000] Queued sync beacon for transmission: 26 total slots, 2 max hops
+[1017050 ms] [INFO] [0x1000] PKT_TX dst=0xFFFF src=0x1000 type=0x46 size=21 via=- seq=- slot=0 sf=3 t=1017050 res=ok
+[1017107 ms] [INFO] [0x1001] *** RECEIVED MESSAGE: type 0x46 from 0x1000 to 0xFFFF (my state: 3, timestamp: 1017107) ***
+[1017107 ms] [INFO] [0x1001] Updated slot table: 26 total (18 active: 3 sync + 3 ctrl + 6 disc + 6 data, 8 sleep, 0.0% TX duty cycle)
+[1017107 ms] [INFO] [0x1001] Queue for type 8 cleared
+[1017107 ms] [INFO] [0x1001] Queued forwarded sync beacon for transmission
+[1017107 ms] [INFO] [0x1001] Forwarded sync beacon, new hop count 1
+[1017107 ms] [INFO] [0x1001] PKT_RX src=0x1000 dst=0xFFFF type=0x46 size=21 rssi=-100.0 snr=0.0 via=- seq=- slot=0 sf=3 t=1017107 res=ok
+[1017498 ms] [INFO] [0x1002] Slot 1 transition: type=SYNC_BEACON_RX start=1017498
+[1017499 ms] [INFO] [0x1001] Slot 1 transition: type=SYNC_BEACON_TX start=1017499
+[1017500 ms] [INFO] [0x1000] Slot 1 transition: type=SLEEP start=1017500
+[1017783 ms] [INFO] [0x1001] PKT_TX dst=0xFFFF src=0x1001 type=0x46 size=21 via=- seq=- slot=1 sf=3 t=1017783 res=ok
+[1017840 ms] [INFO] [0x1002] *** RECEIVED MESSAGE: type 0x46 from 0x1001 to 0xFFFF (my state: 3, timestamp: 1017840) ***
+[1017840 ms] [INFO] [0x1002] Updated slot table: 26 total (18 active: 3 sync + 3 ctrl + 6 disc + 6 data, 8 sleep, 0.0% TX duty cycle)
+[1017840 ms] [INFO] [0x1002] Queue for type 8 cleared
+[1017840 ms] [INFO] [0x1002] Queued forwarded sync beacon for transmission
+[1017840 ms] [INFO] [0x1002] Forwarded sync beacon, new hop count 2
+[1017840 ms] [INFO] [0x1002] PKT_RX src=0x1001 dst=0xFFFF type=0x46 size=21 rssi=-100.0 snr=0.0 via=- seq=- slot=1 sf=2 t=1017840 res=ok
+[1017998 ms] [INFO] [0x1002] Slot 2 transition: type=SYNC_BEACON_TX start=1017998
+[1017999 ms] [INFO] [0x1001] Slot 2 transition: type=SLEEP start=1017999
+[1018000 ms] [INFO] [0x1000] Slot 2 transition: type=SLEEP start=1018000
+[1018282 ms] [INFO] [0x1002] PKT_TX dst=0xFFFF src=0x1002 type=0x46 size=21 via=- seq=- slot=2 sf=2 t=1018282 res=ok
+[1018498 ms] [INFO] [0x1002] Slot 3 transition: type=CONTROL_RX start=1018498
+[1018499 ms] [INFO] [0x1001] Slot 3 transition: type=CONTROL_RX start=1018499
+[1018500 ms] [INFO] [0x1000] Slot 3 transition: type=CONTROL_TX start=1018500
+[1018550 ms] [INFO] [0x1000] PKT_TX dst=0xFFFF src=0x1000 type=0x32 size=33 via=- seq=- slot=3 sf=3 t=1018550 res=ok
+[1018622 ms] [INFO] [0x1001] *** RECEIVED MESSAGE: type 0x32 from 0x1000 to 0xFFFF (my state: 3, timestamp: 1018622) ***
+[1018622 ms] [INFO] [0x1001] Received routing table update from 0x1000: version 3, 2 entries at timestamp 1018622 (caps: 0x00, data_slots: 2)
+[1018622 ms] [INFO] [0x1001] PKT_RX src=0x1000 dst=0xFFFF type=0x32 size=33 rssi=-100.0 snr=0.0 via=- seq=- slot=3 sf=3 t=1018622 res=ok
+[1018998 ms] [INFO] [0x1002] Slot 4 transition: type=CONTROL_RX start=1018998
+[1018999 ms] [INFO] [0x1001] Slot 4 transition: type=CONTROL_TX start=1018999
+[1019000 ms] [INFO] [0x1000] Slot 4 transition: type=CONTROL_RX start=1019000
+[1019049 ms] [INFO] [0x1001] PKT_TX dst=0xFFFF src=0x1001 type=0x32 size=33 via=- seq=- slot=4 sf=3 t=1019049 res=ok
+[1019121 ms] [INFO] [0x1000] *** RECEIVED MESSAGE: type 0x32 from 0x1001 to 0xFFFF (my state: 4, timestamp: 1019121) ***
+[1019121 ms] [INFO] [0x1000] Received routing table update from 0x1001: version 2, 2 entries at timestamp 1019121 (caps: 0x00, data_slots: 2)
+[1019121 ms] [INFO] [0x1000] PKT_RX src=0x1001 dst=0xFFFF type=0x32 size=33 rssi=-100.0 snr=0.0 via=- seq=- slot=4 sf=3 t=1019121 res=ok
+[1019121 ms] [INFO] [0x1002] *** RECEIVED MESSAGE: type 0x32 from 0x1001 to 0xFFFF (my state: 3, timestamp: 1019121) ***
+[1019121 ms] [INFO] [0x1002] Received routing table update from 0x1001: version 2, 2 entries at timestamp 1019121 (caps: 0x00, data_slots: 2)
+[1019121 ms] [INFO] [0x1002] PKT_RX src=0x1001 dst=0xFFFF type=0x32 size=33 rssi=-100.0 snr=0.0 via=- seq=- slot=4 sf=2 t=1019121 res=ok
+[1019498 ms] [INFO] [0x1002] Slot 5 transition: type=CONTROL_TX start=1019498
+[1019499 ms] [INFO] [0x1001] Slot 5 transition: type=CONTROL_RX start=1019499
+[1019500 ms] [INFO] [0x1000] Slot 5 transition: type=CONTROL_RX start=1019500
+[1019548 ms] [INFO] [0x1002] PKT_TX dst=0xFFFF src=0x1002 type=0x32 size=33 via=- seq=- slot=5 sf=2 t=1019548 res=ok
+[1019620 ms] [INFO] [0x1001] *** RECEIVED MESSAGE: type 0x32 from 0x1002 to 0xFFFF (my state: 3, timestamp: 1019620) ***
+[1019620 ms] [INFO] [0x1001] Received routing table update from 0x1002: version 1, 2 entries at timestamp 1019620 (caps: 0x00, data_slots: 2)
+[1019620 ms] [INFO] [0x1001] PKT_RX src=0x1002 dst=0xFFFF type=0x32 size=33 rssi=-100.0 snr=0.0 via=- seq=- slot=5 sf=3 t=1019620 res=ok
+[1019998 ms] [INFO] [0x1002] Slot 6 transition: type=SLEEP start=1019998
+[1019999 ms] [INFO] [0x1001] Slot 6 transition: type=RX start=1019999
+[1020000 ms] [INFO] [0x1000] Slot 6 transition: type=TX start=1020000
+[1020498 ms] [INFO] [0x1002] Slot 7 transition: type=SLEEP start=1020498
+[1020499 ms] [INFO] [0x1001] Slot 7 transition: type=RX start=1020499
+[1020500 ms] [INFO] [0x1000] Slot 7 transition: type=TX start=1020500
+[1020998 ms] [INFO] [0x1002] Slot 8 transition: type=RX start=1020998
+[1020999 ms] [INFO] [0x1001] Slot 8 transition: type=TX start=1020999
+[1021000 ms] [INFO] [0x1000] Slot 8 transition: type=RX start=1021000
+[1021498 ms] [INFO] [0x1002] Slot 9 transition: type=RX start=1021498
+[1021499 ms] [INFO] [0x1001] Slot 9 transition: type=TX start=1021499
+[1021500 ms] [INFO] [0x1000] Slot 9 transition: type=RX start=1021500
+[1021998 ms] [INFO] [0x1002] Slot 10 transition: type=TX start=1021998
+[1021999 ms] [INFO] [0x1001] Slot 10 transition: type=RX start=1021999
+[1022000 ms] [INFO] [0x1000] Slot 10 transition: type=SLEEP start=1022000
+[1022498 ms] [INFO] [0x1002] Slot 11 transition: type=TX start=1022498
+[1022499 ms] [INFO] [0x1001] Slot 11 transition: type=RX start=1022499
+[1022500 ms] [INFO] [0x1000] Slot 11 transition: type=SLEEP start=1022500
+[1022998 ms] [INFO] [0x1002] Slot 12 transition: type=SLEEP start=1022998
+[1022999 ms] [INFO] [0x1001] Slot 12 transition: type=SLEEP start=1022999
+[1023000 ms] [INFO] [0x1000] Slot 12 transition: type=SLEEP start=1023000
+[1023498 ms] [INFO] [0x1002] Slot 13 transition: type=SLEEP start=1023498
+[1023499 ms] [INFO] [0x1001] Slot 13 transition: type=SLEEP start=1023499
+[1023500 ms] [INFO] [0x1000] Slot 13 transition: type=SLEEP start=1023500
+[1023998 ms] [INFO] [0x1002] Slot 14 transition: type=SLEEP start=1023998
+[1023999 ms] [INFO] [0x1001] Slot 14 transition: type=SLEEP start=1023999
+[1024000 ms] [INFO] [0x1000] Slot 14 transition: type=SLEEP start=1024000
+[1024498 ms] [INFO] [0x1002] Slot 15 transition: type=SLEEP start=1024498
+[1024499 ms] [INFO] [0x1001] Slot 15 transition: type=SLEEP start=1024499
+[1024500 ms] [INFO] [0x1000] Slot 15 transition: type=SLEEP start=1024500
+[1024998 ms] [INFO] [0x1002] Slot 16 transition: type=SLEEP start=1024998
+[1024999 ms] [INFO] [0x1001] Slot 16 transition: type=SLEEP start=1024999
+[1025000 ms] [INFO] [0x1000] Slot 16 transition: type=SLEEP start=1025000
+[1025498 ms] [INFO] [0x1002] Slot 17 transition: type=SLEEP start=1025498
+[1025499 ms] [INFO] [0x1001] Slot 17 transition: type=SLEEP start=1025499
+[1025500 ms] [INFO] [0x1000] Slot 17 transition: type=SLEEP start=1025500
+[1025800 ms] [INFO] [0x1000] Sending DATA to 0x1002 via 0x1001 (ttl=10, seq=229), payload_size=3
+[1025998 ms] [INFO] [0x1002] Slot 18 transition: type=SLEEP start=1025998
+[1025999 ms] [INFO] [0x1001] Slot 18 transition: type=SLEEP start=1025999
+[1026000 ms] [INFO] [0x1000] Slot 18 transition: type=SLEEP start=1026000
+[1026498 ms] [INFO] [0x1002] Slot 19 transition: type=SLEEP start=1026498
+[1026499 ms] [INFO] [0x1001] Slot 19 transition: type=SLEEP start=1026499
+[1026500 ms] [INFO] [0x1000] Slot 19 transition: type=SLEEP start=1026500
+[1026998 ms] [INFO] [0x1002] Slot 20 transition: type=DISCOVERY_RX start=1026998
+[1026999 ms] [INFO] [0x1001] Slot 20 transition: type=DISCOVERY_RX start=1026999
+[1027000 ms] [INFO] [0x1000] Slot 20 transition: type=DISCOVERY_RX start=1027000
+[1027498 ms] [INFO] [0x1002] Slot 21 transition: type=DISCOVERY_RX start=1027498
+[1027499 ms] [INFO] [0x1001] Slot 21 transition: type=DISCOVERY_RX start=1027499
+[1027500 ms] [INFO] [0x1000] Slot 21 transition: type=DISCOVERY_RX start=1027500
+[1027998 ms] [INFO] [0x1002] Slot 22 transition: type=DISCOVERY_RX start=1027998
+[1027999 ms] [INFO] [0x1001] Slot 22 transition: type=DISCOVERY_RX start=1027999
+[1028000 ms] [INFO] [0x1000] Slot 22 transition: type=DISCOVERY_RX start=1028000
+[1028498 ms] [INFO] [0x1002] Slot 23 transition: type=DISCOVERY_RX start=1028498
+[1028499 ms] [INFO] [0x1001] Slot 23 transition: type=DISCOVERY_RX start=1028499
+[1028500 ms] [INFO] [0x1000] Slot 23 transition: type=DISCOVERY_RX start=1028500
+[1028998 ms] [INFO] [0x1002] Slot 24 transition: type=DISCOVERY_RX start=1028998
+[1028999 ms] [INFO] [0x1001] Slot 24 transition: type=DISCOVERY_RX start=1028999
+[1029000 ms] [INFO] [0x1000] Slot 24 transition: type=DISCOVERY_RX start=1029000
+[1029498 ms] [INFO] [0x1002] Slot 25 transition: type=DISCOVERY_RX start=1029498
+[1029499 ms] [INFO] [0x1001] Slot 25 transition: type=DISCOVERY_RX start=1029499
+[1029500 ms] [INFO] [0x1000] Slot 25 transition: type=DISCOVERY_RX start=1029500
+[1029998 ms] [INFO] [0x1002] Queue for type 8 cleared
+[1029998 ms] [INFO] [0x1002] Slot 0 transition: type=SYNC_BEACON_RX start=1029998 (new superframe)
+[1029999 ms] [INFO] [0x1001] Queue for type 8 cleared
+[1029999 ms] [INFO] [0x1001] Slot 0 transition: type=SYNC_BEACON_RX start=1029999 (new superframe)
+[1030000 ms] [INFO] [0x1000] Queue for type 8 cleared
+[1030000 ms] [INFO] [0x1000] Slot 0 transition: type=SYNC_BEACON_TX start=1030000 (new superframe)
+[1030000 ms] [INFO] [0x1000] Queued sync beacon for transmission: 26 total slots, 2 max hops
+[1030050 ms] [INFO] [0x1000] PKT_TX dst=0xFFFF src=0x1000 type=0x46 size=21 via=- seq=- slot=0 sf=4 t=1030050 res=ok
+[1030107 ms] [INFO] [0x1001] *** RECEIVED MESSAGE: type 0x46 from 0x1000 to 0xFFFF (my state: 3, timestamp: 1030107) ***
+[1030107 ms] [INFO] [0x1001] Queue for type 8 cleared
+[1030107 ms] [INFO] [0x1001] Queued forwarded sync beacon for transmission
+[1030107 ms] [INFO] [0x1001] Forwarded sync beacon, new hop count 1
+[1030107 ms] [INFO] [0x1001] PKT_RX src=0x1000 dst=0xFFFF type=0x46 size=21 rssi=-100.0 snr=0.0 via=- seq=- slot=0 sf=4 t=1030107 res=ok
+[1030498 ms] [INFO] [0x1002] Slot 1 transition: type=SYNC_BEACON_RX start=1030498
+[1030499 ms] [INFO] [0x1001] Slot 1 transition: type=SYNC_BEACON_TX start=1030499
+[1030500 ms] [INFO] [0x1000] Slot 1 transition: type=SLEEP start=1030500
+[1030666 ms] [INFO] [0x1001] PKT_TX dst=0xFFFF src=0x1001 type=0x46 size=21 via=- seq=- slot=1 sf=4 t=1030666 res=ok
+[1030723 ms] [INFO] [0x1002] *** RECEIVED MESSAGE: type 0x46 from 0x1001 to 0xFFFF (my state: 3, timestamp: 1030723) ***
+[1030723 ms] [INFO] [0x1002] Updated slot table: 26 total (18 active: 3 sync + 3 ctrl + 6 disc + 6 data, 8 sleep, 0.0% TX duty cycle)
+[1030723 ms] [INFO] [0x1002] Queue for type 8 cleared
+[1030723 ms] [INFO] [0x1002] Queued forwarded sync beacon for transmission
+[1030723 ms] [INFO] [0x1002] Forwarded sync beacon, new hop count 2
+[1030723 ms] [INFO] [0x1002] PKT_RX src=0x1001 dst=0xFFFF type=0x46 size=21 rssi=-100.0 snr=0.0 via=- seq=- slot=1 sf=3 t=1030723 res=ok
+[1030998 ms] [INFO] [0x1002] Slot 2 transition: type=SYNC_BEACON_TX start=1030998
+[1030999 ms] [INFO] [0x1001] Slot 2 transition: type=SLEEP start=1030999
+[1031000 ms] [INFO] [0x1000] Slot 2 transition: type=SLEEP start=1031000
+[1031048 ms] [INFO] [0x1002] PKT_TX dst=0xFFFF src=0x1002 type=0x46 size=21 via=- seq=- slot=2 sf=3 t=1031048 res=ok
+[1031498 ms] [INFO] [0x1002] Slot 3 transition: type=CONTROL_RX start=1031498
+[1031499 ms] [INFO] [0x1001] Slot 3 transition: type=CONTROL_RX start=1031499
+[1031500 ms] [INFO] [0x1000] Slot 3 transition: type=CONTROL_TX start=1031500
+[1031550 ms] [INFO] [0x1000] PKT_TX dst=0xFFFF src=0x1000 type=0x32 size=33 via=- seq=- slot=3 sf=4 t=1031550 res=ok
+[1031622 ms] [INFO] [0x1001] *** RECEIVED MESSAGE: type 0x32 from 0x1000 to 0xFFFF (my state: 3, timestamp: 1031622) ***
+[1031622 ms] [INFO] [0x1001] Received routing table update from 0x1000: version 4, 2 entries at timestamp 1031622 (caps: 0x00, data_slots: 2)
+[1031622 ms] [INFO] [0x1001] PKT_RX src=0x1000 dst=0xFFFF type=0x32 size=33 rssi=-100.0 snr=0.0 via=- seq=- slot=3 sf=4 t=1031622 res=ok
+[1031998 ms] [INFO] [0x1002] Slot 4 transition: type=CONTROL_RX start=1031998
+[1031999 ms] [INFO] [0x1001] Slot 4 transition: type=CONTROL_TX start=1031999
+[1032000 ms] [INFO] [0x1000] Slot 4 transition: type=CONTROL_RX start=1032000
+[1032049 ms] [INFO] [0x1001] PKT_TX dst=0xFFFF src=0x1001 type=0x32 size=33 via=- seq=- slot=4 sf=4 t=1032049 res=ok
+[1032121 ms] [INFO] [0x1000] *** RECEIVED MESSAGE: type 0x32 from 0x1001 to 0xFFFF (my state: 4, timestamp: 1032121) ***
+[1032121 ms] [INFO] [0x1000] Received routing table update from 0x1001: version 3, 2 entries at timestamp 1032121 (caps: 0x00, data_slots: 2)
+[1032121 ms] [INFO] [0x1000] PKT_RX src=0x1001 dst=0xFFFF type=0x32 size=33 rssi=-100.0 snr=0.0 via=- seq=- slot=4 sf=4 t=1032121 res=ok
+[1032121 ms] [INFO] [0x1002] *** RECEIVED MESSAGE: type 0x32 from 0x1001 to 0xFFFF (my state: 3, timestamp: 1032121) ***
+[1032121 ms] [INFO] [0x1002] Received routing table update from 0x1001: version 3, 2 entries at timestamp 1032121 (caps: 0x00, data_slots: 2)
+[1032121 ms] [INFO] [0x1002] PKT_RX src=0x1001 dst=0xFFFF type=0x32 size=33 rssi=-100.0 snr=0.0 via=- seq=- slot=4 sf=3 t=1032121 res=ok
+[1032498 ms] [INFO] [0x1002] Slot 5 transition: type=CONTROL_TX start=1032498
+[1032499 ms] [INFO] [0x1001] Slot 5 transition: type=CONTROL_RX start=1032499
+[1032500 ms] [INFO] [0x1000] Slot 5 transition: type=CONTROL_RX start=1032500
+[1032548 ms] [INFO] [0x1002] PKT_TX dst=0xFFFF src=0x1002 type=0x32 size=33 via=- seq=- slot=5 sf=3 t=1032548 res=ok
+[1032620 ms] [INFO] [0x1001] *** RECEIVED MESSAGE: type 0x32 from 0x1002 to 0xFFFF (my state: 3, timestamp: 1032620) ***
+[1032620 ms] [INFO] [0x1001] Received routing table update from 0x1002: version 2, 2 entries at timestamp 1032620 (caps: 0x00, data_slots: 2)
+[1032620 ms] [INFO] [0x1001] PKT_RX src=0x1002 dst=0xFFFF type=0x32 size=33 rssi=-100.0 snr=0.0 via=- seq=- slot=5 sf=4 t=1032620 res=ok
+[1032998 ms] [INFO] [0x1002] Slot 6 transition: type=SLEEP start=1032998
+[1032999 ms] [INFO] [0x1001] Slot 6 transition: type=RX start=1032999
+[1033000 ms] [INFO] [0x1000] Slot 6 transition: type=TX start=1033000
+[1033050 ms] [INFO] [0x1000] PKT_TX dst=0x1002 src=0x1000 type=0x11 size=13 via=0x1001 seq=229 slot=6 sf=4 t=1033050 res=ok
+[1033097 ms] [INFO] [0x1001] *** RECEIVED MESSAGE: type 0x11 from 0x1000 to 0x1002 (my state: 3, timestamp: 1033097) ***
+[1033097 ms] [INFO] [0x1001] Forwarding DATA: src=0x1000, dest=0x1002, seq=229, ttl=10
+[1033097 ms] [INFO] [0x1001] PKT_RX src=0x1000 dst=0x1002 type=0x11 size=13 rssi=-100.0 snr=0.0 via=0x1001 seq=229 slot=6 sf=4 t=1033097 res=ok
+[1033498 ms] [INFO] [0x1002] Slot 7 transition: type=SLEEP start=1033498
+[1033499 ms] [INFO] [0x1001] Slot 7 transition: type=RX start=1033499
+[1033500 ms] [INFO] [0x1000] Slot 7 transition: type=TX start=1033500
+[1033998 ms] [INFO] [0x1002] Slot 8 transition: type=RX start=1033998
+[1033999 ms] [INFO] [0x1001] Slot 8 transition: type=TX start=1033999
+[1034000 ms] [INFO] [0x1000] Slot 8 transition: type=RX start=1034000
+[1034049 ms] [INFO] [0x1001] PKT_TX dst=0x1002 src=0x1000 type=0x11 size=13 via=0x1002 seq=229 slot=8 sf=4 t=1034049 res=ok
+[1034096 ms] [INFO] [0x1000] *** RECEIVED MESSAGE: type 0x11 from 0x1000 to 0x1002 (my state: 4, timestamp: 1034096) ***
+[1034096 ms] [INFO] [0x1000] PKT_RX src=0x1000 dst=0x1002 type=0x11 size=13 rssi=-100.0 snr=0.0 via=0x1002 seq=229 slot=8 sf=4 t=1034096 res=ok
+[1034096 ms] [INFO] [0x1002] *** RECEIVED MESSAGE: type 0x11 from 0x1000 to 0x1002 (my state: 3, timestamp: 1034096) ***
+[1034096 ms] [INFO] [0x1002] DATA reached final destination: src=0x1000, dest=0x1002, seq=229, payload_size=3
+[1034096 ms] [INFO] [0x1002] PKT_RX src=0x1000 dst=0x1002 type=0x11 size=13 rssi=-100.0 snr=0.0 via=0x1002 seq=229 slot=8 sf=3 t=1034096 res=ok
+[1034110 ms] [INFO] [0x1000] Superframe service stopped after 4 completed superframes
+[1034110 ms] [INFO] [0x1000] Cleared routing table for node 0x1000
+[1034110 ms] [INFO] [0x1000] Network service state changed to 0
+[1034110 ms] [INFO] [0x1000] Protocol state changed to 0
+[1034110 ms] [INFO] [0x1000] All message queues cleared
+[1034110 ms] [INFO] [0x1000] LoRaMesh protocol stopped
+[1034110 ms] [INFO] [0x1001] Superframe service stopped after 4 completed superframes
+[1034110 ms] [INFO] [0x1001] Cleared routing table for node 0x1001
+[1034110 ms] [INFO] [0x1001] Network service state changed to 0
+[1034110 ms] [INFO] [0x1001] Protocol state changed to 0
+[1034110 ms] [INFO] [0x1001] All message queues cleared
+[1034110 ms] [INFO] [0x1001] LoRaMesh protocol stopped
+[1034110 ms] [INFO] [0x1002] Superframe service stopped after 3 completed superframes
+[1034110 ms] [INFO] [0x1002] Cleared routing table for node 0x1002
+[1034110 ms] [INFO] [0x1002] Network service state changed to 0
+[1034110 ms] [INFO] [0x1002] Protocol state changed to 0
+[1034110 ms] [INFO] [0x1002] All message queues cleared
+[1034110 ms] [INFO] [0x1002] LoRaMesh protocol stopped
+[1034110 ms] [INFO] [0x1000] Protocol task ending
+[1034110 ms] [INFO] [0x1001] Protocol task ending
+[1034110 ms] [INFO] [0x1002] Protocol task ending
+[1034110 ms] [INFO] [0xFFFF] === Test Completed ===

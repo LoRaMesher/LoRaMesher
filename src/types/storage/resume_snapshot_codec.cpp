@@ -437,6 +437,12 @@ bool ResumeSnapshotCodec::IsValid(const ResumeSnapshot& snapshot) {
         snapshot.member.network_manager == network.node_address) {
         return false;
     }
+    // A member holds a control slot index of its own: index 0 is the
+    // Network Manager's and 0xFF means unassigned
+    if (snapshot.member.control_slot_index == 0 ||
+        snapshot.member.control_slot_index == 0xFF) {
+        return false;
+    }
     const ResumeTiming& timing = snapshot.timing;
     if (timing.total_slots == 0 || timing.slot_duration_ms == 0 ||
         static_cast<uint64_t>(timing.total_slots) * timing.slot_duration_ms !=
@@ -448,7 +454,19 @@ bool ResumeSnapshotCodec::IsValid(const ResumeSnapshot& snapshot) {
         return false;
     }
 
-    if (snapshot.schedule.slots.size() > kMaxSlots) {
+    // The slot table lies inside the superframe it was saved with
+    if (snapshot.schedule.slots.size() > kMaxSlots ||
+        snapshot.schedule.slots.size() > timing.total_slots) {
+        return false;
+    }
+    // The node goes on with the saved table until something changes its
+    // layout, so the table also fits the superframe size the node holds
+    // from its last sync beacon. A table that waits for its rebuild is laid
+    // out again first, and a node that holds no announced size takes it
+    // from its next sync beacon and rebuilds then.
+    if (!snapshot.schedule.rebuild_pending &&
+        snapshot.member.slots_per_superframe != 0 &&
+        snapshot.schedule.slots.size() > snapshot.member.slots_per_superframe) {
         return false;
     }
     // The slot table is saved in slot order

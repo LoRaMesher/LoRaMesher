@@ -51,6 +51,8 @@ NetworkService::NetworkService(
       discovery_start_time_(0),
       joining_start_time_(0) {
 
+    delivery_buffer_.reserve(BaseMessage::kMaxPayloadSize);
+
     if (!message_queue_service_) {
         LOG_ERROR("Message queue service is required");
     }
@@ -110,15 +112,18 @@ ReliableMessaging::Host NetworkService::MakeReliableMessagingHost() {
     };
     host.enqueue =
         [this](types::protocols::lora_mesh::SlotAllocation::SlotType slot,
-               std::unique_ptr<BaseMessage> msg) {
+               MessagePtr msg) {
             return message_queue_service_->AddMessageToQueue(slot,
                                                              std::move(msg));
         };
+    host.new_message = [this](BaseMessage&& message) {
+        return message_queue_service_->NewMessage(std::move(message));
+    };
     host.find_next_hop = [this](AddressType dest) {
         return FindNextHop(dest);
     };
-    host.forward_data_message = [this](const DataMessage& msg) {
-        return ForwardDataMessage(msg);
+    host.forward_data_frame = [this](const BaseMessage& received) {
+        return ForwardDataFrame(received);
     };
     host.deliver_to_app = [this](AddressType src, uint8_t seq, AddressType dest,
                                  uint8_t ttl,
@@ -173,6 +178,9 @@ SlotScheduler::Host NetworkService::MakeSlotSchedulerHost() {
     SlotScheduler::Host host;
     host.get_routing_nodes = [this]() {
         return routing_table_->GetNodesCopy();
+    };
+    host.copy_routing_nodes = [this](std::vector<NetworkNodeRoute>& out) {
+        routing_table_->CopyNodesInto(out);
     };
     host.get_hop_distance_to_nm = [this]() {
         return GetHopDistanceToNM();
@@ -349,15 +357,19 @@ size_t NetworkService::RemoveInactiveNodes() {
 
     // The manager derives the control band from the indices in its routing
     // table: note them, so the index of a node that is removed stays held
-    std::vector<ControlSlotReservation> indexed_nodes;
+    // The list is a member with reserved room and the visitor is passed by
+    // reference, so this step takes no memory from the heap.
+    std::vector<ControlSlotReservation>& indexed_nodes = indexed_nodes_scratch_;
+    indexed_nodes.clear();
     if (state_ == ProtocolState::NETWORK_MANAGER) {
-        routing_table_->ForEachNode([&](const NetworkNodeRoute& node) {
+        const auto note_index = [&](const NetworkNodeRoute& node) {
             if (node.control_slot_index != 0xFF) {
                 indexed_nodes.push_back({node.GetAddress(),
                                          node.control_slot_index,
                                          current_time + scaled_node_timeout});
             }
-        });
+        };
+        routing_table_->ForEachNode(std::cref(note_index));
     }
 
     size_t nodes_removed = routing_table_->RemoveInactiveNodes(
@@ -398,9 +410,16 @@ Result NetworkService::ProcessRoutingTableMessage(const BaseMessage& message,
     if (!routing_msg_opt.has_value()) {
         LOG_ERROR("Failed to deserialize routing table from 0x%04X",
                   message.GetSource());
+        if (RoutingLogEnabled()) {
+            utils::RoutingFrameLogInfo info;
+            info.received = true;
+            info.peer = message.GetSource();
+            info.result = utils::RoutingFrameResult::kUndecodable;
+            utils::LogRoutingFrame(info, nullptr, nullptr, 0);
+        }
         return Result::Error(LoraMesherErrorCode::kSerializationError);
     }
-    const auto& routing_msg = routing_msg_opt.value();
+    const auto& routing_msg = *routing_msg_opt;
 
     auto source = message.GetSource();
     auto network_manager = routing_msg.GetNetworkManager();
@@ -412,6 +431,10 @@ Result NetworkService::ProcessRoutingTableMessage(const BaseMessage& message,
             "Ignoring routing table from 0x%04X: it follows manager 0x%04X "
             "(ours: 0x%04X)",
             source, network_manager, network_manager_.load());
+        LogRoutingFrameReceived(
+            routing_msg, source,
+            routing_msg.GetReceptionQualityFor(node_address_),
+            utils::RoutingFrameResult::kOtherNetwork, nullptr);
         // It may be the other half of this network: listen for its beacon
         RequestOpenSuperframe();
         return Result::Success();
@@ -424,7 +447,7 @@ Result NetworkService::ProcessRoutingTableMessage(const BaseMessage& message,
         routing_msg.GetSourceAllocatedDataSlots();
     uint8_t source_control_slot_index = routing_msg.GetSourceControlSlotIndex();
 
-    LOG_INFO(
+    LOG_DEBUG(
         "Received routing table update from 0x%04X: version %d, %zu entries at "
         "timestamp %" PRIu32 " (caps: 0x%02X, data_slots: %d)",
         source, table_version, entries.size(), reception_timestamp,
@@ -471,13 +494,33 @@ Result NetworkService::ProcessRoutingTableMessage(const BaseMessage& message,
 
     // Delegate routing table processing to the routing table implementation
     routing_table_->FollowManager(network_manager_);
+    // One per full entry and then one per refresh entry
+    std::array<utils::RouteVerdict, RoutingTableMessage::kMaxRoutingEntries +
+                                        RoutingTableMessage::kMaxRefreshEntries>
+        verdicts;
+    const bool log_frame = RoutingLogEnabled();
     bool routes_updated = routing_table_->ProcessRoutingTableMessage(
         source, entries, reception_timestamp, local_link_quality,
         config_.max_hops, source_capabilities, source_allocated_data_slots,
         rssi, snr, remote_absent_threshold, routing_msg.GetRefreshEntries(),
-        table_version);
+        table_version,
+        log_frame ? std::span<utils::RouteVerdict>(verdicts)
+                  : std::span<utils::RouteVerdict>());
 
     routing_changed |= routes_updated;
+
+    if (log_frame) {
+        // The table leaves every verdict unset when it does not take routes
+        // from this sender
+        const bool evaluated =
+            (entries.empty() && routing_msg.GetRefreshEntries().empty()) ||
+            verdicts[0] != utils::RouteVerdict::kNotEvaluated;
+        LogRoutingFrameReceived(
+            routing_msg, source, local_link_quality,
+            evaluated ? utils::RoutingFrameResult::kApplied
+                      : utils::RoutingFrameResult::kSourceNotDirect,
+            verdicts.data());
+    }
 
     // A neighbour's own report of its control slot index is authoritative;
     // the data band assigns its slots by that index.
@@ -501,6 +544,20 @@ Result NetworkService::ProcessRoutingTableMessage(const BaseMessage& message,
         auto node = routing_table_->FindNode(address);
         return node && node->IsDirectNeighbor();
     };
+    // A control slot at or beyond the announced control band means the
+    // band has grown since the sync beacon this member follows
+    if (state_ == ProtocolState::NORMAL_OPERATION) {
+        const uint8_t announced = beacon_node_count_;
+        bool beyond_band = source_control_slot_index != 0xFF &&
+                           source_control_slot_index >= announced;
+        for (const auto& entry : entries) {
+            beyond_band |= entry.control_slot_index != 0xFF &&
+                           entry.control_slot_index >= announced;
+        }
+        if (beyond_band) {
+            NoteLayoutInMotion();
+        }
+    }
     for (const auto& entry : entries) {
         if (entry.control_slot_index != 0xFF &&
             !is_active_neighbour(entry.destination)) {
@@ -523,6 +580,68 @@ Result NetworkService::ProcessRoutingTableMessage(const BaseMessage& message,
     }
 
     return Result::Success();
+}
+
+bool NetworkService::RoutingLogEnabled() const {
+    return config_.routing_log && utils::RoutingLogCompiledAndVisible();
+}
+
+void NetworkService::LogRoutingFrameReceived(
+    const RoutingTableMessage& message, AddressType source,
+    uint8_t reception_quality, utils::RoutingFrameResult result,
+    const utils::RouteVerdict* verdicts) {
+    if (!RoutingLogEnabled()) {
+        return;
+    }
+    const auto& entries = message.GetEntries();
+    utils::RoutingFrameLogInfo info;
+    info.received = true;
+    info.peer = source;
+    info.network_manager = message.GetNetworkManager();
+    info.table_version = message.GetTableVersion();
+    info.control_slot_index = message.GetSourceControlSlotIndex();
+    info.capabilities = message.GetSourceCapabilities();
+    info.data_slots = message.GetSourceAllocatedDataSlots();
+    info.reception_quality = reception_quality;
+    info.result = result;
+    info.refresh = message.GetRefreshEntries().data();
+    info.refresh_count =
+        static_cast<uint8_t>(message.GetRefreshEntries().size());
+    const size_t count = std::min<size_t>(
+        entries.size(), RoutingTableMessage::kMaxRoutingEntries);
+    utils::LogRoutingFrame(info, entries.data(), verdicts, count);
+}
+
+void NetworkService::WriteDeferredRoutingLog(bool radio_accepted) {
+    if (!RoutingLogEnabled()) {
+        return;
+    }
+
+    utils::ManagerCounts previous;
+    utils::ManagerCounts current;
+    bool first = false;
+    const bool counts_changed =
+        sync_beacon_service_ && sync_beacon_service_->TakeAnnouncedCountsChange(
+                                    previous, current, first);
+
+    RoutingTxLog sent_frame;
+    const bool frame_sent = routing_tx_sent_.exchange(false);
+    if (frame_sent) {
+        std::lock_guard<std::mutex> lock(network_mutex_);
+        sent_frame = routing_tx_log_;
+        routing_tx_version_ = kNoRoutingTxLog;
+    }
+
+    if (counts_changed) {
+        utils::LogManagerCounts(previous, current, first);
+    }
+    if (frame_sent && radio_accepted) {
+        sent_frame.info.refresh = sent_frame.refresh.data();
+        utils::LogRoutingFrame(sent_frame.info, sent_frame.entries.data(),
+                               nullptr, sent_frame.count);
+    }
+    routing_table_->LogTableIfDue(GetRTOS().getTickCount(),
+                                  config_.routing_log_table_interval_ms);
 }
 
 Result NetworkService::SendRoutingTableUpdate() {
@@ -568,7 +687,24 @@ AddressType NetworkService::FindNextHop(AddressType destination) const {
     //     apply a unidirectional penalty to it)
     //   - the best fallback candidate with TDMA reachability and no
     //     unidirectional risk.
-    const auto nodes = routing_table_->GetNodesCopy();
+    // The table holds one entry per destination. The entries of this
+    // destination are copied out, a few at most, because the checks below
+    // call back into the routing table.
+    struct Matches {
+        AddressType destination = 0;
+        size_t count = 0;
+        std::array<NetworkNodeRoute, 4> nodes;
+    } matches;
+
+    matches.destination = destination;
+    routing_table_->ForEachNode([&matches](const NetworkNodeRoute& node) {
+        if (node.routing_entry.destination == matches.destination &&
+            node.is_active && matches.count < matches.nodes.size()) {
+            matches.nodes[matches.count++] = node;
+        }
+    });
+    const std::span<const NetworkNodeRoute> nodes(matches.nodes.data(),
+                                                  matches.count);
     uint16_t best_cost = UINT16_MAX;
     AddressType fallback = 0;
     uint16_t fallback_cost = UINT16_MAX;
@@ -903,7 +1039,7 @@ std::optional<storage::ResumeSnapshot> NetworkService::CaptureResumeSnapshot()
     member.allocated_data_slots = local_allocated_data_slots_;
     member.table_version = table_version_;
     member.last_sync_time_ms = last_sync_time_;
-    member.last_sync_beacon_ms = last_sync_beacon_received_;
+    member.last_sync_beacon_ms = last_sync_beacon_received_.value_or(0);
     member.last_route_cleanup_ms = last_cleanup_time_;
     member.light_sleep_clock = light_sleep_clock_;
     member.deep_sleep_clock = deep_sleep_clock_;
@@ -929,8 +1065,7 @@ Result NetworkService::ApplyResumeSnapshot(
         return Result(LoraMesherErrorCode::kInvalidParameter,
                       "A network manager does not resume as a member");
     }
-    if (!storage::ResumeSnapshotCodec::IsValid(snapshot) ||
-        snapshot.routes.size() > config_.slots.max_network_nodes) {
+    if (!IsResumeSnapshotUsable(snapshot)) {
         return Result(LoraMesherErrorCode::kInvalidParameter,
                       "Invalid resume snapshot");
     }
@@ -960,7 +1095,12 @@ Result NetworkService::ApplyResumeSnapshot(
         local_allocated_data_slots_ = member.allocated_data_slots;
         table_version_ = member.table_version;
         last_sync_time_ = member.last_sync_time_ms;
-        last_sync_beacon_received_ = member.last_sync_beacon_ms;
+        // A snapshot stores 0 for a member that holds no beacon time
+        if (member.last_sync_beacon_ms != 0) {
+            last_sync_beacon_received_ = member.last_sync_beacon_ms;
+        } else {
+            last_sync_beacon_received_.reset();
+        }
         last_cleanup_time_ = member.last_route_cleanup_ms;
         light_sleep_clock_ = member.light_sleep_clock;
         deep_sleep_clock_ = member.deep_sleep_clock;
@@ -995,6 +1135,31 @@ Result NetworkService::ApplyResumeSnapshot(
         snapshot.network.network_id, member.network_manager,
         member.control_slot_index, snapshot.routes.size());
     return Result::Success();
+}
+
+bool NetworkService::IsMemberControlSlotIndex(uint8_t index,
+                                              uint8_t network_depth) const {
+    if (index == 0 || index == 0xFF) {
+        return false;
+    }
+    if (index >= config_.slots.max_network_nodes) {
+        return false;
+    }
+    // One sync slot per hop layer precedes the control band
+    return static_cast<size_t>(network_depth) + 1 + index < kMaxSuperframeSlots;
+}
+
+bool NetworkService::IsResumeSnapshotUsable(
+    const storage::ResumeSnapshot& snapshot) const {
+    const bool usable =
+        storage::ResumeSnapshotCodec::IsValid(snapshot) &&
+        snapshot.routes.size() <= config_.slots.max_network_nodes &&
+        IsMemberControlSlotIndex(snapshot.member.control_slot_index,
+                                 snapshot.network.network_depth);
+    if (!usable) {
+        CountRangeCheckFailure(RangeCheckFailure::kResumeSnapshot);
+    }
+    return usable;
 }
 
 const char* NetworkService::GetDeepSleepBlocker() const {
@@ -1105,11 +1270,22 @@ void NetworkService::RenewTimingBudgetIfDue() {
     if (!security_engine_ || !superframe_service_ ||
         state_ != ProtocolState::NORMAL_OPERATION) {
         timing_renewal_.Reset();
+        superframes_since_timing_proof_ = 0;
         return;
     }
-    if (!security_engine_->TimingRenewalDue(
-            superframe_service_->GetSlotDuration())) {
+    if (superframes_since_timing_proof_ < UINT32_MAX) {
+        ++superframes_since_timing_proof_;
+    }
+    const uint32_t slot_ms = superframe_service_->GetSlotDuration();
+    if (!security_engine_->TimingRenewalWanted(slot_ms)) {
         timing_renewal_.Reset();
+        return;
+    }
+    // The first request waits for the superframe that is this node's turn.
+    // Its repetitions follow the retry schedule.
+    if (!timing_renewal_.pending() &&
+        !security_engine_->TimingRenewalAskNow(
+            slot_ms, my_control_slot_index_, superframes_since_timing_proof_)) {
         return;
     }
     if (!timing_renewal_.RequestNow()) {
@@ -1293,6 +1469,21 @@ void NetworkService::HoldSleepForRelayedJoin(AddressType joiner) {
     relay_hold_until_ms_ = superframe_start + 2 * superframe_ms;
 }
 
+void NetworkService::RetireExpiredHolds() {
+    const uint32_t now = GetRTOS().getTickCount();
+    if (relayed_joiner_ != 0 && utils::TimeReached(now, relay_hold_until_ms_)) {
+        relayed_joiner_ = 0;
+    }
+    // The pause is followed by the superframes in which a node between two
+    // join rounds keeps discovering
+    if (join_holdoff_until_ms_ &&
+        utils::TimeReached(
+            now, *join_holdoff_until_ms_ + kJoinResumeGraceSuperframes *
+                                               join_refused_superframe_ms_)) {
+        join_holdoff_until_ms_.reset();
+    }
+}
+
 bool NetworkService::HeardSyncBeaconThisSuperframe() const {
     if (!superframe_service_) {
         return false;
@@ -1302,11 +1493,18 @@ bool NetworkService::HeardSyncBeaconThisSuperframe() const {
         superframe_service_->GetSuperframeDuration() / 2);
 }
 
+bool NetworkService::MayTransmitInDataSlots() const {
+    if (state_ != ProtocolState::NORMAL_OPERATION) {
+        return true;
+    }
+    return layout_unsettled_beacons_ == 0 || HeardSyncBeaconThisSuperframe();
+}
+
 bool NetworkService::ReceivedSyncBeaconWithin(uint32_t window_ms) const {
-    if (last_sync_beacon_received_ == 0) {
+    if (!last_sync_beacon_received_) {
         return false;
     }
-    return GetRTOS().getTickCount() - last_sync_beacon_received_ <= window_ms;
+    return GetRTOS().getTickCount() - *last_sync_beacon_received_ <= window_ms;
 }
 
 uint32_t NetworkService::GetManagerResumeDelayRemaining() const {
@@ -1392,7 +1590,7 @@ uint8_t NetworkService::GetHighestReservedControlSlot() const {
 }
 
 Result NetworkService::StartJoining(AddressType /* manager_address */,
-                                    uint32_t join_timeout_ms) {
+                                    uint32_t /* join_timeout_ms */) {
     // Check if already successfully joined a network (in normal operation)
     if (GetState() == ProtocolState::NORMAL_OPERATION) {
         return Result(LoraMesherErrorCode::kInvalidState,
@@ -1408,13 +1606,15 @@ Result NetworkService::StartJoining(AddressType /* manager_address */,
     // together come back after different backoffs.
     join_attempt_ = JoinAttempt::kIdle;
     join_backoff_remaining_ = (join_retry_count_ > 0) ? DrawJoinBackoff() : 0;
+    join_backoff_remaining_ += rejoin_spread_superframes_;
+    rejoin_spread_superframes_ = 0;
 
     // Record discovery start time
     joining_start_time_ = GetRTOS().getTickCount();
 
     LOG_INFO("Starting network joining, timeout: %" PRIu32
-             " ms, current time: %" PRIu32 " ms",
-             join_timeout_ms, joining_start_time_);
+             " superframes of the network, current time: %" PRIu32 " ms",
+             kJoinTimeoutSuperframes, joining_start_time_);
 
     // Set power-efficient slot allocation for joining
     Result slot_result = SetJoiningSlots();
@@ -1446,6 +1646,11 @@ uint8_t NetworkService::DrawJoinBackoff() const {
     uint8_t exponent =
         std::clamp<uint8_t>(join_retry_count_, 1, kMaxJoinBackoffExponent);
     return static_cast<uint8_t>(GetRTOS().GetRandom() % (1u << exponent));
+}
+
+bool NetworkService::HearsManagerDirectly() const {
+    const auto manager = routing_table_->FindNode(network_manager_);
+    return manager && manager->IsDirectNeighbor();
 }
 
 bool NetworkService::IsSponsoredJoin() const {
@@ -1596,14 +1801,7 @@ void NetworkService::SetNetworkManager(AddressType manager_address) {
 
         // Update network manager status for nodes
         uint32_t current_time = GetRTOS().getTickCount();
-        for (const auto& node : routing_table_->GetNodesCopy()) {
-            bool is_manager =
-                (node.routing_entry.destination == manager_address);
-            routing_table_->UpdateNode(node.routing_entry.destination,
-                                       is_manager, node.GetAllocatedDataSlots(),
-                                       node.routing_entry.capabilities,
-                                       current_time);
-        }
+        routing_table_->SetNetworkManagerFlag(manager_address, current_time);
     }
 }
 
@@ -1708,8 +1906,7 @@ size_t NetworkService::ComputeRotationSteps() const {
     return std::max<size_t>({1, capability_steps, other_steps});
 }
 
-std::unique_ptr<BaseMessage> NetworkService::CreateRoutingTableMessage(
-    AddressType destination) {
+MessagePtr NetworkService::CreateRoutingTableMessage(AddressType destination) {
     std::lock_guard<std::mutex> lock(network_mutex_);
 
     // Slice the routing table to fit within the current per-frame entry
@@ -1724,9 +1921,9 @@ std::unique_ptr<BaseMessage> NetworkService::CreateRoutingTableMessage(
     }
     // A destination whose entry was sent in full and has not changed goes
     // as a refresh entry, and the bytes that saves carry more destinations
-    const IRoutingTable::BroadcastFrame frame =
-        routing_table_->GetNextBroadcastFrame(node_address_, slice_capacity,
-                                              ComputeBroadcastEntryBytes());
+    IRoutingTable::BroadcastFrame& frame = routing_frame_scratch_;
+    routing_table_->FillNextBroadcastFrame(node_address_, slice_capacity,
+                                           ComputeBroadcastEntryBytes(), frame);
     const std::vector<RoutingTableEntry>& entries = frame.entries;
 
     // The table version is the sequence of this node: other nodes pass it
@@ -1746,11 +1943,46 @@ std::unique_ptr<BaseMessage> NetworkService::CreateRoutingTableMessage(
         return nullptr;
     }
 
-    RoutingTableMessage routing_msg = std::move(routing_msg_opt.value());
+    RoutingTableMessage routing_msg = std::move(*routing_msg_opt);
 
-    auto message = std::make_unique<BaseMessage>(routing_msg.ToBaseMessage());
-    message->SetPreSendCallback([this](BaseMessage&) {
+    // Keep what the frame says for its RT_TX line, which is written after
+    // the frame is handed to the radio
+    routing_tx_sent_ = false;
+    routing_tx_version_ = kNoRoutingTxLog;
+    if (RoutingLogEnabled()) {
+        utils::RoutingFrameLogInfo& info = routing_tx_log_.info;
+        info.received = false;
+        info.peer = destination;
+        info.network_manager = network_manager_;
+        info.table_version = table_version_;
+        info.control_slot_index = my_control_slot_index_;
+        info.capabilities = local_capabilities;
+        info.data_slots = local_data_slots;
+        const size_t count =
+            std::min(entries.size(), routing_tx_log_.entries.size());
+        std::copy_n(entries.begin(), count, routing_tx_log_.entries.begin());
+        routing_tx_log_.count = static_cast<uint8_t>(count);
+        const size_t refresh_count =
+            std::min(frame.refresh.size(), routing_tx_log_.refresh.size());
+        std::copy_n(frame.refresh.begin(), refresh_count,
+                    routing_tx_log_.refresh.begin());
+        info.refresh = nullptr;
+        info.refresh_count = static_cast<uint8_t>(refresh_count);
+        routing_tx_version_ = table_version_;
+    }
+
+    auto message =
+        message_queue_service_->NewMessage(routing_msg.ToBaseMessage());
+    if (!message) {
+        return nullptr;
+    }
+    const uint8_t version = table_version_;
+    message->SetPreSendCallback([this, version](BaseMessage&) {
         routing_table_->NotifyLocalRoutingBroadcast();
+        // Only the frame built last has its entries kept
+        if (routing_tx_version_ == version) {
+            routing_tx_sent_ = true;
+        }
     });
     return message;
 }
@@ -1870,6 +2102,9 @@ Result NetworkService::CreateNetwork() {
 
     // Initialize control slot assignment for NM
     my_control_slot_index_ = 0;  // NM always has slot index 0
+    depth_records_.clear();
+    shallower_superframes_ = 0;
+    shallower_peak_ = 0;
 
     // Initialize local data slots for network creator
     SetLocalAllocatedDataSlots(config_.slots.default_data_slots);
@@ -2103,12 +2338,39 @@ Result NetworkService::PerformTimingSynchronization(
     return Result::Success();
 }
 
+void NetworkService::ReserveWorkingMemory() {
+    if (routing_table_) {
+        routing_table_->ReserveWorkingMemory();
+        routing_table_->CopyNodesInto(expectation_nodes_scratch_);
+    }
+    routing_slice_scratch_.reserve(RoutingTableMessage::kMaxRoutingEntries);
+    routing_frame_scratch_.entries.reserve(
+        RoutingTableMessage::kMaxRoutingEntries +
+        RoutingTableMessage::kMaxRefreshEntries);
+    routing_frame_scratch_.refresh.reserve(
+        RoutingTableMessage::kMaxRoutingEntries +
+        RoutingTableMessage::kMaxRefreshEntries);
+    pending_joins_.reserve(kMaxPendingJoins);
+    // One entry for each node the routing table has room for
+    const size_t node_capacity = expectation_nodes_scratch_.capacity();
+    indexed_nodes_scratch_.reserve(node_capacity);
+    depth_records_.reserve(node_capacity);
+    {
+        std::lock_guard<std::mutex> lock(reservations_mutex_);
+        control_slot_reservations_.reserve(node_capacity);
+    }
+    if (slot_scheduler_) {
+        slot_scheduler_->ReserveWorkingMemory();
+    }
+}
+
 void NetworkService::ScheduleRoutingMessageExpectations() {
     // Delegate to routing table to update link statistics
     routing_table_->UpdateLinkStatistics();
 
     // Degrade routes through next_hops that are not TDMA-reachable.
-    auto nodes = routing_table_->GetNodesCopy();
+    std::vector<NetworkNodeRoute>& nodes = expectation_nodes_scratch_;
+    routing_table_->CopyNodesInto(nodes);
     for (const auto& node : nodes) {
         if (node.is_active && node.routing_entry.hop_count > 1 &&
             (!slot_scheduler_->IsTDMANeighbor(node.next_hop) ||
@@ -2241,6 +2503,19 @@ Result NetworkService::SendJoinRequest(AddressType manager_address,
         }
     }
 
+    // A sponsor relays the request of a joiner the manager cannot hear. A
+    // joiner that hears the manager itself asks it without one, unless the
+    // manager left the round before this one without an answer: it may not
+    // hear this node.
+    if (IsSponsoredJoin() && HearsManagerDirectly() &&
+        unanswered_sponsor_ != network_manager_) {
+        LOG_INFO(
+            "Manager 0x%04X is in direct range: asking it without sponsor "
+            "0x%04X",
+            manager_address, selected_sponsor_);
+        selected_sponsor_ = network_manager_;
+    }
+
     // In authenticated mode the request carries a challenge that the final
     // answer must match
     std::vector<uint8_t> additional_info;
@@ -2310,9 +2585,22 @@ Result NetworkService::ProcessJoinRequest(const BaseMessage& message,
     // beacon of another one, so the state decides as well.
     if (state_ != ProtocolState::NETWORK_MANAGER ||
         network_manager_ != node_address_) {
+        // A join to this node's network adds a control slot at one of the
+        // next superframe starts
+        if (state_ == ProtocolState::NORMAL_OPERATION &&
+            join_request_opt->GetDestination() == network_manager_) {
+            NoteLayoutInMotion();
+        }
         // If we are the designated sponsor, forward to network manager via routing table
         if (sponsor_address != 0 && sponsor_address == node_address_ &&
             next_hop == node_address_) {
+            if (state_ != ProtocolState::NORMAL_OPERATION) {
+                LOG_INFO(
+                    "Not relaying join request from 0x%04X: this node is "
+                    "not in the network (state %d)",
+                    source, static_cast<int>(state_.load()));
+                return Result::Success();
+            }
             LOG_INFO("Acting as sponsor for join request from 0x%04X", source);
             return ForwardJoinRequest(*join_request_opt);
         }
@@ -2340,7 +2628,17 @@ Result NetworkService::ProcessJoinRequest(const BaseMessage& message,
         return Result::Success();
     }
 
-    // sponsor_address = sponsor_address == node_address_ ? 0 : sponsor_address;
+    // A request that names another node as its next hop is on its way to
+    // that node, which sends it on. The manager answers the copy that is
+    // handed to it, so its answer leaves after the sponsor has transmitted
+    // and finds the sponsor listening.
+    if (next_hop != 0 && next_hop != node_address_) {
+        LOG_DEBUG(
+            "Join request from 0x%04X heard on its way to 0x%04X, left to "
+            "that node",
+            source, next_hop);
+        return Result::Success();
+    }
 
     // Now we're the network manager, process the join request
     auto requested_slots = join_request_opt->GetRequestedSlots();
@@ -2550,6 +2848,14 @@ Result NetworkService::ProcessJoinResponse(const BaseMessage& message,
     auto target_address = join_response_opt->GetHeader().GetTargetAddress();
     auto dest = message.GetDestination();
 
+    // The manager admitted a node: its control slot is added at the
+    // manager's next superframe start
+    if (state_ == ProtocolState::NORMAL_OPERATION &&
+        message.GetSource() == network_manager_ &&
+        join_response_opt->GetStatus() == JoinResponseStatus::ACCEPTED) {
+        NoteLayoutInMotion();
+    }
+
     // Print debug info
     LOG_DEBUG("Processing JOIN_RESPONSE from 0x%04X to 0x%04X (target: 0x%04X)",
               message.GetSource(), dest, target_address);
@@ -2571,7 +2877,11 @@ Result NetworkService::ProcessJoinResponse(const BaseMessage& message,
         return ForwardJoinResponse(*join_response_opt);
     }
 
-    if (dest != node_address_) {
+    // The answer to a sponsored request is addressed to the sponsor and
+    // names the joiner as target. A joiner that hears it takes it as it is.
+    const bool answers_this_node =
+        dest == node_address_ || target_address == node_address_;
+    if (!answers_this_node) {
         // This response is not for us and we're not on the path
         LOG_DEBUG(
             "Ignoring join response - not intended for us (dest: 0x%04X, "
@@ -2591,6 +2901,7 @@ Result NetworkService::ProcessJoinResponse(const BaseMessage& message,
         if (join_response_opt->GetStatus() == JoinResponseStatus::ACCEPTED) {
             timing_renewal_.Reset();
             RestartTimingStep();
+            superframes_since_timing_proof_ = 0;
             const uint8_t control_slot =
                 join_response_opt->GetControlSlotIndex();
             if (control_slot != my_control_slot_index_) {
@@ -2626,10 +2937,36 @@ Result NetworkService::ProcessJoinResponse(const BaseMessage& message,
         return Result::Success();
     }
 
+    // The response answers the request for the network whose beacon this
+    // node heard; one that names another network is dropped as a whole
+    if (network_id_ != 0 && network_id != network_id_) {
+        CountRangeCheckFailure(RangeCheckFailure::kJoinResponse);
+        LOG_DEBUG(
+            "Dropping join response - network 0x%04X is not the one asked "
+            "(0x%04X)",
+            network_id, network_id_.load());
+        return Result::Error(LoraMesherErrorCode::kInvalidParameter);
+    }
+
     if (status == JoinResponseStatus::ACCEPTED) {
+        // A member needs a control slot index it can hold; without one it
+        // could never transmit, so the response is dropped as a whole
+        const uint8_t control_slot_index =
+            join_response_opt->GetControlSlotIndex();
+        if (!IsMemberControlSlotIndex(control_slot_index,
+                                      current_network_depth_)) {
+            CountRangeCheckFailure(RangeCheckFailure::kJoinResponse);
+            LOG_DEBUG(
+                "Dropping join response - control slot index %u is not one "
+                "a member can hold",
+                control_slot_index);
+            return Result::Error(LoraMesherErrorCode::kInvalidParameter);
+        }
+
         // Store the assigned control slot index
-        my_control_slot_index_ = join_response_opt->GetControlSlotIndex();
+        my_control_slot_index_ = control_slot_index;
         ResetJoinRounds();
+        NoteLayoutInMotion();
         settled_superframes_ = 0;
         beacons_since_join_ = 0;
         RestartTimingStep();
@@ -2654,7 +2991,7 @@ Result NetworkService::ProcessJoinResponse(const BaseMessage& message,
         }
         ResetJoinRetryState();
 
-        // Joining a network completes any pending surrender (merge succeeded).
+        // Joining a network completes any pending surrender.
         surrendered_in_election_ = false;
         surrender_discovery_retries_ = 0;
 
@@ -2797,25 +3134,25 @@ Result NetworkService::ProcessDataMessage(const BaseMessage& message,
                                           uint32_t /* reception_timestamp */,
                                           bool reliable) {
     // Deserialize the data message
-    auto data_msg_opt = DataMessage::CreateFromBaseMessage(message);
+    auto data_msg_opt = DataMessage::Parse(message);
     if (!data_msg_opt) {
         LOG_ERROR("Failed to deserialize DATA message");
         return Result(LoraMesherErrorCode::kSerializationError,
                       "Failed to deserialize data message");
     }
 
-    const DataMessage& data_msg = *data_msg_opt;
-    AddressType next_hop = data_msg.GetNextHop();
-    AddressType final_dest = data_msg.GetDestination();
-    AddressType original_src = data_msg.GetSource();
-    uint8_t seq_num = data_msg.GetSeqNum();
-    uint8_t ttl = data_msg.GetTTL();
+    const DataMessage::View& data_msg = *data_msg_opt;
+    AddressType next_hop = data_msg.next_hop;
+    AddressType final_dest = data_msg.destination;
+    AddressType original_src = data_msg.source;
+    uint8_t seq_num = data_msg.seq_num;
+    uint8_t ttl = data_msg.ttl;
 
     LOG_DEBUG(
         "DATA message: src=0x%04X, dest=0x%04X, next_hop=0x%04X, "
         "my_addr=0x%04X, ttl=%u, seq=%u, payload_size=%zu, reliable=%d",
         original_src, final_dest, next_hop, node_address_, ttl, seq_num,
-        data_msg.GetPayload().size(), reliable);
+        data_msg.payload.size(), reliable);
 
     // Ignore our own messages heard back
     if (original_src == node_address_) {
@@ -2832,7 +3169,7 @@ Result NetworkService::ProcessDataMessage(const BaseMessage& message,
     }
 
     if (final_dest == node_address_) {
-        std::span<const uint8_t> payload = data_msg.GetPayload();
+        std::span<const uint8_t> payload = data_msg.payload;
         // Best-effort data is de-duplicated on its link-layer sequence;
         // reliable data on the message sequence of the sender's stream, since
         // each attempt travels with its own link-layer sequence.
@@ -2896,7 +3233,7 @@ Result NetworkService::ProcessDataMessage(const BaseMessage& message,
     }
     LOG_INFO("Forwarding DATA: src=0x%04X, dest=0x%04X, seq=%u, ttl=%u",
              original_src, final_dest, seq_num, ttl);
-    Result forwarded = ForwardDataMessage(data_msg);
+    Result forwarded = ForwardDataFrame(message);
     // Only a packet that was actually queued counts as seen, so a copy that
     // could not be forwarded does not block a later copy of the same packet.
     if (forwarded.IsSuccess()) {
@@ -2905,30 +3242,35 @@ Result NetworkService::ProcessDataMessage(const BaseMessage& message,
     return forwarded;
 }
 
-Result NetworkService::ForwardDataMessage(const DataMessage& original_msg) {
+Result NetworkService::ForwardDataFrame(const BaseMessage& received) {
     // Find the next hop toward the final destination
-    AddressType new_next_hop = FindNextHop(original_msg.GetDestination());
+    const AddressType destination = received.GetDestination();
+    const AddressType source = received.GetSource();
+    AddressType new_next_hop = FindNextHop(destination);
+
+    auto view = DataMessage::Parse(received);
+    if (!view) {
+        return Result(LoraMesherErrorCode::kSerializationError,
+                      "Failed to deserialize data message");
+    }
 
     if (new_next_hop == 0) {
         LOG_ERROR("No route to dest=0x%04X for forwarding: src=0x%04X, seq=%u",
-                  original_msg.GetDestination(), original_msg.GetSource(),
-                  original_msg.GetSeqNum());
+                  destination, source, view->seq_num);
         return Result(LoraMesherErrorCode::kNoRoute,
                       "No route to destination for forwarding");
-    } else if (new_next_hop == original_msg.GetSource()) {
+    } else if (new_next_hop == source) {
         LOG_ERROR(
             "Next hop for forwarding is the original sender (0x%04X) - "
             "potential routing loop, dropping message: src=0x%04X, "
             "dest=0x%04X, seq=%u",
-            new_next_hop, original_msg.GetSource(),
-            original_msg.GetDestination(), original_msg.GetSeqNum());
+            new_next_hop, source, destination, view->seq_num);
         return Result(
             LoraMesherErrorCode::kNoRoute,
             "Next hop is the original sender, potential routing loop");
     }
 
-    auto forwarded_msg =
-        DataMessage::CreateForwarded(original_msg, new_next_hop);
+    auto forwarded_msg = DataMessage::BuildForwarded(received, new_next_hop);
     if (!forwarded_msg) {
         LOG_WARNING("DATA TTL expired during forwarding, dropping");
         return Result::Success();
@@ -2936,11 +3278,10 @@ Result NetworkService::ForwardDataMessage(const DataMessage& original_msg) {
 
     LOG_DEBUG(
         "Forwarding DATA: dest=0x%04X, src=0x%04X, next_hop=0x%04X, ttl=%u",
-        original_msg.GetDestination(), original_msg.GetSource(), new_next_hop,
-        forwarded_msg->GetTTL());
+        destination, source, new_next_hop, view->ttl - 1);
 
-    Result queue_result =
-        EnqueueForTransmission(SlotAllocation::SlotType::TX, *forwarded_msg);
+    Result queue_result = EnqueueForTransmission(SlotAllocation::SlotType::TX,
+                                                 std::move(*forwarded_msg));
     if (!queue_result) {
         LOG_ERROR("Failed to queue forwarded DATA: %s",
                   queue_result.GetErrorMessage().c_str());
@@ -3000,8 +3341,8 @@ Result NetworkService::SendData(AddressType destination,
             ? static_cast<uint8_t>(std::min(2u * config_.max_hops, 255u))
             : kDefaultTTL;
 
-    auto data_msg = DataMessage::Create(destination, node_address_, next_hop,
-                                        data, ttl, seq);
+    auto data_msg = DataMessage::Build(destination, node_address_, next_hop,
+                                       data, ttl, seq);
     if (!data_msg) {
         LOG_ERROR("Failed to create DATA message for 0x%04X", destination);
         return Result(LoraMesherErrorCode::kMemoryError,
@@ -3015,8 +3356,8 @@ Result NetworkService::SendData(AddressType destination,
         "Sending DATA to 0x%04X via 0x%04X (ttl=%u, seq=%u), payload_size=%zu",
         destination, next_hop, ttl, seq, data.size());
 
-    Result queue_result =
-        EnqueueForTransmission(SlotAllocation::SlotType::TX, *data_msg);
+    Result queue_result = EnqueueForTransmission(SlotAllocation::SlotType::TX,
+                                                 std::move(*data_msg));
     if (!queue_result) {
         LOG_ERROR("Failed to queue DATA for 0x%04X: %s", destination,
                   queue_result.GetErrorMessage().c_str());
@@ -3063,8 +3404,10 @@ void NetworkService::DeliverToApp(AddressType source, uint8_t seq,
                                   AddressType dest, uint8_t hops,
                                   std::span<const uint8_t> payload) {
     if (data_received_callback_) {
-        data_received_callback_(
-            source, std::vector<uint8_t>(payload.begin(), payload.end()));
+        // The buffer holds the largest payload from the start, so filling
+        // it allocates nothing
+        delivery_buffer_.assign(payload.begin(), payload.end());
+        data_received_callback_(source, delivery_buffer_);
     }
     if (data_received_ex_callback_) {
         data_received_ex_callback_(
@@ -3114,17 +3457,17 @@ reliability::MessageId NetworkService::SendGroupReliable(
 
 Result NetworkService::ProcessBroadcastMessage(
     const BaseMessage& message, uint32_t /* reception_timestamp */) {
-    auto bcast_opt = BroadcastMessage::CreateFromBaseMessage(message);
+    auto bcast_opt = BroadcastMessage::Parse(message);
     if (!bcast_opt) {
         LOG_ERROR("Failed to deserialize broadcast message");
         return Result(LoraMesherErrorCode::kSerializationError,
                       "Failed to deserialize broadcast message");
     }
 
-    const BroadcastMessage& bcast = *bcast_opt;
-    AddressType source = bcast.GetSource();
-    uint8_t seq_num = bcast.GetSeqNum();
-    uint8_t ttl = bcast.GetTTL();
+    const BroadcastMessage::View& bcast = *bcast_opt;
+    AddressType source = bcast.source;
+    uint8_t seq_num = bcast.seq_num;
+    uint8_t ttl = bcast.ttl;
 
     // Ignore our own broadcasts heard back
     if (source == node_address_) {
@@ -3141,14 +3484,14 @@ Result NetworkService::ProcessBroadcastMessage(
 
     // Deliver to application layer
     LOG_INFO("BROADCAST from 0x%04X (ttl=%u, seq=%u), payload_size=%zu", source,
-             ttl, seq_num, bcast.GetPayload().size());
+             ttl, seq_num, bcast.payload.size());
 
     DeliverToApp(source, seq_num, kBroadcastAddress, HopsFromTtl(ttl),
-                 bcast.GetPayload());
+                 bcast.payload);
 
     // Forward if TTL allows
     if (ttl > 1) {
-        return ForwardBroadcastMessage(bcast);
+        return ForwardBroadcastFrame(message);
     }
 
     return Result::Success();
@@ -3185,7 +3528,7 @@ Result NetworkService::SendBroadcast(std::span<const uint8_t> data) {
             ? static_cast<uint8_t>(std::min(2u * config_.max_hops, 255u))
             : kDefaultTTL;
 
-    auto bcast = BroadcastMessage::Create(node_address_, ttl, seq, data);
+    auto bcast = BroadcastMessage::Build(node_address_, ttl, seq, data);
     if (!bcast) {
         LOG_ERROR("Failed to create broadcast message");
         return Result(LoraMesherErrorCode::kMemoryError,
@@ -3199,7 +3542,7 @@ Result NetworkService::SendBroadcast(std::span<const uint8_t> data) {
              data.size());
 
     Result queue_result =
-        EnqueueForTransmission(SlotAllocation::SlotType::TX, *bcast);
+        EnqueueForTransmission(SlotAllocation::SlotType::TX, std::move(*bcast));
     if (!queue_result) {
         LOG_ERROR("Failed to queue BROADCAST: %s",
                   queue_result.GetErrorMessage().c_str());
@@ -3209,20 +3552,20 @@ Result NetworkService::SendBroadcast(std::span<const uint8_t> data) {
     return Result::Success();
 }
 
-Result NetworkService::ForwardBroadcastMessage(
-    const BroadcastMessage& original) {
-    auto forwarded = BroadcastMessage::CreateForwarded(original);
+Result NetworkService::ForwardBroadcastFrame(const BaseMessage& received) {
+    auto forwarded = BroadcastMessage::BuildForwarded(received);
     if (!forwarded) {
         LOG_DEBUG("Broadcast TTL expired, not forwarding");
         return Result::Success();
     }
 
-    LOG_DEBUG("Forwarding broadcast from 0x%04X (ttl=%u->%u, seq=%u)",
-              original.GetSource(), original.GetTTL(), forwarded->GetTTL(),
-              original.GetSeqNum());
+    if (auto view = BroadcastMessage::Parse(received)) {
+        LOG_DEBUG("Forwarding broadcast from 0x%04X (ttl=%u->%u, seq=%u)",
+                  view->source, view->ttl, view->ttl - 1, view->seq_num);
+    }
 
-    Result queue_result =
-        EnqueueForTransmission(SlotAllocation::SlotType::TX, *forwarded);
+    Result queue_result = EnqueueForTransmission(SlotAllocation::SlotType::TX,
+                                                 std::move(*forwarded));
     if (!queue_result) {
         LOG_ERROR("Failed to queue forwarded BROADCAST: %s",
                   queue_result.GetErrorMessage().c_str());
@@ -3472,7 +3815,7 @@ Result NetworkService::BroadcastSlotAllocation() {
 
     //     // Queue for transmission
     //     auto base_msg =
-    //         std::make_unique<BaseMessage>(slot_alloc->ToBaseMessage());
+    //         message_queue_service_->NewMessage(slot_alloc->ToBaseMessage());
     //     message_queue_service_->AddMessageToQueue(
     //         SlotAllocation::SlotType::CONTROL_TX, std::move(base_msg));
     // }
@@ -3705,6 +4048,7 @@ void NetworkService::ResetJoinRounds() {
     failed_join_rounds_ = 0;
     uncounted_join_rounds_ = 0;
     avoid_sponsor_ = 0;
+    unanswered_sponsor_ = 0;
     avoid_sponsor_until_ms_.reset();
     round_sponsor_ = 0;
     join_refused_network_id_ = 0;
@@ -3775,6 +4119,12 @@ Result NetworkService::PerformNMElection() {
             discovery_start_time_ = GetRTOS().getTickCount();
             SetDiscoverySlots();
             SetState(ProtocolState::DISCOVERY);
+        }
+        if (created && state_ == ProtocolState::NETWORK_MANAGER) {
+            // Another member may have been elected at the same instant
+            superframes_since_election_ = 0;
+            last_announced_layout_ = 0;
+            listens_after_election_ = true;
         }
         return created;
     }
@@ -3865,18 +4215,25 @@ uint8_t NetworkService::GetAllocatedDataSlots() const {
     // Accumulate in a wider type and clamp to the configured budget so a single
     // out-of-range (e.g. corrupted) per-node count can never overflow uint8_t
     // and produce a bogus superframe size.
-    uint16_t total_allocated = 0;
-    bool is_self_active = false;
-    routing_table_->ForEachNode([&](const NetworkNodeRoute& node) {
+    // One pointer is captured, so that the visitor needs no heap
+    struct Sum {
+        uint16_t total_allocated = 0;
+        bool is_self_active = false;
+        AddressType self = 0;
+    } sum;
+
+    sum.self = node_address_;
+    routing_table_->ForEachNode([&sum](const NetworkNodeRoute& node) {
         if (!node.is_active) {
             return;
         }
-        total_allocated += node.GetAllocatedDataSlots();
-        if (node.GetAddress() == node_address_) {
-            is_self_active = true;
+        sum.total_allocated += node.GetAllocatedDataSlots();
+        if (node.GetAddress() == sum.self) {
+            sum.is_self_active = true;
         }
     });
-    if (!is_self_active) {
+    uint16_t total_allocated = sum.total_allocated;
+    if (!sum.is_self_active) {
         total_allocated += local_allocated_data_slots_;
     }
 
@@ -3902,24 +4259,35 @@ constexpr size_t kLegacyBeaconManagerOffset = 6;
 /**
  * @brief Whether a sync beacon's schedule parameters are internally consistent
  *
- * Every node lays out its superframe from the beacon, so a beacon announcing a
- * depth beyond the protocol limit, a superframe larger than this node can
- * schedule, a sync band that cannot fit in the announced superframe, or slots
- * of no duration, is discarded as a whole.
+ * Every node lays out its superframe from the beacon, so a beacon is discarded
+ * as a whole when it announces a depth beyond the protocol limit, a hop count
+ * above its own depth, a superframe larger than this node can schedule, a
+ * superframe that cannot hold the sync band and the control band the beacon
+ * announces, slots of no duration, or a manager that is no node (address 0
+ * or the broadcast address). Every bound comes from the beacon or from a
+ * fixed size, none from the slot configuration of this node.
  */
 bool IsPlausibleSyncBeacon(const SyncBeaconMessage& beacon) {
     if (beacon.GetSlotDuration() == 0) {
         return false;
     }
+    const AddressType manager = beacon.GetNetworkManager();
+    if (manager == 0 || manager == kBroadcastAddress) {
+        return false;
+    }
     const uint8_t depth = beacon.GetMaxHops();
-    if (depth > LoRaMeshProtocolConfig::kMaxHopsLimit) {
+    if (depth > LoRaMeshProtocolConfig::kMaxHopsLimit ||
+        beacon.GetHopCount() > depth) {
         return false;
     }
     const SlotCount total_slots = beacon.GetTotalSlots();
     if (total_slots > kMaxSuperframeSlots) {
         return false;
     }
-    return total_slots == 0 || static_cast<uint16_t>(depth) + 1 <= total_slots;
+    // One sync slot per hop layer, then one control slot per node
+    const uint32_t announced_bands =
+        static_cast<uint32_t>(depth) + 1 + beacon.GetNodeCount();
+    return total_slots == 0 || announced_bands <= total_slots;
 }
 
 }  // namespace
@@ -4040,25 +4408,21 @@ Result NetworkService::ProcessSyncBeacon(const BaseMessage& message,
         return Result::Success();
     }
 
-    // A manager never synchronizes to another node's superframe. It reacts to
-    // a beacon in two cases: a foreign network (merge path), and its own
-    // network announced under another manager.
+    // A manager never synchronizes to another node's superframe. It ignores
+    // the beacon of another network and reacts to its own network announced
+    // under another manager.
     if (state_ == ProtocolState::NETWORK_MANAGER) {
         auto nm_beacon_opt = SyncBeaconMessage::CreateFromBaseMessage(message);
         if (!nm_beacon_opt.has_value()) {
             return Result::Success();
         }
-        const auto& sb = nm_beacon_opt.value();
+        const auto& sb = *nm_beacon_opt;
         uint16_t bid = sb.GetNetworkId();
         if (network_id_ != 0 && bid != 0 && bid != network_id_) {
-            if (kNetworkMergeEnabled) {
-                HandleForeignBeacon(sb);
-            } else {
-                LOG_DEBUG(
-                    "Foreign network 0x%04X detected (ours: 0x%04X); merge "
-                    "disabled — see docs/todo_network_merge.md",
-                    bid, network_id_.load());
-            }
+            LOG_DEBUG(
+                "Ignoring SYNC_BEACON of network 0x%04X (ours: 0x%04X): "
+                "separate networks stay separate",
+                bid, network_id_.load());
             return Result::Success();
         }
         // In authenticated mode the network time of the beacon is part of
@@ -4092,7 +4456,7 @@ Result NetworkService::ProcessSyncBeacon(const BaseMessage& message,
         return Result::Error(LoraMesherErrorCode::kSerializationError);
     }
 
-    const auto& sync_beacon = sync_beacon_opt.value();
+    const auto& sync_beacon = *sync_beacon_opt;
 
     LOG_DEBUG(
         "Received sync beacon from 0x%04X, hop count %d at timestamp %" PRIu32,
@@ -4100,30 +4464,15 @@ Result NetworkService::ProcessSyncBeacon(const BaseMessage& message,
         reception_timestamp);
 
     if (!IsPlausibleSyncBeacon(sync_beacon)) {
-        LOG_WARNING(
-            "Discarding sync beacon from 0x%04X: depth %u, %u total slots, "
-            "slot duration %u ms",
-            sync_beacon.GetSource(), sync_beacon.GetMaxHops(),
-            sync_beacon.GetTotalSlots(), sync_beacon.GetSlotDuration());
-        return Result::Success();
-    }
-
-    // Two halves of one network that each have a manager: every member
-    // applies the same order to the two beacons, so both halves end up
-    // under one manager
-    switch (JudgeOtherManagerBeacon(sync_beacon)) {
-        case OtherManagerBeacon::kIgnore:
-            LOG_DEBUG(
-                "Ignoring sync beacon of manager 0x%04X: manager 0x%04X of "
-                "this network stays",
-                sync_beacon.GetNetworkManager(), network_manager_.load());
-            return Result::Success();
-        case OtherManagerBeacon::kMove:
-            MoveToManager(sync_beacon.GetNetworkManager());
-            break;
-        case OtherManagerBeacon::kNotOne:
-        default:
-            break;
+        CountRangeCheckFailure(RangeCheckFailure::kSyncBeacon);
+        LOG_DEBUG(
+            "Discarding sync beacon from 0x%04X: manager 0x%04X, hop %u of "
+            "depth %u, %u nodes, %u total slots, slot duration %u ms",
+            sync_beacon.GetSource(), sync_beacon.GetNetworkManager(),
+            sync_beacon.GetHopCount(), sync_beacon.GetMaxHops(),
+            sync_beacon.GetNodeCount(), sync_beacon.GetTotalSlots(),
+            sync_beacon.GetSlotDuration());
+        return Result::Error(LoraMesherErrorCode::kInvalidParameter);
     }
 
     // A network that refused this node, or did not answer it, starts no new
@@ -4149,8 +4498,8 @@ Result NetworkService::ProcessSyncBeacon(const BaseMessage& message,
     }
 
     uint32_t current_time = GetRTOS().getTickCount();
-    if (last_sync_beacon_received_ != 0 &&
-        current_time - last_sync_beacon_received_ <
+    if (last_sync_beacon_received_ &&
+        current_time - *last_sync_beacon_received_ <
             superframe_service_->GetSuperframeDuration() / 2) {
         LOG_DEBUG("Received sync beacon too soon after previous one, ignoring");
         if (security_engine_) {
@@ -4250,6 +4599,22 @@ Result NetworkService::ProcessSyncBeacon(const BaseMessage& message,
         }
     }
 
+    // A control slot index is valid under the manager that granted it. A
+    // member that hears its network under another manager gives the index
+    // back and asks the manager of the beacon for one, like a node that
+    // hears the beacon in DISCOVERY.
+    if (state_ == ProtocolState::NORMAL_OPERATION &&
+        NamesAnotherManager(sync_beacon)) {
+        if (KeepsManagerAgainst(sync_beacon)) {
+            LOG_DEBUG(
+                "Ignoring SYNC_BEACON of manager 0x%04X: this node's manager "
+                "0x%04X outranks it and is still heard",
+                sync_beacon.GetNetworkManager(), network_manager_.load());
+            return Result::Success();
+        }
+        LeaveManagerFor(sync_beacon);
+    }
+
     // Only a beacon of the network this node follows counts as received, so
     // a foreign network nearby does not hide the loss of its own manager
     last_sync_beacon_received_ = current_time;
@@ -4264,6 +4629,7 @@ Result NetworkService::ProcessSyncBeacon(const BaseMessage& message,
     {
         std::lock_guard<std::mutex> lock(network_mutex_);
         bool params_changed = false;
+        bool layout_changed = false;
 
         // Update network manager from the sync beacon header
         AddressType beacon_nm = sync_beacon.GetNetworkManager();
@@ -4297,6 +4663,7 @@ Result NetworkService::ProcessSyncBeacon(const BaseMessage& message,
         if (beacon_max_hops != current_network_depth_) {
             SetMaxHopCount(beacon_max_hops);
             params_changed = true;
+            layout_changed = true;
             LOG_DEBUG("Updated network max_hops to %d from sync beacon",
                       current_network_depth_);
         }
@@ -4308,6 +4675,7 @@ Result NetworkService::ProcessSyncBeacon(const BaseMessage& message,
             total_slots != number_of_slots_per_superframe_) {
             SetNumberOfSlotsPerSuperframe(total_slots);
             params_changed = true;
+            layout_changed = true;
             LOG_DEBUG(
                 "Updated number_of_slots_per_superframe_ to %d from sync "
                 "beacon",
@@ -4321,6 +4689,7 @@ Result NetworkService::ProcessSyncBeacon(const BaseMessage& message,
         if (node_count != beacon_node_count_) {
             beacon_node_count_ = node_count;
             params_changed = true;
+            layout_changed = true;
             LOG_DEBUG("Updated beacon_node_count_ to %d from sync beacon",
                       beacon_node_count_);
         }
@@ -4341,6 +4710,13 @@ Result NetworkService::ProcessSyncBeacon(const BaseMessage& message,
 
         if (params_changed) {
             MarkSlotTableDirty();
+        }
+        if (layout_changed) {
+            // More changes tend to follow, and a member that misses the
+            // beacon of one of them would lay out its data band wrongly
+            NoteLayoutInMotion();
+        } else if (layout_unsettled_beacons_ > 0) {
+            --layout_unsettled_beacons_;
         }
     }
 
@@ -4443,6 +4819,7 @@ Result NetworkService::ProcessSyncBeacon(const BaseMessage& message,
         if (selected_sponsor_ == 0) {
             selected_sponsor_ = source;
             round_sponsor_ = source;
+            unanswered_sponsor_ = avoid_sponsor_;
             avoid_sponsor_ = 0;
             avoid_sponsor_until_ms_.reset();
             LOG_INFO(
@@ -4480,6 +4857,10 @@ Result NetworkService::ProcessSyncBeacon(const BaseMessage& message,
         }
         AnchorSecurityToBeacon(sync_beacon, reception_timestamp);
 
+        // The join timeout counts superframes of the network just taken
+        LOG_INFO("Join timeout: %" PRIu32 " ms (%" PRIu32 " superframes)",
+                 GetJoinTimeout(), kJoinTimeoutSuperframes);
+
         no_received_sync_beacon_count_ = 0;  // Reset missed beacon counter
         sync_beacon_outstanding_ = false;
 
@@ -4507,13 +4888,24 @@ Result NetworkService::ProcessSyncBeacon(const BaseMessage& message,
     uint32_t slot_duration = sync_beacon.GetSlotDuration();
 
     // Perform timing synchronization with Network Manager
+    // The action captures one pointer, which std::function stores inline
+    struct ForwardAction {
+        NetworkService* service;
+        const SyncBeaconMessage* beacon;
+        uint32_t slot_duration;
+        bool should_forward;
+    };
+
+    const ForwardAction forward_action{this, &sync_beacon, slot_duration,
+                                       should_forward};
     Result sync_result = PerformTimingSynchronization(
-        sync_beacon, reception_timestamp, "Normal", [&]() {
+        sync_beacon, reception_timestamp, "Normal", [&forward_action]() {
             // Invoked after SynchronizeWith() but before StartSuperframe(),
             // so the update task cannot run yet — no race condition possible.
-            if (should_forward) {
+            if (forward_action.should_forward) {
                 Result forward_result =
-                    ForwardSyncBeacon(sync_beacon, slot_duration);
+                    forward_action.service->ForwardSyncBeacon(
+                        *forward_action.beacon, forward_action.slot_duration);
                 if (!forward_result.IsSuccess()) {
                     LOG_WARNING("Failed to forward sync beacon: %s",
                                 forward_result.GetErrorMessage().c_str());
@@ -4704,12 +5096,39 @@ void NetworkService::AnchorSecurityToBeacon(
                                      GetSecuritySchedule());
 }
 
+bool NetworkService::ListensForAnotherManager() const {
+    const uint8_t started = superframes_since_election_;
+    // The first superframe always carries the beacon, so the nodes that
+    // lost the manager find the network again at once
+    if (!listens_after_election_ || started < 2 ||
+        state_ != ProtocolState::NETWORK_MANAGER) {
+        return false;
+    }
+    const uint32_t announced = last_announced_layout_;
+    if (announced != 0 && announced != AnnouncedLayoutKey()) {
+        // The members wait for this beacon to follow the new layout
+        return false;
+    }
+    return ManagerListensInTurn(node_address_,
+                                static_cast<uint8_t>(started - 2));
+}
+
+uint32_t NetworkService::AnnouncedLayoutKey() const {
+    return (static_cast<uint32_t>(GetSlotCount()) << 16) |
+           (static_cast<uint32_t>(current_network_depth_) << 8) |
+           GetAllocatedControlSlots() | 0x80000000u;
+}
+
 Result NetworkService::SendSyncBeacon() {
     // One step per beacon of the manager
     superframe_counter_ = static_cast<uint8_t>(
         (superframe_counter_ + 1) %
         SuperframeCounterModulus(config_.slots.max_network_nodes));
-    return sync_beacon_service_->SendSyncBeacon(MakeSyncContext());
+    Result result = sync_beacon_service_->SendSyncBeacon(MakeSyncContext());
+    if (result && listens_after_election_) {
+        last_announced_layout_ = AnnouncedLayoutKey();
+    }
+    return result;
 }
 
 uint8_t NetworkService::GetSyncSubslotsPerSlot() const {
@@ -4764,6 +5183,7 @@ Result NetworkService::HandleSuperframeStart() {
     // before the new superframe's slot handlers run.
     message_queue_service_->ClearQueue(
         types::protocols::lora_mesh::SlotAllocation::SlotType::SYNC_BEACON_TX);
+    relayed_join_target_count_ = 0;
 
     if (security_engine_ && state_ == ProtocolState::NETWORK_MANAGER) {
         // The manager's network time advances with its superframes. Without
@@ -4782,6 +5202,8 @@ Result NetworkService::HandleSuperframeStart() {
         ScheduleRoutingMessageExpectations();
     }
 
+    RetireExpiredHolds();
+
     // Periodic route cleanup runs in all states — stale routes should
     // expire regardless of protocol state (e.g., after entering
     // FAULT_RECOVERY or DISCOVERY following neighbor loss)
@@ -4796,6 +5218,15 @@ Result NetworkService::HandleSuperframeStart() {
     // Sync beacon transmission is handled by slot-based processing
     // in ProcessSlotMessages() when SYNC_BEACON_TX slot is encountered.
     // This prevents duplicate transmissions at superframe start.
+    if (listens_after_election_) {
+        if (state_ != ProtocolState::NETWORK_MANAGER ||
+            superframes_since_election_ > kManagerListenSuperframes) {
+            listens_after_election_ = false;
+        } else {
+            ++superframes_since_election_;
+        }
+    }
+
     if (state_ == ProtocolState::NETWORK_MANAGER &&
         network_manager_ == node_address_) {
         if (PruneControlSlotReservations()) {
@@ -4808,7 +5239,7 @@ Result NetworkService::HandleSuperframeStart() {
         }
 
         // Update current_network_depth_ from routing table
-        uint8_t routing_max_hops = GetMaxHopsFromRoutingTable();
+        uint8_t routing_max_hops = NextNetworkDepth();
         if (routing_max_hops != current_network_depth_) {
             SetMaxHopCount(routing_max_hops);
             LOG_INFO("Updated network max_hops to %d from routing table",
@@ -5031,7 +5462,7 @@ Result NetworkService::ForwardJoinRequest(
     }
 
     auto base_msg =
-        std::make_unique<BaseMessage>(forwarded_request->ToBaseMessage());
+        message_queue_service_->NewMessage(forwarded_request->ToBaseMessage());
     Result queue_result = message_queue_service_->AddMessageToQueue(
         SlotAllocation::SlotType::DISCOVERY_TX, std::move(base_msg));
     if (!queue_result) {
@@ -5061,6 +5492,9 @@ Result NetworkService::ForwardJoinResponseToSponsoredNode(
 
     // Get the final target node address (stored in target_address field)
     AddressType joining_node = join_response.GetHeader().GetTargetAddress();
+    if (!MayRelayJoinResponse(join_response)) {
+        return Result::Success();
+    }
     HoldSleepForRelayedJoin(joining_node);
 
     // If the response is ACCEPTED, add the joining node as a direct neighbor
@@ -5126,7 +5560,7 @@ Result NetworkService::ForwardJoinResponseToSponsoredNode(
     }
 
     auto base_msg =
-        std::make_unique<BaseMessage>(final_response->ToBaseMessage());
+        message_queue_service_->NewMessage(final_response->ToBaseMessage());
     Result queue_result = message_queue_service_->AddMessageToQueue(
         SlotAllocation::SlotType::DISCOVERY_TX, std::move(base_msg));
     if (!queue_result) {
@@ -5149,6 +5583,9 @@ Result NetworkService::ForwardJoinResponse(
         state_ != ProtocolState::NETWORK_MANAGER) {
         LOG_WARNING("Ignoring join response forwarding in state: %d",
                     static_cast<int>(state_.load()));
+        return Result::Success();
+    }
+    if (!MayRelayJoinResponse(join_response)) {
         return Result::Success();
     }
     HoldSleepForRelayedJoin(join_response.GetHeader().GetTargetAddress());
@@ -5205,7 +5642,8 @@ Result NetworkService::ForwardJoinResponse(
                       "Failed to create forwarded join response");
     }
 
-    auto base_msg = std::make_unique<BaseMessage>(forwarded->ToBaseMessage());
+    auto base_msg =
+        message_queue_service_->NewMessage(forwarded->ToBaseMessage());
     Result queue_result = message_queue_service_->AddMessageToQueue(
         SlotAllocation::SlotType::DISCOVERY_TX, std::move(base_msg));
     if (!queue_result) {
@@ -5220,6 +5658,33 @@ Result NetworkService::ForwardJoinResponse(
         dest, next_hop, join_response.GetHeader().GetTargetAddress());
 
     return Result::Success();
+}
+
+bool NetworkService::MayRelayJoinResponse(
+    const JoinResponseMessage& join_response) {
+    const AddressType joining_node =
+        join_response.GetHeader().GetTargetAddress();
+    // An answer that comes back to the manager that sent it has gone round
+    // a routing loop
+    if (join_response.GetSource() == node_address_) {
+        LOG_WARNING("Not relaying own join response for 0x%04X: it came back",
+                    joining_node);
+        return false;
+    }
+    // The manager answers a joiner at most once per superframe, so a second
+    // copy for the same joiner is the first one on another path or on its
+    // way back
+    const auto end = relayed_join_targets_.begin() + relayed_join_target_count_;
+    if (std::find(relayed_join_targets_.begin(), end, joining_node) != end) {
+        LOG_INFO(
+            "Not relaying join response for 0x%04X again in this superframe",
+            joining_node);
+        return false;
+    }
+    if (relayed_join_target_count_ < relayed_join_targets_.size()) {
+        relayed_join_targets_[relayed_join_target_count_++] = joining_node;
+    }
+    return true;
 }
 
 bool NetworkService::ScheduleDiscoverySlotForwarding() {
@@ -5239,6 +5704,7 @@ void NetworkService::ResetNetworkState() {
     awaiting_resync_ = false;
     listening_widened_ = false;
     ResetJoinRounds();
+    layout_unsettled_beacons_ = 0;
     settled_superframes_ = 0;
     beacon_hops_to_nm_ = 0;
     relayed_joiner_ = 0;
@@ -5269,6 +5735,7 @@ void NetworkService::ResetNetworkState() {
     }
     selected_sponsor_ = 0;
     my_control_slot_index_ = 0xFF;
+    rejoin_spread_superframes_ = 0;
     beacons_without_control_slot_ = 0;
 
     // Values learned from sync beacons
@@ -5277,7 +5744,7 @@ void NetworkService::ResetNetworkState() {
     beacon_node_count_ = 1;
     no_received_sync_beacon_count_ = 0;
     sync_beacon_outstanding_ = false;
-    last_sync_beacon_received_ = 0;
+    last_sync_beacon_received_.reset();
     sync_beacon_hop_used_ = 0xFF;
     followed_beacon_source_ = 0;
 
@@ -5298,6 +5765,8 @@ void NetworkService::ResetNetworkState() {
     election_deadline_ms_.reset();
     election_priority_ = 0xFF;
     nm_election_start_ms_.reset();
+    listens_after_election_ = false;
+    superframes_since_election_ = 0;
     surrendered_in_election_ = false;
     surrender_discovery_retries_ = 0;
 
@@ -5317,6 +5786,87 @@ uint8_t NetworkService::GetMaxHopsFromRoutingTable() const {
     });
 
     return max_hop_count;
+}
+
+uint8_t NetworkService::DepthRiseSuperframes() const {
+    const uint32_t superframe_ms =
+        superframe_service_ ? superframe_service_->GetSuperframeDuration() : 0;
+    if (superframe_ms == 0) {
+        return kMinDepthRiseSuperframes;
+    }
+    const uint32_t superframes = config_.route_timeout_ms / superframe_ms + 1;
+    return static_cast<uint8_t>(std::clamp<uint32_t>(
+        superframes, kMinDepthRiseSuperframes, kMaxDepthRiseSuperframes));
+}
+
+uint8_t NetworkService::NextNetworkDepth() {
+    const uint8_t rise_superframes = DepthRiseSuperframes();
+    for (auto& record : depth_records_) {
+        record.seen = false;
+    }
+    routing_table_->ForEachNode([&](const NetworkNodeRoute& node) {
+        // The manager's own index on another node is the entry of a manager
+        // that is gone: no member of this network is behind it
+        if (!node.is_active ||
+            (my_control_slot_index_ != 0xFF &&
+             node.control_slot_index == my_control_slot_index_)) {
+            return;
+        }
+        const uint8_t hops = node.routing_entry.hop_count;
+        auto it = std::find_if(depth_records_.begin(), depth_records_.end(),
+                               [&node](const DepthRecord& record) {
+                                   return record.address == node.GetAddress();
+                               });
+        if (it == depth_records_.end()) {
+            depth_records_.push_back({node.GetAddress(), hops, 0, 0, true});
+            return;
+        }
+        it->seen = true;
+        it->absent_superframes = 0;
+        if (hops <= it->counted_hops) {
+            it->counted_hops = hops;
+            it->farther_superframes = 0;
+        } else if (++it->farther_superframes >= rise_superframes) {
+            // The node has been farther away for as long as a route to a
+            // node that left takes to expire: it did move
+            it->counted_hops = hops;
+            it->farther_superframes = 0;
+        }
+    });
+    // A node whose route expired is remembered for as long as a climbing
+    // route takes to expire, so the same node coming back farther away is
+    // not taken for a new one
+    depth_records_.erase(
+        std::remove_if(depth_records_.begin(), depth_records_.end(),
+                       [rise_superframes](DepthRecord& record) {
+                           return !record.seen && ++record.absent_superframes >=
+                                                      rise_superframes;
+                       }),
+        depth_records_.end());
+
+    uint8_t depth = 0;
+    for (const auto& record : depth_records_) {
+        if (record.seen) {
+            depth = std::max(depth, record.counted_hops);
+        }
+    }
+
+    const uint8_t current = current_network_depth_;
+    if (depth >= current) {
+        shallower_superframes_ = 0;
+        shallower_peak_ = 0;
+        return depth;
+    }
+    // A shallower network is announced once it has stayed shallower, at the
+    // deepest value seen meanwhile
+    shallower_peak_ = std::max(shallower_peak_, depth);
+    if (++shallower_superframes_ < kDepthShrinkSuperframes) {
+        return current;
+    }
+    const uint8_t settled = shallower_peak_;
+    shallower_superframes_ = 0;
+    shallower_peak_ = 0;
+    return settled;
 }
 
 uint8_t NetworkService::FindLowestAvailableControlSlot() {
@@ -5470,7 +6020,8 @@ Result NetworkService::SendNMClaim() {
         return Result::Error(LoraMesherErrorCode::kConfigurationError);
     }
 
-    auto base_msg = std::make_unique<BaseMessage>(claim_opt->ToBaseMessage());
+    auto base_msg =
+        message_queue_service_->NewMessage(claim_opt->ToBaseMessage());
     Result queue_result = message_queue_service_->AddMessageToQueue(
         types::protocols::lora_mesh::SlotAllocation::SlotType::DISCOVERY_TX,
         std::move(base_msg));
@@ -5514,45 +6065,6 @@ ManagerRank NetworkService::FollowedManagerRank() const {
                        std::max<uint8_t>(beacon_node_count_, 1)};
 }
 
-NetworkService::OtherManagerBeacon NetworkService::JudgeOtherManagerBeacon(
-    const SyncBeaconMessage& beacon) const {
-    const AddressType other_manager = beacon.GetNetworkManager();
-    if (security_engine_ || state_ != ProtocolState::NORMAL_OPERATION ||
-        network_id_ == 0 || beacon.GetNetworkId() != network_id_ ||
-        !IsUnicastAddress(other_manager) || other_manager == node_address_ ||
-        other_manager == network_manager_ ||
-        !IsUnicastAddress(network_manager_)) {
-        return OtherManagerBeacon::kNotOne;
-    }
-    if (OutranksAsManager(
-            ManagerRank{other_manager, beacon.GetManagerPriority(),
-                        beacon.GetManagerTerm(), beacon.GetNodeCount()},
-            FollowedManagerRank(), config_.slots.max_network_nodes)) {
-        return OtherManagerBeacon::kMove;
-    }
-    // A member whose own manager went silent takes the beacon of the
-    // manager that replaced it, whatever the order of the two
-    return no_received_sync_beacon_count_ == 0 ? OtherManagerBeacon::kIgnore
-                                               : OtherManagerBeacon::kNotOne;
-}
-
-void NetworkService::MoveToManager(AddressType other_manager) {
-    LOG_WARNING(
-        "Network 0x%04X is also managed by 0x%04X, which outranks manager "
-        "0x%04X: joining it",
-        network_id_.load(), other_manager, network_manager_.load());
-    my_control_slot_index_ = 0xFF;
-    beacons_without_control_slot_ = 0;
-    selected_sponsor_ = 0;
-    network_found_ = false;
-    election_deadline_ms_.reset();
-    // The beacon of the other manager is the first one of the new join
-    last_sync_beacon_received_ = 0;
-    discovery_start_time_ = GetRTOS().getTickCount();
-    SetDiscoverySlots();
-    SetState(ProtocolState::DISCOVERY);
-}
-
 bool NetworkService::YieldsToManagerByNetworkTime(
     const SyncBeaconMessage& beacon) {
     const AddressType other_manager = beacon.GetNetworkManager();
@@ -5588,6 +6100,47 @@ bool NetworkService::YieldsToManagerByNetworkTime(
     }
 }
 
+bool NetworkService::NamesAnotherManager(
+    const SyncBeaconMessage& beacon) const {
+    const AddressType beacon_manager = beacon.GetNetworkManager();
+    return network_manager_ != 0 && beacon_manager != network_manager_ &&
+           beacon_manager != node_address_ && IsUnicastAddress(beacon_manager);
+}
+
+bool NetworkService::KeepsManagerAgainst(
+    const SyncBeaconMessage& beacon) const {
+    // Two managers of one network are ordered by what their beacons carry
+    // (OutranksAsManager). The beacons of the one that yields are not
+    // followed while the other one is alive.
+    const bool other_stays = OutranksAsManager(
+        ManagerRank{beacon.GetNetworkManager(), beacon.GetManagerPriority(),
+                    beacon.GetManagerTerm(), beacon.GetNodeCount()},
+        FollowedManagerRank(), config_.slots.max_network_nodes);
+    return !other_stays &&
+           no_received_sync_beacon_count_ < kExpandListeningThreshold;
+}
+
+void NetworkService::LeaveManagerFor(const SyncBeaconMessage& beacon) {
+    LOG_WARNING(
+        "Network 0x%04X is now managed by 0x%04X (was 0x%04X): giving back "
+        "control slot index %d and joining it",
+        network_id_.load(), beacon.GetNetworkManager(), network_manager_.load(),
+        my_control_slot_index_);
+    my_control_slot_index_ = 0xFF;
+    selected_sponsor_ = 0;
+    manager_changes_++;
+    // Every member of the old manager hears the change within the same
+    // superframe, and the new manager admits kMaxPendingJoins nodes per
+    // superframe: the first request waits a random number of superframes
+    // inside the time the manager needs for all of them
+    const uint32_t window =
+        (static_cast<uint32_t>(beacon_node_count_) + kMaxPendingJoins - 1) /
+        kMaxPendingJoins;
+    rejoin_spread_superframes_ = static_cast<uint8_t>(
+        window > 1 ? GetRTOS().GetRandom() % std::min<uint32_t>(window, 8) : 0);
+    SetState(ProtocolState::DISCOVERY);
+}
+
 void NetworkService::YieldNetworkToManager(AddressType other_manager) {
     LOG_WARNING(
         "Network 0x%04X is also managed by 0x%04X, which outranks this node: "
@@ -5601,7 +6154,7 @@ void NetworkService::YieldNetworkToManager(AddressType other_manager) {
     network_creator_ = false;
     selected_sponsor_ = 0;
     // The manager kept no beacon reception time of its own
-    last_sync_beacon_received_ = 0;
+    last_sync_beacon_received_.reset();
     pending_joins_.clear();
     {
         std::lock_guard<std::mutex> lock(reservations_mutex_);
@@ -5610,14 +6163,6 @@ void NetworkService::YieldNetworkToManager(AddressType other_manager) {
     discovery_start_time_ = GetRTOS().getTickCount();
     SetDiscoverySlots();
     SetState(ProtocolState::DISCOVERY);
-}
-
-void NetworkService::HandleForeignBeacon(const SyncBeaconMessage& beacon) {
-    LOG_INFO(
-        "Foreign network 0x%04X detected (ours: 0x%04X) — broadcasting "
-        "NM_CLAIM so the secondary NM can compare priorities",
-        beacon.GetNetworkId(), network_id_.load());
-    SendNMClaim();
 }
 
 Result NetworkService::ProcessNMClaim(const BaseMessage& message) {
@@ -5644,16 +6189,15 @@ Result NetworkService::ProcessNMClaim(const BaseMessage& message) {
         their_priority > election_priority_ ||
         (same_priority && claimant > node_address_);
 
-    // NETWORK_MANAGER state: cross-network merge path.
+    // NETWORK_MANAGER state: a claim for this manager's own network, sent by
+    // a member that was promoted or by a second claimant of one election.
     // If the incoming claim has a better (lower) priority we yield; otherwise
-    // we are the winner and the remote node will surrender when they hear our
-    // own NM_CLAIM (queued by HandleForeignBeacon on the next beacon exchange).
+    // we answer with our own claim so the claimant surrenders.
     if (state_ == ProtocolState::NETWORK_MANAGER) {
-        // While networks do not merge, a claim made for another network
-        // concerns that network only
+        // A claim made for another network concerns that network only
         const uint16_t claim_network_id = claim.GetNetworkId();
-        if (!kNetworkMergeEnabled && network_id_ != 0 &&
-            claim_network_id != 0 && claim_network_id != network_id_) {
+        if (network_id_ != 0 && claim_network_id != 0 &&
+            claim_network_id != network_id_) {
             LOG_DEBUG(
                 "Ignoring NM_CLAIM of 0x%04X for network 0x%04X (ours: "
                 "0x%04X)",
@@ -5662,7 +6206,7 @@ Result NetworkService::ProcessNMClaim(const BaseMessage& message) {
         }
         if (claimant_outranks_us) {
             LOG_INFO(
-                "Foreign NM 0x%04X priority 0x%02X beats ours 0x%02X — "
+                "Claimant 0x%04X priority 0x%02X beats ours 0x%02X: "
                 "yielding network 0x%04X",
                 claimant, their_priority, election_priority_,
                 network_id_.load());

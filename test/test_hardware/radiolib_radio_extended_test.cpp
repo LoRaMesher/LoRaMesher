@@ -230,27 +230,31 @@ TEST_F(RadioLibRadioExtendedTest, GetTimeOnAirReturnsCachedValue) {
 // --- SetLocalAddress ---
 
 TEST_F(RadioLibRadioExtendedTest, SetLocalAddressDoesNotCrash) {
-    EXPECT_NO_THROW(radio_->SetLocalAddress(0xABCD));
+    radio_->SetLocalAddress(0xABCD);
 }
 
-// --- Unsupported function exceptions ---
+// --- Operations RadioLibRadio does not offer ---
 
-TEST_F(RadioLibRadioExtendedTest, SetActionReceiveFnPtrThrows) {
-    EXPECT_THROW(radio_->setActionReceive(static_cast<void (*)(void)>(nullptr)),
-                 std::runtime_error);
+TEST_F(RadioLibRadioExtendedTest, SetActionReceiveFnPtrNotImplemented) {
+    const Result result =
+        radio_->setActionReceive(static_cast<void (*)(void)>(nullptr));
+    EXPECT_EQ(result.getErrorCode(), LoraMesherErrorCode::kNotImplemented);
 }
 
-TEST_F(RadioLibRadioExtendedTest, GetPacketLengthThrows) {
-    EXPECT_THROW(radio_->getPacketLength(), std::runtime_error);
+TEST_F(RadioLibRadioExtendedTest, GetPacketLengthReturnsZero) {
+    EXPECT_EQ(radio_->getPacketLength(), 0);
 }
 
-TEST_F(RadioLibRadioExtendedTest, ReadDataThrows) {
-    uint8_t buf[4];
-    EXPECT_THROW(radio_->readData(buf, 4), std::runtime_error);
+TEST_F(RadioLibRadioExtendedTest, ReadDataNotImplemented) {
+    uint8_t buf[4] = {1, 2, 3, 4};
+    const Result result = radio_->readData(buf, 4);
+    EXPECT_EQ(result.getErrorCode(), LoraMesherErrorCode::kNotImplemented);
+    EXPECT_EQ(buf[0], 1);
 }
 
-TEST_F(RadioLibRadioExtendedTest, ClearActionReceiveThrows) {
-    EXPECT_THROW(radio_->ClearActionReceive(), std::runtime_error);
+TEST_F(RadioLibRadioExtendedTest, ClearActionReceiveNotImplemented) {
+    const Result result = radio_->ClearActionReceive();
+    EXPECT_EQ(result.getErrorCode(), LoraMesherErrorCode::kNotImplemented);
 }
 
 // --- StartReceive idempotent ---
@@ -314,7 +318,7 @@ TEST_F(NativeHalTest, MillisIncreases) {
 }
 
 TEST_F(NativeHalTest, DelayDoesNotCrash) {
-    EXPECT_NO_THROW(hal_.delay(1));
+    hal_.delay(1);
 }
 
 TEST_F(NativeHalTest, GetSPIDefault) {
@@ -412,8 +416,7 @@ TEST_F(RadioEventTest, CreateReceivedEventSetsFields) {
                                    std::vector<uint8_t>{0x01});
     ASSERT_TRUE(msg.has_value());
 
-    auto event =
-        CreateReceivedEvent(std::make_unique<BaseMessage>(*msg), -65, 8);
+    auto event = CreateReceivedEvent(NewHeapMessage(*msg), -65, 8);
 
     EXPECT_EQ(event->getType(), RadioEventType::kReceived);
     EXPECT_EQ(event->getRssi(), -65);
@@ -426,7 +429,7 @@ TEST_F(RadioEventTest, CreateTransmittedEvent) {
                                    std::vector<uint8_t>{0x01});
     ASSERT_TRUE(msg.has_value());
 
-    auto event = CreateTransmittedEvent(std::make_unique<BaseMessage>(*msg));
+    auto event = CreateTransmittedEvent(NewHeapMessage(*msg));
 
     EXPECT_EQ(event->getType(), RadioEventType::kTransmitted);
     EXPECT_TRUE(event->HasMessage());
@@ -449,8 +452,7 @@ TEST_F(RadioEventTest, TakeMessageTransfersOwnership) {
                                    std::vector<uint8_t>{0x01});
     ASSERT_TRUE(msg.has_value());
 
-    auto event =
-        CreateReceivedEvent(std::make_unique<BaseMessage>(*msg), -50, 10);
+    auto event = CreateReceivedEvent(NewHeapMessage(*msg), -50, 10);
 
     EXPECT_TRUE(event->HasMessage());
     auto taken = event->TakeMessage();
@@ -463,8 +465,7 @@ TEST_F(RadioEventTest, MoveConstructor) {
                                    std::vector<uint8_t>{0x01});
     ASSERT_TRUE(msg.has_value());
 
-    RadioEvent original(RadioEventType::kReceived,
-                        std::make_unique<BaseMessage>(*msg));
+    RadioEvent original(RadioEventType::kReceived, NewHeapMessage(*msg));
     original.setRssi(-70);
     original.setSnr(5);
 
@@ -480,8 +481,7 @@ TEST_F(RadioEventTest, MoveAssignment) {
                                    std::vector<uint8_t>{0x01});
     ASSERT_TRUE(msg.has_value());
 
-    RadioEvent original(RadioEventType::kTransmitted,
-                        std::make_unique<BaseMessage>(*msg));
+    RadioEvent original(RadioEventType::kTransmitted, NewHeapMessage(*msg));
     original.setRssi(-80);
 
     RadioEvent target(RadioEventType::kCrcError);

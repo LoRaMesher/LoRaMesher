@@ -108,6 +108,27 @@ TEST(DutyCycleLedgerTest, AddsTheAirtimeOfEveryFrameExactly) {
     EXPECT_EQ(ledger.GetRecordedFrames(), 3u);
 }
 
+TEST(DutyCycleLedgerTest, AirtimeLeavesTheAccountAfterALongSilence) {
+    // Nothing reads or writes the ledger for more than 2^31 ms (24.86 days)
+    constexpr uint32_t kLongSilenceMs = 0x80000000u + 5000u;
+    for (uint32_t start : {1000u, 0xFFFF0000u}) {
+        DutyCycleLedger ledger;
+        ledger.Record(start, ToaUs(12, 125.0f, 51));
+        ASSERT_GT(ledger.GetAirtimeUs(start), 0u);
+
+        EXPECT_EQ(ledger.GetAirtimeUs(start + kLongSilenceMs), 0u)
+            << "airtime of 24.86 days ago still counts, start " << start;
+    }
+}
+
+TEST(DutyCycleLedgerTest, OlderReadingLeavesTheAccountAlone) {
+    DutyCycleLedger ledger;
+    ledger.Record(700000, ToaUs(12, 125.0f, 51));
+    // A reading taken before the last one, as another task can deliver it
+    EXPECT_EQ(ledger.GetAirtimeUs(699000), 2465792u);
+    EXPECT_EQ(ledger.GetAirtimeUs(700000), 2465792u);
+}
+
 TEST(DutyCycleLedgerTest, BudgetFollowsWindowAndLimit) {
     DutyCycleConfig config;
     config.window_ms = 3600000;

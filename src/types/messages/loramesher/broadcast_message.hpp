@@ -12,6 +12,7 @@
 #include "types/messages/base_header.hpp"
 #include "types/messages/base_message.hpp"
 #include "utils/byte_operations.h"
+#include "utils/compat/span.hpp"
 #include "utils/logger.hpp"
 
 namespace loramesher {
@@ -38,6 +39,57 @@ class BroadcastMessage : public IConvertibleToBaseMessage {
      */
     static constexpr size_t kBroadcastFieldsSize =
         sizeof(AddressType) + sizeof(uint8_t) + sizeof(uint8_t);
+
+    /**
+     * @brief Fields of a broadcast frame read in place from a BaseMessage
+     *
+     * The payload refers to the bytes of the message the view was parsed
+     * from and is valid while that message is.
+     */
+    struct View {
+        AddressType source = 0;
+        uint8_t ttl = 0;
+        uint8_t seq_num = 0;
+        std::span<const uint8_t> payload;
+    };
+
+    /**
+     * @brief Reads a broadcast frame without copying its payload
+     *
+     * @param message A DATA_BROADCAST message
+     * @return std::optional<View> The fields, std::nullopt for another type
+     *         or a payload shorter than the broadcast fields
+     */
+    static std::optional<View> Parse(const BaseMessage& message);
+
+    /**
+     * @brief Builds the BaseMessage of a broadcast frame without heap memory
+     *
+     * Gives the same message as Create() followed by ToBaseMessage().
+     *
+     * @param src Source address (original sender)
+     * @param ttl Time-to-live
+     * @param seq_num Per-source sequence number
+     * @param payload User payload
+     * @return std::optional<BaseMessage> The frame, std::nullopt for a
+     *         payload that is too large
+     */
+    static std::optional<BaseMessage> Build(AddressType src, uint8_t ttl,
+                                            uint8_t seq_num,
+                                            std::span<const uint8_t> payload);
+
+    /**
+     * @brief Builds the copy of a received broadcast frame to relay
+     *
+     * Gives the same message as CreateForwarded() followed by
+     * ToBaseMessage(): the TTL one lower.
+     *
+     * @param received Received broadcast frame
+     * @return std::optional<BaseMessage> The frame to send, std::nullopt for
+     *         a frame that is not a broadcast or whose TTL is 1 or less
+     */
+    static std::optional<BaseMessage> BuildForwarded(
+        const BaseMessage& received);
 
     /**
      * @brief Creates a new broadcast message
@@ -102,6 +154,10 @@ class BroadcastMessage : public IConvertibleToBaseMessage {
    private:
     BroadcastMessage(AddressType src, uint8_t ttl, uint8_t seq_num,
                      const std::vector<uint8_t>& payload);
+
+    /// Assembles the BaseMessage of a broadcast frame from its fields
+    static BaseMessage Assemble(AddressType src, uint8_t ttl, uint8_t seq_num,
+                                std::span<const uint8_t> payload);
 
     AddressType source_;
     uint8_t ttl_;

@@ -92,9 +92,9 @@ class BaseProtocolConfig {
  *
  * Controls how a node behaves during network discovery and formation.
  *
- * @warning Do not deploy AUTO until cross-network merge is implemented
- * (kNetworkMergeEnabled is false): losing the Network Manager starts an
- * election that can split the mesh into networks that never merge again.
+ * @warning Do not deploy AUTO: losing the Network Manager starts an
+ * election that can split the mesh into networks, and separate networks
+ * stay separate.
  * Configure one node as NETWORK_MANAGER and the others as NODE_ONLY. AUTO
  * remains the default for compatibility, and Start() logs a warning for it.
  */
@@ -102,6 +102,20 @@ enum class NodeRole : uint8_t {
     AUTO = 0,  ///< Create network if discovery times out (default; see warning)
     NETWORK_MANAGER,  ///< Immediately create network (skip discovery wait)
     NODE_ONLY         ///< Never create network, wait indefinitely to join
+};
+
+/**
+ * @brief How the protocol task transmits a frame
+ */
+enum class TransmitMode : uint8_t {
+    /// Start the transmission and wait in the radio driver until the frame
+    /// has left
+    kBlocking = 0,
+    /// Start the transmission and go on. The interrupt of the radio reports
+    /// the end of the frame.
+    kInterruptDriven,
+    /// Interrupt driven when the radio can do it, blocking when it cannot
+    kAuto
 };
 
 /**
@@ -454,6 +468,119 @@ class LoRaMeshProtocolConfig : public BaseProtocolConfig {
         log_routing_capabilities_ = enable;
     }
 
+    /**
+     * @brief Whether the node takes its messages from a fixed pool
+     *
+     * @return bool True if the message pool is used
+     */
+    bool getMessagePoolEnabled() const { return message_pool_enabled_; }
+
+    /**
+     * @brief Take messages and radio events from a pool allocated at start
+     *
+     * On by default: the node allocates the storage for every received,
+     * queued and forwarded frame once, when it starts, and a frame that
+     * finds no free block is dropped and counted, see
+     * LoRaMeshProtocol::GetMessagePoolStats(). With false every frame is
+     * allocated from the heap and freed, as before the pool existed. The
+     * heap path is kept for one release and is planned to be removed. Read
+     * when the protocol starts for the first time.
+     *
+     * @param enable True to use the message pool, false for the heap
+     */
+    void setMessagePoolEnabled(bool enable) { message_pool_enabled_ = enable; }
+
+    /**
+     * @brief Number of messages the message pool holds
+     *
+     * @return uint16_t Configured number of blocks, 0 when the protocol
+     *         derives it from the queue sizes
+     */
+    uint16_t getMessagePoolBlocks() const { return message_pool_blocks_; }
+
+    /**
+     * @brief Set the number of messages the message pool holds
+     *
+     * With 0, the default, the pool holds as many messages as the receive
+     * queue and the transmit queues can hold together, so it cannot run
+     * out. A smaller pool uses less memory and may drop frames under load.
+     *
+     * @param blocks Number of message blocks, 0 to derive it
+     */
+    void setMessagePoolBlocks(uint16_t blocks) {
+        message_pool_blocks_ = blocks;
+    }
+
+    /**
+     * @brief How the protocol task transmits
+     *
+     * @return TransmitMode kAuto by default, kBlocking or kInterruptDriven
+     *         when forced
+     */
+    TransmitMode getTransmitMode() const { return transmit_mode_; }
+
+    /**
+     * @brief Force the transmit to be interrupt driven, or to block
+     *
+     * True: the protocol task starts a transmission and goes on, and the
+     * interrupt of the radio reports the end of the frame as a radio event.
+     * A transmission whose interrupt does not come is ended by a timeout.
+     * The frame starts one guard time after the slot start, measured from
+     * the slot start. A radio that cannot do it fails every transmission.
+     *
+     * False: the protocol task starts a transmission and waits in the radio
+     * driver until the frame has left.
+     *
+     * The bytes on the air are the same in both modes. See
+     * setTransmitModeAuto() for the choice by the radio.
+     *
+     * @param enable True for the interrupt-driven transmit, false for the
+     *        blocking one
+     */
+    void setInterruptDrivenTransmit(bool enable) {
+        transmit_mode_ =
+            enable ? TransmitMode::kInterruptDriven : TransmitMode::kBlocking;
+    }
+
+    /**
+     * @brief Let the radio decide how the protocol task transmits
+     *
+     * The default. Interrupt driven when the radio reports that it can end a
+     * transmission by interrupt (a radio module with its interrupt line
+     * connected), blocking when it cannot. The choice is made when the
+     * protocol starts, see LoRaMeshProtocol::IsTransmitInterruptDriven().
+     */
+    void setTransmitModeAuto() { transmit_mode_ = TransmitMode::kAuto; }
+
+    /**
+     * @brief Whether the node writes the routing log lines
+     *
+     * On by default. The lines are RT_TX and RT_RX (every routing frame
+     * sent and received, with its entries), RT_TABLE (the routing table, on
+     * a change and on an interval) and NM_COUNTS (a change of the counts a
+     * manager announces). They are INFO lines, described in
+     * docs/ROUTING_LOG.md, and are compiled in when LORAMESHER_LOG_ROUTING
+     * is 1.
+     */
+    bool getRoutingLog() const { return routing_log_; }
+
+    /** @brief Enable/disable the routing log lines. */
+    void setRoutingLog(bool enable) { routing_log_ = enable; }
+
+    /** @brief Longest time between two RT_TABLE dumps, in ms. */
+    uint32_t getRoutingLogTableIntervalMs() const {
+        return routing_log_table_interval_ms_;
+    }
+
+    /**
+     * @brief Set the longest time between two RT_TABLE dumps
+     *
+     * @param interval_ms Interval in ms, 0 to dump on changes only
+     */
+    void setRoutingLogTableIntervalMs(uint32_t interval_ms) {
+        routing_log_table_interval_ms_ = interval_ms;
+    }
+
     /** @brief Get the churn margin (absolute extra slots, default 2) */
     uint8_t getChurnMarginSlots() const {
         return slot_config_.churn_margin_slots;
@@ -505,8 +632,8 @@ class LoRaMeshProtocolConfig : public BaseProtocolConfig {
     /**
      * @brief Set the node role for network formation
      *
-     * Use NETWORK_MANAGER on exactly one node and NODE_ONLY on the others;
-     * AUTO is unsafe while cross-network merge is disabled (see NodeRole).
+     * Use NETWORK_MANAGER on exactly one node and NODE_ONLY on the others.
+     * AUTO can split the mesh into networks that stay separate (see NodeRole).
      *
      * @param role Node role (AUTO, NETWORK_MANAGER, or NODE_ONLY)
      */
@@ -908,6 +1035,16 @@ class LoRaMeshProtocolConfig : public BaseProtocolConfig {
         20;  ///< Guard time before slot boundary for MCU wake-up
     /// When true, RTENTRY log lines include capability/data-slot fields.
     bool log_routing_capabilities_ = false;
+    /// Messages and radio events come from a pool allocated at start
+    bool message_pool_enabled_ = true;
+    /// Message blocks of the pool, 0 to derive the number
+    uint16_t message_pool_blocks_ = 0;
+    /// How the protocol task transmits
+    TransmitMode transmit_mode_ = TransmitMode::kAuto;
+    /// When true, the RT_TX, RT_RX, RT_TABLE and NM_COUNTS lines are written.
+    bool routing_log_ = true;
+    /// Longest time between two RT_TABLE dumps, 0 for changes only.
+    uint32_t routing_log_table_interval_ms_ = 300000;
     float link_quality_ewma_alpha_ =
         0.30f;  ///< EWMA smoothing factor for link quality
     uint8_t consecutive_missed_for_inactivation_ =
@@ -1065,16 +1202,34 @@ class ProtocolConfig {
     }
 
     /**
+     * @brief Get the active protocol configuration as LoRaMesh config, when
+     *        it is one
+     *
+     * @return const LoRaMeshProtocolConfig* The LoRaMesh config, or nullptr
+     *         when the active configuration is of another protocol
+     */
+    const LoRaMeshProtocolConfig* tryGetLoRaMeshConfig() const {
+        if (protocol_type_ != protocols::ProtocolType::kLoraMesh) {
+            return nullptr;
+        }
+        return static_cast<const LoRaMeshProtocolConfig*>(config_.get());
+    }
+
+    /**
      * @brief Get the active protocol configuration as LoRaMesh config
-     * 
+     *
+     * When the active configuration is of another protocol the reference is
+     * to a default LoRaMesh configuration. tryGetLoRaMeshConfig() tells the
+     * two cases apart.
+     *
      * @return const LoRaMeshProtocolConfig& Reference to the LoRaMesh config
-     * @throws std::bad_cast if current config is not LoRaMesh
      */
     const LoRaMeshProtocolConfig& getLoRaMeshConfig() const {
-        if (protocol_type_ != protocols::ProtocolType::kLoraMesh) {
-            throw std::bad_cast();
+        if (const LoRaMeshProtocolConfig* config = tryGetLoRaMeshConfig()) {
+            return *config;
         }
-        return static_cast<const LoRaMeshProtocolConfig&>(*config_);
+        static const LoRaMeshProtocolConfig kDefaultConfig;
+        return kDefaultConfig;
     }
 
     /**

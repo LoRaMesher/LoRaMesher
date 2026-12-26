@@ -22,7 +22,7 @@ A C++20 mesh networking library for LoRa nodes, built on a TDMA-based distance-v
 
 You can join LoRaMesher's and LoRaChat's developers and users on **[Discord](https://discord.gg/c45FbC6qg8)**.
 
-> **Upgrading?** 3.0.0 changes the sync beacon and 2.0.0 changes the wire format (flash every node together) and 1.0.0 was a full rewrite of 0.0.x — see [MIGRATION.md](MIGRATION.md) for the upgrade paths. Per-version changes live in [CHANGELOG.md](CHANGELOG.md); the wire protocol is documented in [PROTOCOL_SPEC.md](PROTOCOL_SPEC.md).
+> **Upgrading?** A whole network upgrades together. A 2.x node cannot read the frames of 3.0.0 and a 3.0.0 node refuses the beacon of 2.x, so flash every node in one window. A network with a key and a node without that key do not read each other either. 2.0.0 changed the wire format too, and 1.0.0 was a full rewrite of 0.0.x. See [MIGRATION.md](MIGRATION.md) for the upgrade paths. Per-version changes live in [CHANGELOG.md](CHANGELOG.md); the wire protocol is documented in [PROTOCOL_SPEC.md](PROTOCOL_SPEC.md).
 
 ---
 
@@ -41,6 +41,7 @@ You can join LoRaMesher's and LoRaChat's developers and users on **[Discord](htt
   - [Diagnostics & Advanced](#diagnostics--advanced)
   - [Deployment Tips](#deployment-tips)
 - [Configuration](#configuration)
+  - [Building without C++ exceptions](#building-without-c-exceptions)
   - [Network presets](#network-presets)
 - [Testing & Analysis](#testing--analysis)
   - [PlatformIO (recommended)](#platformio-recommended)
@@ -50,6 +51,7 @@ You can join LoRaMesher's and LoRaChat's developers and users on **[Discord](htt
   - [Coverage](#profiling--code-coverage-llvm)
   - [XRay Profiling](#function-profiling-llvm-xray)
   - [Static Analysis](#static-analysis-clang-tidy)
+  - [CI Gates](#ci-gates)
   - [Network Stress Test](#network-stress-test)
 - [Contributing](#contributing)
 - [Protocol Design](#protocol-design)
@@ -142,7 +144,8 @@ std::unique_ptr<LoraMesher> mesher = LoraMesher::Builder()
     .withLoRaMeshProtocol(protocol)
     .Build();
 if (!mesher) {
-    // A setting was refused. The log line of the library names it.
+    // Invalid configuration: the log names each value out of range,
+    // and Builder::Validate() returns the same text as a Result
     return;
 }
 
@@ -152,7 +155,7 @@ if (!r) {
 }
 ```
 
-`Start()` is `[[nodiscard]] Result`; always check it. `Stop()` parks the library's tasks, puts the radio to sleep and discards the network state, queued messages and pending reliable deliveries. Calling `Start()` again restarts the node, which then rediscovers and rejoins a network from scratch — unless `SaveState()` stored a snapshot before `Stop()`, which `Start()` restores (see [Restarts](#restarts-ota-updates-and-deep-sleep)). Both calls are idempotent.
+`Build()` returns `nullptr` for an invalid configuration and `Start()` is `[[nodiscard]] Result`; always check both. The library does not throw. `Stop()` parks the library's tasks, puts the radio to sleep and discards the network state, queued messages and pending reliable deliveries. Calling `Start()` again restarts the node, which then rediscovers and rejoins a network from scratch — unless `SaveState()` stored a snapshot before `Stop()`, which `Start()` restores (see [Restarts](#restarts-ota-updates-and-deep-sleep)). Both calls are idempotent.
 
 **Common board presets:**
 
@@ -555,13 +558,79 @@ What it does and does not do:
 
 See `PROTOCOL_SPEC.md` §9.5.
 
+**Message pool (no heap use while the node runs)**
+
+The node allocates the storage for every received, queued and forwarded frame once, at `Start()`, and takes nothing from the heap for frames while it runs. This message pool is on by default.
+
+```cpp
+LoRaMeshProtocolConfig mesh_config;
+// Optional: back to one heap allocation per frame, as before the pool.
+// This path is kept for one release and is planned to be removed.
+// mesh_config.setMessagePoolEnabled(false);
+// Optional: number of message blocks. 0 (default) sizes the pool so that
+// the receive queue and the transmit queues can all be full at once (56).
+// mesh_config.setMessagePoolBlocks(32);
+
+// Later, from the application:
+MessagePoolStats pool = mesher->GetLoRaMeshProtocol()->GetMessagePoolStats();
+// pool.messages.capacity         blocks in the pool
+// pool.messages.in_use           blocks in use now
+// pool.messages.high_water_mark  most blocks in use at once since start
+// pool.messages.exhausted_count  frames refused because no block was free
+// pool.long_messages.*            the same for the two full-size blocks that
+//                                take frames above the node's packet limit
+// pool.events.*                  the same for radio events
+// pool.storage_bytes             bytes the pool took from the heap at start
+```
+
+What it does and does not do:
+- The frames on the air are the same with and without the pool.
+- A block holds one frame of the largest packet the node allows: `max_packet_size`, after the cap of the spreading factor. On ESP32 that is about 16.2 KB for the default 56 blocks at SF7 and SF8 (242 byte packets), 9.1 KB at SF9 (115 bytes) and 5.6 KB at SF10 to SF12 or with `setMaxPacketSize(51)`. The `Message pool: ...` line at INFO level gives the size at start.
+- A frame longer than the node's own packet limit (received from a node that allows more, for example) does not fit a message block. It takes one of two full-size blocks, which are part of the sizes above. When both are in use such a frame is dropped and counted in `long_messages.exhausted_count`. Nodes of one network should use the same `max_packet_size`.
+- When no block is free the frame is dropped and counted in `exhausted_count`. `Send()` then returns `kMemoryError`. The node never waits for a block and never takes one from the heap in its place.
+- A `high_water_mark` well under `capacity` after a long run means `setMessagePoolBlocks()` can be lowered.
+- The node also reserves its working memory at `Start()`: the copies of the routing table it works on, the routing slice it sends and the list of join requests. In host tests with the pool the library then takes nothing from the heap while a network forms, while a node joins, while a node leaves and under traffic.
+- With a network key the node copies each frame into a heap buffer to encrypt it and to decrypt it. The frame itself still comes from the pool. The host tests that count allocations run without a key.
+- Still on the heap after `Start()`: what a call of the application asks for (`GetRoutingTable()` and the other getters that return a copy, a new callback), a change of configuration, `Stop()` and a new `Start()`, and the application's own code.
+
+**Interrupt-driven transmit**
+
+The protocol task hands a frame to the radio and goes on. The radio's interrupt at the end of the frame returns the radio to receive or sleep. Before, the task waited inside the radio call until the frame had left: 453 ms for a 20-byte frame at SF10, for example.
+
+This is the default when the radio can do it. The four supported radio modules can (SX1276, SX1278, SX1262, SX1268: the interrupt line that reports a received frame also reports a sent one). A radio that cannot, such as a custom `IRadio` without `StartSend()`, keeps the blocking transmit without any setting.
+
+```cpp
+LoRaMeshProtocolConfig mesh_config;
+// Optional: force one mode whatever the radio reports
+// mesh_config.setInterruptDrivenTransmit(false);  // always wait in the radio call
+// mesh_config.setInterruptDrivenTransmit(true);   // always interrupt driven
+// mesh_config.setTransmitModeAuto();              // the default
+
+// Later, from the application:
+bool interrupt_driven = mesher->GetLoRaMeshProtocol()->IsTransmitInterruptDriven();
+auto tx = mesher->GetLoRaMeshProtocol()->GetInterruptTransmitStats();
+// tx.started    frames handed to the radio
+// tx.completed  frames the radio reported as sent
+// tx.timed_out  frames ended by the timeout: no interrupt came
+// tx.deferred   transmit turns passed because a frame was still in the air
+```
+
+What it does and does not do:
+- The frames on the air are the same bytes. In the host tests they also leave at the same times.
+- The frame starts one guard time after the slot start, counted from the slot start. The blocking transmit waits one guard time counted from the moment the slot handler reaches the wait, so its start is later by the time the handler took.
+- If the radio raises no interrupt within the time on air plus 100 ms, the transmission is ended, counted in `timed_out`, and the radio goes back to receive or sleep.
+- A frame is never cut short. Receive or sleep asked for while a frame is in the air is applied when it has left, and a frame whose turn comes meanwhile stays queued for the node's next slot (in a slot with subslots, only when the frame in the air ends at the subslot start or later). The MCU does not enter light or deep sleep while a frame is in the air.
+- The `PKT_TX` log line has the same text. It is written right after the frame starts (the blocking transmit writes it just before).
+- The frame is not loaded into the radio ahead of the slot. See `PROTOCOL_SPEC.md` §5.7.9.
+- Not measured on hardware yet.
+
 ---
 
 ### Deployment Tips
 
 #### Use one `NETWORK_MANAGER` and `NODE_ONLY` everywhere else
 
-> **Warning — do not deploy `NodeRole::AUTO` until network merge is implemented.** With `AUTO`, losing the Network Manager starts an election, and an election (or two nodes that both time out discovery) can split the mesh into separate networks. Cross-network merge is disabled (`kNetworkMergeEnabled = false`, see `PROTOCOL_SPEC.md` §10.6.9 and `docs/todo_network_merge.md`), so those networks never merge again. `AUTO` stays the default only for compatibility, and `Start()` logs a warning when it is in effect.
+> **Warning: do not deploy `NodeRole::AUTO`.** With `AUTO`, losing the Network Manager starts an election, and an election (or two nodes that both time out discovery) can split the mesh into separate networks. Two networks in range stay separate (see `PROTOCOL_SPEC.md` §6.1.3 for how to join them). `AUTO` stays the default only for compatibility, and `Start()` logs a warning when it is in effect.
 
 Configure exactly one node as `NETWORK_MANAGER` and every other node as `NODE_ONLY`. The NM creates the network at boot and emits `SYNC_BEACON` immediately, so peers join in seconds instead of waiting ~30 s (`DEFAULT_DISCOVERY_TIMEOUT_MS`, with up to ±5 s of jitter) of discovery. A `NODE_ONLY` node never creates a network: if the NM is lost, it keeps rediscovering until the NM is back.
 
@@ -605,6 +674,8 @@ build_flags =
     -DLORAMESHER_LOG_LEVEL=1
     ; Stack high-water-mark line of each library task, at any log level
     ; -DLORAMESHER_LOG_STACK_MONITOR=1
+    ; Leave out the routing log lines (RT_TX, RT_RX, RT_TABLE, NM_COUNTS)
+    ; -DLORAMESHER_LOG_ROUTING=0
     ; Enable extra internal debug logs (task monitoring, state transitions)
     ; -DDEBUG
     ; Disable ANSI color codes in log output (useful when saving to flash)
@@ -636,12 +707,57 @@ The library logs WARNING and ERROR lines by default. Lines below `LORAMESHER_LOG
 |---|---|---|
 | `LORAMESHER_LOG_LEVEL` | `2` (WARNING) | Lowest level compiled in: 0 DEBUG, 1 INFO, 2 WARNING, 3 ERROR, 4 none |
 | `LORAMESHER_LOG_STACK_MONITOR` | `1` at level 0 or 1, else `0` | `1` keeps the periodic `STACK[task] total=.. free=..` line at any log level, `0` removes it |
+| `LORAMESHER_LOG_ROUTING` | `1` at level 0 or 1, else `0` | `0` leaves out the routing log lines `RT_TX`, `RT_RX`, `RT_TABLE` and `NM_COUNTS` |
 
 `LORAMESHER_LOG_STACK_MONITOR=1` is the switch for field diagnosis of stack use in a WARNING build: the line reports the stack high-water mark of each library task on ESP32 and is written at INFO level.
+
+At INFO level a node also writes what its routing frames carry and what its routing table holds: `RT_TX` lists every entry of a routing frame sent, `RT_RX` lists the entries of a frame received that changed the table or were refused, with what the node did with each one (every entry at DEBUG), `RT_TABLE` is the routing table, written when its routes change and every 5 minutes, and `NM_COUNTS` is written by the manager when the slot counts it announces change. These lines are on by default at INFO, can be longer than other log lines, and are turned off for a node with `config.setRoutingLog(false)`. Their format and cost are in [docs/ROUTING_LOG.md](docs/ROUTING_LOG.md).
+
+```
+[INFO] [0x1000] RT_TX n=2 p=1/1 to=FFFF nm=1000 v=3 ci=0 caps=00 ds=2 e=1001:1:1001:64:0:1:00,1002:2:1001:64:0:2:00
+[INFO] [0x1002] RT_RX n=2 p=1/1 from=1001 nm=1000 v=2 ci=1 caps=00 ds=2 rq=0 res=ok e=1000:1:1000:189:189:0:00:U
+[INFO] [0x1001] RT_TABLE n=2 p=1/1 why=change e=1000:1:1000:A:189:0:00:0,1002:1:1002:A:128:2:00:2
+```
+
+The library sends each log line to the serial port with one write. An application that prints from its own tasks keeps its lines whole the same way: one `Serial.printf("...\n")` or one `Serial.write()` per line with the line end inside it, or a call to `LOG_INFO()`. A line built from several `Serial.print()` calls can be cut by a line of another task.
 
 At run time `loramesher::LOG.SetLogLevel(loramesher::LogLevel::kError)` raises the level further. It cannot bring back lines that were not compiled in. A line below the run-time level returns before its text is formatted.
 
 A log line holds up to 127 characters. Every `LOG_*` call is checked by the compiler as a `printf` format, so a mismatch between a format and its arguments is a build warning.
+
+Every frame sent and every frame received has one INFO line, `PKT_TX` or `PKT_RX`, with the frame type, source, destination, next hop, sequence number, size, slot, superframe, node clock, RSSI and SNR on reception, the result, the offset in the slot and a frame identifier that is the same on the sender and on every node that heard the frame:
+
+```
+[INFO] [0x1000] PKT_TX dst=0x1002 src=0x1000 type=0x11 size=13 via=0x1001 seq=247 slot=6 sf=4 t=1033050 res=ok off=50 fid=F488
+[INFO] [0x1001] PKT_RX src=0x1000 dst=0x1002 type=0x11 size=13 rssi=-100.0 snr=0.0 via=0x1001 seq=247 slot=6 sf=4 t=1033097 res=ok off=98 fid=F488
+```
+
+The format of these and of the other lines the analysis tools read is fixed in [docs/LOG_FORMAT.md](docs/LOG_FORMAT.md). `python tools/lm_trace.py node1.log node2.log` turns the captures of several nodes into one per-packet timeline (see [tools/README.md](tools/README.md)), and `log_analyzer.html` shows them over time.
+
+### Building without C++ exceptions
+
+The library contains no `throw`, `try` or `catch` of its own, with one guarded exception: the logger shields itself from a log handler of the application that throws, and that block is compiled only when exceptions are enabled. Every error is a return value: a `Result`, an empty `std::optional` or a null pointer. So the library compiles with `-fno-exceptions`, which is the default of ESP-IDF (`CONFIG_COMPILER_CXX_EXCEPTIONS` off), and with `-fno-rtti`, which the Arduino core for ESP32 already uses.
+
+On ESP32 with PlatformIO the library compiles its own sources with `-fno-exceptions`. Nothing has to be set. Your sketch and the other libraries keep the flags of the project, so your own code can still use exceptions. The flag removes the unwind tables of the library code, about 40 kB of flash with `espressif32@8.0.0` and about 79 kB with `espressif32@6.5.0` in the simple example. To compile the library with exceptions, add this to the project:
+
+```ini
+build_flags = -DLORAMESHER_KEEP_EXCEPTIONS
+```
+
+Arduino and PlatformIO enable exceptions for the rest of the project by default. To turn them off there too:
+
+```ini
+build_flags = -fno-exceptions
+```
+
+The Arduino framework still passes `-fexceptions` before it, and the compiler follows the flag that comes last.
+
+The repository builds all three ways: `pio run -e esp32` compiles the library as a project gets it, `pio run -e esp32_exceptions` with exceptions in the library, `pio run -e esp32_no_exceptions` compiles the library, `examples/simple_example` and the Arduino core without exceptions, and `LM_ENV=test_native_no_exceptions scripts/lmtest.sh full` runs the host suites built without them (the library, the test doubles, the tests and GoogleTest).
+
+What does not change with the flag: the protocol, the frames and the public API. What you must know:
+
+- The standard library can still fail where the library uses it, mainly when memory runs out. With the message pool, which is on by default, the frames come from storage taken at `Start()`. The library still allocates after `Start()` in a few places: one buffer per frame in a network with a key, the copies that getters return, and a few `std::function` closures. With the pool turned off it allocates for every frame. With exceptions disabled a failed allocation ends in `abort()` and a restart. With exceptions enabled it is a `std::bad_alloc` that nothing in the library catches, which ends the same way. Keep free heap for the configured network size, and see [Restarts](#restarts-ota-updates-and-deep-sleep) for what a node keeps across a restart.
+- A callback of the application that throws must catch its own exceptions. An exception that leaves a callback ends the program, because the library code it would pass through has no unwind tables. This includes a log handler: the logger catches what a handler throws only in a build with `LORAMESHER_KEEP_EXCEPTIONS`.
 
 ### Network presets
 
@@ -848,7 +964,7 @@ Things to know before you turn it on:
 - Two managers of one network settle by network time first: the one that is behind yields after two beacons of the other. At the same network time the higher address yields, as with the mode off. A beacon that is more than one superframe behind the manager's own time, such as a recorded one, makes no manager yield.
 - The slot must hold the 36-byte sync beacon of the mode. A smaller `max_packet_size` is raised to 36 by the library, which says so in the log. `Estimate()` of a preset counts the tag: the largest payload is 4 bytes smaller, and a reliable message carries 6 bytes less than that. One preset changes by itself: `LONG_RANGE` has a 34-byte packet at SF10, a 31-byte packet at SF11 and a 30-byte packet at SF12. With a key the library uses 36 bytes there, which makes the slot longer by the airtime of those bytes. `Estimate()` shows the size and the slot in use.
 - The check of the state store at `Configure` counts the 39 bytes that the mode adds to a resume snapshot.
-- **Timing renewal.** A node measures its timing when it joins, and its clock drifts from then on. After three quarters of 12,500 slot times (39 minutes with 250 ms slots, 2.3 hours with 900 ms slots) a member sends one join request with a new challenge and gets one answer of 25 bytes from a node nearer to the manager. Members that joined together fall due together, so their first requests can meet on the air. A member that got no answer asks again after four to seven superframes, a number of its own each time. It stays in the network meanwhile and keeps its slots and routes. The member asks the node whose beacon it follows, and only a node nearer to the manager answers. In the host test a relay renewed several times under traffic and no message was lost, and a member that deep-sleeps every superframe renewed as well. `GetSecurityStats().timing_renewals_asked` counts the requests and `timing_renewals` the answers that were taken. If no answer comes before the limit, the node reports `kTimingBudgetRenewal` and joins again (`timing_rejoins`).
+- **Timing renewal.** A node measures its timing when it joins, and its clock drifts from then on. Between half and three quarters of 12,500 slot times (26 to 39 minutes with 250 ms slots, 1.6 to 2.3 hours with 900 ms slots) a member sends one join request with a new challenge and gets one answer of 25 bytes from a node nearer to the manager. Members that joined together use up their budgets together. So from half of the time on each member sends its first request in the superframe that is its turn: one superframe in every 16, chosen by its control slot index, so up to 16 members never share one. Turns are used when the budget is long enough for a full round of them between the two marks, which is about 64 superframes or more per budget. A member with a shorter budget (a sleep clock) and a member that deep-sleeps ask at three quarters of the time, at once, and can still meet there. A member that got no answer asks again after four to seven superframes, a number of its own each time. It stays in the network meanwhile and keeps its slots and routes. The member asks the node whose beacon it follows, and only a node nearer to the manager answers. In the host test a relay renewed several times under traffic and no message was lost, and a member that deep-sleeps every superframe renewed as well. `GetSecurityStats().timing_renewals_asked` counts the requests and `timing_renewals` the answers that were taken. If no answer comes before the limit, the node reports `kTimingBudgetRenewal` and joins again (`timing_rejoins`).
 - **Late beacons.** A beacon that would put the schedule later than the limit is refused (`beacon_late`). Copies of one beacon count once. After late beacons of two superframes in a row the node reports `kBeaconsTooLate` and joins again (`late_beacon_rejoins`). It claims no network meanwhile. The two need not be heard a superframe apart: a member that missed two beacons and then hears recordings of both joins again too.
 - **On your first boards, watch these counters** of `GetSecurityStats()`: `late_beacon_rejoins`, `timing_renewals_asked` against `timing_renewals`, `timing_proof_refused`, `rx_auth_failed`, `rx_check_cap`, `rx_late_start`, `tx_late_start`, `join_no_challenge`, `join_other_answers`, `rx_malformed`, `timing_drift_us` and `seal_task_stack_free` (the lowest free stack of the protocol task).
 - **Sleep needs a good clock.** A sleeping node's clock drifts much faster. `Validate()` refuses a network key together with deep sleep or a prepare-sleep callback unless the sleep clock of the deep sleep policy (`clock_drift_ppm` and `calibrated_drift_ppm`) is at most 41 ppm with the default largest superframe of 512 slots. A 32 kHz crystal meets that. The internal RC oscillator does not: it would have to renew every 3 superframes. A sleep clock that is worse than the figure you declare makes the node join again after its sleeps.
@@ -1092,6 +1208,20 @@ Checks enabled: `clang-analyzer-*`, `bugprone-*`, `cppcoreguidelines-owning-memo
 
 ---
 
+### CI Gates
+
+The workflow `.github/workflows/hardening.yml` runs three jobs on every pull request. Each one is a script you can run locally after `pio pkg install -e test_native_profile`, which downloads RadioLib and GoogleTest:
+
+| Job | Command | Fails the pull request |
+|-----|---------|------------------------|
+| Warnings as errors | `bash scripts/check_warnings.sh` | yes: g++ compiles `src/` with `-Werror` for the warning classes that have no finding (`-Wall -Wextra -Wpedantic -Wshadow -Wformat=2 -Wnull-dereference -Wcast-align -Wduplicated-cond -Wlogical-op`) |
+| clang-tidy | `bash scripts/run_clang_tidy.sh --report-only` | no: the narrow check list of `scripts/clang-tidy-ci.yaml` is reported in the job summary |
+| Robustness replay | `bash test/fuzz/build.sh /tmp/lm-fuzz && bash test/fuzz/replay.sh /tmp/lm-fuzz` | yes, when a stored input outside `test/fuzz/known-failing.txt` makes a harness stop |
+
+The robustness harnesses and the rules for the stored inputs are described in [test/fuzz/README.md](test/fuzz/README.md).
+
+---
+
 ### Network Stress Test
 
 `test/protocols/lora_mesh/services/test_network_stress/` runs a simulated multi-hop mesh under mixed traffic and reports delivery, latency, queue depth and TDMA schedule alignment.
@@ -1196,6 +1326,10 @@ Run the full tests before pushing, they take several minutes but should pass bef
 ```bash
 pio test -e test_native -v"
 ```
+
+### Reporting a Security Problem
+
+Do not open a public issue. [SECURITY.md](SECURITY.md) explains how to report it in private.
 
 ### Conventions
 

@@ -520,9 +520,6 @@ Result SuperframeService::SynchronizeWith(uint32_t external_slot_start_time,
     LOG_DEBUG("[TIMING_SYNC]   old_superframe_start: %" PRIu32 " ms",
               superframe_start_time_.load());
 
-    // The start is a tick of a counter that wraps and that begins at zero
-    // when the node powers up, so it can be smaller than the time into the
-    // superframe: only its distance from the current tick says where it is.
     uint32_t superframe_duration = slot_duration * total_slots_;
 
     // Additional validation: ensure calculated time is reasonable

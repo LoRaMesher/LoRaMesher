@@ -325,7 +325,11 @@ TEST_F(SameNetworkTwoManagersTest, MemberMovesToTheManagerThatStays) {
     auto member = MakeNode(kMember, NodeRole::NODE_ONLY);
     BecomeMember(*member, 0xBEEF, kHighManager, 3);
 
+    // A beacon is taken half a superframe after the one before it
+    mock_->setTimeMode(os::RTOSMock::TimeMode::kVirtualTime);
+    mock_->advanceTime(member->superframe->GetSuperframeDuration() / 2 + 1000);
     Deliver(*member, Beacon(0xBEEF, kLowManager, 0, 3), 40000);
+    mock_->setTimeMode(os::RTOSMock::TimeMode::kRealTime);
 
     EXPECT_EQ(member->service->GetState(), State::JOINING)
         << "the member stayed with the manager that yields";

@@ -254,7 +254,10 @@ AddressType SlotScheduler::FindDataSlotOwner(
         }
         // Two neighbours can claim the same index while a freed index is
         // being reassigned; the most recently heard one is the current owner.
-        if (owner == 0 || node.last_seen > owner_last_seen) {
+        // Both were heard within the node timeout, so the signed tick
+        // difference orders them across a wrap of the counter.
+        if (owner == 0 ||
+            static_cast<int32_t>(node.last_seen - owner_last_seen) > 0) {
             owner = node.GetAddress();
             owner_last_seen = node.last_seen;
         }
@@ -377,8 +380,23 @@ void SlotScheduler::FillSlotTableLocked(
     }
 }
 
+void SlotScheduler::ReserveWorkingMemory() {
+    std::lock_guard<std::mutex> rebuild_lock(rebuild_mutex_);
+    if (host_.copy_routing_nodes) {
+        host_.copy_routing_nodes(rebuild_nodes_);
+    }
+}
+
 Result SlotScheduler::RebuildSlotTable(const Context& ctx) {
-    const std::vector<NetworkNodeRoute> nodes = host_.get_routing_nodes();
+    // One rebuild at a time owns the node copy. The host closures called
+    // below do not rebuild, so this lock is never taken twice by one task.
+    std::lock_guard<std::mutex> rebuild_lock(rebuild_mutex_);
+    if (host_.copy_routing_nodes) {
+        host_.copy_routing_nodes(rebuild_nodes_);
+    } else {
+        rebuild_nodes_ = host_.get_routing_nodes();
+    }
+    const std::vector<NetworkNodeRoute>& nodes = rebuild_nodes_;
     const uint8_t our_hop_distance = host_.get_hop_distance_to_nm();
     const SlotPlan plan = ComputeBandSizes(ctx, nodes);
     {

@@ -7,21 +7,26 @@ on:
     - cron: '0 6 1 * *'
   workflow_dispatch:
 
+# The workflow token can only read the repository. A job that needs more
+# asks for it in its own permissions block.
+permissions:
+  contents: read
+
 jobs:
   esp32-latest:
     runs-on: ubuntu-24.04
     steps:
-    - uses: actions/checkout@v7
+    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
     - name: Set up Python
-      uses: actions/setup-python@v7
+      uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
       with:
         python-version: '3.x'
 
     - name: Install PlatformIO
       run: |
         python -m pip install --upgrade pip
-        pip install platformio
+        pip install platformio==6.1.19
 
     - name: Build ESP32 Examples with the latest platform
       run: |

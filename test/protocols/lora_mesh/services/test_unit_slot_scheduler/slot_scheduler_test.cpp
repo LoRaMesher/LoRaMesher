@@ -448,6 +448,22 @@ TEST(SlotSchedulerAlignmentTest, DuplicateIndexPrefersMostRecentlySeen) {
     }
 }
 
+TEST(SlotSchedulerAlignmentTest, SharedIndexGoesToLastHeardAcrossTickWrap) {
+    // Two neighbours hold control index 1. One was heard 256 ms before the
+    // tick counter wrapped, the other 256 ms after it.
+    SchedulerRig b(kNodeB, 2, 1);
+    b.AddNode(kNm, 0, 1, /*is_manager=*/true);
+    b.AddNode(kNodeA, 1, 1).last_seen = 0xFFFFFF00u;
+    b.AddNode(0x1005, 1, 1).last_seen = 0x00000100u;
+
+    auto table = b.Build(kNm);
+    constexpr size_t d = SchedulerRig::kDataSlots;
+    for (size_t j = 0; j < d; j++) {
+        EXPECT_EQ(table[SchedulerRig::kDataStart + d + j].target_address,
+                  0x1005);
+    }
+}
+
 TEST(SlotSchedulerAlignmentTest, NodeHeardDirectlyKeepsItsRxSlotsWhenRerouted) {
     // A judged A unreachable directly (A may not hear B) and routes it through
     // others, but B still hears A: B must keep listening in A's data slots
@@ -526,7 +542,9 @@ std::vector<SlotAllocation> BuildWithCount(SchedulerRig& rig, uint8_t count,
 // The control band has one slot per announced node, so the data band of a
 // member that holds an older node count starts one slot earlier. Its data
 // slots then fall on slots of other nodes, in the ascending order and in
-// the interleaved order alike.
+// the interleaved order alike. The table alone cannot tell: the member
+// keeps its data slots unused while the count may be out of date (see
+// NetworkService::MayTransmitInDataSlots()).
 // Lean: risk_interleaved_stale_count_collision,
 // Slots.fragile_stale_count_data_collision
 TEST(SlotSchedulerAlignmentTest, StaleNodeCountSharesTxSlotsInBothOrders) {

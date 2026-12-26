@@ -663,7 +663,7 @@ LoraMesher::GetLoRaMeshProtocol() const {
     return non_const_this->GetLoRaMeshProtocol();
 }
 
-void LoraMesher::OnRadioEvent(std::unique_ptr<radio::RadioEvent> event) {
+void LoraMesher::OnRadioEvent(radio::RadioEventPtr event) {
     (void)event;
     // Skip if the event is not a received message
     // if (event->getType() != radio::RadioEventType::kReceived) {

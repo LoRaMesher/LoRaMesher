@@ -117,6 +117,23 @@ class JoinFrameBindingTest : public ::testing::Test {
         return service_->ProcessReceivedMessage(response->ToBaseMessage(), 0);
     }
 
+    /// Route to a node two hops away through a neighbour
+    void GiveRouteTo(AddressType node, AddressType neighbour) {
+        service_->UpdateRouteEntry(neighbour, neighbour, 0, 200, 2, 0);
+        service_->UpdateRouteEntry(neighbour, node, 1, 200, 2, 0);
+        ASSERT_EQ(service_->GetRoutingTable()->FindNextHop(node), neighbour);
+    }
+
+    /// Empty the discovery queue and return how many frames it held
+    int DrainDiscoveryQueue() {
+        using SlotType = types::protocols::lora_mesh::SlotAllocation::SlotType;
+        int queued = 0;
+        while (message_queue_->ExtractMessageOfType(SlotType::DISCOVERY_TX)) {
+            queued++;
+        }
+        return queued;
+    }
+
     std::shared_ptr<MessageQueueService> message_queue_;
     std::shared_ptr<SuperframeService> superframe_;
     std::unique_ptr<NetworkService> service_;
@@ -138,6 +155,22 @@ TEST_F(JoinFrameBindingTest, ManagerAnswersSponsoredRequestAddressedToIt) {
 
     ASSERT_TRUE(ReceiveJoinRequest(kNodeAddress, kNodeAddress, kSponsor));
 
+    EXPECT_TRUE(message_queue_->HasMessage(MessageType::JOIN_RESPONSE));
+    EXPECT_TRUE(service_->IsNodeInNetwork(kJoiner));
+}
+
+// The joiner's own frame of a sponsored request, heard by the manager on
+// its way to the sponsor
+TEST_F(JoinFrameBindingTest, ManagerLeavesOverheardSponsoredRequestToSponsor) {
+    BecomeManager();
+
+    ASSERT_TRUE(ReceiveJoinRequest(kNodeAddress, kSponsor, kSponsor));
+
+    EXPECT_FALSE(message_queue_->HasMessage(MessageType::JOIN_RESPONSE));
+    EXPECT_FALSE(service_->IsNodeInNetwork(kJoiner));
+
+    // The copy relayed by the sponsor is answered
+    ASSERT_TRUE(ReceiveJoinRequest(kNodeAddress, kNodeAddress, kSponsor));
     EXPECT_TRUE(message_queue_->HasMessage(MessageType::JOIN_RESPONSE));
     EXPECT_TRUE(service_->IsNodeInNetwork(kJoiner));
 }
@@ -211,6 +244,100 @@ TEST_F(JoinFrameBindingTest, JoinerAcceptsSponsoredAnswerOfItsManager) {
     EXPECT_EQ(service_->GetState(), State::NORMAL_OPERATION);
     EXPECT_EQ(service_->GetNetworkManagerAddress(), kManager);
     EXPECT_EQ(service_->GetMyControlSlotIndex(), kControlSlot);
+}
+
+// The answer the manager sends to the sponsor, heard by the joiner itself
+TEST_F(JoinFrameBindingTest, JoinerTakesAnswerSentToItsSponsor) {
+    EnterJoining(kSponsor);
+
+    auto response = JoinResponseMessage::Create(
+        kSponsor, kManager, kNetworkId, 2, Status::ACCEPTED, {}, kSponsor,
+        kNodeAddress, kControlSlot);
+    ASSERT_TRUE(response.has_value());
+    ASSERT_TRUE(service_->ProcessReceivedMessage(response->ToBaseMessage(), 0));
+
+    EXPECT_EQ(service_->GetState(), State::NORMAL_OPERATION);
+    EXPECT_EQ(service_->GetMyControlSlotIndex(), kControlSlot);
+}
+
+// The same answer names another joiner: not this node's
+TEST_F(JoinFrameBindingTest, JoinerLeavesAnswerForAnotherTarget) {
+    EnterJoining(kSponsor);
+
+    auto response = JoinResponseMessage::Create(
+        kSponsor, kManager, kNetworkId, 2, Status::ACCEPTED, {}, kSponsor,
+        kJoiner, kControlSlot);
+    ASSERT_TRUE(response.has_value());
+    ASSERT_TRUE(service_->ProcessReceivedMessage(response->ToBaseMessage(), 0));
+
+    EXPECT_EQ(service_->GetState(), State::JOINING);
+}
+
+// --- JOIN_RESPONSE on its way to a sponsor ----------------------------------
+
+// A relay whose route to the sponsor leads back to the manager returns the
+// answer to it
+TEST_F(JoinFrameBindingTest, ManagerDoesNotRelayItsOwnAnswerThatCameBack) {
+    BecomeManager();
+    GiveRouteTo(kSponsor, kManager);
+
+    auto response = JoinResponseMessage::Create(
+        kSponsor, kNodeAddress, kNetworkId, 2, Status::ACCEPTED, {},
+        kNodeAddress, kJoiner, kControlSlot);
+    ASSERT_TRUE(response.has_value());
+    ASSERT_TRUE(service_->ProcessReceivedMessage(response->ToBaseMessage(), 0));
+
+    EXPECT_FALSE(message_queue_->HasMessage(MessageType::JOIN_RESPONSE));
+}
+
+// Two relays that name each other as next hop towards the sponsor pass the
+// answer back and forth
+TEST_F(JoinFrameBindingTest, MemberRelaysAnAnswerOncePerSuperframe) {
+    EnterJoining(kManager);
+    ASSERT_TRUE(ReceiveJoinResponse(kManager, kNetworkId, Status::ACCEPTED));
+    ASSERT_EQ(service_->GetState(), State::NORMAL_OPERATION);
+    GiveRouteTo(kSponsor, kManager);
+    DrainDiscoveryQueue();
+
+    auto relayed = [this]() {
+        auto response = JoinResponseMessage::Create(
+            kSponsor, kManager, kNetworkId, 2, Status::ACCEPTED, {},
+            kNodeAddress, kJoiner, kControlSlot);
+        EXPECT_TRUE(response.has_value());
+        EXPECT_TRUE(
+            service_->ProcessReceivedMessage(response->ToBaseMessage(), 0));
+        return DrainDiscoveryQueue();
+    };
+    EXPECT_EQ(relayed(), 1);
+    EXPECT_EQ(relayed(), 0);
+    EXPECT_EQ(relayed(), 0);
+
+    // The answer to the joiner's next attempt comes in a later superframe
+    ASSERT_TRUE(service_->HandleSuperframeStart());
+    EXPECT_EQ(relayed(), 1);
+}
+
+// The sponsor hands the answer to the joiner on the last hop
+TEST_F(JoinFrameBindingTest, SponsorHandsAnAnswerOverOncePerSuperframe) {
+    EnterJoining(kManager);
+    ASSERT_TRUE(ReceiveJoinResponse(kManager, kNetworkId, Status::ACCEPTED));
+    ASSERT_EQ(service_->GetState(), State::NORMAL_OPERATION);
+    DrainDiscoveryQueue();
+
+    auto handed_over = [this]() {
+        auto response = JoinResponseMessage::Create(
+            kNodeAddress, kManager, kNetworkId, 2, Status::ACCEPTED, {},
+            kNodeAddress, kJoiner, kControlSlot);
+        EXPECT_TRUE(response.has_value());
+        EXPECT_TRUE(
+            service_->ProcessReceivedMessage(response->ToBaseMessage(), 0));
+        return DrainDiscoveryQueue();
+    };
+    EXPECT_EQ(handed_over(), 1);
+    EXPECT_EQ(handed_over(), 0);
+
+    ASSERT_TRUE(service_->HandleSuperframeStart());
+    EXPECT_EQ(handed_over(), 1);
 }
 
 TEST_F(JoinFrameBindingTest, JoinerIgnoresAcceptanceFromAnotherManager) {

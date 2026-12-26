@@ -12,6 +12,7 @@
 #include "protocols/lora_mesh/interfaces/i_message_queue_service.hpp"
 #include "types/messages/base_message.hpp"
 #include "types/protocols/lora_mesh/slot_allocation.hpp"
+#include "types/radio/message_pool.hpp"
 
 namespace loramesher {
 namespace protocols {
@@ -43,9 +44,20 @@ class MessageQueueService : public IMessageQueueService {
     // IMessageQueueService interface implementation
     Result AddMessageToQueue(
         types::protocols::lora_mesh::SlotAllocation::SlotType type,
-        std::unique_ptr<BaseMessage> message) override;
+        MessagePtr message) override;
 
-    std::unique_ptr<BaseMessage> ExtractMessageOfType(
+    using IMessageQueueService::NewMessage;
+
+    MessagePtr NewMessage(BaseMessage&& message) override;
+
+    /**
+     * @brief Set the pool the queued messages come from
+     *
+     * @param pool Pool of the node, nullptr to use the heap
+     */
+    void SetMessagePool(std::shared_ptr<MessagePool> pool);
+
+    MessagePtr ExtractMessageOfType(
         types::protocols::lora_mesh::SlotAllocation::SlotType type) override;
 
     bool IsQueueEmpty(types::protocols::lora_mesh::SlotAllocation::SlotType
@@ -70,7 +82,7 @@ class MessageQueueService : public IMessageQueueService {
      */
     Result RequeueMessage(
         types::protocols::lora_mesh::SlotAllocation::SlotType type,
-        std::unique_ptr<BaseMessage> message);
+        MessagePtr message);
 
     /**
      * @brief Put back a message taken with ExtractMessageOfType() as the
@@ -86,7 +98,7 @@ class MessageQueueService : public IMessageQueueService {
      */
     Result RequeueMessageFirst(
         types::protocols::lora_mesh::SlotAllocation::SlotType type,
-        std::unique_ptr<BaseMessage> message);
+        MessagePtr message);
 
     /**
      * @brief Set maximum queue size
@@ -140,9 +152,14 @@ class MessageQueueService : public IMessageQueueService {
 
    private:
     /// Queues indexed by SlotType numeric value (index 0 unused)
-    std::array<std::vector<std::unique_ptr<BaseMessage>>, kNumSlotTypes>
-        message_queues_;
+    std::array<std::vector<MessagePtr>, kNumSlotTypes> message_queues_;
+    /// Gives every queue room for its limit, so adding a message to a
+    /// queue allocates nothing. Caller holds queue_mutex_.
+    void ReserveQueues();
+
     size_t max_queue_size_;
+    /// Pool of the node, nullptr while messages use the heap
+    std::shared_ptr<MessagePool> message_pool_;
     mutable std::mutex queue_mutex_;
 };
 

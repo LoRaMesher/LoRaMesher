@@ -103,8 +103,7 @@ class ModeOffGoldenFramesTest : public ::testing::Test {
     }
 
     /// Takes the next frame @p node queued for @p type and records its bytes
-    std::unique_ptr<BaseMessage> Take(Node& node, SlotType type,
-                                      const std::string& name) {
+    MessagePtr Take(Node& node, SlotType type, const std::string& name) {
         auto message = node.queue->ExtractMessageOfType(type);
         if (!message) {
             frames_.emplace_back(name, "none");
@@ -131,7 +130,7 @@ class ModeOffGoldenFramesTest : public ::testing::Test {
             *beacon, mock_->getTickCount()));
         ASSERT_EQ(joiner.service->GetState(), ProtocolState::JOINING);
 
-        std::unique_ptr<BaseMessage> request;
+        MessagePtr request;
         for (uint8_t slot = 0; slot < kDiscoverySlots && !request; slot++) {
             joiner.service->HandleDiscoverySlotStart(slot);
             if (!joiner.queue->IsQueueEmpty(SlotType::DISCOVERY_TX)) {

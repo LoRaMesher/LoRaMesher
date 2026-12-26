@@ -131,7 +131,7 @@ Result MockRadio::setActionReceive(void (*callback)(void)) {
 }
 
 Result MockRadio::setActionReceive(
-    std::function<void(std::unique_ptr<RadioEvent>)> callback) {
+    std::function<void(RadioEventPtr)> callback) {
     return pimpl_->mock.setActionReceive(std::move(callback));
 }
 
@@ -145,6 +145,30 @@ RadioState MockRadio::getState() {
 
 Result MockRadio::ClearActionReceive() {
     return pimpl_->mock.ClearActionReceive();
+}
+
+Result MockRadio::StartSend(const uint8_t* data, size_t len) {
+    return pimpl_->mock.StartSend(data, len);
+}
+
+bool MockRadio::SupportsStartSend() {
+    return pimpl_->mock.SupportsStartSend();
+}
+
+bool MockRadio::IsSendDone() {
+    return pimpl_->mock.IsSendDone();
+}
+
+Result MockRadio::FinishSend() {
+    return pimpl_->mock.FinishSend();
+}
+
+Result MockRadio::setActionSent(void (*callback)(void)) {
+    return pimpl_->mock.setActionSent(callback);
+}
+
+Result MockRadio::ClearActionSent() {
+    return pimpl_->mock.ClearActionSent();
 }
 
 // Implementation of the test helper function

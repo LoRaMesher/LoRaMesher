@@ -157,6 +157,65 @@ constexpr bool TimingRenewalDue(const TimingState& state, uint32_t slot_ms) {
            8 * state.drift_us > 3000u * static_cast<uint64_t>(slot_ms);
 }
 
+/// Superframes in one round of renewal turns
+inline constexpr uint32_t kRenewalTurns = 16;
+
+/// Half of the budget is used: the node asks for a renewal in the next
+/// superframe that is its turn
+constexpr bool TimingRenewalWanted(const TimingState& state, uint32_t slot_ms) {
+    return !state.spent &&
+           8 * state.drift_us > 2000u * static_cast<uint64_t>(slot_ms);
+}
+
+/**
+ * @brief Whether the superframe of a network time is the renewal turn of a
+ * node
+ *
+ * Every superframe is the turn of one number out of kRenewalTurns. Members
+ * whose numbers differ never have the same turn, so their first requests
+ * go out in different superframes however close together they joined.
+ *
+ * @param net_time Network time of the beacon that started the superframe
+ * @param turn_of_node The node's number: its control slot index
+ */
+constexpr bool IsRenewalTurn(uint32_t net_time, uint32_t turn_of_node) {
+    return net_time % kRenewalTurns == turn_of_node % kRenewalTurns;
+}
+
+/**
+ * @brief Whether the budget lasts long enough for turns
+ *
+ * Turns keep requests apart only when every node has one between half and
+ * three quarters of the budget. That quarter is one eighth of a slot of
+ * drift. It holds a round of turns when the drift so far, spread over the
+ * superframes it took, gives kRenewalTurns superframes for that eighth.
+ *
+ * @param superframes_since_proof Superframes the node counted since its
+ *        last timing proof. A node that lost the count in a deep sleep
+ *        gives a small number and gets no turns.
+ */
+constexpr bool RenewalTurnsFit(const TimingState& state, uint32_t slot_ms,
+                               uint32_t superframes_since_proof) {
+    return static_cast<uint64_t>(superframes_since_proof) * slot_ms * 1000u >=
+           8u * kRenewalTurns * state.drift_us;
+}
+
+/**
+ * @brief Whether a node sends the first request of a renewal now
+ *
+ * From half of the budget on the node asks in its turn, when the budget
+ * lasts long enough for turns. From three quarters on it asks at once: a
+ * short budget, a sleep clock, or a turn it missed.
+ */
+constexpr bool TimingRenewalAskNow(const TimingState& state, uint32_t slot_ms,
+                                   uint32_t net_time, uint32_t turn_of_node,
+                                   uint32_t superframes_since_proof) {
+    return TimingRenewalDue(state, slot_ms) ||
+           (TimingRenewalWanted(state, slot_ms) &&
+            RenewalTurnsFit(state, slot_ms, superframes_since_proof) &&
+            IsRenewalTurn(net_time, turn_of_node));
+}
+
 /**
  * @brief Whether a beacon's timing is inside the budget
  *

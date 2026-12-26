@@ -396,6 +396,20 @@ TEST(ResumeSnapshotCodecTest, InvalidContentIsNotEncoded) {
     };
 
     EXPECT_TRUE(ResumeSnapshotCodec::IsValid(MakeSnapshot()));
+    // A member holds a control slot index of its own
+    EXPECT_TRUE(
+        rejects([](ResumeSnapshot& s) { s.member.control_slot_index = 0; }));
+    EXPECT_TRUE(
+        rejects([](ResumeSnapshot& s) { s.member.control_slot_index = 0xFF; }));
+    // The slot table lies inside the superframe it was saved with
+    EXPECT_TRUE(rejects([](ResumeSnapshot& s) {
+        s.timing.total_slots = 2;
+        s.network.superframe_duration_ms = 2 * 1000;
+    }));
+    EXPECT_FALSE(rejects([](ResumeSnapshot& s) {
+        s.timing.total_slots = 3;
+        s.network.superframe_duration_ms = 3 * 1000;
+    }));
     EXPECT_TRUE(rejects(
         [](ResumeSnapshot& s) { s.network.was_network_manager = true; }));
     EXPECT_TRUE(rejects([](ResumeSnapshot& s) { s.network.node_address = 0; }));

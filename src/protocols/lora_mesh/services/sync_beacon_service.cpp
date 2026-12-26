@@ -104,12 +104,12 @@ Result SyncBeaconService::SendSyncBeacon(const Context& ctx) {
     }
 
     // Convert to base message and queue for transmission
-    BaseMessage base_msg = sync_beacon_opt.value().ToBaseMessage();
+    BaseMessage base_msg = sync_beacon_opt->ToBaseMessage();
 
     // Set callback to update propagation_delay right before transmission
     SetSyncBeaconPreSendCallback(base_msg);
 
-    auto base_msg_ptr = std::make_unique<BaseMessage>(std::move(base_msg));
+    auto base_msg_ptr = message_queue_service_->NewMessage(std::move(base_msg));
     Result queue_result = message_queue_service_->AddMessageToQueue(
         types::protocols::lora_mesh::SlotAllocation::SlotType::SYNC_BEACON_TX,
         std::move(base_msg_ptr));
@@ -121,7 +121,37 @@ Result SyncBeaconService::SendSyncBeacon(const Context& ctx) {
 
     LOG_INFO("Queued sync beacon for transmission: %d total slots, %d max hops",
              total_slots, ctx.current_network_depth);
+
+    const SyncBeaconMessage& beacon = *sync_beacon_opt;
+    utils::ManagerCounts counts;
+    counts.total_slots = beacon.GetTotalSlots();
+    counts.control_slots = beacon.GetNodeCount();
+    counts.depth = beacon.GetMaxHops();
+    counts.slot_duration_ms = beacon.GetSlotDuration();
+    if (!has_announced_ || !(counts == announced_counts_)) {
+        // An earlier change that was not logged yet keeps its old values
+        if (!counts_change_pending_) {
+            previous_counts_ = announced_counts_;
+            pending_change_is_first_ = !has_announced_;
+        }
+        announced_counts_ = counts;
+        has_announced_ = true;
+        counts_change_pending_ = true;
+    }
     return Result::Success();
+}
+
+bool SyncBeaconService::TakeAnnouncedCountsChange(
+    utils::ManagerCounts& previous, utils::ManagerCounts& current,
+    bool& first) {
+    if (!counts_change_pending_) {
+        return false;
+    }
+    counts_change_pending_ = false;
+    previous = previous_counts_;
+    current = announced_counts_;
+    first = pending_change_is_first_;
+    return true;
 }
 
 Result SyncBeaconService::ForwardSyncBeacon(
@@ -137,7 +167,7 @@ Result SyncBeaconService::ForwardSyncBeacon(
     }
 
     // Convert to base message and queue for transmission
-    BaseMessage base_msg = forwarded_beacon_opt.value().ToBaseMessage();
+    BaseMessage base_msg = forwarded_beacon_opt->ToBaseMessage();
 
     // Set pre-send callback to capture actual TX time including subslot wait.
     // CreateForwardedBeacon sets an initial propagation_delay estimate, but the
@@ -154,7 +184,7 @@ Result SyncBeaconService::ForwardSyncBeacon(
     message_queue_service_->ClearQueue(
         types::protocols::lora_mesh::SlotAllocation::SlotType::SYNC_BEACON_TX);
 
-    auto base_msg_ptr = std::make_unique<BaseMessage>(std::move(base_msg));
+    auto base_msg_ptr = message_queue_service_->NewMessage(std::move(base_msg));
     Result queue_result = message_queue_service_->AddMessageToQueue(
         types::protocols::lora_mesh::SlotAllocation::SlotType::SYNC_BEACON_TX,
         std::move(base_msg_ptr));
@@ -167,7 +197,7 @@ Result SyncBeaconService::ForwardSyncBeacon(
     LOG_INFO("Queued forwarded sync beacon for transmission");
 
     LOG_INFO("Forwarded sync beacon, new hop count %d",
-             forwarded_beacon_opt.value().GetHopCount());
+             forwarded_beacon_opt->GetHopCount());
 
     return Result::Success();
 }

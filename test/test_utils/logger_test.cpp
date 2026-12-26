@@ -11,6 +11,7 @@
 #include <string>
 #include <thread>
 
+#include "utils/file_log_handler.hpp"
 #include "utils/logger.hpp"
 
 using namespace loramesher;
@@ -111,9 +112,19 @@ TEST_F(LoggerTest, SetHandlerReturnsTheReplacedHandler) {
     EXPECT_EQ(previous.get(), first_raw);
 }
 
+TEST_F(LoggerTest, FileLogHandlerStaysClosedWhenTheFileCannotBeOpened) {
+    FileLogHandler handler("/nonexistent-directory-for-this-test/log.txt",
+                           false, true);
+
+    EXPECT_FALSE(handler.IsOpen());
+    handler.Write(LogLevel::kInfo, "0x0001", "dropped line");
+    handler.Flush();
+    EXPECT_FALSE(handler.IsOpen());
+}
+
 TEST_F(LoggerTest, SetHandlerToNullDoesNotCrashOnSubsequentLog) {
     LOG.SetHandler(nullptr);
-    EXPECT_NO_THROW(LOG.Info("after-null-handler"));
+    LOG.Info("after-null-handler");
 }
 
 namespace {

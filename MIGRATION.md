@@ -17,6 +17,10 @@ summary, see [CHANGELOG.md](CHANGELOG.md).
 > new type, so it never sees a 3.0.0 network. A 3.0.0 node refuses the old
 > beacon and reports the network with reason `kLegacyFormat`. 2.0.0 and 3.0.0
 > nodes cannot share a network. Flash every node in one window.
+>
+> The same holds for the network key. A node with a key and a node without
+> one do not read each other's frames, and neither do two nodes with
+> different keys. Give the key to every node of a network in the same window.
 
 - `max_hops` is at most 15 (was 16). `Validate()` refuses 16.
 - Every node of a network must use the same `default_data_slots`,
@@ -73,6 +77,20 @@ summary, see [CHANGELOG.md](CHANGELOG.md).
 - An application `IStateStore` can override `Capacity()` to report its size.
   With deep sleep enabled, `Configure` then warns when the configured limits
   allow a saved state that does not fit. The default reports no limit.
+- The library no longer throws. `Builder::Build()` returns `nullptr` for an
+  invalid configuration (it threw `std::invalid_argument`), so test the
+  pointer: `if (!mesher) { /* the log names the reason */ }`.
+  `Builder::Validate()` returns the reason as a `Result` without building.
+  Remove `try` and `catch` blocks around configuration setters: a setter
+  stores the value, and `IsValid()`, `Validate()` or `Build()` report a value
+  out of range. A setter used to keep the old value when it refused the new
+  one, so code that probed a value with a setter now has to call `IsValid()`
+  after it. `ProtocolConfig::getLoRaMeshConfig()` no longer throws
+  `std::bad_cast`, use `tryGetLoRaMeshConfig()` to test the type. On ESP32
+  the library sources are compiled with `-fno-exceptions`, so an exception
+  that leaves one of your callbacks ends the program. Catch it inside the
+  callback, or add `-DLORAMESHER_KEEP_EXCEPTIONS` to `build_flags`. See the
+  README section "Building without C++ exceptions".
 - The upgrade window also covers the reliable prefix: a 2.0.0 node misreads
   a 3.0.0 reliable message, as it misreads the beacon.
 
@@ -197,16 +215,16 @@ auto table = mesher->GetSlotTable();        // OK: owns the snapshot
 
 ### Network Manager merge
 
-1.x merged two independently formed networks when they came into range. In
-2.0.0 cross-network merge is disabled: a node that already belongs to a network
-ignores another network's beacons. Configure one node as `NETWORK_MANAGER` and
-every other node as `NODE_ONLY` (see *Deployment Tips* in the README) so a
-deployment forms a single network.
+1.x merged two independently formed networks when they came into range. From
+2.0.0 on two networks stay separate: a node that already belongs to a network
+ignores another network's beacons. 3.0.0 removes the unused merge code.
+Configure one node as `NETWORK_MANAGER` and every other node as `NODE_ONLY`
+(see *Deployment Tips* in the README) so a deployment forms a single network.
+`PROTOCOL_SPEC.md` §6.1.3 says how to make one network out of two.
 
-Do not use `NodeRole::AUTO` until network merge is implemented. It remains the
-default for compatibility, but losing the Network Manager can split an `AUTO`
-mesh into networks that never merge again; `Start()` logs a warning when the
-role is `AUTO`.
+Do not use `NodeRole::AUTO`. It remains the default for compatibility, but
+losing the Network Manager can split an `AUTO` mesh into networks that stay
+separate. `Start()` logs a warning when the role is `AUTO`.
 
 ### Restarting with `Stop()` / `Start()`
 

@@ -110,8 +110,7 @@ class NetworkServiceCoverageTest : public ::testing::Test {
 
 TEST(NetworkServiceConstructorTest, NullMessageQueueServiceLogsError) {
     // Should not crash; just logs an error internally
-    EXPECT_NO_THROW(
-        { NetworkService svc(0x0001, nullptr, nullptr, nullptr, nullptr); });
+    { NetworkService svc(0x0001, nullptr, nullptr, nullptr, nullptr); }
 }
 
 // ============================================================================
@@ -312,7 +311,7 @@ TEST_F(NetworkServiceCoverageTest, ScheduleRoutingMessageExpectationsNoCrash) {
 
     // ScheduleRoutingMessageExpectations calls UpdateLinkStatistics which
     // calls ExpectRoutingMessage on each node
-    EXPECT_NO_THROW(service_->ScheduleRoutingMessageExpectations());
+    service_->ScheduleRoutingMessageExpectations();
 
     // Now calling CalculateLinkStability indirectly via CalculateLinkQuality
     uint8_t quality = service_->CalculateLinkQuality(kOtherNode);
@@ -378,9 +377,8 @@ TEST_F(NetworkServiceCoverageTest,
     using SlotType = types::protocols::lora_mesh::SlotAllocation::SlotType;
 
     BaseMessage beacon = MakeSyncBeacon(kOtherNode);
-    message_queue_->AddMessageToQueue(
-        SlotType::SYNC_BEACON_TX,
-        std::make_unique<BaseMessage>(std::move(beacon)));
+    message_queue_->AddMessageToQueue(SlotType::SYNC_BEACON_TX,
+                                      NewHeapMessage(std::move(beacon)));
     ASSERT_EQ(message_queue_->GetQueueSize(SlotType::SYNC_BEACON_TX), 1u);
 
     service_->SetState(INetworkService::ProtocolState::NORMAL_OPERATION);
@@ -713,11 +711,11 @@ TEST_F(NetworkServiceCoverageTest, GetHopDistanceToNMWithRouteToNM) {
 // ============================================================================
 
 TEST_F(NetworkServiceCoverageTest, SetNumberOfSlotsPerSuperframe) {
-    EXPECT_NO_THROW(service_->SetNumberOfSlotsPerSuperframe(32));
+    service_->SetNumberOfSlotsPerSuperframe(32);
 }
 
 TEST_F(NetworkServiceCoverageTest, SetMaxHopCount) {
-    EXPECT_NO_THROW(service_->SetMaxHopCount(3));
+    service_->SetMaxHopCount(3);
 }
 
 // ============================================================================
@@ -934,7 +932,7 @@ TEST_F(NetworkServiceCoverageTest, StateChangeCallbackIsCalled) {
 // ============================================================================
 
 TEST_F(NetworkServiceCoverageTest, SetBeaconNodeCountNocrash) {
-    EXPECT_NO_THROW(service_->SetBeaconNodeCount(5));
+    service_->SetBeaconNodeCount(5);
 }
 
 // ============================================================================
@@ -1304,13 +1302,11 @@ TEST_F(NetworkServiceCoverageTest, GetMaxHopsWithStaleEntriesSkipsInactive) {
 // ProcessSyncBeacon() in NETWORK_MANAGER state with a foreign network_id
 //
 // When the NM receives a SYNC_BEACON from a different network (bid != network_id_
-// and both non-zero), HandleForeignBeacon() is called, which calls SendNMClaim()
-// and queues an NM_CLAIM message in the DISCOVERY_TX queue.
+// and both non-zero), it ignores the beacon: it stays manager of its network
+// and queues no NM_CLAIM.
 // ============================================================================
 
-TEST_F(NetworkServiceCoverageTest,
-       ProcessForeignSyncBeaconAsNMTriggersNMClaim) {
-    GTEST_SKIP() << "Network merge disabled — see docs/todo_network_merge.md";
+TEST_F(NetworkServiceCoverageTest, ProcessForeignSyncBeaconAsNMChangesNothing) {
     // Start the superframe so CreateNetwork succeeds.
     ASSERT_TRUE(superframe_->StartSuperframe());
 
@@ -1342,8 +1338,11 @@ TEST_F(NetworkServiceCoverageTest,
     Result r = service_->ProcessReceivedMessage(beacon_msg, 0);
     EXPECT_TRUE(r) << r.GetErrorMessage();
 
-    // HandleForeignBeacon() → SendNMClaim() → queued NM_CLAIM in DISCOVERY_TX.
-    EXPECT_TRUE(message_queue_->HasMessage(MessageType::NM_CLAIM));
+    // Separate networks stay separate: no claim, same state, same network.
+    EXPECT_FALSE(message_queue_->HasMessage(MessageType::NM_CLAIM));
+    EXPECT_EQ(service_->GetState(),
+              INetworkService::ProtocolState::NETWORK_MANAGER);
+    EXPECT_NE(service_->GetNetworkId(), kForeignNetworkId);
 
     superframe_->StopSuperframe();
 }
@@ -2000,9 +1999,8 @@ TEST_F(NetworkServiceCoverageTest, RelayForwardsCopyAfterFailedForward) {
         auto dummy = DataMessage::Create(kOtherNode, kNodeAddress, kOtherNode,
                                          {0}, 10, 0, MessageType::DATA);
         if (!message_queue_
-                 ->AddMessageToQueue(
-                     SlotType::TX,
-                     std::make_unique<BaseMessage>(dummy->ToBaseMessage()))
+                 ->AddMessageToQueue(SlotType::TX,
+                                     NewHeapMessage(dummy->ToBaseMessage()))
                  .IsSuccess()) {
             queue_full = true;
         }

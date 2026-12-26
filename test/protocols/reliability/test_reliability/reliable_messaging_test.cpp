@@ -44,7 +44,7 @@ class ReliableMessagingTest : public ::testing::Test {
         };
         host.enqueue =
             [this](types::protocols::lora_mesh::SlotAllocation::SlotType,
-                   std::unique_ptr<BaseMessage> message) {
+                   MessagePtr message) {
                 if (!queue_accepts_) {
                     return Result(LoraMesherErrorCode::kQueueFull,
                                   "Queue full");
@@ -56,7 +56,7 @@ class ReliableMessagingTest : public ::testing::Test {
         host.find_next_hop = [this](AddressType dest) {
             return has_route_ ? dest : AddressType{0};
         };
-        host.forward_data_message = [](const DataMessage&) {
+        host.forward_data_frame = [](const BaseMessage&) {
             return Result::Success();
         };
         host.deliver_to_app = [](AddressType, uint8_t, AddressType, uint8_t,
@@ -107,7 +107,7 @@ class ReliableMessagingTest : public ::testing::Test {
 
     MessageCache message_cache_;
     std::unique_ptr<ReliableMessaging> messaging_;
-    std::unique_ptr<BaseMessage> last_enqueued_;
+    MessagePtr last_enqueued_;
     std::vector<reliability::DeliveryResult> outcomes_;
     uint32_t now_ms_ = 1000;
     bool queue_accepts_ = true;

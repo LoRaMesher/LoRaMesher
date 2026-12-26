@@ -55,11 +55,6 @@ namespace lora_mesh {
 /// enters FAULT_RECOVERY
 static const uint8_t kMaxNoReceivedSyncBeacons = 5;
 
-/// Cross-network NM merge (Path A) is disabled: its detection depends on the
-/// TDMA phase of the two networks and can converge to the wrong NM. See
-/// docs/todo_network_merge.md.
-static constexpr bool kNetworkMergeEnabled = false;
-
 /// Discovery windows a surrendered node keeps listening for the election
 /// winner before assuming it is gone and re-forming its own network. Each
 /// window is one discovery timeout (~a few superframes); this must cover the
@@ -216,6 +211,21 @@ class NetworkService : public INetworkService {
      * @return Result Success or error details
      */
     Result SendRoutingTableUpdate() override;
+
+    /**
+     * @brief Write the routing log lines that wait for a transmission
+     *
+     * Called by the protocol task right after it handed a frame to the
+     * radio, so that writing the lines cannot delay the start of that
+     * transmission. Writes, when each is due: NM_COUNTS for a change of the
+     * counts announced in the sync beacon, RT_TX for the routing frame just
+     * sent, and RT_TABLE for the routing table. Does nothing when the
+     * routing log is off.
+     *
+     * @param radio_accepted Whether the radio accepted the frame. The RT_TX
+     *        line of a refused routing frame is dropped.
+     */
+    void WriteDeferredRoutingLog(bool radio_accepted);
 
     /**
      * @brief Find the best next hop to reach a destination
@@ -399,6 +409,50 @@ class NetworkService : public INetworkService {
     const char* GetDeepSleepBlocker() const;
 
     /**
+     * @brief Whether an elected manager listens in this superframe's
+     *        beacon slot in place of sending its beacon
+     *
+     * Two members elected at the same instant for one network keep the
+     * superframe phase of the lost network: each sends its beacon while the
+     * other sends its own, and neither learns of the other. After the
+     * first superframe of its network, which always carries the beacon, a
+     * manager therefore leaves out some of its beacons for
+     * kManagerListenSuperframes superframes and listens. Superframes are
+     * taken in pairs, one pair per address bit from the lowest: a manager
+     * whose bit is 1 listens in the first superframe of the pair and one
+     * whose bit is 0 in the second. Two managers with different addresses
+     * so hear each other's beacon within the pair of the lowest bit in
+     * which they differ, and the one with the higher address yields. A
+     * manager never leaves out more than two beacons in a row, and never
+     * the beacon of a superframe whose layout differs from the one of its
+     * last beacon: its members take the layout from that beacon.
+     *
+     * @return true if the beacon slot of this superframe is for listening
+     */
+    bool ListensForAnotherManager() const;
+
+    /**
+     * @brief Whether a manager with @p address listens in superframe
+     *        @p turn after its election (0 = the first one)
+     *
+     * @return true for the listening superframe of the pair of address bit
+     *         turn / 2, false for the other one and for every turn from
+     *         kManagerListenSuperframes on
+     */
+    static bool ManagerListensInTurn(AddressType address, uint8_t turn) {
+        if (turn >= kManagerListenSuperframes) {
+            return false;
+        }
+        const bool address_bit = ((address >> (turn / 2)) & 1u) != 0;
+        const bool first_of_pair = (turn % 2) == 0;
+        return address_bit == first_of_pair;
+    }
+
+    /// Superframes after an election in which the new manager takes turns
+    /// between its beacon and listening: two per address bit
+    static constexpr uint8_t kManagerListenSuperframes = 32;
+
+    /**
      * @brief True if a sync beacon arrived in the current superframe
      *
      * A beacon up to half a superframe before the node's own superframe
@@ -411,6 +465,29 @@ class NetworkService : public INetworkService {
      * @brief True if a sync beacon arrived within the last @p window_ms
      */
     bool ReceivedSyncBeaconWithin(uint32_t window_ms) const;
+
+    /**
+     * @brief Whether this node may transmit in its data slots now
+     *
+     * The data band starts after one control slot per announced node, so a
+     * member lays it out from the node count, the depth and the superframe
+     * length of the last sync beacon it followed. While that layout is in
+     * motion (see kLayoutSettleBeacons) a member uses its data slots only
+     * in a superframe whose sync beacon it received. A member whose layout
+     * is settled uses them without the beacon as well. The Network Manager
+     * announces the layout itself and is not restricted.
+     *
+     * @return false if the data slots of this superframe must stay unused
+     */
+    bool MayTransmitInDataSlots() const;
+
+    /**
+     * @brief Unchanged sync beacons still needed before the layout counts
+     *        as settled (0 = settled)
+     */
+    uint8_t GetLayoutUnsettledBeacons() const {
+        return layout_unsettled_beacons_;
+    }
 
     /**
      * @brief Reason the MCU must stay awake now, if any
@@ -528,6 +605,47 @@ class NetworkService : public INetworkService {
      * @brief This node's control slot index (0xFF = unassigned)
      */
     uint8_t GetMyControlSlotIndex() const { return my_control_slot_index_; }
+
+    /**
+     * @brief What a range check refused
+     */
+    enum class RangeCheckFailure : uint8_t {
+        /// Sync beacon whose schedule parameters contradict each other
+        kSyncBeacon = 0,
+        /// Join response for another network than the one asked, or accepted
+        /// join response without a control slot index a member can hold
+        kJoinResponse,
+        /// Saved resume state with a value outside what this node can hold
+        kResumeSnapshot,
+        kCount
+    };
+
+    /**
+     * @brief Number of frames or saved states a range check refused
+     *
+     * The counters start at 0 when the service is created and are never
+     * reset. A refused frame is dropped and changes no state.
+     *
+     * @param reason Which check
+     * @return Number of refusals since the service was created
+     */
+    uint32_t GetRangeCheckFailureCount(RangeCheckFailure reason) const {
+        return range_check_failures_[static_cast<size_t>(reason)].load(
+            std::memory_order_relaxed);
+    }
+
+    /**
+     * @brief Whether this node can resume the membership saved in @p snapshot
+     *
+     * Checks the snapshot as ResumeSnapshotCodec::IsValid() does, and its
+     * counts and indices against what this node can hold: the routes fit the
+     * routing table and the control slot index is one a member can hold. A
+     * refused snapshot is counted (RangeCheckFailure::kResumeSnapshot).
+     *
+     * @param snapshot Decoded resume snapshot
+     * @return true if ApplyResumeSnapshot() would not refuse its content
+     */
+    bool IsResumeSnapshotUsable(const storage::ResumeSnapshot& snapshot) const;
 
     /**
      * @brief Consecutive superframes that ended without a sync beacon
@@ -680,10 +798,9 @@ class NetworkService : public INetworkService {
      * @brief Create a routing table message for broadcast
      *
      * @param destination Destination address (default broadcast)
-     * @return std::unique_ptr<BaseMessage> Message ready for transmission
+     * @return MessagePtr Message ready for transmission
      */
-    std::unique_ptr<BaseMessage> CreateRoutingTableMessage(
-        AddressType destination = 0xFFFF);
+    MessagePtr CreateRoutingTableMessage(AddressType destination = 0xFFFF);
 
     /**
      * @brief Compute the maximum number of routing entries that fit in
@@ -756,6 +873,17 @@ class NetworkService : public INetworkService {
      * Should be called periodically to track link quality statistics
      */
     void ScheduleRoutingMessageExpectations();
+
+    /**
+     * @brief Allocate now the working memory the service uses while it runs
+     *
+     * Reserves the copies of the routing table, the routing slice, the
+     * list of join requests that wait for the next superframe, the depth
+     * records, the held control slots and the buffers of the routing table
+     * and of the slot scheduler for a full table. Called when the protocol starts, so that the first use of each
+     * buffer takes no memory from the heap.
+     */
+    void ReserveWorkingMemory();
 
     /**
      * @brief Reset link quality statistics for new measurement period
@@ -844,15 +972,15 @@ class NetworkService : public INetworkService {
     Result ProcessAckMessage(const BaseMessage& message);
 
     /**
-     * @brief Forward a data message to the next hop
+     * @brief Forward a received data frame to the next hop
      *
-     * Looks up the next hop for the final destination and queues
-     * a new data message with updated next_hop field.
+     * Looks up the next hop for the final destination and queues a copy of
+     * the frame with the new next hop and the TTL one lower.
      *
-     * @param original_msg The original data message to forward
+     * @param received The received data frame
      * @return Result Success or error
      */
-    Result ForwardDataMessage(const DataMessage& original_msg);
+    Result ForwardDataFrame(const BaseMessage& received);
 
     /**
      * @brief Send user data to a destination
@@ -1191,6 +1319,12 @@ class NetworkService : public INetworkService {
     uint8_t GetJoinRetryCount() const { return join_retry_count_; }
 
     /**
+     * @brief Times this node left its manager for another manager of its
+     *        network and asked it for a new control slot index
+     */
+    uint32_t GetManagerChanges() const { return manager_changes_; }
+
+    /**
      * @brief Times this node gave back its control slot index and joined
      *        again because the announced control band ended before it
      */
@@ -1312,6 +1446,29 @@ class NetworkService : public INetworkService {
      * @return Result Success or error
      */
     Result SetJoiningSlots();
+
+    /**
+     * @brief Whether the manager this node follows is an active direct
+     *        neighbour: a frame of the manager itself was received
+     */
+    bool HearsManagerDirectly() const;
+
+    /**
+     * @brief Whether this node relays a join response it received
+     *
+     * A join response is relayed hop by hop along each node's own route to
+     * the sponsor and carries no hop limit. A node does not relay an answer
+     * it sent itself, and relays the answer for one joiner once per
+     * superframe, so a copy that travels a routing loop stops at the first
+     * node it reaches twice.
+     *
+     * @return false if the response must be dropped
+     */
+    bool MayRelayJoinResponse(const JoinResponseMessage& join_response);
+
+    /// Joiners whose join response this node relayed in this superframe
+    std::array<AddressType, 8> relayed_join_targets_{};
+    uint8_t relayed_join_target_count_ = 0;
 
     /**
      * @brief Broadcast slot allocation to all nodes
@@ -1765,17 +1922,6 @@ class NetworkService : public INetworkService {
     SyncBeaconService::Context MakeSyncContext() const;
 
     /**
-     * @brief Handle a foreign-network sync beacon (NM state only)
-     *
-     * Called when the NM receives a SYNC_BEACON from a different network.
-     * Broadcasts an NM_CLAIM so the foreign NM can compare election priorities
-     * and the lower-priority network surrenders gracefully.
-     *
-     * @param beacon The foreign sync beacon
-     */
-    void HandleForeignBeacon(const SyncBeaconMessage& beacon);
-
-    /**
      * @brief Whether this manager gives its network up to another manager
      *
      * True when the beacon announces this node's own network id under another
@@ -1801,37 +1947,6 @@ class NetworkService : public INetworkService {
      */
     ManagerRank FollowedManagerRank() const;
 
-    /// What happens with a beacon of the node's network under another
-    /// manager, heard by a member
-    enum class OtherManagerBeacon : uint8_t {
-        kNotOne,  ///< The beacon is of the manager this node follows
-        kIgnore,  ///< The manager this node follows stays
-        kMove,    ///< The other manager stays: the node joins it
-    };
-
-    /**
-     * @brief Judge a beacon of this network that names another manager
-     *
-     * Only for a member in NORMAL_OPERATION without a network key. In
-     * authenticated mode the network time orders the beacons.
-     *
-     * @param beacon Plausible sync beacon
-     * @return OtherManagerBeacon What to do with it
-     */
-    OtherManagerBeacon JudgeOtherManagerBeacon(
-        const SyncBeaconMessage& beacon) const;
-
-    /**
-     * @brief Leave the manager this node follows for another manager of the
-     *        same network
-     *
-     * The node gives its control slot back and enters DISCOVERY, so the
-     * beacon that named the other manager starts the join.
-     *
-     * @param other_manager Manager the node moves to
-     */
-    void MoveToManager(AddressType other_manager);
-
     /**
      * @brief The same decision in authenticated mode
      *
@@ -1851,6 +1966,38 @@ class NetworkService : public INetworkService {
     bool YieldsToManagerByNetworkTime(const SyncBeaconMessage& beacon);
 
     /**
+     * @brief Whether a beacon of this node's network names another manager
+     *        than the one this node follows
+     *
+     * A forwarded beacon carries the manager of the original, so a beacon
+     * of the same manager through another parent never matches.
+     */
+    bool NamesAnotherManager(const SyncBeaconMessage& beacon) const;
+
+    /**
+     * @brief Whether this node stays with its manager when a beacon of its
+     *        network names another one
+     *
+     * Two managers of one network are ordered by OutranksAsManager(), from
+     * the last beacon of the manager this node follows and the beacon
+     * heard. A member of the one that stays keeps it while its beacons
+     * arrive. Once they have been missing for kExpandListeningThreshold
+     * superframes it follows the manager it hears.
+     */
+    bool KeepsManagerAgainst(const SyncBeaconMessage& beacon) const;
+
+    /**
+     * @brief Leave the manager this node follows for the one of a beacon
+     *
+     * The node gives back its control slot index and enters DISCOVERY, so
+     * the beacon starts a normal join: it sends no control or data frame
+     * until the new manager grants it an index. Routes are kept.
+     *
+     * @param beacon Beacon of this node's network under another manager
+     */
+    void LeaveManagerFor(const SyncBeaconMessage& beacon);
+
+    /**
      * @brief Stop managing the network and look for the given manager
      *
      * Enters DISCOVERY without creating a network: the node stops sending
@@ -1867,6 +2014,30 @@ class NetworkService : public INetworkService {
      * @return uint8_t Maximum hops from routing table
      */
     uint8_t GetMaxHopsFromRoutingTable() const;
+
+    /**
+     * @brief Network depth the manager announces in the superframe that
+     *        starts now
+     *
+     * The depth sets the number of sync slots, so every change of it changes
+     * the superframe length for all nodes. It follows the routing table with
+     * three limits:
+     * - A node counts with the lowest hop count it has had. A higher one
+     *   counts once it has lasted DepthRiseSuperframes(), the time a route
+     *   to a node that left needs to expire while its hop count climbs.
+     * - A node seen for the first time counts at once.
+     * - The depth shrinks after it has been lower for
+     *   kDepthShrinkSuperframes, to the deepest value of that time.
+     * The entry of a manager that is gone (it holds this manager's control
+     * slot index) does not count.
+     *
+     * Called once per superframe by the manager.
+     */
+    uint8_t NextNetworkDepth();
+
+    /// Superframes a node must stay farther away before its new hop count
+    /// counts: the route timeout in superframes, within the two limits
+    uint8_t DepthRiseSuperframes() const;
 
     /**
      * @brief Whether a routing table comes from a node of another network
@@ -1903,9 +2074,10 @@ class NetworkService : public INetworkService {
     uint8_t FindLowestAvailableControlSlot();
 
     /**
-     * @brief Forward a broadcast message with decremented TTL
+     * @brief Queue a copy of a received broadcast frame with the TTL one
+     *        lower
      */
-    Result ForwardBroadcastMessage(const BroadcastMessage& original);
+    Result ForwardBroadcastFrame(const BaseMessage& received);
 
     /**
      * @brief Serialize a typed message into a BaseMessage and enqueue it for TX
@@ -1922,9 +2094,22 @@ class NetworkService : public INetworkService {
     Result EnqueueForTransmission(
         types::protocols::lora_mesh::SlotAllocation::SlotType slot_type,
         const MessageT& message) {
-        auto base_msg = std::make_unique<BaseMessage>(message.ToBaseMessage());
-        return message_queue_service_->AddMessageToQueue(slot_type,
-                                                         std::move(base_msg));
+        return EnqueueForTransmission(slot_type, message.ToBaseMessage());
+    }
+
+    /**
+     * @brief Store a frame and add it to a transmit slot queue
+     *
+     * @param slot_type Transmit slot to enqueue into
+     * @param frame Frame to send
+     * @return Result of the enqueue operation, kMemoryError when the message
+     *         pool has no free block
+     */
+    Result EnqueueForTransmission(
+        types::protocols::lora_mesh::SlotAllocation::SlotType slot_type,
+        BaseMessage&& frame) {
+        return message_queue_service_->AddMessageToQueue(
+            slot_type, message_queue_service_->NewMessage(std::move(frame)));
     }
 
     // Member variables
@@ -1947,12 +2132,45 @@ class NetworkService : public INetworkService {
     bool network_creator_;
     bool is_synchronized_;
     uint32_t last_sync_time_;
-    uint32_t last_sync_beacon_received_ = 0;
+    /// Tick count of the last sync beacon this node followed, if any
+    std::optional<uint32_t> last_sync_beacon_received_;
     /// Hop count of the beacon whose timing the node took last, 0xFF if none
     uint8_t sync_beacon_hop_used_ = 0xFF;
     /// Sender of the beacon whose timing the node took last, 0 if none
     AddressType followed_beacon_source_ = 0;
     uint8_t table_version_;
+
+    /// Fields and entries of the routing frame built last, kept for its
+    /// RT_TX line. Guarded by network_mutex_.
+    struct RoutingTxLog {
+        utils::RoutingFrameLogInfo info;
+        std::array<RoutingTableEntry, RoutingTableMessage::kMaxRoutingEntries>
+            entries{};
+        uint8_t count = 0;
+        /// Refresh entries of the frame, info.refresh_count of them
+        std::array<RoutingRefreshEntry, RoutingTableMessage::kMaxRefreshEntries>
+            refresh{};
+    };
+
+    RoutingTxLog routing_tx_log_;
+
+    /// Value of routing_tx_version_ when routing_tx_log_ describes no frame
+    static constexpr uint16_t kNoRoutingTxLog = 0xFFFF;
+    /// Table version of the frame routing_tx_log_ describes. Atomic so that
+    /// the pre-send hook of a frame reads it without taking a lock.
+    std::atomic<uint16_t> routing_tx_version_{kNoRoutingTxLog};
+    /// Set by the pre-send hook of the frame routing_tx_log_ describes
+    std::atomic<bool> routing_tx_sent_{false};
+
+    /// Whether this node writes routing log lines now
+    bool RoutingLogEnabled() const;
+
+    /// Write the RT_RX line of a received routing frame
+    void LogRoutingFrameReceived(const RoutingTableMessage& message,
+                                 AddressType source, uint8_t reception_quality,
+                                 utils::RoutingFrameResult result,
+                                 const utils::RouteVerdict* verdicts);
+
     uint32_t discovery_start_time_;
     uint32_t joining_start_time_;
     AddressType selected_sponsor_ =
@@ -1963,6 +2181,22 @@ class NetworkService : public INetworkService {
         0;  ///< Current network depth from sync beacons/routing table
     SlotCount number_of_slots_per_superframe_ =
         0;  ///< Number of allocated slots x superframe, received from sync beacon
+
+    /// Hop count the manager counts for one node, see NextNetworkDepth()
+    struct DepthRecord {
+        AddressType address;
+        uint8_t counted_hops;
+        uint8_t farther_superframes;  ///< In a row with a higher hop count
+        uint8_t absent_superframes;   ///< In a row without an active route
+        bool seen;                    ///< Has an active route now
+    };
+
+    static constexpr uint8_t kDepthShrinkSuperframes = 8;
+    static constexpr uint8_t kMinDepthRiseSuperframes = 4;
+    static constexpr uint8_t kMaxDepthRiseSuperframes = 32;
+    std::vector<DepthRecord> depth_records_;
+    uint8_t shallower_superframes_ = 0;  ///< In a row below the announced depth
+    uint8_t shallower_peak_ = 0;         ///< Deepest value in that time
     /// Hops to the manager by the last sync beacon accepted: the hop count
     /// of the beacon plus one. 0 until a beacon was accepted.
     std::atomic<uint8_t> beacon_hops_to_nm_{0};
@@ -2007,6 +2241,26 @@ class NetworkService : public INetworkService {
     bool pending_slot_table_rebuild_ =
         false;  ///< Flag indicating slot table rebuild is deferred to next superframe boundary
 
+    /**
+     * @brief Whether @p index is a control slot index a member can hold
+     *
+     * Index 0 belongs to the Network Manager and 0xFF means unassigned. The
+     * control band of this node has max_network_nodes slots and follows the
+     * sync band of a network of @p network_depth hops in the slot table.
+     */
+    bool IsMemberControlSlotIndex(uint8_t index, uint8_t network_depth) const;
+
+    /// Count one refusal of a range check
+    void CountRangeCheckFailure(RangeCheckFailure reason) const {
+        range_check_failures_[static_cast<size_t>(reason)].fetch_add(
+            1, std::memory_order_relaxed);
+    }
+
+    /// Refusals of each range check since the service was created
+    mutable std::array<std::atomic<uint32_t>,
+                       static_cast<size_t>(RangeCheckFailure::kCount)>
+        range_check_failures_{};
+
     // Control slot assignment
     uint8_t my_control_slot_index_ =
         0xFF;  ///< This node's assigned control slot index (0xFF=unassigned, NM=0, others assigned at join)
@@ -2043,6 +2297,11 @@ class NetworkService : public INetworkService {
     static constexpr uint32_t kJoinTimeoutSuperframes =
         13;  ///< First superframe plus three attempts at the full window
     uint8_t join_retry_count_ = 0;  ///< Consecutive unanswered join attempts
+    /// Superframes the next join waits before its first request, drawn when
+    /// this node leaves its manager for another one
+    uint8_t rejoin_spread_superframes_ = 0;
+    /// Times this node left its manager for another one of its network
+    uint32_t manager_changes_ = 0;
 
     /// Beacons in a row that announce a control band without the slot of
     /// this node's index before the node joins again
@@ -2127,6 +2386,8 @@ class NetworkService : public INetworkService {
     AddressType round_sponsor_ = 0;
     /// Sender whose beacons start no round for now (0 = none)
     AddressType avoid_sponsor_ = 0;
+    /// Sender that was avoided when the sponsor of this round was chosen
+    AddressType unanswered_sponsor_ = 0;
     /// Tick count until which avoid_sponsor_ holds, set at its first beacon
     std::optional<uint32_t> avoid_sponsor_until_ms_;
 
@@ -2173,6 +2434,20 @@ class NetworkService : public INetworkService {
         0xFF;  ///< Our election priority (lower = higher priority)
     /// Tick count when NM_ELECTION began (empty when not electing)
     std::optional<uint32_t> nm_election_start_ms_;
+    /// Superframes started since this node was elected manager, counted up
+    /// to kManagerListenSuperframes + 1 (0 = not elected, or before the
+    /// first superframe start)
+    std::atomic<uint8_t> superframes_since_election_{0};
+    /// True from the election until the listening superframes are over
+    std::atomic<bool> listens_after_election_{false};
+    /// Layout announced by the last beacon this manager sent since its
+    /// election, see AnnouncedLayoutKey() (0 = no beacon sent yet)
+    std::atomic<uint32_t> last_announced_layout_{0};
+
+    /// Slot count, depth and control slots a beacon sent now would
+    /// announce, packed into one value that is never 0
+    uint32_t AnnouncedLayoutKey() const;
+
     bool surrendered_in_election_ =
         false;  ///< True if this node yielded to a higher-priority claimant
     uint8_t surrender_discovery_retries_ =
@@ -2210,6 +2485,20 @@ class NetworkService : public INetworkService {
     /// Sync beacons received as a member since joining (saturating at
     /// kJoinAnnounceBeacons)
     std::atomic<uint8_t> beacons_since_join_{kJoinAnnounceBeacons};
+    /// Sync beacons that must confirm the layout before it counts as
+    /// settled again, after a beacon changed it or a join was heard: the
+    /// manager applies a join at one of its next superframe starts, and
+    /// joins tend to follow each other. Counted in beacons, not in
+    /// superframes, so a member that hears no beacon stays unsettled
+    static constexpr uint8_t kLayoutSettleBeacons = 2;
+    /// Beacons still needed (0 = the layout is settled)
+    std::atomic<uint8_t> layout_unsettled_beacons_{0};
+
+    /// Start the time in which the layout counts as in motion
+    void NoteLayoutInMotion() {
+        layout_unsettled_beacons_ = kLayoutSettleBeacons;
+    }
+
     /// True from ExpandSyncBeaconListening() or ListenInEverySlot() until
     /// the next accepted sync beacon, which rebuilds the slot table
     std::atomic<bool> listening_widened_{false};
@@ -2220,6 +2509,15 @@ class NetworkService : public INetworkService {
 
     /// Hold sleep while the join of @p joiner is relayed
     void HoldSleepForRelayedJoin(AddressType joiner);
+
+    /**
+     * @brief Forget the relay hold and the join pause once they are over
+     *
+     * Called at every superframe start. A deadline is compared through a
+     * signed tick difference, which is valid for 2^31 ms only, so an ended
+     * hold is cleared and not left to be compared again.
+     */
+    void RetireExpiredHolds();
     /// Learned errors of the sleep clock (kept across network resets)
     power::SleepClockCalibration light_sleep_clock_;
     power::SleepClockCalibration deep_sleep_clock_;
@@ -2240,6 +2538,9 @@ class NetworkService : public INetworkService {
     uint32_t timing_deep_drift_us_ = 0;   ///< Error of deep sleeps since then
     /// Rate at which two awake clocks drift apart, parts per million
     uint32_t awake_clock_ppm_ = security::kAwakeClockTolerancePpm;
+    /// Superframes in normal operation since the last timing proof, counted
+    /// from zero again after a deep sleep
+    uint32_t superframes_since_timing_proof_ = 0;
     /// The last timing synchronization moved the schedule
     bool schedule_moved_by_beacon_ = false;
     /// The join requests that renew the timing budget: when the next one
@@ -2272,6 +2573,9 @@ class NetworkService : public INetworkService {
     /// lapses; guarded by reservations_mutex_
     std::vector<ControlSlotReservation> control_slot_reservations_;
     mutable std::mutex reservations_mutex_;
+    /// Indexed nodes noted before the routing table is aged; guarded by
+    /// network_mutex_
+    std::vector<ControlSlotReservation> indexed_nodes_scratch_;
 
     /// Resume the network of a warm-restarted manager
     Result ResumeNetworkAsManager();
@@ -2326,6 +2630,18 @@ class NetworkService : public INetworkService {
 
     // Reliable delivery / group multicast subsystem
     DataReceivedExCallback data_received_ex_callback_;
+    /// Payload handed to the data callback, with room for the largest one
+    std::vector<uint8_t> delivery_buffer_;
+    /// Entries of the routing message being built. Kept between messages so
+    /// that building one reuses its memory. Requires network_mutex_.
+    std::vector<RoutingTableEntry> routing_slice_scratch_;
+    /// Routing table frame built last, kept so that building the next one
+    /// reuses its memory
+    IRoutingTable::BroadcastFrame routing_frame_scratch_;
+    /// Copy of the routing table read once per routing round by the
+    /// protocol task. Kept between rounds so that the copy reuses its memory.
+    std::vector<types::protocols::lora_mesh::NetworkNodeRoute>
+        expectation_nodes_scratch_;
 
     /**
      * @brief Count a refused sync beacon and report its network once

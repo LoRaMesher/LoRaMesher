@@ -48,7 +48,7 @@ class RadioEvent {
      * @param type Type of radio event
      * @param message Unique pointer to the message associated with the event
      */
-    RadioEvent(RadioEventType type, std::unique_ptr<BaseMessage> message)
+    RadioEvent(RadioEventType type, MessagePtr message)
         : type_(type),
           message_(std::move(message)),
           timestamp_(GetRTOS().getTickCount()) {}
@@ -109,13 +109,13 @@ class RadioEvent {
      * @brief Gets the associated message without transferring ownership
      * @return Pointer to the message, or nullptr if no message is associated
      */
-    const BaseMessage* getMessage() const { return message_.get(); }
+    const StoredMessage* getMessage() const { return message_.get(); }
 
     /**
      * @brief Takes ownership of the message from the event
      * @return Unique pointer to the message, leaving the event's message as nullptr
      */
-    std::unique_ptr<BaseMessage> TakeMessage() { return std::move(message_); }
+    MessagePtr TakeMessage() { return std::move(message_); }
 
     /**
      * @brief Sets the RSSI value
@@ -203,13 +203,19 @@ class RadioEvent {
     }
 
    private:
-    RadioEventType type_;  ///< Type of radio event
-    std::unique_ptr<BaseMessage> message_ =
-        nullptr;              ///< Optional message associated with event
+    RadioEventType type_;     ///< Type of radio event
+    MessagePtr message_;      ///< Optional message associated with event
     float rssi_ = 0.0f;       ///< Received Signal Strength Indicator
     float snr_ = 0.0f;        ///< Signal-to-Noise Ratio
     uint32_t timestamp_ = 0;  ///< Event timestamp
 };
+
+/**
+ * @brief Owner of a radio event that lives in a message pool or on the heap
+ *
+ * A std::unique_ptr<RadioEvent> converts to it.
+ */
+using RadioEventPtr = utils::PoolPtr<RadioEvent>;
 
 /**
  * @brief Factory function for creating received message events
@@ -221,8 +227,8 @@ class RadioEvent {
  * @param snr Signal-to-Noise Ratio value
  * @return Unique pointer to the created RadioEvent
  */
-inline std::unique_ptr<RadioEvent> CreateReceivedEvent(
-    std::unique_ptr<BaseMessage> message, float rssi, float snr) {
+inline RadioEventPtr CreateReceivedEvent(MessagePtr message, float rssi,
+                                         float snr) {
     auto event = std::make_unique<RadioEvent>(RadioEventType::kReceived,
                                               std::move(message));
     event->setRssi(rssi);
@@ -238,8 +244,7 @@ inline std::unique_ptr<RadioEvent> CreateReceivedEvent(
  * @param message Unique pointer to the transmitted message
  * @return Unique pointer to the created RadioEvent
  */
-inline std::unique_ptr<RadioEvent> CreateTransmittedEvent(
-    std::unique_ptr<BaseMessage> message) {
+inline RadioEventPtr CreateTransmittedEvent(MessagePtr message) {
     auto event = std::make_unique<RadioEvent>(RadioEventType::kTransmitted,
                                               std::move(message));
     return event;
@@ -252,7 +257,7 @@ inline std::unique_ptr<RadioEvent> CreateTransmittedEvent(
  * 
  * @return Unique pointer to the created RadioEvent
  */
-inline std::unique_ptr<RadioEvent> CreateReceivedTimeoutEvent() {
+inline RadioEventPtr CreateReceivedTimeoutEvent() {
     auto event = std::make_unique<RadioEvent>(RadioEventType::kReceivedTimeout);
     return event;
 }
@@ -264,7 +269,7 @@ inline std::unique_ptr<RadioEvent> CreateReceivedTimeoutEvent() {
  * 
  * @return Unique pointer to the created RadioEvent
  */
-inline std::unique_ptr<RadioEvent> CreateTransmittedTimeoutEvent() {
+inline RadioEventPtr CreateTransmittedTimeoutEvent() {
     auto event =
         std::make_unique<RadioEvent>(RadioEventType::kTransmittedTimeout);
     return event;

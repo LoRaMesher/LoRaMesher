@@ -113,9 +113,8 @@ class AuthenticatedBeaconServiceTest : public ::testing::Test {
             0xFFFF, manager, kNetworkId, kTotalSlots, kSlotMs, manager, 0, 4,
             3);
         EXPECT_TRUE(beacon.has_value());
-        // A relayed beacon keeps every field of the manager's beacon but
-        // the source and the hop count
-        for (uint8_t hop = 0; hop < hop_count; hop++) {
+        // A forwarded copy keeps the node count of the manager's beacon
+        for (uint8_t hop = 0; hop < hop_count; ++hop) {
             beacon = beacon->CreateForwardedBeacon(kRelay, 0, 0);
             EXPECT_TRUE(beacon.has_value());
         }
@@ -491,6 +490,38 @@ TEST_F(AuthenticatedBeaconServiceTest, UsedUpBudgetLeadsToAJoinAndAnEvent) {
     EXPECT_EQ(events[0].first, security::SecurityEvent::kTimingBudgetRenewal);
     EXPECT_LE(events[0].second,
               security::TimingBudgetMaxMs(kSlotMs, config_.guard_time_ms));
+}
+
+/**
+ * A budget that lasts 250 superframes has room for turns. The member sends
+ * the first request of its renewal in the first superframe after half of
+ * the budget whose network time is its turn, and does not wait for three
+ * quarters. Lean: not modelled.
+ */
+TEST_F(AuthenticatedBeaconServiceTest, FirstRenewalRequestWaitsForTheTurn) {
+    // 100 ppm of 20 s is 2 ms a superframe: the budget of a 1 s slot lasts
+    // 250 superframes
+    service_->SetAwakeClockTolerancePpm(100);
+    const uint32_t budget = security::SuperframesPerRenewal(100, kTotalSlots);
+    ASSERT_EQ(budget, 250u);
+
+    uint32_t first_request = 0;
+    uint32_t request_time = 0;
+    for (uint32_t superframe = 1;
+         superframe <= 3 * budget / 4 && first_request == 0; ++superframe) {
+        NextSuperframe();
+        mock_->advanceTime(kInBandMs);
+        ASSERT_TRUE(Receive(Beacon(TimeNow())));
+        ASSERT_EQ(service_->GetState(), ProtocolState::NORMAL_OPERATION);
+        if (message_queue_->HasMessage(MessageType::JOIN_REQUEST)) {
+            first_request = superframe;
+            request_time = TimeNow();
+        }
+    }
+    EXPECT_GT(first_request, budget / 2);
+    EXPECT_LE(first_request, budget / 2 + security::kRenewalTurns);
+    EXPECT_TRUE(security::IsRenewalTurn(request_time,
+                                        service_->GetMyControlSlotIndex()));
 }
 
 /**

@@ -2,6 +2,9 @@
 
 #include "config/system_config.hpp"
 
+#include <cstdio>
+#include <cstdlib>
+
 #ifdef DEBUG
 
 #include "../test/utils/mock_radio.hpp"
@@ -40,7 +43,12 @@ inline test::MockRadio& GetRadioLibMockForTesting(RadioLibRadio& radio) {
     auto* mock_radio = dynamic_cast<MockRadio*>(radio.current_module_.get());
 #endif
     if (!mock_radio) {
+#if LORAMESHER_HAS_EXCEPTIONS
         throw std::runtime_error("Current module is not a MockRadio");
+#else
+        std::fprintf(stderr, "Current module is not a MockRadio\n");
+        std::abort();
+#endif
     }
     return GetMockForTesting(*mock_radio);
 }

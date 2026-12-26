@@ -256,9 +256,10 @@ TEST_P(RoutingSliceCapacityTest, DutyPlanCoversTheLargestFrameANodeBuilds) {
                 }
                 auto frame = service.CreateRoutingTableMessage();
                 ASSERT_NE(frame, nullptr);
-                ASSERT_TRUE(frame->InvokePreSendCallback());
+                BaseMessage built = frame->ToBaseMessage();
+                ASSERT_TRUE(built.InvokePreSendCallback());
                 largest_on_air =
-                    std::max(largest_on_air, frame->GetTotalSize() + overhead);
+                    std::max(largest_on_air, built.GetTotalSize() + overhead);
             }
 
             const uint8_t planned_frame = LargestRoutingFrameSize(

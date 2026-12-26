@@ -361,6 +361,22 @@ class SecurityEngine {
         return gate_.joined() && security::TimingRenewalDue(timing_, slot_ms);
     }
 
+    /// A joined node has used half of its timing budget and asks for a
+    /// renewal when its turn comes
+    bool TimingRenewalWanted(uint32_t slot_ms) const {
+        return gate_.joined() &&
+               security::TimingRenewalWanted(timing_, slot_ms);
+    }
+
+    /// This superframe is the one in which the node with the number
+    /// @p turn_of_node sends the first request of a renewal
+    bool TimingRenewalAskNow(uint32_t slot_ms, uint32_t turn_of_node,
+                             uint32_t superframes_since_proof) const {
+        return gate_.joined() && security::TimingRenewalAskNow(
+                                     timing_, slot_ms, gate_.seen(),
+                                     turn_of_node, superframes_since_proof);
+    }
+
     /**
      * @brief Ties the network time of a followed beacon to the schedule
      *
@@ -666,6 +682,13 @@ class SecurityEngine {
                                 int32_t /*lateness_ms*/) {}
 
     bool TimingRenewalDue(uint32_t /*slot_ms*/) const { return false; }
+
+    bool TimingRenewalWanted(uint32_t /*slot_ms*/) const { return false; }
+
+    bool TimingRenewalAskNow(uint32_t /*slot_ms*/, uint32_t /*turn_of_node*/,
+                             uint32_t /*superframes_since_proof*/) const {
+        return false;
+    }
 
     TimingState timing() const { return TimingState{}; }
 

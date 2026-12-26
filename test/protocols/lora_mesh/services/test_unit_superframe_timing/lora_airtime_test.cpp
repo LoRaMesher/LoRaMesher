@@ -179,6 +179,28 @@ TEST(LoRaAirtimeTest, FrameLatencyIsALowerBoundForEveryModulation) {
     EXPECT_EQ(FrameLatencyMs(12, 125.0f), 32u);
 }
 
+/**
+ * @brief Settings out of range give no airtime. A radio configuration stores
+ * its values as given, so a spreading factor of 200 or a bandwidth of 0 can
+ * reach these functions before the configuration is validated.
+ */
+TEST(LoRaAirtimeTest, SettingsOutOfRangeGiveZero) {
+    for (const uint8_t sf : {uint8_t{0}, uint8_t{4}, uint8_t{13}, uint8_t{32},
+                             uint8_t{200}, uint8_t{255}}) {
+        EXPECT_FALSE(ShouldEnableLdro(sf, 125.0f)) << int(sf);
+        EXPECT_EQ(CalculateTimeOnAirMs(sf, 125.0f, 5, 50, 8, true, true, false),
+                  0u)
+            << int(sf);
+        EXPECT_EQ(CalculateTimeOnAirUs(sf, 125.0f, 5, 50, 8, true, true, false),
+                  0u)
+            << int(sf);
+    }
+    EXPECT_EQ(CalculateTimeOnAirMs(7, 0.0f, 5, 50, 8, true, true, false), 0u);
+    EXPECT_GT(CalculateTimeOnAirMs(5, 125.0f, 5, 50, 8, true, true, false), 0u);
+    EXPECT_GT(CalculateTimeOnAirMs(12, 125.0f, 5, 50, 8, true, true, false),
+              0u);
+}
+
 }  // namespace
 }  // namespace airtime
 }  // namespace loramesher

@@ -69,8 +69,7 @@ class IHardwareManager {
     /**
       * @brief Callback type for radio events
       */
-    using EventCallback =
-        std::function<void(std::unique_ptr<radio::RadioEvent>)>;
+    using EventCallback = std::function<void(radio::RadioEventPtr)>;
 
     /**
       * @brief Virtual destructor
@@ -272,6 +271,62 @@ class IHardwareManager {
      * @param address Local node address
      */
     virtual void SetLocalAddress(AddressType address) = 0;
+
+    /**
+     * @brief Give the hardware the pool its messages and radio events come
+     *        from
+     *
+     * Hardware without a pool takes them from the heap.
+     *
+     * @param pool Pool of the node, nullptr to use the heap
+     */
+    virtual void SetMessagePool(std::shared_ptr<MessagePool> pool) {
+        (void)pool;
+    }
+
+    /**
+     * @brief Choose how SendMessage() transmits
+     *
+     * Off, the state of new hardware: SendMessage() returns when the frame
+     * has left the radio and has delivered the kTransmitted event. On, set
+     * by the protocol when the radio can do it: SendMessage()
+     * returns when the transmission has started, and the radio delivers
+     * kTransmitted, or kTransmittedTimeout, when it has ended.
+     *
+     * @param enabled True to return while the frame is in the air
+     */
+    virtual void SetInterruptDrivenTransmit(bool enabled) { (void)enabled; }
+
+    /**
+     * @brief Whether the radio can end a transmission by interrupt
+     *
+     * @return bool True if SetInterruptDrivenTransmit(true) can be used,
+     *         false if the hardware can only send and wait
+     */
+    virtual bool SupportsInterruptDrivenTransmit() { return false; }
+
+    /**
+     * @brief Whether a frame is in the air
+     *
+     * @return bool True from the start of a transmission to its end
+     */
+    virtual bool IsTransmitting() { return false; }
+
+    /**
+     * @brief Time until the frame in the air has left it
+     *
+     * @return uint32_t Milliseconds left by the time on air of the frame, 0
+     *         with no frame in the air
+     */
+    virtual uint32_t GetTransmitRemainingMs() { return 0; }
+
+    /**
+     * @brief Counters of the transmissions that returned while the frame was
+     *        in the air
+     *
+     * @return radio::TransmitStats Started, completed and timed out
+     */
+    virtual radio::TransmitStats GetTransmitStats() const { return {}; }
 
     /**
      * @brief Get the configured LoRa spreading factor

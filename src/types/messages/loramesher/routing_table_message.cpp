@@ -194,10 +194,22 @@ std::optional<RoutingTableMessage> RoutingTableMessage::CreateFromSerialized(
 
     // Read the entries based on the count in the header
     uint8_t entry_count = header->GetEntryCount();
+    // The payload the base header announces holds the header fields and is
+    // present. The entries are read from the announced payload: bytes after
+    // it are not part of the frame.
+    const auto announced = BaseMessage::AnnouncedPayloadSize(
+        data, RoutingTableHeader::RoutingTableFieldsSize());
+    if (!announced) {
+        LOG_ERROR("Invalid length for routing table message: %zu bytes",
+                  data.size());
+        return std::nullopt;
+    }
+
     std::array<RoutingTableEntry, kMaxRoutingEntries> entries{};
     std::array<RoutingRefreshEntry, kMaxRefreshEntries> refresh{};
     uint8_t refresh_count = 0;
-    if (!ReadEntries(deserializer, entry_count, data.size() - kMinHeaderSize,
+    if (!ReadEntries(deserializer, entry_count,
+                     *announced - RoutingTableHeader::RoutingTableFieldsSize(),
                      entries, refresh, refresh_count)) {
         return std::nullopt;
     }
@@ -301,7 +313,7 @@ BaseMessage RoutingTableMessage::ToBaseMessage() const {
     }
 
     std::array<uint8_t, BaseMessage::kMaxPayloadSize> payload_buf{};
-    utils::ByteSerializer serializer(payload_buf.data(), payload_size);
+    utils::ByteSerializer serializer(payload_buf.data(), payload_buf.size());
 
     // Serialize only the routing table specific fields (not the BaseHeader part)
     serializer.WriteUint16(header_.GetNetworkManager());
@@ -328,9 +340,9 @@ BaseMessage RoutingTableMessage::ToBaseMessage() const {
 std::optional<std::vector<uint8_t>> RoutingTableMessage::Serialize() const {
     // Calculate total payload size
     size_t total_size = GetTotalPayloadSize() + BaseHeader::Size();
-    if (total_size > BaseMessage::kMaxPayloadSize) {
-        LOG_ERROR("Routing table message payload too large: %zu > %zu",
-                  total_size, BaseMessage::kMaxPayloadSize);
+    if (total_size > BaseMessage::kMaxSerializedSize) {
+        LOG_ERROR("Routing table message too large: %zu > %zu", total_size,
+                  BaseMessage::kMaxSerializedSize);
         return std::nullopt;
     }
 

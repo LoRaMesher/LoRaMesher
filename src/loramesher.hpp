@@ -607,8 +607,7 @@ class LoraMesher {
      *  - NODE_ONLY/AUTO -> NETWORK_MANAGER while already joined: the node
      *    broadcasts NM_CLAIM with its new priority; an incumbent NM with a
      *    worse priority surrenders and the network re-elects the claimant.
-     *    This is same-network election, independent of the disabled
-     *    cross-network merge.
+     *    This is an election inside one network.
      *  - NETWORK_MANAGER -> NODE_ONLY/AUTO while acting as NM: the node
      *    surrenders and enters DISCOVERY; the rest of the network runs an
      *    election to pick a new NM (~5 superframes of disruption).
@@ -616,9 +615,8 @@ class LoraMesher {
      * Typical use: boot all nodes as NODE_ONLY; promote one to
      * NETWORK_MANAGER from an external event (e.g. Wi-Fi connect).
      *
-     * Do not switch nodes to AUTO: while cross-network merge is disabled, an
-     * election among AUTO nodes can split the mesh into networks that never
-     * merge.
+     * Do not switch nodes to AUTO: an election among AUTO nodes can split
+     * the mesh into networks that stay separate.
      *
      * @param role Desired NodeRole
      * @return Result Success if queued; error if LoraMesher is not running
@@ -713,7 +711,7 @@ class LoraMesher {
      * 
      * @param event The radio event
      */
-    void OnRadioEvent(std::unique_ptr<radio::RadioEvent> event);
+    void OnRadioEvent(radio::RadioEventPtr event);
 
     // Core components
     std::shared_ptr<hardware::IHardwareManager> hardware_manager_;
@@ -1035,17 +1033,27 @@ class LoraMesher::Builder {
     }
 
     /**
+     * @brief Check the configuration collected so far
+     *
+     * @return Result Success, or kInvalidParameter with a message that names
+     *         each value that is out of range
+     */
+    [[nodiscard]] Result Validate() const { return config_.Check(); }
+
+    /**
      * @brief Build the LoraMesher instance
      *
-     * An invalid configuration gives no instance: the reasons are written
-     * to the log as an error. The caller must test the pointer before use.
+     * An invalid configuration gives no instance: the reasons are written to
+     * the log as an error and Validate() returns them. The caller must test
+     * the pointer before use.
      *
      * @return std::unique_ptr<LoraMesher> The created instance, or nullptr
      *         when the configuration is invalid or memory ran out
      */
     [[nodiscard]] std::unique_ptr<LoraMesher> Build() {
-        if (!config_.IsValid()) {
-            LOG_ERROR("Invalid configuration: %s", config_.Validate().c_str());
+        const Result check = Validate();
+        if (!check) {
+            LOG_ERROR("%s", check.GetErrorMessage().c_str());
             return nullptr;
         }
         return std::unique_ptr<LoraMesher>(new (std::nothrow)
