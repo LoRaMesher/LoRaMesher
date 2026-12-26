@@ -662,6 +662,32 @@ void SlotScheduler::ExpandSyncBeaconListening(const Context& ctx) {
         limit, ctx.no_received_sync_beacon_count);
 }
 
+void SlotScheduler::ListenInEverySlot(const Context& ctx) {
+    const uint16_t sync_beacon_slots =
+        static_cast<uint16_t>(ctx.current_network_depth + 1);
+    std::lock_guard<std::mutex> lock(mutex_);
+    const uint16_t sync_limit = std::min(sync_beacon_slots, slot_count_);
+
+    uint16_t changed = 0;
+    for (uint16_t i = 0; i < slot_count_; i++) {
+        auto& slot = slot_table_[i];
+        if (slot.type == SlotAllocation::SlotType::SLEEP ||
+            (i < sync_limit &&
+             slot.type == SlotAllocation::SlotType::SYNC_BEACON_TX)) {
+            SetSlotTypeLocked(slot, SlotAllocation::SlotType::SYNC_BEACON_RX);
+            changed++;
+        }
+    }
+    if (changed > 0) {
+        ++silent_generation_;
+    }
+
+    LOG_WARNING(
+        "Listening for a sync beacon in %d more of %d slots after %d missed "
+        "beacons",
+        changed, slot_count_, ctx.no_received_sync_beacon_count);
+}
+
 void SlotScheduler::RestoreSyncBeaconTxSlot(const Context& ctx) {
     if (ctx.no_received_sync_beacon_count < kExpandListeningThreshold) {
         // No expansion happened this superframe, so nothing to restore.

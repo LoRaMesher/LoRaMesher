@@ -100,6 +100,103 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Resume snapshots of a node in authenticated mode use format version 7
   and are 39 bytes longer. Snapshots of a node with the mode off stay at
   version 6.
+- `NetworkService::GetControlSlotRejoins()`: times a member joined again
+  because the announced control band ended before its control slot.
+
+### Fixed
+- **Routes to a node could form a ring.** A node chose between a direct
+  link and a longer path by a cost of hop count over link quality, and an
+  inactive route came back on the word of any neighbour. Around a node that
+  only one other node hears, over a poor link, the neighbours advertised
+  back the route they had learned from that one node, it took their path
+  as the better one, and frames for the far node went round the ring. The
+  hop count of the route moved between 1 and 5, and with it the depth of
+  the network and the superframe length. A node now takes a route from a
+  routing table message only if it is feasible (PROTOCOL_SPEC Section 4.2):
+  not longer than the shortest path the node has held, or measured by the
+  advertising neighbour itself, or longer, after the node has had no route
+  for 1.5 route timeouts. A node without a route that refuses an offered
+  one logs `No route to 0x....: N hops offered by 0x...., N held, waited N
+  of N s`, at most once a minute.
+- A member could stay joined without a slot to send in. The manager sized
+  the control band by the highest control slot index in its routing table.
+  When the routing entry of the member with the highest index timed out,
+  the band lost that slot, and the member kept its index and stayed silent.
+  The manager now holds the control slot index of a node whose routing entry
+  timed out for one more node timeout. The band keeps the slot, so a member
+  that is still there sends in it and is learned again, and no other node
+  gets the index meanwhile. The slot is freed at the end of the hold,
+  at the next superframe start.
+- A member whose control slot index is at or above the control slot count of
+  three sync beacons in a row gives the index back and joins again. It got
+  no slot and did nothing about it.
+- Routes timed out too early in a network with gateways whose routing table
+  does not fit one frame. Entries of nodes with a capability are sent in
+  every routing table frame, and the other entries rotate through the places
+  that are left. Route aging and the one-way link check counted a rotation
+  as if every place rotated. At SF10 (3 entries per frame) with 15
+  destinations the rotation was counted as 5 frames and really took 7 with
+  one gateway, 13 with two and 12 with three, so with two or three gateways
+  a route was repeated about once per route timeout and one lost frame made
+  it time out. The rotation is now counted as the frames are laid out. With
+  three gateways among 16 nodes at SF10 the route timeout is 23 minutes
+  (was 9.7) and a node is removed after 25 minutes (was 11.7).
+- A node could hold a route to the Network Manager through a neighbour that
+  had lost its own route, for as long as it heard a sync beacon from anyone.
+  Every forwarded sync beacon refreshed the route, whichever neighbour sent
+  it, so the route never timed out, the node never took the route another
+  neighbour offered, and the neighbour behind it was left without any route
+  to the manager. A forwarded beacon now refreshes the route only when the
+  next hop of that route sent it, from no farther away than the route says.
+  A beacon heard straight from the manager no longer refreshes a route that
+  goes through another node. In a ring of six that loses the link next to
+  the manager, the node behind the cut link now gets its route the long way
+  round after 23 to 27 superframes. Before it had none after 150.
+- A member without an active route to the Network Manager counted itself in
+  the wrong sync band layer. It took the hop count of its inactive route, or
+  1 when it had no entry of the manager, so it listened for the sync beacon
+  in the wrong slot and forwarded it in the slot of another layer. A member
+  that had just joined through a sponsor two hops out forwarded with the
+  first layer until it learned a route. A member that lost its route and
+  now hears the beacon from farther out heard it only through the widened
+  listening after two missed beacons. Such a member now takes the hop count
+  of the sync beacon it follows plus one.
+- **A member that joined and missed the next sync beacon stays in the
+  network.** Its own join can lengthen the superframe, and it learns the new
+  length only from a beacon. With the old length its sync slots drift away
+  from the beacon, so it went to fault recovery after five superframes and
+  joined again. It now listens in every slot it would sleep in from the
+  first missed beacon until a beacon arrives. Any other member does the same
+  after three missed beacons (`kListenEverywhereThreshold`), two superframes
+  before fault recovery. A member that widened its listening rebuilds its
+  slot table at the next beacon, so it sleeps again in its unused slots
+  (the sync slots it listened in stayed awake until another rebuild).
+
+### Changed
+- Routing table entries of nodes with a capability (gateways) take at most
+  half of a routing table frame, and at least one place. Before they took
+  every place but one, so with two gateways at SF10 (3 entries per frame)
+  the rest of the table rotated through a single place. With 15
+  destinations at SF10 a table is now advertised in 7 frames with two
+  gateways (was 13) and in 6 with three or four (was 12 and 11). Route
+  aging follows: with three gateways among 16 nodes at SF10 the route
+  timeout is 11.6 minutes (was 23) and a node is removed after 13.6
+  minutes (was 25). The price: with more gateways than places, the entry of
+  a gateway is repeated every second, third or fourth frame, so the flag of
+  a new gateway travels one hop in up to that many superframes. One frame
+  per hop was the rule before, two with three or four gateways at SF10.
+- A node no longer moves from a path to a longer one of better link
+  quality unless the neighbour that offers it reaches the destination
+  directly. A node whose only way round a lost link is longer takes it 1.5
+  route timeouts after its route expired (it took it at once).
+- When the Network Manager a node follows changes, the multi-hop routes
+  whose next hop is the old manager become inactive at once (they stayed
+  until the route timeout). The node takes another path to these
+  destinations without the wait for a longer path.
+- An inactive route is no longer re-activated by a longer path advertised
+  by another neighbour, and the longer path of its own next hop no longer
+  replaces it. The hop count of a route to a node that left no longer
+  climbs to `max_hops` before the route is removed.
 
 ## [3.0.0] - 2026-12-24
 

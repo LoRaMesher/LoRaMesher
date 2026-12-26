@@ -10,6 +10,7 @@
 
 #include <gtest/gtest.h>
 
+#include <algorithm>
 #include <cstdio>
 #include <functional>
 #include <map>
@@ -106,6 +107,39 @@ class RoutingMesh {
         }
         return false;
     }
+
+    /// Whether the next hops of the live nodes towards `destination` lead
+    /// back to a node already passed
+    bool HasRing(AddressType destination) {
+        for (auto& [start, node] : nodes_) {
+            if (!node.alive || start == destination) {
+                continue;
+            }
+            std::vector<AddressType> walk{start};
+            for (AddressType next : Walk(start, destination, nodes_.size())) {
+                if (std::find(walk.begin(), walk.end(), next) != walk.end()) {
+                    return true;
+                }
+                walk.push_back(next);
+            }
+        }
+        return false;
+    }
+
+    /// Largest hop count of an active route to `destination`
+    int HighestHopCount(AddressType destination) {
+        int highest = 0;
+        for (auto& [address, node] : nodes_) {
+            auto route = node.table->FindNode(destination);
+            if (node.alive && route.has_value() && route->is_active) {
+                highest =
+                    std::max<int>(highest, route->routing_entry.hop_count);
+            }
+        }
+        return highest;
+    }
+
+    size_t Frame() const { return frame_; }
 
     /**
      * @brief Run superframes, checking after each one that no live node has
@@ -237,6 +271,30 @@ bool LossyTriangleLinks(AddressType from, AddressType to, size_t frame) {
     }
     return Linked(from, to, kD, kA) || Linked(from, to, kA, kB) ||
            Linked(from, to, kB, kC);
+}
+
+constexpr AddressType kE = 0x0005;
+
+/// A value in 0..99 that depends on the frame and the link only
+uint32_t Chance(AddressType from, AddressType to, size_t frame) {
+    uint32_t x = static_cast<uint32_t>(frame) * 2654435761u ^
+                 (static_cast<uint32_t>(from) << 16 | to) * 40503u;
+    x ^= x >> 13;
+    x *= 2246822519u;
+    x ^= x >> 16;
+    return x % 100;
+}
+
+/// A, B, C and E hear each other, with one frame in twenty lost. D is in
+/// range of A only, and that link loses `loss_percent` of the frames.
+RoutingMesh::Hears WeaklyHeardLinks(uint32_t loss_percent) {
+    return [loss_percent](AddressType from, AddressType to, size_t frame) {
+        if (from == kD || to == kD) {
+            return Linked(from, to, kD, kA) &&
+                   Chance(from, to, frame) >= loss_percent;
+        }
+        return Chance(from, to, frame) >= 5;
+    };
 }
 
 RoutingTableEntry MakeEntry(AddressType destination, uint8_t hop_count,
@@ -420,9 +478,8 @@ TEST(RoutingTableWithdrawalTest,
  * @brief A triangle with one lossy side keeps no loop towards a node that
  *        left
  *
- * The routes first settle into a loop. Each node in turn finds its next hop
- * advertising a longer path, lets its route expire and takes the longer
- * path, until the path passes max_hops.
+ * C hears A every second superframe only. Its route through A expires and,
+ * after the hold time, it takes the path through B, one hop longer.
  */
 TEST(RoutingTableWithdrawalTest, LossyTriangleKeepsNoLoopAfterNodeLeaves) {
     RoutingMesh mesh;
@@ -431,7 +488,7 @@ TEST(RoutingTableWithdrawalTest, LossyTriangleKeepsNoLoopAfterNodeLeaves) {
     }
     mesh.SetHears(LossyTriangleLinks);
 
-    mesh.RunSuperframes(40);
+    mesh.RunSuperframes(120);
     ASSERT_EQ(mesh.Table(kA).FindNextHop(kD), kD) << mesh.Describe(kD);
     ASSERT_EQ(mesh.Table(kB).FindNextHop(kD), kA) << mesh.Describe(kD);
     ASSERT_NE(mesh.Table(kC).FindNextHop(kD), 0) << mesh.Describe(kD);
@@ -447,10 +504,10 @@ TEST(RoutingTableWithdrawalTest, LossyTriangleKeepsNoLoopAfterNodeLeaves) {
 
 /**
  * @brief A longer path advertised by the next hop does not keep the stored
- *        route fresh, and replaces it once the route has expired
+ *        route fresh, and does not replace it once the route has expired
  */
 TEST_F(RoutingTableWithdrawalUnitTest,
-       LongerPathFromNextHopReplacesRouteAfterExpiry) {
+       LongerPathFromNextHopIsNotTakenAfterExpiry) {
     const std::vector<RoutingTableEntry> longer{MakeEntry(kRemote, 3, kOther)};
     while (now_ - last_advertised_ <= kRouteTimeoutMs) {
         now_ += kRoundMs;
@@ -465,17 +522,16 @@ TEST_F(RoutingTableWithdrawalUnitTest,
     table_.RemoveInactiveNodes(now_, kRouteTimeoutMs, kNodeTimeoutMs);
     ASSERT_EQ(table_.FindNextHop(kRemote), 0);
 
-    now_ += kRoundMs;
-    Receive(kNextHop, longer);
-    EXPECT_EQ(table_.FindNextHop(kRemote), 0);
-    now_ += kRoundMs;
-    EXPECT_TRUE(Receive(kNextHop, longer));
+    for (int round = 0; round < 4; ++round) {
+        now_ += kRoundMs;
+        EXPECT_FALSE(Receive(kNextHop, longer));
+    }
 
     route = RemoteRoute();
-    EXPECT_TRUE(route.is_active);
+    EXPECT_FALSE(route.is_active);
     EXPECT_EQ(route.next_hop, kNextHop);
-    EXPECT_EQ(route.routing_entry.hop_count, 4);
-    EXPECT_EQ(route.last_seen, now_);
+    EXPECT_EQ(route.routing_entry.hop_count, 2);
+    EXPECT_EQ(route.last_seen, last_advertised_);
 }
 
 /**
@@ -511,6 +567,52 @@ TEST_F(RoutingTableWithdrawalUnitTest,
     // The next hop itself stays a usable neighbour.
     EXPECT_EQ(table_.FindNextHop(kNextHop), kNextHop);
 }
+
+/**
+ * @brief A node that only one node hears, over a link that loses most
+ *        frames, is never reached through a ring
+ *
+ * D is in range of A only. B, C and E learn D from A, and A hears them
+ * advertise it back with a path quality that is better than its own poor
+ * link.
+ */
+class WeaklyHeardNodeTest : public ::testing::TestWithParam<uint32_t> {};
+
+TEST_P(WeaklyHeardNodeTest, NextHopsNeverFormARing) {
+    RoutingMesh mesh;
+    for (AddressType address : {kA, kB, kC, kD, kE}) {
+        mesh.AddNode(address);
+    }
+    mesh.SetHears(WeaklyHeardLinks(GetParam()));
+
+    size_t with_ring = 0;
+    int highest_hop_count = 0;
+    std::string first_ring;
+    for (size_t frame = 0; frame < 600; ++frame) {
+        mesh.RunSuperframes(1);
+        if (mesh.HasRing(kD)) {
+            ++with_ring;
+            if (first_ring.empty()) {
+                first_ring = "superframe " + std::to_string(frame) + "\n" +
+                             mesh.Describe(kD);
+            }
+        }
+        highest_hop_count =
+            std::max(highest_hop_count, mesh.HighestHopCount(kD));
+    }
+    std::printf(
+        "[UNITRING] loss=%u superframes_with_ring=%zu "
+        "highest_hop_count=%d\n",
+        GetParam(), with_ring, highest_hop_count);
+
+    EXPECT_EQ(with_ring, 0u) << first_ring;
+    // D is one hop from A, and a node can learn it through up to three
+    // others
+    EXPECT_LE(highest_hop_count, 4);
+}
+
+INSTANTIATE_TEST_SUITE_P(Loss, WeaklyHeardNodeTest,
+                         ::testing::Values(50u, 70u, 80u, 90u));
 
 }  // namespace test
 }  // namespace loramesher

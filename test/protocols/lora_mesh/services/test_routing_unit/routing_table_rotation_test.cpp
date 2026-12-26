@@ -11,6 +11,7 @@
 #include <gtest/gtest.h>
 
 #include <algorithm>
+#include <map>
 #include <set>
 #include <vector>
 
@@ -270,6 +271,68 @@ TEST_F(RoutingTableRotationTest,
         << "Capability-bearing route never broadcast with a budget of one";
     EXPECT_EQ(seen.size(), 4u)
         << "Every route must be broadcast once per rotation";
+}
+
+TEST_F(RoutingTableRotationTest, CapabilityEntriesTakeAtMostHalfOfASlice) {
+    for (int i = 0; i < 6; ++i) {
+        AddGateway(static_cast<AddressType>(0x3000 + i));
+    }
+    SeedActiveRoutes(12);
+
+    for (size_t max_entries : {2u, 3u, 4u, 5u, 8u, 19u}) {
+        const size_t half = std::max<size_t>(1, max_entries / 2);
+        for (int i = 0; i < 12; ++i) {
+            auto slice = SendSlice(kLocalAddress, max_entries);
+            EXPECT_EQ(slice.size(), std::min<size_t>(max_entries, 18u));
+            size_t gateways = 0;
+            for (const auto& e : slice) {
+                gateways += e.destination >= 0x3000 ? 1 : 0;
+            }
+            EXPECT_EQ(gateways, std::min<size_t>(6u, half))
+                << "slice of " << max_entries << " entries";
+        }
+    }
+}
+
+TEST_F(RoutingTableRotationTest, ThreeGatewaysLeaveTwoPlacesOfThree) {
+    for (int i = 0; i < 3; ++i) {
+        AddGateway(static_cast<AddressType>(0x3000 + i));
+    }
+    SeedActiveRoutes(12);
+
+    // Six slices of three carry the 12 normal routes, two at a time, and
+    // each gateway twice.
+    std::set<AddressType> normal_seen;
+    std::map<AddressType, int> gateway_seen;
+    for (int i = 0; i < 6; ++i) {
+        for (const auto& e : SendSlice(kLocalAddress, 3)) {
+            if (e.destination >= 0x3000) {
+                gateway_seen[e.destination]++;
+            } else {
+                normal_seen.insert(e.destination);
+            }
+        }
+    }
+    EXPECT_EQ(normal_seen.size(), 12u);
+    ASSERT_EQ(gateway_seen.size(), 3u);
+    for (const auto& seen : gateway_seen) {
+        EXPECT_EQ(seen.second, 2);
+    }
+}
+
+TEST_F(RoutingTableRotationTest, PlacesNormalRoutesLeaveFreeGoToGateways) {
+    for (int i = 0; i < 4; ++i) {
+        AddGateway(static_cast<AddressType>(0x3000 + i));
+    }
+    SeedActiveRoutes(1);
+
+    auto slice = SendSlice(kLocalAddress, 4);
+    ASSERT_EQ(slice.size(), 4u);
+    size_t gateways = 0;
+    for (const auto& e : slice) {
+        gateways += e.destination >= 0x3000 ? 1 : 0;
+    }
+    EXPECT_EQ(gateways, 3u);
 }
 
 }  // namespace test

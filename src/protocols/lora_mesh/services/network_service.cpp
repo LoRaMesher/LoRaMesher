@@ -13,6 +13,7 @@
 
 #include "os/os_port.hpp"
 #include "protocols/lora_mesh/interfaces/i_routing_table.hpp"
+#include "protocols/lora_mesh/routing/broadcast_slice_layout.hpp"
 #include "protocols/lora_mesh/routing/distance_vector_routing_table.hpp"
 #include "protocols/lora_mesh/services/slot_tx_budget.hpp"
 #include "types/configurations/protocol_configuration.hpp"
@@ -342,8 +343,25 @@ size_t NetworkService::RemoveInactiveNodes() {
     const uint32_t scaled_node_timeout = std::max<uint32_t>(
         config_.node_timeout_ms, scaled_route_timeout + node_grace_ms);
 
+    // The manager derives the control band from the indices in its routing
+    // table: note them, so the index of a node that is removed stays held
+    std::vector<ControlSlotReservation> indexed_nodes;
+    if (state_ == ProtocolState::NETWORK_MANAGER) {
+        routing_table_->ForEachNode([&](const NetworkNodeRoute& node) {
+            if (node.control_slot_index != 0xFF) {
+                indexed_nodes.push_back({node.GetAddress(),
+                                         node.control_slot_index,
+                                         current_time + scaled_node_timeout});
+            }
+        });
+    }
+
     size_t nodes_removed = routing_table_->RemoveInactiveNodes(
         current_time, scaled_route_timeout, scaled_node_timeout);
+
+    if (nodes_removed > 0) {
+        HoldControlSlotsOfRemovedNodes(indexed_nodes);
+    }
 
     // Update topology if any nodes were removed
     if (nodes_removed > 0) {
@@ -446,6 +464,7 @@ Result NetworkService::ProcessRoutingTableMessage(const BaseMessage& message,
         rotation_steps <= 1 ? 1u : std::min<size_t>(255u, 2u * rotation_steps));
 
     // Delegate routing table processing to the routing table implementation
+    routing_table_->FollowManager(network_manager_);
     bool routes_updated = routing_table_->ProcessRoutingTableMessage(
         source, entries, reception_timestamp, local_link_quality,
         config_.max_hops, source_capabilities, source_allocated_data_slots,
@@ -1300,6 +1319,29 @@ Result NetworkService::ResumeNetworkAsManager() {
     return CreateNetwork();
 }
 
+void NetworkService::HoldControlSlotsOfRemovedNodes(
+    const std::vector<ControlSlotReservation>& indexed_nodes) {
+    std::lock_guard<std::mutex> lock(reservations_mutex_);
+    for (const auto& held : indexed_nodes) {
+        if (routing_table_->FindNode(held.address)) {
+            continue;
+        }
+        const bool known =
+            std::any_of(control_slot_reservations_.begin(),
+                        control_slot_reservations_.end(),
+                        [&](const ControlSlotReservation& reservation) {
+                            return reservation.address == held.address;
+                        });
+        if (!known) {
+            LOG_INFO(
+                "Holding control slot %d for 0x%04X, whose routing entry "
+                "timed out",
+                held.control_slot_index, held.address);
+            control_slot_reservations_.push_back(held);
+        }
+    }
+}
+
 bool NetworkService::PruneControlSlotReservations() {
     const uint32_t now = GetRTOS().getTickCount();
     std::lock_guard<std::mutex> lock(reservations_mutex_);
@@ -1312,7 +1354,7 @@ bool NetworkService::PruneControlSlotReservations() {
                 if (utils::TimeReached(now, reservation.expires_at_ms)) {
                     LOG_INFO(
                         "Released control slot %d held for 0x%04X: not heard "
-                        "since the restart",
+                        "for the hold time",
                         reservation.control_slot_index, reservation.address);
                     return true;
                 }
@@ -1642,8 +1684,34 @@ size_t NetworkService::ComputeBroadcastSliceCapacity() const {
 
 size_t NetworkService::ComputeRotationSteps() const {
     const size_t k = ComputeBroadcastSliceCapacity();
-    const size_t n = routing_table_->GetSize();
-    return (k == 0 || n == 0) ? 1 : (n + k - 1) / k;
+    // Entries with a capability and the others each rotate through their
+    // share of a frame, as GetNextBroadcastSlice() lays out a frame
+    size_t with_capability = 0;
+    size_t without = 0;
+    routing_table_->ForEachNode([&](const NetworkNodeRoute& node) {
+        if (node.routing_entry.capabilities != 0) {
+            with_capability++;
+        } else {
+            without++;
+        }
+    });
+    if (k == 0 || with_capability + without == 0) {
+        return 1;
+    }
+    if (k == 1) {
+        // One entry per frame: both kinds share one rotation
+        return with_capability + without;
+    }
+    const size_t capability_places =
+        CapabilityPlacesPerSlice(with_capability, without, k);
+    const size_t other_places = k - capability_places;
+    const size_t capability_steps =
+        capability_places == 0
+            ? 0
+            : (with_capability + capability_places - 1) / capability_places;
+    const size_t other_steps =
+        without == 0 ? 0 : (without + other_places - 1) / other_places;
+    return std::max<size_t>({1, capability_steps, other_steps});
 }
 
 std::unique_ptr<BaseMessage> NetworkService::CreateRoutingTableMessage(
@@ -3297,6 +3365,12 @@ Result NetworkService::SetJoiningSlots() {
 
 void NetworkService::ExpandSyncBeaconListening() {
     slot_scheduler_->ExpandSyncBeaconListening(MakeSlotContext());
+    listening_widened_ = true;
+}
+
+void NetworkService::ListenInEverySlot() {
+    slot_scheduler_->ListenInEverySlot(MakeSlotContext());
+    listening_widened_ = true;
 }
 
 void NetworkService::RestoreSyncBeaconTxSlot() {
@@ -3657,6 +3731,16 @@ uint8_t NetworkService::GetHopDistanceToNM() const {
     }
 
     auto nm_node = routing_table_->FindNode(network_manager_);
+    if (nm_node && nm_node->is_active) {
+        return nm_node->routing_entry.hop_count;
+    }
+
+    // Without an active route the sync beacon this node follows tells the
+    // distance: one hop more than the node that sent it
+    const uint8_t beacon_hops = beacon_hops_to_nm_;
+    if (beacon_hops != 0) {
+        return beacon_hops;
+    }
     if (nm_node) {
         return nm_node->routing_entry.hop_count;
     }
@@ -4178,6 +4262,32 @@ Result NetworkService::ProcessSyncBeacon(const BaseMessage& message,
         }
     }
 
+    // A member sends its routing frames in the control slot of its index.
+    // When the manager announces a control band that ends before that slot
+    // the manager no longer holds the index for this node: the node gives
+    // it back and asks for one, like a node that hears the beacon in
+    // DISCOVERY. A few beacons in a row are needed, since one beacon may
+    // predate the layout this node already follows.
+    if (state_ == ProtocolState::NORMAL_OPERATION &&
+        my_control_slot_index_ != 0xFF &&
+        my_control_slot_index_ >= beacon_node_count_) {
+        beacons_without_control_slot_++;
+        if (beacons_without_control_slot_ >= kBeaconsWithoutControlSlot) {
+            LOG_WARNING(
+                "Manager 0x%04X announces %d control slots and this node "
+                "holds index %d: giving it back and joining again",
+                network_manager_.load(), beacon_node_count_,
+                my_control_slot_index_);
+            my_control_slot_index_ = 0xFF;
+            selected_sponsor_ = 0;
+            beacons_without_control_slot_ = 0;
+            control_slot_rejoins_++;
+            SetState(ProtocolState::DISCOVERY);
+        }
+    } else {
+        beacons_without_control_slot_ = 0;
+    }
+
     // A node that lost its manager, or is electing itself, and hears a beacon
     // pivots to DISCOVERY so the block below joins the manager that sent it.
     // This holds for every role: a node with the NETWORK_MANAGER role would
@@ -4196,24 +4306,28 @@ Result NetworkService::ProcessSyncBeacon(const BaseMessage& message,
     }
 
     // Sync beacons are weak evidence: relayed beacons must not install
-    // phantom multi-hop routes from a single observation. Refresh-only for
-    // multi-hop, install only when the beacon comes directly from the NM.
+    // phantom multi-hop routes from a single observation. Install only when
+    // the beacon comes directly from the NM. A relayed beacon keeps the
+    // route to the NM fresh only when the next hop of that route forwarded
+    // it, from no farther away than the route says: the beacon of another
+    // neighbour says nothing about the path this node sends on.
     AddressType beacon_source = sync_beacon.GetSource();
     AddressType beacon_nm = sync_beacon.GetNetworkManager();
     uint8_t our_hop_count_to_nm = sync_beacon.GetHopCount() + 1;
     if (beacon_nm != node_address_) {
+        beacon_hops_to_nm_ = our_hop_count_to_nm;
         current_time = GetRTOS().getTickCount();
         bool direct_nm_beacon = (beacon_source == beacon_nm);
+        const auto nm_route = routing_table_->FindNode(beacon_nm);
+        const bool has_route = nm_route && nm_route->is_active;
         if (direct_nm_beacon) {
             // Don't displace an existing indirect route on a sync-beacon
-            // observation alone — the direct link could be unidirectional.
-            AddressType existing_next_hop =
-                routing_table_->FindNextHop(beacon_nm);
-            bool have_indirect =
-                existing_next_hop != 0 && existing_next_hop != beacon_nm;
-            if (have_indirect) {
-                routing_table_->RefreshRoute(beacon_nm, current_time);
-            } else {
+            // observation alone: the direct link could be unidirectional.
+            // The indirect route is not refreshed either, its own next hop
+            // keeps it alive.
+            const bool have_indirect =
+                has_route && nm_route->next_hop != beacon_nm;
+            if (!have_indirect) {
                 uint8_t beacon_quality =
                     routing_table_->GetDirectLinkQuality(beacon_source);
                 if (beacon_quality == 0) {
@@ -4230,7 +4344,8 @@ Result NetworkService::ProcessSyncBeacon(const BaseMessage& message,
                         beacon_nm, beacon_source, our_hop_count_to_nm);
                 }
             }
-        } else {
+        } else if (has_route && nm_route->next_hop == beacon_source &&
+                   our_hop_count_to_nm <= nm_route->routing_entry.hop_count) {
             routing_table_->RefreshRoute(beacon_nm, current_time);
         }
     }
@@ -4287,6 +4402,10 @@ Result NetworkService::ProcessSyncBeacon(const BaseMessage& message,
     }
 
     {
+        // The beacon is heard: the node sleeps in its unused slots again
+        if (listening_widened_.exchange(false)) {
+            MarkSlotTableDirty();
+        }
         Result rebuild_result = UpdateSlotTableIfDirty(false);
         if (!rebuild_result.IsSuccess()) {
             LOG_ERROR("Failed to update slot table: %s",
@@ -4646,6 +4765,14 @@ Result NetworkService::HandleSuperframeStart() {
             SetState(ProtocolState::FAULT_RECOVERY);
             StartElectionBackoff();
         } else if (no_received_sync_beacon_count_ >=
+                       kListenEverywhereThreshold ||
+                   (no_received_sync_beacon_count_ > 0 &&
+                    beacons_since_join_ == 0)) {
+            // The superframe may have another length than the one this node
+            // holds: after its own join, which can lengthen it, or after
+            // beacons that did not come in the sync slots either
+            ListenInEverySlot();
+        } else if (no_received_sync_beacon_count_ >=
                    kExpandListeningThreshold) {
             ExpandSyncBeaconListening();
         }
@@ -4987,8 +5114,10 @@ void NetworkService::ResetNetworkState() {
     MarkSlotTableDirty();
     pending_slot_table_rebuild_ = false;
     awaiting_resync_ = false;
+    listening_widened_ = false;
     ResetJoinRounds();
     settled_superframes_ = 0;
+    beacon_hops_to_nm_ = 0;
     relayed_joiner_ = 0;
     incompatible_beacon_count_ = 0;
     reported_incompatible_ = {};
@@ -5017,6 +5146,7 @@ void NetworkService::ResetNetworkState() {
     }
     selected_sponsor_ = 0;
     my_control_slot_index_ = 0xFF;
+    beacons_without_control_slot_ = 0;
 
     // Values learned from sync beacons
     current_network_depth_ = 0;

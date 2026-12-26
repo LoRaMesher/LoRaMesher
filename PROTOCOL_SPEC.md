@@ -1368,14 +1368,29 @@ The sender also excludes self-entries when broadcasting:
 routing_table_->GetRoutingEntries(node_address_);  // Excludes own address
 ```
 
-**Longer Path From the Current Next Hop**:
+**Feasible Routes**:
 
-Split horizon detects only a loop between two nodes. For a multi-hop route, an advertisement from the route's own next hop confirms the route only when the path through the next hop is no longer than the stored one:
+Split horizon detects only a ring of two nodes. Rings of three or more are excluded by a rule on hop counts. For every destination a node keeps the smallest hop count it has held, `F`. An entry of a routing table message, received from an active direct neighbour `N` and giving `h` hops through `N`, is **feasible** when one of these holds:
 
-- A longer path from the next hop, or one that would exceed `max_hops`, changes nothing in an active route and does not refresh it, so the route expires after `route_timeout_ms` (Section 4.3).
-- Once the route is inactive, the longer path from the same next hop replaces the stored hop count and link quality after the re-activation hysteresis.
+- `h <= F`, or the node holds no `F` for the destination. `N` is then closer to the destination than this node has been.
+- The entry has `hop_count = 1` and `next_hop = destination`: `N` reaches the destination directly, by its own reception.
+- `N` is the next hop of the node's active route and `h` is not above the stored hop count.
+- `h > F`, and the node has had no active route to the destination for the hold time. The hold time is 1.5 times the route timeout (Section 4.3), counted from the first periodic cleanup that finds no active route. It is the same for any `h`.
 
-Hop counts therefore grow only at the pace of the route timeout, never within a few superframes, so a short-lived inconsistency (for example while a node is joining) does not change the network depth. In a loop among three or more nodes at least one node sees its next hop advertise a longer path. That node's route expires and takes the longer path, then the next node's, until the path passes `max_hops` and the routes are removed.
+Only a feasible entry replaces a stored route or re-activates an inactive one. Among feasible entries the route cost decides as before. An entry that is not feasible changes nothing and does not refresh the route. `F` goes down with every shorter route the node takes, and is set to `h` when a longer path is taken after the hold. It is forgotten when the node has had no active route for the hold time. Up to 128 values are kept. A node without a route that refuses an offered one logs `No route to 0x....: N hops offered by 0x...., N held, waited N of N s`, at most once a minute.
+
+Why this excludes a ring: say that node `X` points at node `N` when `N` is the next hop of the active route of `X`. `X` takes `N` only with `h <= F(X)`, and `N` holds the destination at `h - 1` hops or fewer, so `F(N) < F(X)` wherever one node points at another. The exception is a neighbour that reaches the destination directly, which points at the destination itself. `F` only goes down while a node has a route, so the relation holds as long as the pointing lasts, and next hops along which a number gets strictly smaller cannot come back to where they started. The one moment `F(X)` goes up is after the hold. A route that points at `X` is kept fresh only by what `X` advertises, a path that is not longer than the stored one. `X` advertises nothing while it has no route. So one route timeout after its last advertisement no node points at `X`, and `X` may start again from any path: the relation then has to hold only towards its new next hop, and it does. Routes that other nodes derived further down from the old route of `X` may still exist. They do not matter, because each of those nodes also takes a next hop only under this rule.
+
+Consequences:
+
+- A longer path advertised by the route's own next hop, or one that would exceed `max_hops`, does not refresh the route. The route expires after `route_timeout_ms` and is not replaced by the longer path until the hold has passed.
+- A node that lost its direct link to a destination does not route to it through neighbours that learned the destination from it. In a group of nodes around one node that alone hears a far node, the route to the far node is direct or absent.
+- A node takes a path of the same length or shorter at once, and a longer path after its route has been gone for 1.5 route timeouts. With sliced routing messages the route timeout is at least three rotations of the routing table (Section 4.3), so on a network of 16 nodes with 3 entries per message and a superframe of 39 s the route timeout is 580 s and the hold 870 s.
+- Hop counts never climb step by step towards `max_hops` after a node has left.
+
+**Change of Network Manager**: a node takes routing table messages only from nodes that follow the same Network Manager. When the manager a node follows changes, after an election or when the node hears another manager of its network, the manager it followed before is no next hop any more. Every multi-hop route whose next hop is that manager becomes inactive at once, and its `F` is forgotten, so the node takes another path to these destinations without the hold, after the re-activation hysteresis (Section 4.3). The direct route to the old manager and all other routes stay as they are. Other nodes may still hold routes they learned from the routes that ended here. For the destinations concerned a ring is therefore possible until these expire, at most `max_hops` route timeouts after the change.
+
+The rule covers routes learned from routing table messages. A route a node installs while it relays a join (Section 6.4) and the route to the Network Manager taken from a sync beacon are stored without this check and lower `F` like any other route. All nodes must use the same route timeout for the hold to be long enough.
 
 **Capability Update Loop Prevention**:
 
@@ -1455,19 +1470,21 @@ size_t RemoveInactiveNodes(uint32_t current_time,
 
 **Route Freshness**: A route's `last_seen` is refreshed only through its own next hop: by a routing table received directly from the node for a direct neighbor, and by an advertisement of the destination from the route's next hop, with a path no longer than the stored one, for a multi-hop route (Section 4.2). A mention of the destination by any other neighbor does not refresh the route, whether it is active or inactive, since that neighbor may hold the same route through the same next hop. When a next hop stops advertising a destination, every route through it is marked inactive after `route_timeout_ms` and removed after `node_timeout_ms`.
 
-**Timeout Cascade**: When phase 1 marks a direct neighbor (hop count 1) inactive, every active multi-hop route whose next hop is that neighbor is marked inactive in the same pass, whatever its own `last_seen`. Such a route may have been refreshed without its next hop being heard, for example the route to the network manager by a sync beacon.
+**Timeout Cascade**: When phase 1 marks a direct neighbor (hop count 1) inactive, every active multi-hop route whose next hop is that neighbor is marked inactive in the same pass, whatever its own `last_seen`. Such a route can be fresher than the entry of its next hop, for example the route to the network manager, which a sync beacon forwarded by that next hop refreshes.
 
 **Rotation-Aware Timeout Scaling**: `NetworkService` scales the timeouts passed to `RemoveInactiveNodes()` so the aging window spans at least three full rotations (one superframe each without broadcast slicing, see §4.6): a node that misses one routing broadcast, such as a member that resumed from deep sleep after its beacon, keeps its route. The configured value is the floor.
 
 ```
-rotation_period_ms     = ceil(N / slice_capacity) * superframe_ms
+rotation_period_ms     = rotation_steps * superframe_ms
 scaled_route_timeout   = max(route_timeout_ms, 3 * rotation_period_ms)
 scaled_node_timeout    = max(node_timeout_ms,
                              scaled_route_timeout +
                              (node_timeout_ms - route_timeout_ms))
 ```
 
-Here `N` is the current routing-table size. Dead routes are still pruned, on a timescale matched to the rotation period — with short superframes (SF7–SF9) the scaling is a no-op, with long ones (SF12, low duty cycles) it stretches with the superframe and the active set.
+`rotation_steps` is the number of frames a node needs to advertise its whole table, for a table of the current size. Without entries that carry a capability it is `ceil(N / slice_capacity)`. Entries with a capability take at most half of a frame (§4.6): `c` of them take `min(c, max(1, slice_capacity / 2))` places, the `N - c` others rotate through the places that are left, and the entries with a capability rotate among their places when there are more of them. `rotation_steps` is the longer of the two rotations. At SF10 (`slice_capacity = 3`) with 15 destinations that is 5 frames without a gateway, 7 with one or two and 6 with three or four. With one entry per frame both kinds share one rotation of `N` frames. The same count sets how many frames a neighbour may leave this node out of its reception report before the link counts as one way.
+
+Dead routes are still pruned, on a timescale matched to the rotation period — with short superframes (SF7–SF9) the scaling is a no-op, with long ones (SF12, low duty cycles) it stretches with the superframe and the active set.
 
 **EWMA Link Quality Tracking**:
 
@@ -1509,7 +1526,7 @@ Recovery is automatic once the peer starts listing us (`remote_link_quality > 0`
 
 When `UpdateRoute()` or `ProcessRoutingTableMessage()` is called for an inactive (`is_active=false`) node:
 - If the new advertisement is **genuinely better** (lower weighted cost), the route is updated normally and activated immediately.
-- If the new advertisement is **not better** (equal or worse hop count / quality), a `recovery_counter` is incremented. The node is only re-activated when the counter reaches `min_consecutive_for_reactivation` (default 2, configurable). The existing (better) route's hop_count and next_hop are preserved, unless the advertisement comes from the route's own next hop, whose path then replaces the stored one. A re-activation triggered by a neighbor other than the route's next hop leaves `last_seen` unchanged, so the route expires again at the next cleanup unless its next hop advertises the destination.
+- If the new advertisement is **not better** (equal or worse hop count / quality), a `recovery_counter` is incremented. The node is only re-activated when the counter reaches `min_consecutive_for_reactivation` (default 2, configurable). In `ProcessRoutingTableMessage()` only a feasible entry (Section 4.2) is counted, and the route then takes the path of that entry. An entry that is not feasible leaves the route inactive. In `UpdateRoute()` the existing route's hop_count and next_hop are preserved.
 
 The hysteresis prevents oscillation on marginal links where a single lucky message would immediately re-activate a just-invalidated route, causing repeated slot table churn. The `recovery_counter` resets to 0 when a node is marked inactive.
 
@@ -1787,9 +1804,9 @@ start_latency (100) + guard_time + ToA(slice) + rx_processing_margin (20) ≤ sl
 
 A transmission that does not fit the rest of its slot is skipped, so a slice sized only by `max_packet_size` could be skipped whenever the node handles its control slot late. At SF12/BW125 (`max_packet_size = 51`) this yields 3 entries per broadcast; at SF7–SF9 a small table fits in one slice and the cursor never advances past zero.
 
-The slice helper, `GetNextBroadcastSlice(exclude_address, max_entries)`, filters out the sender's own address and inactive entries, then partitions the remaining routes into a **priority** set (entries whose `capabilities` bitmap is non-zero, e.g. gateways) and a **normal** set. Priority entries are emitted in every slice so capability-bearing routes reach far nodes without waiting for a full rotation; the normal set rotates through the remaining per-slice budget via a contiguous-window cursor.
+The slice helper, `GetNextBroadcastSlice(exclude_address, max_entries)`, filters out the sender's own address and inactive entries, then partitions the remaining routes into a **priority** set (entries whose `capabilities` bitmap is non-zero, e.g. gateways) and a **normal** set. Priority entries take up to half of every slice so capability-bearing routes reach far nodes ahead of the rest of the table; the normal set rotates through the remaining per-slice budget via a contiguous-window cursor.
 
-To prevent priority entries from starving the rotation, at least one slot per slice is reserved for the normal set whenever it is non-empty (priority reservation is capped at `max_entries − 1`). With a budget of a single entry per slice (`max_entries = 1`) there is no room for both, so priority and normal entries share one rotation and every route is sent once per rotation. When priority entries exceed their reservation they rotate through a second cursor. Both cursors live on `DistanceVectorRoutingTable` and reset to 0 on `Clear()`. Because the two sets are disjoint, a destination never appears twice in one slice.
+To keep the rotation short, the priority set gets `max(1, max_entries / 2)` places per slice whenever the normal set is non-empty: one place of three at SF10. Places the normal set cannot fill go to the priority set as well, and a table of priority entries only uses the whole slice. As many priority entries as fit their places are in every slice. With more of them, a priority entry is sent every `ceil(c / places)` slices, so a new gateway is learned one hop farther in at most that many superframes. With a budget of a single entry per slice (`max_entries = 1`) there is no room for both, so priority and normal entries share one rotation and every route is sent once per rotation. When priority entries exceed their reservation they rotate through a second cursor. Both cursors live on `DistanceVectorRoutingTable` and reset to 0 on `Clear()`. Because the two sets are disjoint, a destination never appears twice in one slice.
 
 The cursors move past a slice only when it is transmitted (`NotifyLocalRoutingBroadcast()`, called just before the radio sends the message). A slice whose transmission was skipped is built again, with current values, for the next control slot, so every route keeps appearing once per rotation and no neighbour misses its own entry for longer than that.
 
@@ -2130,7 +2147,7 @@ void ProcessSyncBeacon(const SyncMessage& sync) {
 
 > **Note**: Only one sync beacon is processed per superframe. If a sync beacon is received within half the superframe duration of the previously processed one, it is silently ignored. This prevents redundant timing adjustments when a node receives multiple forwarded copies of the same beacon from different hops.
 
-> **Route Installation Policy**: A sync beacon refreshes `last_seen` on an existing NM route. It installs a new route only when the beacon comes directly from the NM (`hop_count == 0`, i.e. `beacon_source == network_manager`) AND the receiver has no existing indirect route to the NM. If an active indirect route already exists, a direct beacon only refreshes it — promotion to hop=1 waits for routing-table exchange to confirm bidirectionality (see Section 4.3). Multi-hop relayed beacons do not install new routes. This prevents a single forwarded beacon from installing a phantom multi-hop route through a relay, and prevents a unidirectional NM beacon from displacing a working indirect path.
+> **Route Installation Policy**: A sync beacon installs a route to the NM only when it comes directly from the NM (`hop_count == 0`, i.e. `beacon_source == network_manager`) AND the receiver has no active route to the NM through another node. Promotion of an indirect route to hop=1 waits for routing-table exchange to confirm bidirectionality (see Section 4.3). A relayed beacon installs no route. It refreshes `last_seen` on the existing NM route only when the next hop of that route sent the beacon and the beacon's `hop_count + 1` is not above the hop count of the route. A beacon from any other neighbour, and a direct beacon while the route goes through another node, leave the route untouched: such a route stays alive through the routing table frames of its own next hop and times out like any other route when that next hop stops advertising the NM. The receiver can then take the route another neighbour advertises. This prevents a single forwarded beacon from installing a phantom multi-hop route through a relay, prevents a unidirectional NM beacon from displacing a working indirect path, and prevents a node from holding and advertising a route to the NM through a neighbour that has lost its own.
 
 ### 5.4 Slot Allocation
 
@@ -2230,6 +2247,8 @@ for (hop_layer = 0; hop_layer < max_hops; hop_layer++) {
 - **Zero inter-hop collisions**: Different hops transmit in different slots
 - **Controlled same-hop collisions**: LoRa's capture effect handles simultaneous same-hop forwards
 - **Predictable timing**: Each hop knows when to forward based on distance from Network Manager
+
+> **`my_hop_distance`**: The hop count of the node's active route to the Network Manager. A node without an active route (it has just joined through a sponsor, or its route timed out and it waits for another) takes the `hop_count` of the sync beacon it follows plus one, so it listens in the slot that beacon is sent in and forwards in the next. The value follows every accepted beacon. Only a node that has no active route and has accepted no beacon since it last reset its network state falls back to the hop count of an inactive entry of the manager, and to 1 without one. The same distance scales the election listen window (Section 5.9).
 
 > **Forwarding eligibility**: While slot assignment uses strict hop-layer matching (TX only in `my_hop_distance` slot), forwarding eligibility is broader: a node forwards any received sync beacon where `beacon_hop_count < max_hops`. The rate limiter (one beacon per superframe/2) ensures only the first-heard beacon is processed, making hop-layer filtering unnecessary and supporting mobile nodes whose routing-table distance may be stale. The forwarded beacon's hop count is set to `beacon_hop_count + 1`, reflecting the actual number of hops traveled.
 
@@ -2350,6 +2369,24 @@ Control slots are allocated using NM-assigned indices tracked in the routing tab
 - **Re-join Safe**: Re-joining nodes reuse their previous slot, preventing index inflation
 - **Gap Recycling**: Departed nodes' indices are recycled for future joiners
 - **Consistent**: All nodes agree on `allocated_control_slots_` via `node_count` in sync beacon
+
+**A routing entry that times out.** The NM's routing table is both its list of members and its
+table of reachable nodes, so a member that is still there can lose its entry (its routing frames
+are lost, or reach the NM only over a route that expired). The index of a node removed by route
+aging (Section 4.3) is held for one more node timeout, the same scaled value the removal used:
+
+- A held index counts for `node_count` like an assigned one, so the control band keeps the slot
+  and the member keeps a slot to send in. Its next routing frame, or an entry about it in a
+  neighbour's routing frame, puts it back in the routing table and ends the hold.
+- A held index is not given to another node. A JOIN_REQUEST of the member itself gets it back.
+- At the end of the hold the index is free and the control band shrinks at the next superframe
+  start.
+
+**A member outside the control band.** A member in NORMAL_OPERATION compares its index with the
+`node_count` of every sync beacon of its manager. After 3 beacons in a row with
+`node_count <= my_control_slot_index_` it gives the index back, enters DISCOVERY and joins the
+network of the beacon again, which gives it a new index. Its routes are kept. One or two such
+beacons are ignored: a beacon can predate the slot of a node that has just joined.
 
 ### 5.7 TX Guard Time Mechanism
 
@@ -2777,7 +2814,16 @@ routing broadcasts keep listing its neighbours with their link qualities.
 
 ### 5.9 Network Manager Election Sequence
 
-Implemented. When a node misses `kExpandListeningThreshold` (2) consecutive sync beacons, all sync beacon SLEEP and TX slots are temporarily converted to SYNC_BEACON_RX. This allows the node to hear beacons from any hop layer, recovering from cases where a hop-distance change left the slot table with wrong RX assignments (e.g., a node heard the NM directly, updated to hop=1, then lost the direct link). Normal slot allocation is restored automatically when the next beacon is received and triggers `UpdateSlotTable()`.
+Implemented. When a node misses `kExpandListeningThreshold` (2) consecutive sync beacons, all sync beacon SLEEP and TX slots are temporarily converted to SYNC_BEACON_RX. This allows the node to hear beacons from any hop layer, recovering from cases where a hop-distance change left the slot table with wrong RX assignments (e.g., a node heard the NM directly, updated to hop=1, then lost the direct link). Normal slot allocation is restored when the next beacon is accepted: a member that widened its listening rebuilds its slot table at that beacon.
+
+A beacon of a superframe whose length the member does not hold falls outside its sync slots, so two cases listen wider. The slots concerned are the sync slots and every slot the member would sleep in, turned to SYNC_BEACON_RX until the next accepted beacon:
+
+| Member | Listens in every slot it would sleep in |
+|---|---|
+| Has heard no sync beacon since its join was accepted | From the first missed beacon. Its own join can add a control slot and a sync slot, and it learns the new `total_slots` only from a beacon |
+| Any other member | From `kListenEverywhereThreshold` (3) consecutive missed beacons |
+
+The member keeps its own TX slots meanwhile. The cost is receive time: at most one superframe for a joiner whose first beacon is lost, and two superframes before FAULT_RECOVERY for a member that lost its network.
 
 If the missed-beacon counter reaches `kMaxNoReceivedSyncBeacons` (5) the node enters FAULT_RECOVERY and starts a weighted staggered-backoff timer. A beacon counts as missed when its superframe has ended without it: at each superframe start the counter is incremented if the superframe that just ended brought no beacon, and it is cleared when a beacon is processed. A beacon that arrives up to half a superframe before the node's own superframe start belongs to the superframe that starts. The counter therefore reads 2 after two consecutive missed beacons (the listening expansion above, which then covers the next three superframes) and 5 after five. The node enters FAULT_RECOVERY at the start of the sixth superframe after the last beacon it heard, and the election backoff starts then:
 
@@ -3758,7 +3804,7 @@ void ResetNetworkState();
 
 Recovery flow when sync is lost:
 1. Node detects sync beacon timeout
-2. When the missed-beacon counter reaches 2 (two consecutive missed beacons, Section 5.9): expands all sync beacon slots to SYNC_BEACON_RX (may recover here)
+2. When the missed-beacon counter reaches 2 (two consecutive missed beacons, Section 5.9): expands all sync beacon slots to SYNC_BEACON_RX (may recover here). When it reaches 3, or 1 for a member with no beacon since its join: listens in every slot it would sleep in
 3. When the counter reaches 5 (five consecutive missed beacons): transitions to `FAULT_RECOVERY` state
 4. Clears stale routing information via `RemoveInactiveNodes()`
 5. Resets synchronization state

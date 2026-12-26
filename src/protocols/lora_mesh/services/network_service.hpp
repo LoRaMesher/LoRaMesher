@@ -699,7 +699,12 @@ class NetworkService : public INetworkService {
 
     /**
      * @brief Number of sliced broadcasts a peer needs to cycle its whole
-     *        active table once: ceil(table_size / slice_capacity).
+     *        table once
+     *
+     * Entries of nodes with a capability rotate through at most half of the
+     * places of a frame, and the other entries through the places that are
+     * left. The longer of the two rotations counts. Without entries that
+     * carry a capability this is ceil(table_size / slice_capacity).
      *
      * Used to scale both route aging (RemoveInactiveNodes) and the
      * unidirectional-detection threshold to the rotation period, so a node
@@ -1173,6 +1178,12 @@ class NetworkService : public INetworkService {
     uint8_t GetJoinRetryCount() const { return join_retry_count_; }
 
     /**
+     * @brief Times this node gave back its control slot index and joined
+     *        again because the announced control band ended before it
+     */
+    uint32_t GetControlSlotRejoins() const { return control_slot_rejoins_; }
+
+    /**
      * @brief Expand all sync beacon slots to RX after missed beacons
      *
      * When beacons are missed (e.g., because the node's hop distance changed
@@ -1181,6 +1192,16 @@ class NetworkService : public INetworkService {
      * beacons from any hop layer and recover synchronization.
      */
     void ExpandSyncBeaconListening();
+
+    /**
+     * @brief Listen in every slot this node would sleep in
+     *
+     * A sync beacon of a superframe whose length this node does not hold
+     * falls outside its sync slots. Used by a member that has heard no
+     * beacon since its join, whose own join may have changed the length,
+     * and by any member after kListenEverywhereThreshold missed beacons.
+     */
+    void ListenInEverySlot();
 
     /**
      * @brief Restore the SYNC_BEACON_TX slot demoted by ExpandSyncBeaconListening()
@@ -1847,6 +1868,10 @@ class NetworkService : public INetworkService {
         0;  ///< Current network depth from sync beacons/routing table
     SlotCount number_of_slots_per_superframe_ =
         0;  ///< Number of allocated slots x superframe, received from sync beacon
+    /// Hops to the manager by the last sync beacon accepted: the hop count
+    /// of the beacon plus one. 0 until a beacon was accepted.
+    std::atomic<uint8_t> beacon_hops_to_nm_{0};
+
     uint8_t no_received_sync_beacon_count_ =
         0;  ///< Consecutive superframes that ended without a sync beacon
     /// The running superframe has brought no sync beacon so far
@@ -1897,6 +1922,13 @@ class NetworkService : public INetworkService {
     static constexpr uint32_t kJoinTimeoutSuperframes =
         13;  ///< First superframe plus three attempts at the full window
     uint8_t join_retry_count_ = 0;  ///< Consecutive unanswered join attempts
+
+    /// Beacons in a row that announce a control band without the slot of
+    /// this node's index before the node joins again
+    static constexpr uint8_t kBeaconsWithoutControlSlot = 3;
+    uint8_t beacons_without_control_slot_ = 0;
+    /// Times this node joined again for a control slot index
+    uint32_t control_slot_rejoins_ = 0;
 
     /// Join rounds a network may refuse or leave unanswered before the node
     /// gives it up. With the pauses of 2 and 4 superframes between them, a
@@ -2057,6 +2089,9 @@ class NetworkService : public INetworkService {
     /// Sync beacons received as a member since joining (saturating at
     /// kJoinAnnounceBeacons)
     std::atomic<uint8_t> beacons_since_join_{kJoinAnnounceBeacons};
+    /// True from ExpandSyncBeaconListening() or ListenInEverySlot() until
+    /// the next accepted sync beacon, which rebuilds the slot table
+    std::atomic<bool> listening_widened_{false};
     /// Joiner whose join this node relays (0 = none)
     AddressType relayed_joiner_ = 0;
     /// Tick count when the hold for a relayed join ends
@@ -2098,7 +2133,13 @@ class NetworkService : public INetworkService {
     void RecordSleepClockDrift(int32_t drift_ms);
 
     /**
-     * @brief Control slot a warm-restarted manager holds for a member
+     * @brief Control slot the manager holds for a member it has no routing
+     *        entry of
+     *
+     * A warm-restarted manager holds the slots of the members it stored. A
+     * running manager holds the slot of a member whose routing entry timed
+     * out, for one more node timeout: the control band keeps the slot, so a
+     * member that is still there keeps sending in it and is learned again.
      */
     struct ControlSlotReservation {
         AddressType address;
@@ -2106,13 +2147,22 @@ class NetworkService : public INetworkService {
         uint32_t expires_at_ms;  ///< Tick count when the hold lapses
     };
 
-    /// Members' control slots held until they are heard again; guarded by
-    /// reservations_mutex_
+    /// Members' control slots held until they are heard again or the hold
+    /// lapses; guarded by reservations_mutex_
     std::vector<ControlSlotReservation> control_slot_reservations_;
     mutable std::mutex reservations_mutex_;
 
     /// Resume the network of a warm-restarted manager
     Result ResumeNetworkAsManager();
+
+    /**
+     * @brief Hold the control slots of nodes that left the routing table
+     *
+     * @param indexed_nodes Nodes that had a control slot index before the
+     *        cleanup, each with the time its hold would lapse
+     */
+    void HoldControlSlotsOfRemovedNodes(
+        const std::vector<ControlSlotReservation>& indexed_nodes);
 
     /**
      * @brief Drop reservations of members that are back or timed out
