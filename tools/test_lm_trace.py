@@ -178,5 +178,45 @@ class LostFrameTest(unittest.TestCase):
         self.assertEqual([h.node for h in acks[0].heard], ['1000'])
 
 
+class FrameIdentifierTest(unittest.TestCase):
+    """Lines that end with off= and fid=."""
+
+    LINES = [
+        '[1033050 ms] [INFO] [0x1000] PKT_TX dst=0x1002 src=0x1000 type=0x11 '
+        'size=13 via=0x1001 seq=247 slot=6 sf=4 t=1033050 res=ok off=50 '
+        'fid=F488',
+        '[1033097 ms] [INFO] [0x1001] PKT_RX src=0x1000 dst=0x1002 type=0x11 '
+        'size=13 rssi=-100.0 snr=0.0 via=0x1001 seq=247 slot=6 sf=4 '
+        't=1033097 res=ok off=98 fid=F488',
+        '[1033098 ms] [INFO] [0x1002] PKT_RX src=0x1000 dst=0x1002 type=0x11 '
+        'size=13 rssi=-100.0 snr=0.0 via=0x1001 seq=247 slot=6 sf=4 '
+        't=1033098 res=ok off=98 fid=0BAD',
+    ]
+
+    def analyse(self, lines):
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / 'capture.log'
+            path.write_text('\n'.join(lines) + '\n', encoding='utf-8')
+            return lm_trace.analyse([path])
+
+    def test_fields_are_read(self):
+        packets = self.analyse(self.LINES)['packets']
+        self.assertEqual([p.fid for p in packets], ['F488', 'F488', '0BAD'])
+        self.assertEqual([p.offset_ms for p in packets], [50, 98, 98])
+        self.assertEqual(packets[0].result, 'ok')
+
+    def test_reception_with_another_identifier_is_not_paired(self):
+        result = self.analyse(self.LINES)
+        heard = result['transmissions'][0].heard
+        self.assertEqual([h.node for h in heard], ['1001'])
+        self.assertEqual([p.node for p in result['orphans']], ['1002'])
+
+    def test_line_without_identifier_is_paired_on_its_fields(self):
+        older = self.LINES[2].replace(' off=98 fid=0BAD', '')
+        result = self.analyse(self.LINES[:2] + [older])
+        heard = result['transmissions'][0].heard
+        self.assertEqual(sorted(h.node for h in heard), ['1001', '1002'])
+
+
 if __name__ == '__main__':
     unittest.main()

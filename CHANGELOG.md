@@ -15,6 +15,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   fixed in `docs/LOG_FORMAT.md`.
 
 ### Added
+- `PKT_TX` and `PKT_RX` end with `off` (milliseconds into the slot) and
+  `fid`, a 16-bit identifier computed from the frame bytes on air. The
+  sender and every receiver of one transmission write the same `fid`, so the
+  lines of several captures pair without comparing clocks. Nothing is added
+  to the frame.
 - `tools/lm_trace.py`: per-packet timeline, data flows and link table from
   the log captures of several nodes.
 - `log_analyzer.html` reads the new packet fields and names the

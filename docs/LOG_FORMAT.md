@@ -12,7 +12,7 @@ character. Change that test, this page and the tools together.
 ## What a line looks like
 
 ```
-[INFO] [0x1001] PKT_TX dst=0x1000 src=0x1001 type=0x42 size=12 via=- seq=- slot=14 sf=1 t=1007331 res=ok
+[INFO] [0x1001] PKT_TX dst=0x1000 src=0x1001 type=0x42 size=12 via=- seq=- slot=14 sf=1 t=1007237 res=ok off=238 fid=A6B8
 ```
 
 | Part | Meaning |
@@ -47,8 +47,8 @@ One line for every frame the protocol hands to the radio and one for every
 frame it takes from the radio.
 
 ```
-PKT_TX dst=0x1002 src=0x1000 type=0x11 size=13 via=0x1001 seq=229 slot=6 sf=4 t=1033050 res=ok
-PKT_RX src=0x1000 dst=0x1002 type=0x11 size=13 rssi=-100.0 snr=0.0 via=0x1001 seq=229 slot=6 sf=4 t=1033097 res=ok
+PKT_TX dst=0x1002 src=0x1000 type=0x11 size=13 via=0x1001 seq=247 slot=6 sf=4 t=1033050 res=ok off=50 fid=F488
+PKT_RX src=0x1000 dst=0x1002 type=0x11 size=13 rssi=-100.0 snr=0.0 via=0x1001 seq=247 slot=6 sf=4 t=1033097 res=ok off=98 fid=F488
 ```
 
 | Field | Format | Meaning |
@@ -65,12 +65,30 @@ PKT_RX src=0x1000 dst=0x1002 type=0x11 size=13 rssi=-100.0 snr=0.0 via=0x1001 se
 | `sf` | decimal | This node's own count of superframes. It is not a network-wide number |
 | `t` | decimal | This node's clock, ms. `PKT_TX`: when the frame was handed to the radio. `PKT_RX`: when the radio finished receiving it |
 | `res` | `ok` or `err<N>` | `PKT_TX`: result of the radio call. `PKT_RX`: result of processing the frame. `N` is a `LoraMesherErrorCode` value |
+| `off` | decimal | Milliseconds from the start of slot `slot` to `t`, on this node's schedule |
+| `fid` | `%04X` | Frame identifier: CRC-16/CCITT-FALSE (polynomial 0x1021, start value 0xFFFF) of the frame bytes on air, header first |
 
 Field order is fixed. `PKT_TX` starts with `dst`, `PKT_RX` starts with `src`,
 as they always did.
 
 `via` and `seq` are present for `DATA`, `DATA_BROADCAST`, `DATA_RELIABLE`,
 `DATA_GROUP` and `ACK`.
+
+`fid` is computed from the bytes of the frame and from nothing else, so the
+`PKT_TX` of a transmission and the `PKT_RX` of every node that heard it
+carry the same value, for every frame type, and it adds no byte on air. A
+forwarded frame has a new value at every hop, because the next hop in the
+frame changes, so `fid` names one transmission and `src` with `seq` names
+the packet end to end. Two different frames share a value once in 65536, so
+match on `fid` together with `type`, `size` and a time window. A sender that
+repeats the same bytes repeats the value.
+
+```
+[0x1000] PKT_TX dst=0x1002 src=0x1000 type=0x11 size=13 via=0x1001 seq=247 slot=6 sf=4 t=1033050 res=ok off=50 fid=F488
+[0x1001] PKT_RX src=0x1000 dst=0x1002 type=0x11 size=13 rssi=-100.0 snr=0.0 via=0x1001 seq=247 slot=6 sf=4 t=1033097 res=ok off=98 fid=F488
+[0x1001] PKT_TX dst=0x1002 src=0x1000 type=0x11 size=13 via=0x1002 seq=247 slot=8 sf=4 t=1034049 res=ok off=50 fid=C2D8
+[0x1002] PKT_RX src=0x1000 dst=0x1002 type=0x11 size=13 rssi=-100.0 snr=0.0 via=0x1002 seq=247 slot=8 sf=3 t=1034096 res=ok off=98 fid=C2D8
+```
 
 `PKT_TX` is written after the radio call returns, so the line adds no delay
 before the transmission. `PKT_RX` is written by the protocol task after it
@@ -80,11 +98,29 @@ line and no `PKT_RX`.
 One pattern reads both lines:
 
 ```
-PKT_(TX|RX) (?:dst|src)=0x([0-9A-F]{4}) (?:src|dst)=0x([0-9A-F]{4}) type=0x([0-9A-F]{2}) size=(\d+)(?: rssi=(-?\d+\.\d) snr=(-?\d+\.\d))? via=(-|0x[0-9A-F]{4}) seq=(-|\d+) slot=(\d+) sf=(\d+) t=(\d+) res=(ok|err\d+)
+PKT_(TX|RX) (?:dst|src)=0x([0-9A-F]{4}) (?:src|dst)=0x([0-9A-F]{4}) type=0x([0-9A-F]{2}) size=(\d+)(?: rssi=(-?\d+\.\d) snr=(-?\d+\.\d))? via=(-|0x[0-9A-F]{4}) seq=(-|\d+) slot=(\d+) sf=(\d+) t=(\d+) res=(ok|err\d+)(?: off=(\d+) fid=([0-9A-F]{4}))?
 ```
 
 Captures made before `via` was added end at `size=` (`PKT_TX`) or `snr=`
-(`PKT_RX`). The tools read both.
+(`PKT_RX`), and captures made before `off` was added end at `res=`. The
+tools read all three.
+
+The longest possible packet line is a `PKT_RX` of 163 characters without
+the `[INFO] [0x....] ` prefix, longer than the 127 characters of other log
+lines. A usual `PKT_TX` is about 115 characters and a usual `PKT_RX` about
+140.
+
+### One transmission in three captures
+
+A routing frame sent by `0x1001` and heard by `0x1000` and `0x1002`. The
+sending line and both reception lines carry `fid=B8BC`. `off` shows that the
+frame left 50 ms into slot 4 and was fully received about 121 ms into it.
+
+```
+[0x1001] PKT_TX dst=0xFFFF src=0x1001 type=0x32 size=33 via=- seq=- slot=4 sf=4 t=1032049 res=ok off=50 fid=B8BC
+[0x1000] PKT_RX src=0x1001 dst=0xFFFF type=0x32 size=33 rssi=-100.0 snr=0.0 via=- seq=- slot=4 sf=4 t=1032121 res=ok off=121 fid=B8BC
+[0x1002] PKT_RX src=0x1001 dst=0xFFFF type=0x32 size=33 rssi=-100.0 snr=0.0 via=- seq=- slot=4 sf=3 t=1032121 res=ok off=123 fid=B8BC
+```
 
 ### Message types
 

@@ -1554,11 +1554,17 @@ void LoRaMeshProtocol::FillSchedulePosition(
     // A frame older than the time spent in the current slot belongs to an
     // earlier slot: step back one slot per slot duration of extra age
     const uint32_t age = GetRTOS().getTickCount() - record.time_ms;
+    record.slot_offset_ms = age <= stats.time_in_current_slot_ms
+                                ? stats.time_in_current_slot_ms - age
+                                : 0;
     if (age > stats.time_in_current_slot_ms && slot_duration > 0 &&
         total_slots > 0) {
         uint32_t slots_back =
             (age - stats.time_in_current_slot_ms + slot_duration - 1) /
             slot_duration;
+        // Time from the start of the slot the frame belongs to
+        record.slot_offset_ms =
+            slots_back * slot_duration - (age - stats.time_in_current_slot_ms);
         slots_back = std::min(slots_back, total_slots);
         for (; slots_back > 0; slots_back--) {
             if (slot > 0) {
