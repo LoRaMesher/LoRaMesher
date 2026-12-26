@@ -822,6 +822,15 @@ TEST_F(LoRaMeshConfigTest,
  * compiling when a member is added. The new member then gets its name here,
  * its line below and its comparison in SlotConfig::operator==.
  */
+TEST_F(LoRaMeshConfigTest, MessagePoolIsOnUnlessTurnedOff) {
+    LoRaMeshProtocolConfig config;
+    EXPECT_TRUE(config.getMessagePoolEnabled());
+    EXPECT_EQ(config.getMessagePoolBlocks(), 0u);
+
+    config.setMessagePoolEnabled(false);
+    EXPECT_FALSE(config.getMessagePoolEnabled());
+}
+
 TEST(SlotConfigTest, EqualityComparesEveryMember) {
     const SlotConfig base;
     SlotConfig probe;

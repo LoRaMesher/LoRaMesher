@@ -412,8 +412,7 @@ TEST_F(RadioEventTest, CreateReceivedEventSetsFields) {
                                    std::vector<uint8_t>{0x01});
     ASSERT_TRUE(msg.has_value());
 
-    auto event =
-        CreateReceivedEvent(std::make_unique<BaseMessage>(*msg), -65, 8);
+    auto event = CreateReceivedEvent(NewHeapMessage(*msg), -65, 8);
 
     EXPECT_EQ(event->getType(), RadioEventType::kReceived);
     EXPECT_EQ(event->getRssi(), -65);
@@ -426,7 +425,7 @@ TEST_F(RadioEventTest, CreateTransmittedEvent) {
                                    std::vector<uint8_t>{0x01});
     ASSERT_TRUE(msg.has_value());
 
-    auto event = CreateTransmittedEvent(std::make_unique<BaseMessage>(*msg));
+    auto event = CreateTransmittedEvent(NewHeapMessage(*msg));
 
     EXPECT_EQ(event->getType(), RadioEventType::kTransmitted);
     EXPECT_TRUE(event->HasMessage());
@@ -449,8 +448,7 @@ TEST_F(RadioEventTest, TakeMessageTransfersOwnership) {
                                    std::vector<uint8_t>{0x01});
     ASSERT_TRUE(msg.has_value());
 
-    auto event =
-        CreateReceivedEvent(std::make_unique<BaseMessage>(*msg), -50, 10);
+    auto event = CreateReceivedEvent(NewHeapMessage(*msg), -50, 10);
 
     EXPECT_TRUE(event->HasMessage());
     auto taken = event->TakeMessage();
@@ -463,8 +461,7 @@ TEST_F(RadioEventTest, MoveConstructor) {
                                    std::vector<uint8_t>{0x01});
     ASSERT_TRUE(msg.has_value());
 
-    RadioEvent original(RadioEventType::kReceived,
-                        std::make_unique<BaseMessage>(*msg));
+    RadioEvent original(RadioEventType::kReceived, NewHeapMessage(*msg));
     original.setRssi(-70);
     original.setSnr(5);
 
@@ -480,8 +477,7 @@ TEST_F(RadioEventTest, MoveAssignment) {
                                    std::vector<uint8_t>{0x01});
     ASSERT_TRUE(msg.has_value());
 
-    RadioEvent original(RadioEventType::kTransmitted,
-                        std::make_unique<BaseMessage>(*msg));
+    RadioEvent original(RadioEventType::kTransmitted, NewHeapMessage(*msg));
     original.setRssi(-80);
 
     RadioEvent target(RadioEventType::kCrcError);

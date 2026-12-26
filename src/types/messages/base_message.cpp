@@ -5,6 +5,9 @@
 
 #include "base_message.hpp"
 
+#include <algorithm>
+#include <new>
+
 #include "utils/logger.hpp"
 
 namespace loramesher {
@@ -24,6 +27,17 @@ BaseMessage::BaseMessage(const BaseMessage& other)
       pre_send_callback_(other.pre_send_callback_) {
     if (payload_size_ > 0) {
         std::memcpy(payload_data_, other.payload_data_, payload_size_);
+    }
+}
+
+BaseMessage::BaseMessage(const BaseHeader& header,
+                         std::span<const uint8_t> payload,
+                         std::function<void(BaseMessage&)> callback)
+    : header_(header),
+      payload_size_(static_cast<uint8_t>(payload.size())),
+      pre_send_callback_(std::move(callback)) {
+    if (payload_size_ > 0) {
+        std::memcpy(payload_data_, payload.data(), payload_size_);
     }
 }
 
@@ -166,23 +180,36 @@ std::optional<size_t> BaseMessage::AnnouncedPayloadSize(
 
 std::optional<std::vector<uint8_t>> BaseMessage::Serialize() const {
     std::vector<uint8_t> serialized(GetTotalSize());
-    utils::ByteSerializer serializer(serialized);
+    if (SerializeInto(serialized) != serialized.size()) {
+        return std::nullopt;
+    }
+    return serialized;
+}
+
+size_t BaseMessage::SerializeInto(std::span<uint8_t> buffer) const {
+    const size_t total_size = GetTotalSize();
+    if (buffer.size() < total_size) {
+        LOG_ERROR("Buffer of %zu bytes is too small for a %zu byte message",
+                  buffer.size(), total_size);
+        return 0;
+    }
+    utils::ByteSerializer serializer(buffer.data(), total_size);
 
     // Serialize the header
     Result result = header_.Serialize(serializer);
     if (!result.IsSuccess()) {
         LOG_ERROR("Failed to serialize header: %s",
                   result.GetErrorMessage().c_str());
-        return std::nullopt;
+        return 0;
     }
 
     // Serialize the payload
     serializer.WriteBytes(payload_data_, payload_size_);
     if (serializer.HasOverflowed()) {
         LOG_ERROR("Message does not fit in its serialization buffer");
-        return std::nullopt;
+        return 0;
     }
-    return serialized;
+    return total_size;
 }
 
 Result BaseMessage::ValidateInputs(AddressType dest, AddressType src,
@@ -215,6 +242,66 @@ bool BaseMessage::InvokePreSendCallback() {
         return true;
     }
     return false;
+}
+
+namespace {
+
+/// A stored message of the heap: the object and room for the largest payload
+struct HeapStoredMessage final : StoredMessage {
+    explicit HeapStoredMessage(BaseMessage&& source)
+        : StoredMessage(source, bytes, BaseMessage::kMaxPayloadSize) {}
+
+    uint8_t bytes[BaseMessage::kMaxPayloadSize];
+};
+
+}  // namespace
+
+StoredMessage::StoredMessage(BaseMessage& source, uint8_t* storage,
+                             size_t capacity)
+    : header_(source.header_),
+      pre_send_callback_(std::move(source.pre_send_callback_)),
+      payload_data_(storage),
+      payload_capacity_(static_cast<uint8_t>(
+          std::min(capacity, BaseMessage::kMaxPayloadSize))) {
+    payload_size_ = static_cast<uint8_t>(
+        std::min<size_t>(source.payload_size_, payload_capacity_));
+    if (payload_size_ > 0) {
+        std::memcpy(payload_data_, source.payload_data_, payload_size_);
+    }
+}
+
+size_t StoredMessage::BlockBytes(size_t payload_capacity) {
+    return sizeof(StoredMessage) +
+           std::min(payload_capacity, BaseMessage::kMaxPayloadSize);
+}
+
+StoredMessage* StoredMessage::ConstructInBlock(void* block, size_t block_bytes,
+                                               BaseMessage&& source) {
+    if (block == nullptr || block_bytes < sizeof(StoredMessage)) {
+        return nullptr;
+    }
+    const size_t capacity = std::min(block_bytes - sizeof(StoredMessage),
+                                     BaseMessage::kMaxPayloadSize);
+    if (source.GetPayload().size() > capacity) {
+        return nullptr;
+    }
+    // The block is an array of unsigned char. The object is made in its
+    // first bytes and the payload uses the elements that follow.
+    auto* bytes = static_cast<unsigned char*>(block);
+    return new (block)
+        StoredMessage(source, bytes + sizeof(StoredMessage), capacity);
+}
+
+MessagePtr NewHeapMessage(BaseMessage&& message) {
+    return MessagePtr(new HeapStoredMessage(std::move(message)));  // NOLINT
+}
+
+MessagePtr NewHeapMessage(const BaseMessage& message) {
+    return NewHeapMessage(BaseMessage(message));
+}
+
+void DeleteHeapObject(StoredMessage* message) noexcept {
+    delete static_cast<HeapStoredMessage*>(message);
 }
 
 }  // namespace loramesher

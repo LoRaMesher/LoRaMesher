@@ -395,6 +395,7 @@ class VirtualNetwork {
             arrivals.push_back(std::move(msg));
         }
         TransmitObserver observer = transmit_observer_;
+        AddToAirDigest(source, now, data);
         nodes_lock.unlock();
 
         if (observer) {
@@ -634,6 +635,26 @@ class VirtualNetwork {
     void SetTransmitObserver(TransmitObserver observer) {
         std::lock_guard<std::mutex> lock(nodes_mutex_);
         transmit_observer_ = std::move(observer);
+    }
+
+    /**
+     * @brief Digest of every frame put on the air so far
+     *
+     * Covers the sender, the start time and the bytes of each frame, in
+     * order. Two runs of a test with the same digest and the same count put
+     * the same frames on the air at the same times.
+     */
+    uint64_t GetAirDigest() const {
+        std::lock_guard<std::mutex> lock(nodes_mutex_);
+        return air_digest_;
+    }
+
+    /**
+     * @brief Number of frames put on the air so far
+     */
+    uint64_t GetAirFrameCount() const {
+        std::lock_guard<std::mutex> lock(nodes_mutex_);
+        return air_frame_count_;
     }
 
     /**
@@ -894,6 +915,26 @@ class VirtualNetwork {
     float packet_loss_rate_;
     DropFilter drop_filter_;
     TransmitObserver transmit_observer_;
+    uint64_t air_digest_ = 14695981039346656037ull;  ///< FNV-1a, 64 bits
+    uint64_t air_frame_count_ = 0;
+
+    /// Adds one frame to the digest. Requires nodes_mutex_.
+    void AddToAirDigest(uint32_t source, uint32_t start_ms,
+                        const std::vector<uint8_t>& data) {
+        auto add = [this](uint8_t byte) {
+            air_digest_ = (air_digest_ ^ byte) * 1099511628211ull;
+        };
+        for (int shift = 0; shift < 32; shift += 8) {
+            add(static_cast<uint8_t>(source >> shift));
+            add(static_cast<uint8_t>(start_ms >> shift));
+        }
+        add(static_cast<uint8_t>(data.size()));
+        for (uint8_t byte : data) {
+            add(byte);
+        }
+        air_frame_count_++;
+    }
+
     uint32_t seed_ = kDefaultSeed;
     std::atomic<uint32_t> dropped_message_count_{0};
     std::map<uint32_t, uint32_t>

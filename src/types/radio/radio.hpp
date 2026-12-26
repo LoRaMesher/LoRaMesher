@@ -2,6 +2,7 @@
 #pragma once
 
 #include <functional>
+#include <memory>
 #include <vector>
 
 #include "radio_event.hpp"
@@ -11,6 +12,9 @@
 #include "types/messages/base_header.hpp"
 
 namespace loramesher {
+
+class MessagePool;
+
 namespace radio {
 
 /**
@@ -168,6 +172,17 @@ class IRadio {
     virtual void SetLocalAddress(AddressType address) { (void)address; }
 
     /**
+     * @brief Give the radio the pool its received frames and events come from
+     *
+     * A radio without a pool takes them from the heap.
+     *
+     * @param pool Pool of the node, nullptr to use the heap
+     */
+    virtual void SetMessagePool(std::shared_ptr<MessagePool> pool) {
+        (void)pool;
+    }
+
+    /**
    * @brief Sets the callback function for packet reception
    * 
    * @param callback Function pointer to the callback that will be executed when a packet is received.
@@ -184,7 +199,7 @@ class IRadio {
      * @return Result Success if action was set successfully
      */
     virtual Result setActionReceive(
-        std::function<void(std::unique_ptr<RadioEvent>)> callback) = 0;
+        std::function<void(RadioEventPtr)> callback) = 0;
 
     /**
      * @brief Clear the action receive. At this moment receiving will be disabled

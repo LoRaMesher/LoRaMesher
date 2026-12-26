@@ -131,7 +131,7 @@ Result MockRadio::setActionReceive(void (*callback)(void)) {
 }
 
 Result MockRadio::setActionReceive(
-    std::function<void(std::unique_ptr<RadioEvent>)> callback) {
+    std::function<void(RadioEventPtr)> callback) {
     return pimpl_->mock.setActionReceive(std::move(callback));
 }
 

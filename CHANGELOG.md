@@ -347,6 +347,47 @@ Other changes:
   true.
 
 ### Added
+- **Message pool, on by default.** The node takes
+  every received, queued and forwarded frame and every radio event from a
+  pool it allocates once at `Start()`.
+  `LoRaMeshProtocolConfig::setMessagePoolEnabled(false)` selects the former
+  path, one heap allocation per frame. That path is kept for this release
+  as a fallback and is planned to be removed in the next one. In a host
+  test of a five-node line with unicast, reliable and broadcast traffic the
+  library makes no heap allocation over ten superframes with the pool (21
+  per node and superframe without it). A frame that finds no free block is dropped and counted, the
+  node never waits and never takes a block from the heap in its place.
+  `setMessagePoolBlocks()` sets the number of blocks (default 56, enough for
+  full queues) and `LoRaMeshProtocol::GetMessagePoolStats()` reports use,
+  high-water mark and refused frames. A block is as large as the largest
+  packet the node allows (`max_packet_size` after the cap of the spreading
+  factor), so on ESP32 the pool takes about 16.2 KB at SF7 and SF8, 9.1 KB
+  at SF9 and 5.6 KB at SF10 to SF12 or with a 51 byte limit. Two full-size
+  blocks take the frames that are longer than the node's own limit
+  (`long_messages` in the stats). The frames on the air do not change. Not
+  measured on hardware yet.
+- `StoredMessage`: the form in which a node keeps a frame in a queue or in
+  a radio event. It holds the header, the payload and the pre-send callback
+  of a `BaseMessage`, with the payload in storage that follows the object
+  and is as long as the block it lives in. `MessagePtr` now owns a
+  `StoredMessage` (was a `BaseMessage`) and `RadioEvent::getMessage()`
+  returns a `const StoredMessage*`. It has the read accessors of
+  `BaseMessage` and converts to one (`ToBaseMessage()`), so code that reads
+  a queued or received frame compiles as before. Code that made a
+  `MessagePtr` with `std::make_unique<BaseMessage>(...)` calls
+  `NewHeapMessage(...)` in its place.
+- The node reserves its working memory at `Start()` (copies of the routing
+  table, the routing slice, the list of pending join requests), marks the
+  network manager in the routing table in place and looks for another next
+  hop without a copy of the table. In host tests with the message pool the
+  library makes no heap allocation while a network of five nodes forms,
+  while a sixth node joins and while it leaves.
+- `DataMessage`, `BroadcastMessage` and `GroupMessage` have `Parse()`,
+  `Build()` and `BuildForwarded()`, which read and write a frame in a
+  `BaseMessage` without a heap allocation. `BaseMessage::SerializeInto()`
+  writes the frame into a caller's buffer.
+- `utils::FixedPool<T>`, a fixed-capacity pool with owning pointers that
+  return their block when they go out of scope.
 - `SlotConfig` holds every parameter that shapes the superframe in one place.
   `LoRaMeshProtocolConfig::getSlotConfig()` / `setSlotConfig()` read and
   replace it as a whole; the existing setters keep working. New parameters:
@@ -514,6 +555,11 @@ Other changes:
   transitions of a superframe that was restarted are dropped (#189).
 
 ### Performance
+- A running node allocates less from the heap also without the message
+  pool: 21 allocations per node and superframe in the host test of a
+  five-node line with traffic (was 35). A `Result` with one error code holds
+  it inline, the forwarding path builds the frame in place, and the routing
+  table copies, routing slices and the delivery buffer reuse their memory.
 - The handler of a slot transition reads the entry of the current slot from
   its position in the slot table. It used to walk the whole table at every
   slot.

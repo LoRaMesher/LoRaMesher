@@ -17,8 +17,11 @@
 #include "types/error_codes/result.hpp"
 #include "utils/byte_operations.h"
 #include "utils/compat/span.hpp"
+#include "utils/fixed_pool.hpp"
 
 namespace loramesher {
+
+class StoredMessage;
 
 /**
  * @brief Base message class for all message communications
@@ -213,6 +216,17 @@ class BaseMessage {
     std::optional<std::vector<uint8_t>> Serialize() const;
 
     /**
+     * @brief Serializes the complete message into a buffer of the caller
+     *
+     * Writes the same bytes Serialize() returns and allocates nothing.
+     *
+     * @param buffer Destination, at least GetTotalSize() bytes
+     * @return size_t Bytes written, 0 when the buffer is too small or the
+     *         header cannot be serialized
+     */
+    size_t SerializeInto(std::span<uint8_t> buffer) const;
+
+    /**
      * @bief Gets the destination address of the message
      *
      * @return AddressType Destination address
@@ -268,15 +282,172 @@ class BaseMessage {
                                  MessageType type,
                                  std::span<const uint8_t> data);
 
-    BaseHeader header_;  ///< Message header
+    friend class StoredMessage;
 
-    /// Fixed-size payload array — avoids heap fragmentation on ESP32
-    uint8_t payload_data_[kMaxPayloadSize] = {};
+    /**
+     * @brief Builds a message from its parts, as a stored message keeps them
+     *
+     * @param header Header of the message
+     * @param payload Payload bytes, at most kMaxPayloadSize
+     * @param callback Callback to invoke before transmission, may be empty
+     */
+    BaseMessage(const BaseHeader& header, std::span<const uint8_t> payload,
+                std::function<void(BaseMessage&)> callback);
+
+    BaseHeader header_;         ///< Message header
     uint8_t payload_size_ = 0;  ///< Actual number of bytes in payload_data_
-
-    ///< Optional callback to invoke before transmission
+    /// Optional callback to invoke before transmission
     std::function<void(BaseMessage&)> pre_send_callback_;
+    /// Payload bytes, in the object so that a message needs no heap. Only
+    /// the first payload_size_ bytes are ever read or written.
+    uint8_t payload_data_[kMaxPayloadSize];
 };
+
+/**
+ * @brief A message as a node keeps it: in a queue or in a radio event
+ *
+ * A BaseMessage has room for the largest payload and is the form in which a
+ * message is built and handled. A stored message holds the same header,
+ * payload and pre-send callback, with its payload in storage that follows
+ * the object and has room for exactly the capacity it was made with. A
+ * block of a message pool can therefore be as short as the largest packet
+ * of the node.
+ *
+ * A stored message is made from a BaseMessage, by a message pool or by
+ * NewHeapMessage(), and is read back with ToBaseMessage(). It cannot be
+ * copied or moved.
+ */
+class StoredMessage {
+   public:
+    StoredMessage(const StoredMessage&) = delete;
+    StoredMessage& operator=(const StoredMessage&) = delete;
+
+    /// @copydoc BaseMessage::GetHeader
+    const BaseHeader& GetHeader() const { return header_; }
+
+    /// @copydoc BaseMessage::GetPayload
+    std::span<const uint8_t> GetPayload() const {
+        return {payload_data_, payload_size_};
+    }
+
+    /// @copydoc BaseMessage::GetTotalSize
+    size_t GetTotalSize() const { return header_.GetSize() + payload_size_; }
+
+    /// @copydoc BaseMessage::GetDestination
+    AddressType GetDestination() const { return header_.GetDestination(); }
+
+    /// @copydoc BaseMessage::GetSource
+    AddressType GetSource() const { return header_.GetSource(); }
+
+    /// @copydoc BaseMessage::GetType
+    MessageType GetType() const { return header_.GetType(); }
+
+    /**
+     * @brief Payload bytes the storage of this message has room for
+     */
+    size_t GetPayloadCapacity() const { return payload_capacity_; }
+
+    /// @copydoc BaseMessage::SetPreSendCallback
+    void SetPreSendCallback(std::function<void(BaseMessage&)> callback) {
+        pre_send_callback_ = std::move(callback);
+    }
+
+    /**
+     * @brief The message as a BaseMessage
+     *
+     * @return BaseMessage Copy of header, payload and pre-send callback
+     */
+    BaseMessage ToBaseMessage() const {
+        return BaseMessage(header_, GetPayload(), pre_send_callback_);
+    }
+
+    /**
+     * @brief Lets a stored message be given where a BaseMessage is read
+     *
+     * The conversion makes the copy that ToBaseMessage() makes.
+     */
+    // NOLINTNEXTLINE(google-explicit-constructor)
+    operator BaseMessage() const { return ToBaseMessage(); }
+
+    /// @copydoc BaseMessage::Serialize
+    std::optional<std::vector<uint8_t>> Serialize() const {
+        return ToBaseMessage().Serialize();
+    }
+
+    /**
+     * @brief Bytes of a block that holds a stored message
+     *
+     * @param payload_capacity Largest payload of the message, at most
+     *        BaseMessage::kMaxPayloadSize
+     * @return size_t Bytes to give to ConstructInBlock()
+     */
+    static size_t BlockBytes(size_t payload_capacity);
+
+    /**
+     * @brief Move a message into a block of bytes
+     *
+     * The object is made at the start of the block and its payload lies in
+     * the bytes of the block that follow it.
+     *
+     * @param block Bytes of an array of unsigned char, aligned for
+     *        StoredMessage
+     * @param block_bytes Size of the block, from BlockBytes()
+     * @param source Message to move into the block
+     * @return StoredMessage* The message at @p block, or nullptr when the
+     *         payload of @p source does not fit the block
+     */
+    static StoredMessage* ConstructInBlock(void* block, size_t block_bytes,
+                                           BaseMessage&& source);
+
+   protected:
+    /**
+     * @brief Constructor
+     *
+     * @param source Message to store: its header and payload are copied
+     *        and its callback is taken
+     * @param storage Payload storage that outlives this object
+     * @param capacity Bytes of @p storage. A longer payload is cut.
+     */
+    StoredMessage(BaseMessage& source, uint8_t* storage, size_t capacity);
+
+    ~StoredMessage() = default;
+
+   private:
+    friend class utils::FixedPool<StoredMessage>;
+
+    BaseHeader header_;  ///< Message header
+    /// Optional callback to invoke before transmission
+    std::function<void(BaseMessage&)> pre_send_callback_;
+    uint8_t* payload_data_;         ///< Payload storage, not in this object
+    uint8_t payload_size_ = 0;      ///< Bytes of payload in use
+    uint8_t payload_capacity_ = 0;  ///< Bytes of payload storage
+};
+
+/**
+ * @brief Owner of a stored message that lives in a message pool or on the
+ * heap
+ */
+using MessagePtr = utils::PoolPtr<StoredMessage>;
+
+/**
+ * @brief Store a message on the heap, with room for the largest payload
+ *
+ * @param message Message to store
+ * @return MessagePtr Owner of the stored message
+ */
+MessagePtr NewHeapMessage(BaseMessage&& message);
+
+/// @copydoc NewHeapMessage(BaseMessage&&)
+MessagePtr NewHeapMessage(const BaseMessage& message);
+
+/**
+ * @brief Deletes a stored message that NewHeapMessage() made
+ *
+ * A pool pointer without a pool calls it.
+ *
+ * @param message Message to delete, may be nullptr
+ */
+void DeleteHeapObject(StoredMessage* message) noexcept;
 
 /**
  * @brief Interface for message types that can be converted to BaseMessage

@@ -17,13 +17,13 @@ class RadioTest : public ::testing::Test {
                                 std::vector<uint8_t>{0x01, 0x02, 0x03});
         ASSERT_TRUE(base_message.has_value())
             << "Failed to create test message";
-        message = std::make_unique<BaseMessage>(std::move(*base_message));
+        message = NewHeapMessage(std::move(*base_message));
     }
 
     void TearDown() override { mock_radio_.reset(); }
 
     std::unique_ptr<MockRadio> mock_radio_;
-    std::unique_ptr<BaseMessage> message;
+    MessagePtr message;
 };
 
 TEST_F(RadioTest, ConfigureSuccess) {
@@ -85,7 +85,7 @@ TEST_F(RadioTest, StartReceiveSuccess) {
 //     mock_radio_->setActionCallback(callback);
 
 //     // Simulate receiving data
-//     std::unique_ptr<RadioEvent> event =
+//     RadioEventPtr event =
 //         CreateReceivedEvent(std::move(message), -50, 10);
 
 //     // Call the callback directly to test

@@ -96,7 +96,7 @@ std::optional<DataMessage> DataMessage::CreateFromSerialized(
     return DataMessage(*header, payload);
 }
 
-std::optional<DataMessage> DataMessage::CreateFromBaseMessage(
+std::optional<DataMessage::View> DataMessage::Parse(
     const BaseMessage& message) {
     if (!DataHeader::IsDataHeaderType(message.GetType())) {
         LOG_ERROR("Invalid message type for DataMessage: %d",
@@ -122,16 +122,68 @@ std::optional<DataMessage> DataMessage::CreateFromBaseMessage(
         return std::nullopt;
     }
 
-    std::vector<uint8_t> user_payload;
-    size_t fields_size = DataHeader::DataFieldsSize();
-    if (payload.size() > fields_size) {
-        user_payload.assign(payload.begin() + fields_size, payload.end());
+    View view;
+    view.destination = message.GetDestination();
+    view.source = message.GetSource();
+    view.next_hop = *next_hop;
+    view.ttl = *ttl;
+    view.seq_num = *seq_num;
+    view.type = message.GetType();
+    view.payload = payload.subspan(DataHeader::DataFieldsSize());
+    return view;
+}
+
+std::optional<DataMessage> DataMessage::CreateFromBaseMessage(
+    const BaseMessage& message) {
+    auto view = Parse(message);
+    if (!view) {
+        return std::nullopt;
     }
 
-    DataHeader header(message.GetDestination(), message.GetSource(), *next_hop,
-                      user_payload.size(), *ttl, *seq_num, message.GetType());
+    std::vector<uint8_t> user_payload(view->payload.begin(),
+                                      view->payload.end());
+
+    DataHeader header(view->destination, view->source, view->next_hop,
+                      user_payload.size(), view->ttl, view->seq_num,
+                      view->type);
 
     return DataMessage(header, user_payload);
+}
+
+std::optional<BaseMessage> DataMessage::Build(AddressType dest, AddressType src,
+                                              AddressType next_hop,
+                                              std::span<const uint8_t> payload,
+                                              uint8_t ttl, uint8_t seq_num,
+                                              MessageType type) {
+
+    if (!DataHeader::IsDataHeaderType(type)) {
+        LOG_ERROR("Invalid data-family message type: %d",
+                  static_cast<int>(type));
+        return std::nullopt;
+    }
+
+    if (payload.size() >
+        BaseMessage::kMaxPayloadSize - DataHeader::DataFieldsSize()) {
+        LOG_ERROR("Payload too large: %zu bytes (max %zu)", payload.size(),
+                  BaseMessage::kMaxPayloadSize - DataHeader::DataFieldsSize());
+        return std::nullopt;
+    }
+
+    DataHeader header(dest, src, next_hop, payload.size(), ttl, seq_num, type);
+    return Assemble(header, payload);
+}
+
+std::optional<BaseMessage> DataMessage::BuildForwarded(
+    const BaseMessage& received, AddressType new_next_hop) {
+    auto view = Parse(received);
+    if (!view || view->ttl <= 1) {
+        return std::nullopt;
+    }
+
+    DataHeader header(view->destination, view->source, new_next_hop,
+                      view->payload.size(), view->ttl - 1, view->seq_num,
+                      view->type);
+    return Assemble(header, view->payload);
 }
 
 AddressType DataMessage::GetDestination() const {
@@ -175,31 +227,36 @@ Result DataMessage::SetNextHop(AddressType next_hop) {
 }
 
 BaseMessage DataMessage::ToBaseMessage() const {
+    return Assemble(header_, payload_);
+}
+
+BaseMessage DataMessage::Assemble(const DataHeader& header,
+                                  std::span<const uint8_t> payload) {
     // Calculate payload size (only DATA specific fields + user payload)
-    size_t total_payload_size = DataHeader::DataFieldsSize() + payload_.size();
+    size_t total_payload_size = DataHeader::DataFieldsSize() + payload.size();
 
     std::array<uint8_t, BaseMessage::kMaxPayloadSize> payload_buf{};
     if (total_payload_size > payload_buf.size()) {
         LOG_ERROR("Data message payload too large: %zu > %zu",
                   total_payload_size, payload_buf.size());
-        return BaseMessage(header_.GetDestination(), header_.GetSource(),
-                           header_.GetType(), {});
+        return BaseMessage(header.GetDestination(), header.GetSource(),
+                           header.GetType(), {});
     }
     utils::ByteSerializer serializer(payload_buf.data(), payload_buf.size());
 
     // Serialize only the DATA specific fields (not the BaseHeader part)
-    serializer.WriteUint16(header_.GetNextHop());
-    serializer.WriteUint8(header_.GetTTL());
-    serializer.WriteUint8(header_.GetSeqNum());
+    serializer.WriteUint16(header.GetNextHop());
+    serializer.WriteUint8(header.GetTTL());
+    serializer.WriteUint8(header.GetSeqNum());
 
     // Add user payload
-    if (!payload_.empty()) {
-        serializer.WriteBytes(payload_.data(), payload_.size());
+    if (!payload.empty()) {
+        serializer.WriteBytes(payload.data(), payload.size());
     }
 
     // Create the base message with the correct type and our payload
     return BaseMessage(
-        header_.GetDestination(), header_.GetSource(), header_.GetType(),
+        header.GetDestination(), header.GetSource(), header.GetType(),
         std::span<const uint8_t>(payload_buf.data(), serializer.getOffset()));
 }
 

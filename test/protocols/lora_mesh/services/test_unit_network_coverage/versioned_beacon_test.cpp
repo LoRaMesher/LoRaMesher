@@ -371,22 +371,24 @@ TEST_F(VersionedBeaconTest, DelayPatchWritesThreeBytesAtOffsetEleven) {
     ASSERT_TRUE(superframe_->StartSuperframe());
     ASSERT_TRUE(service_->CreateNetwork());
     ASSERT_TRUE(service_->SendSyncBeacon());
-    auto queued =
+    auto stored =
         message_queue_->ExtractMessageOfType(SlotType::SYNC_BEACON_TX);
-    ASSERT_NE(queued, nullptr);
+    ASSERT_NE(stored, nullptr);
+    // The callback writes to the frame as it leaves the queue
+    BaseMessage queued = stored->ToBaseMessage();
 
-    const std::vector<uint8_t> before(queued->GetPayload().begin(),
-                                      queued->GetPayload().end());
+    const std::vector<uint8_t> before(queued.GetPayload().begin(),
+                                      queued.GetPayload().end());
     GetRTOS().delay(40);
-    ASSERT_TRUE(queued->InvokePreSendCallback());
-    const auto after = queued->GetPayload();
+    ASSERT_TRUE(queued.InvokePreSendCallback());
+    const auto after = queued.GetPayload();
     ASSERT_EQ(after.size(), before.size());
     for (size_t i = 0; i < after.size(); ++i) {
         if (i < 11 || i > 13) {
             EXPECT_EQ(after[i], before[i]) << "payload byte " << i;
         }
     }
-    auto beacon = SyncBeaconMessage::CreateFromBaseMessage(*queued);
+    auto beacon = SyncBeaconMessage::CreateFromBaseMessage(queued);
     ASSERT_TRUE(beacon.has_value());
     EXPECT_GT(beacon->GetPropagationDelay(), 0u);
     EXPECT_LT(beacon->GetPropagationDelay(), 60000u);

@@ -216,8 +216,10 @@ BaseMessage SyncBeaconMessage::ToBaseMessage() const {
     // Calculate total message size for sync beacon
     size_t total_message_size = header_.GetSize();
 
+    // Room for the beacon with its network time
     std::array<uint8_t,
-               BaseHeader::Size() + SyncBeaconHeader::SyncBeaconFieldsSize()>
+               BaseHeader::Size() + SyncBeaconHeader::SyncBeaconFieldsSize() +
+                   wire::kBeaconNetTimeSize>
         payload_buf{};
     utils::ByteSerializer serializer(payload_buf.data(), payload_buf.size());
 

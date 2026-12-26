@@ -161,7 +161,7 @@ class JoinCapacityTest : public ::testing::Test {
         BroadcastBeacon(manager, {&joiner});
         EXPECT_EQ(joiner.service->GetState(), ProtocolState::JOINING);
 
-        std::unique_ptr<BaseMessage> request;
+        MessagePtr request;
         for (uint8_t slot = 0; slot < kDiscoverySlots && !request; slot++) {
             joiner.service->HandleDiscoverySlotStart(slot);
             request =

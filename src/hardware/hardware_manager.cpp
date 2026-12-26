@@ -131,15 +131,14 @@ Result HardwareManager::SendMessage(const BaseMessage& message) {
                  static_cast<unsigned>(message.GetTotalSize()));
     }
 
-    auto serialized_data = message.Serialize();
-    if (!serialized_data) {
+    const size_t frame_size = message.SerializeInto(tx_buffer_);
+    if (frame_size == 0) {
         return Result(LoraMesherErrorCode::kSerializationError,
                       "Serialization error when sending a message");
     }
 
     const uint32_t send_time_ms = GetRTOS().getTickCount();
-    Result result =
-        radio_->Send(serialized_data->data(), message.GetTotalSize());
+    Result result = radio_->Send(tx_buffer_.data(), frame_size);
     if (!result) {
         return result;
     }
@@ -149,10 +148,14 @@ Result HardwareManager::SendMessage(const BaseMessage& message) {
         GetFrameAirtimeUs(static_cast<uint8_t>(message.GetTotalSize())));
 
     if (event_callback_) {
-        auto event = radio::CreateTransmittedEvent(
-            std::make_unique<BaseMessage>(message));
-
-        event_callback_(std::move(event));
+        // With a pool the event carries no copy of the frame
+        radio::RadioEventPtr event =
+            message_pool_
+                ? message_pool_->MakeEvent(radio::RadioEventType::kTransmitted)
+                : radio::CreateTransmittedEvent(NewHeapMessage(message));
+        if (event) {
+            event_callback_(std::move(event));
+        }
     }
 
     return Result::Success();
@@ -283,6 +286,7 @@ Result HardwareManager::InitializeRadioModule() {
 
     if (local_address_ != 0)
         radio_->SetLocalAddress(local_address_);
+    radio_->SetMessagePool(message_pool_);
 
     Result result = radio_->Configure(radio_config_);
     if (!result) {
@@ -296,6 +300,13 @@ void HardwareManager::SetLocalAddress(AddressType address) {
     local_address_ = address;
     if (radio_)
         radio_->SetLocalAddress(address);
+}
+
+void HardwareManager::SetMessagePool(std::shared_ptr<MessagePool> pool) {
+    message_pool_ = pool;
+    if (radio_) {
+        radio_->SetMessagePool(std::move(pool));
+    }
 }
 
 Result HardwareManager::ValidateConfiguration() const {

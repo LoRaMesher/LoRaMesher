@@ -25,6 +25,7 @@
 #include "types/application/application_types.hpp"
 #include "types/configurations/protocol_configuration.hpp"
 #include "types/protocols/protocol.hpp"
+#include "types/radio/message_pool.hpp"
 #include "utils/compat/span.hpp"
 
 namespace loramesher {
@@ -559,6 +560,24 @@ class LoRaMeshProtocol : public Protocol {
     uint8_t GetDataSlotsPerSuperframe() const;
 
     /**
+     * @brief Counters of the message pool
+     *
+     * @return MessagePoolStats Blocks in use, high-water marks and refused
+     *         requests since the pool was made. All zero when the node does
+     *         not use a message pool.
+     */
+    MessagePoolStats GetMessagePoolStats() const;
+
+    /**
+     * @brief Number of message blocks the pool needs so it cannot run out
+     *
+     * @param message_queue_size Limit of each transmit queue
+     * @return size_t Messages the receive queue, the transmit queues and the
+     *         radio hand-over can hold at the same time
+     */
+    static size_t RequiredMessagePoolBlocks(size_t message_queue_size);
+
+    /**
      * @brief Get the duration of the current superframe
      *
      * @return uint32_t Superframe duration in milliseconds, or 0 if the
@@ -665,6 +684,14 @@ class LoRaMeshProtocol : public Protocol {
      * Polls for radio events and forwards to network service
      */
     void ProcessRadioEvents();
+
+    /**
+     * @brief Put the radio in the state the current slot needs after a
+     *        radio event: receive inside a listening window, sleep otherwise
+     *
+     * @param receive_failure_text Log text for a failed switch to receive
+     */
+    void SetRadioStateAfterEvent(const char* receive_failure_text);
 
     /**
      * @brief Handle slot transition callback from superframe service
@@ -810,6 +837,12 @@ class LoRaMeshProtocol : public Protocol {
     void RollbackStart();
 
     /**
+     * @brief Make the message pool when the configuration asks for it and
+     *        hand the pool in use to the queue service and the hardware
+     */
+    void SetUpMessagePool();
+
+    /**
      * @brief Park the protocol task and wait until it is parked
      *
      * @return Result Success, or kTimeout if the task did not park within
@@ -935,7 +968,7 @@ class LoRaMeshProtocol : public Protocol {
     /// sealed now goes back to the front of its queue.
     Result SendOrKeepQueued(
         types::protocols::lora_mesh::SlotAllocation::SlotType slot_type,
-        std::unique_ptr<BaseMessage> message);
+        MessagePtr message);
 
     /// Hands a received frame to the network service. In authenticated mode
     /// the frame is opened first and only an accepted one is handed over.
@@ -997,7 +1030,13 @@ class LoRaMeshProtocol : public Protocol {
         false};  ///< Between a successful Start() and Stop()
     bool stop_pending_ =
         false;  ///< A Stop() timed out waiting for the task to park; guarded by lifecycle_mutex_
+    /// A radio event as it crosses the radio event queue
+    using QueuedRadioEvent = utils::DetachedPoolPtr<radio::RadioEvent>;
+
     os::QueueHandle_t radio_event_queue_;
+
+    /// Storage of the messages and radio events, nullptr without the pool
+    std::shared_ptr<MessagePool> message_pool_;
     os::QueueHandle_t
         protocol_notification_queue_;  ///< Queue for protocol event notifications
     os::QueueHandle_t

@@ -5,6 +5,7 @@
 #include "config/system_config.hpp"
 #include "config/task_config.hpp"
 #include "radiolib_modules/radio_lib_code_errors.hpp"
+#include "types/radio/message_pool.hpp"
 #include "utils/compat/span.hpp"
 #include "utils/logger.hpp"
 #include "utils/lora_airtime.hpp"
@@ -446,11 +447,16 @@ Result RadioLibRadio::setCurrentLimit(float current_limit_ma) {
 }
 
 Result RadioLibRadio::setActionReceive(
-    std::function<void(std::unique_ptr<RadioEvent>)> callback) {
+    std::function<void(RadioEventPtr)> callback) {
     std::lock_guard<std::mutex> lock(radio_mutex_);
     receive_callback_ = std::move(callback);
 
     return Result::Success();
+}
+
+void RadioLibRadio::SetMessagePool(std::shared_ptr<MessagePool> pool) {
+    std::lock_guard<std::mutex> lock(radio_mutex_);
+    message_pool_ = std::move(pool);
 }
 
 Result RadioLibRadio::setState(RadioState state) {
@@ -612,10 +618,18 @@ void RadioLibRadio::HandleInterrupt() {
         return;
     }
 
-    auto event = CreateReceivedEvent(
-        std::make_unique<BaseMessage>(std::move(*message_optional)),
-        last_packet_rssi_, last_packet_snr_);
+    // A frame that finds no free block in the pool is dropped. The pool
+    // counts it.
+    RadioEventPtr event;
+    MessagePtr message =
+        NewMessage(message_pool_.get(), std::move(*message_optional));
+    if (message) {
+        event = NewRadioEvent(message_pool_.get(), RadioEventType::kReceived,
+                              std::move(message));
+    }
     if (event && receive_callback_) {
+        event->setRssi(last_packet_rssi_);
+        event->setSnr(last_packet_snr_);
         receive_callback_(std::move(event));
     }
 

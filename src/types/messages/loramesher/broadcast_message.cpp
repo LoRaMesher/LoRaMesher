@@ -97,7 +97,7 @@ std::optional<BroadcastMessage> BroadcastMessage::CreateFromSerialized(
     return BroadcastMessage(base_header->GetSource(), *ttl, *seq_num, payload);
 }
 
-std::optional<BroadcastMessage> BroadcastMessage::CreateFromBaseMessage(
+std::optional<BroadcastMessage::View> BroadcastMessage::Parse(
     const BaseMessage& message) {
     if (message.GetType() != MessageType::DATA_BROADCAST) {
         LOG_ERROR("Invalid message type for BroadcastMessage: %d",
@@ -123,13 +123,47 @@ std::optional<BroadcastMessage> BroadcastMessage::CreateFromBaseMessage(
         return std::nullopt;
     }
 
-    std::vector<uint8_t> user_payload;
-    if (payload.size() > kBroadcastFieldsSize) {
-        user_payload.assign(payload.begin() + kBroadcastFieldsSize,
-                            payload.end());
+    View view;
+    view.source = message.GetSource();
+    view.ttl = *ttl;
+    view.seq_num = *seq_num;
+    view.payload = payload.subspan(kBroadcastFieldsSize);
+    return view;
+}
+
+std::optional<BroadcastMessage> BroadcastMessage::CreateFromBaseMessage(
+    const BaseMessage& message) {
+    auto view = Parse(message);
+    if (!view) {
+        return std::nullopt;
     }
 
-    return BroadcastMessage(message.GetSource(), *ttl, *seq_num, user_payload);
+    std::vector<uint8_t> user_payload(view->payload.begin(),
+                                      view->payload.end());
+
+    return BroadcastMessage(view->source, view->ttl, view->seq_num,
+                            user_payload);
+}
+
+std::optional<BaseMessage> BroadcastMessage::Build(
+    AddressType src, uint8_t ttl, uint8_t seq_num,
+    std::span<const uint8_t> payload) {
+    if (payload.size() > BaseMessage::kMaxPayloadSize - kBroadcastFieldsSize) {
+        LOG_ERROR("Broadcast payload too large: %zu bytes (max %zu)",
+                  payload.size(),
+                  BaseMessage::kMaxPayloadSize - kBroadcastFieldsSize);
+        return std::nullopt;
+    }
+    return Assemble(src, ttl, seq_num, payload);
+}
+
+std::optional<BaseMessage> BroadcastMessage::BuildForwarded(
+    const BaseMessage& received) {
+    auto view = Parse(received);
+    if (!view || view->ttl <= 1) {
+        return std::nullopt;
+    }
+    return Assemble(view->source, view->ttl - 1, view->seq_num, view->payload);
 }
 
 std::optional<BroadcastMessage> BroadcastMessage::CreateForwarded(
@@ -144,31 +178,37 @@ std::optional<BroadcastMessage> BroadcastMessage::CreateForwarded(
 }
 
 BaseMessage BroadcastMessage::ToBaseMessage() const {
-    size_t total_payload_size = kBroadcastFieldsSize + payload_.size();
+    return Assemble(source_, ttl_, seq_num_, payload_);
+}
+
+BaseMessage BroadcastMessage::Assemble(AddressType src, uint8_t ttl,
+                                       uint8_t seq_num,
+                                       std::span<const uint8_t> payload) {
+    size_t total_payload_size = kBroadcastFieldsSize + payload.size();
 
     std::array<uint8_t, BaseMessage::kMaxPayloadSize> payload_buf{};
     if (total_payload_size > payload_buf.size()) {
         LOG_ERROR("Broadcast message payload too large: %zu > %zu",
                   total_payload_size, payload_buf.size());
-        return BaseMessage(kBroadcastAddress, source_,
-                           MessageType::DATA_BROADCAST, {});
+        return BaseMessage(kBroadcastAddress, src, MessageType::DATA_BROADCAST,
+                           {});
     }
     utils::ByteSerializer serializer(payload_buf.data(), payload_buf.size());
 
     // next_hop = broadcast address
     serializer.WriteUint16(kBroadcastAddress);
     // TTL
-    serializer.WriteUint8(ttl_);
+    serializer.WriteUint8(ttl);
     // Sequence number
-    serializer.WriteUint8(seq_num_);
+    serializer.WriteUint8(seq_num);
 
     // User payload
-    if (!payload_.empty()) {
-        serializer.WriteBytes(payload_.data(), payload_.size());
+    if (!payload.empty()) {
+        serializer.WriteBytes(payload.data(), payload.size());
     }
 
     return BaseMessage(
-        kBroadcastAddress, source_, MessageType::DATA_BROADCAST,
+        kBroadcastAddress, src, MessageType::DATA_BROADCAST,
         std::span<const uint8_t>(payload_buf.data(), serializer.getOffset()));
 }
 

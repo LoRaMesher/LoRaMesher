@@ -144,8 +144,9 @@ struct Victim {
                                           SlotType::SYNC_BEACON_RX};
         for (SlotType t : kTypes) {
             while (auto m = mq->ExtractMessageOfType(t)) {
-                m->InvokePreSendCallback();
-                auto s = m->Serialize();
+                BaseMessage frame = m->ToBaseMessage();
+                frame.InvokePreSendCallback();
+                auto s = frame.Serialize();
                 if (!s) {
                     fprintf(stderr,
                             "INVARIANT VIOLATED: queued frame does not "

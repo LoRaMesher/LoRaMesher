@@ -556,6 +556,40 @@ What it does and does not do:
 
 See `PROTOCOL_SPEC.md` §9.5.
 
+**Message pool (no heap use while the node runs)**
+
+The node allocates the storage for every received, queued and forwarded frame once, at `Start()`, and takes nothing from the heap for frames while it runs. This message pool is on by default.
+
+```cpp
+LoRaMeshProtocolConfig mesh_config;
+// Optional: back to one heap allocation per frame, as before the pool.
+// This path is kept for one release and is planned to be removed.
+// mesh_config.setMessagePoolEnabled(false);
+// Optional: number of message blocks. 0 (default) sizes the pool so that
+// the receive queue and the transmit queues can all be full at once (56).
+// mesh_config.setMessagePoolBlocks(32);
+
+// Later, from the application:
+MessagePoolStats pool = mesher->GetLoRaMeshProtocol()->GetMessagePoolStats();
+// pool.messages.capacity         blocks in the pool
+// pool.messages.in_use           blocks in use now
+// pool.messages.high_water_mark  most blocks in use at once since start
+// pool.messages.exhausted_count  frames refused because no block was free
+// pool.long_messages.*            the same for the two full-size blocks that
+//                                take frames above the node's packet limit
+// pool.events.*                  the same for radio events
+// pool.storage_bytes             bytes the pool took from the heap at start
+```
+
+What it does and does not do:
+- The frames on the air are the same with and without the pool.
+- A block holds one frame of the largest packet the node allows: `max_packet_size`, after the cap of the spreading factor. On ESP32 that is about 16.2 KB for the default 56 blocks at SF7 and SF8 (242 byte packets), 9.1 KB at SF9 (115 bytes) and 5.6 KB at SF10 to SF12 or with `setMaxPacketSize(51)`. The `Message pool: ...` line at INFO level gives the size at start.
+- A frame longer than the node's own packet limit (received from a node that allows more, for example) does not fit a message block. It takes one of two full-size blocks, which are part of the sizes above. When both are in use such a frame is dropped and counted in `long_messages.exhausted_count`. Nodes of one network should use the same `max_packet_size`.
+- When no block is free the frame is dropped and counted in `exhausted_count`. `Send()` then returns `kMemoryError`. The node never waits for a block and never takes one from the heap in its place.
+- A `high_water_mark` well under `capacity` after a long run means `setMessagePoolBlocks()` can be lowered.
+- The node also reserves its working memory at `Start()`: the copies of the routing table it works on, the routing slice it sends and the list of join requests. In host tests with the pool the library then takes nothing from the heap while a network forms, while a node joins, while a node leaves and under traffic.
+- Still on the heap after `Start()`: what a call of the application asks for (`GetRoutingTable()` and the other getters that return a copy, a new callback), a change of configuration, `Stop()` and a new `Start()`, and the application's own code.
+
 ---
 
 ### Deployment Tips

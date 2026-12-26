@@ -33,14 +33,13 @@ namespace slot_utils = types::protocols::lora_mesh::slot_utils;
  */
 class MockMessageQueueService : public protocols::IMessageQueueService {
    public:
-    Result AddMessageToQueue(
-        SlotAllocation::SlotType type,
-        std::unique_ptr<BaseMessage> /* message */) override {
+    Result AddMessageToQueue(SlotAllocation::SlotType type,
+                             MessagePtr /* message */) override {
         queued_message_types_.push_back(type);
         return Result::Success();
     }
 
-    std::unique_ptr<BaseMessage> ExtractMessageOfType(
+    MessagePtr ExtractMessageOfType(
         SlotAllocation::SlotType /* type */) override {
         return nullptr;
     }

@@ -165,6 +165,19 @@ class IRoutingTable {
     GetNodesCopy() const = 0;
 
     /**
+     * @brief Copy all network nodes into a vector the caller keeps
+     *
+     * A caller that passes the same vector every time pays for its memory
+     * once: the copy reuses the capacity the vector already has.
+     *
+     * @param out Receives the nodes, its previous content is replaced
+     */
+    virtual void CopyNodesInto(
+        std::vector<types::protocols::lora_mesh::NetworkNodeRoute>& out) const {
+        out = GetNodesCopy();
+    }
+
+    /**
      * @brief Get the number of nodes in the routing table
      * 
      * @return size_t Number of nodes
@@ -198,6 +211,50 @@ class IRoutingTable {
      */
     virtual std::vector<RoutingTableEntry> GetNextBroadcastSlice(
         AddressType exclude_address, size_t max_entries) = 0;
+
+    /**
+     * @brief GetNextBroadcastSlice() into a vector the caller keeps
+     *
+     * Gives the same entries and moves the cursor the same way. A caller
+     * that passes the same vector every time pays for its memory once.
+     *
+     * @param exclude_address Address to exclude (typically own address)
+     * @param max_entries Maximum entries to return in this slice
+     * @param out Receives the slice, its previous content is replaced
+     */
+    virtual void FillNextBroadcastSlice(AddressType exclude_address,
+                                        size_t max_entries,
+                                        std::vector<RoutingTableEntry>& out) {
+        out = GetNextBroadcastSlice(exclude_address, max_entries);
+    }
+
+    /**
+     * @brief Mark one node as the network manager and every other as not
+     *
+     * Has the effect of UpdateNode() on every node of the table with its
+     * own capabilities and data slots, the manager flag set for
+     * @p manager_address only, and @p current_time.
+     *
+     * @param manager_address Address of the network manager
+     * @param current_time Current time (ms)
+     */
+    virtual void SetNetworkManagerFlag(AddressType manager_address,
+                                       uint32_t current_time) {
+        for (const auto& node : GetNodesCopy()) {
+            UpdateNode(node.routing_entry.destination,
+                       node.routing_entry.destination == manager_address,
+                       node.GetAllocatedDataSlots(),
+                       node.routing_entry.capabilities, current_time);
+        }
+    }
+
+    /**
+     * @brief Allocate now the working memory the table uses later
+     *
+     * Called once when the node starts, so that the first use of a buffer
+     * of the table does not take memory from the heap while the node runs.
+     */
+    virtual void ReserveWorkingMemory() {}
 
     /**
      * @brief Calculate link quality for a specific node

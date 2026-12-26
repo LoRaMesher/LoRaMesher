@@ -378,9 +378,8 @@ TEST_F(NetworkServiceCoverageTest,
     using SlotType = types::protocols::lora_mesh::SlotAllocation::SlotType;
 
     BaseMessage beacon = MakeSyncBeacon(kOtherNode);
-    message_queue_->AddMessageToQueue(
-        SlotType::SYNC_BEACON_TX,
-        std::make_unique<BaseMessage>(std::move(beacon)));
+    message_queue_->AddMessageToQueue(SlotType::SYNC_BEACON_TX,
+                                      NewHeapMessage(std::move(beacon)));
     ASSERT_EQ(message_queue_->GetQueueSize(SlotType::SYNC_BEACON_TX), 1u);
 
     service_->SetState(INetworkService::ProtocolState::NORMAL_OPERATION);
@@ -2000,9 +1999,8 @@ TEST_F(NetworkServiceCoverageTest, RelayForwardsCopyAfterFailedForward) {
         auto dummy = DataMessage::Create(kOtherNode, kNodeAddress, kOtherNode,
                                          {0}, 10, 0, MessageType::DATA);
         if (!message_queue_
-                 ->AddMessageToQueue(
-                     SlotType::TX,
-                     std::make_unique<BaseMessage>(dummy->ToBaseMessage()))
+                 ->AddMessageToQueue(SlotType::TX,
+                                     NewHeapMessage(dummy->ToBaseMessage()))
                  .IsSuccess()) {
             queue_full = true;
         }

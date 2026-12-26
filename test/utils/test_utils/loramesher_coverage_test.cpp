@@ -800,7 +800,7 @@ TEST_F(RadioEventTest, ConstructorWithMessageAndTake) {
         BaseMessage::Create(0x1111, 0x2222, MessageType::DATA, payload1);
     ASSERT_TRUE(opt_msg.has_value());
 
-    auto msg_ptr = std::make_unique<BaseMessage>(*opt_msg);
+    auto msg_ptr = NewHeapMessage(*opt_msg);
 
     radio::RadioEvent ev(radio::RadioEventType::kReceived, std::move(msg_ptr));
     EXPECT_EQ(ev.getType(), radio::RadioEventType::kReceived);
@@ -839,7 +839,7 @@ TEST_F(RadioEventTest, MoveConstructor) {
     ASSERT_TRUE(opt_msg.has_value());
 
     radio::RadioEvent ev1(radio::RadioEventType::kRxError,
-                          std::make_unique<BaseMessage>(*opt_msg));
+                          NewHeapMessage(*opt_msg));
     ev1.setRssi(-60);
     ev1.setSnr(10);
     ev1.setTimestamp(999u);
@@ -911,8 +911,7 @@ TEST_F(RadioEventTest, FactoryFunctions) {
         auto opt_msg =
             BaseMessage::Create(0x0001, 0x0002, MessageType::DATA, {});
         ASSERT_TRUE(opt_msg.has_value());
-        auto ev = radio::CreateReceivedEvent(
-            std::make_unique<BaseMessage>(*opt_msg), -90, 5);
+        auto ev = radio::CreateReceivedEvent(NewHeapMessage(*opt_msg), -90, 5);
         ASSERT_NE(ev, nullptr);
         EXPECT_EQ(ev->getType(), radio::RadioEventType::kReceived);
         EXPECT_EQ(ev->getRssi(), -90);
@@ -925,8 +924,7 @@ TEST_F(RadioEventTest, FactoryFunctions) {
         auto opt_msg =
             BaseMessage::Create(0x0003, 0x0004, MessageType::DATA, {});
         ASSERT_TRUE(opt_msg.has_value());
-        auto ev = radio::CreateTransmittedEvent(
-            std::make_unique<BaseMessage>(*opt_msg));
+        auto ev = radio::CreateTransmittedEvent(NewHeapMessage(*opt_msg));
         ASSERT_NE(ev, nullptr);
         EXPECT_EQ(ev->getType(), radio::RadioEventType::kTransmitted);
         EXPECT_TRUE(ev->HasMessage());

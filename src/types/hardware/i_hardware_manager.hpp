@@ -69,8 +69,7 @@ class IHardwareManager {
     /**
       * @brief Callback type for radio events
       */
-    using EventCallback =
-        std::function<void(std::unique_ptr<radio::RadioEvent>)>;
+    using EventCallback = std::function<void(radio::RadioEventPtr)>;
 
     /**
       * @brief Virtual destructor
@@ -272,6 +271,18 @@ class IHardwareManager {
      * @param address Local node address
      */
     virtual void SetLocalAddress(AddressType address) = 0;
+
+    /**
+     * @brief Give the hardware the pool its messages and radio events come
+     *        from
+     *
+     * Hardware without a pool takes them from the heap.
+     *
+     * @param pool Pool of the node, nullptr to use the heap
+     */
+    virtual void SetMessagePool(std::shared_ptr<MessagePool> pool) {
+        (void)pool;
+    }
 
     /**
      * @brief Get the configured LoRa spreading factor
