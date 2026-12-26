@@ -2350,8 +2350,11 @@ Result NetworkService::SendJoinRequest(AddressType manager_address,
     }
 
     // A sponsor relays the request of a joiner the manager cannot hear. A
-    // joiner that hears the manager itself asks it without one.
-    if (IsSponsoredJoin() && HearsManagerDirectly()) {
+    // joiner that hears the manager itself asks it without one, unless the
+    // manager left the round before this one without an answer: it may not
+    // hear this node.
+    if (IsSponsoredJoin() && HearsManagerDirectly() &&
+        unanswered_sponsor_ != network_manager_) {
         LOG_INFO(
             "Manager 0x%04X is in direct range: asking it without sponsor "
             "0x%04X",
@@ -3830,6 +3833,7 @@ void NetworkService::ResetJoinRounds() {
     failed_join_rounds_ = 0;
     uncounted_join_rounds_ = 0;
     avoid_sponsor_ = 0;
+    unanswered_sponsor_ = 0;
     avoid_sponsor_until_ms_.reset();
     round_sponsor_ = 0;
     join_refused_network_id_ = 0;
@@ -4597,6 +4601,7 @@ Result NetworkService::ProcessSyncBeacon(const BaseMessage& message,
         if (selected_sponsor_ == 0) {
             selected_sponsor_ = source;
             round_sponsor_ = source;
+            unanswered_sponsor_ = avoid_sponsor_;
             avoid_sponsor_ = 0;
             avoid_sponsor_until_ms_.reset();
             LOG_INFO(

@@ -109,14 +109,15 @@ class AuthenticatedBeaconServiceTest : public ::testing::Test {
     /// A beacon as the protocol hands it to the service
     BaseMessage Beacon(uint32_t net_time, AddressType manager = kManager,
                        uint8_t hop_count = 0, uint8_t layout_flags = 0) {
-        auto beacon = hop_count == 0
-                          ? SyncBeaconMessage::CreateOriginal(
-                                0xFFFF, manager, kNetworkId, kTotalSlots,
-                                kSlotMs, manager, 0, 4, 3)
-                          : SyncBeaconMessage::CreateForwarded(
-                                0xFFFF, kRelay, kNetworkId, kTotalSlots,
-                                kSlotMs, manager, hop_count, 0, 0, 4);
+        auto beacon = SyncBeaconMessage::CreateOriginal(
+            0xFFFF, manager, kNetworkId, kTotalSlots, kSlotMs, manager, 0, 4,
+            3);
         EXPECT_TRUE(beacon.has_value());
+        // A forwarded copy keeps the node count of the manager's beacon
+        for (uint8_t hop = 0; hop < hop_count; ++hop) {
+            beacon = beacon->CreateForwardedBeacon(kRelay, 0, 0);
+            EXPECT_TRUE(beacon.has_value());
+        }
         beacon->SetVersioned(
             wire::MakeVerFlags(wire::kWireVersion, layout_flags),
             config_.slots.Sanitized().ConfigHash());

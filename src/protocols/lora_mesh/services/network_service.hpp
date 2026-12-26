@@ -2248,6 +2248,8 @@ class NetworkService : public INetworkService {
     AddressType round_sponsor_ = 0;
     /// Sender whose beacons start no round for now (0 = none)
     AddressType avoid_sponsor_ = 0;
+    /// Sender that was avoided when the sponsor of this round was chosen
+    AddressType unanswered_sponsor_ = 0;
     /// Tick count until which avoid_sponsor_ holds, set at its first beacon
     std::optional<uint32_t> avoid_sponsor_until_ms_;
 
