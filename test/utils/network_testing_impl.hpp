@@ -172,6 +172,18 @@ class IRadioReceiver {
     virtual bool CanReceive() const = 0;
 
     /**
+     * @brief Check if the radio has been in receive mode since @p time_ms
+     *
+     * A radio that entered receive mode after the preamble of a frame
+     * cannot receive that frame.
+     *
+     * @param time_ms Virtual time in milliseconds
+     * @return true if the radio was in receive mode at @p time_ms and has
+     *         stayed in it
+     */
+    virtual bool ListeningSince(uint32_t /* time_ms */) const { return true; }
+
+    /**
      * @brief Get current radio state for debugging
      * 
      * @return Current radio state
@@ -351,6 +363,7 @@ class VirtualNetwork {
             static_cast<uint32_t>(src_config.getBandwidth() * 1000),
             src_config.getCodingRate(), src_config.getPreambleLength(), true,
             src_config.getCRC());
+        const uint32_t preamble_ms = PreambleTimeMs(src_config);
         const uint32_t now = GetCurrentTime();
         std::vector<PendingMessage> arrivals;
 
@@ -390,6 +403,7 @@ class VirtualNetwork {
             msg.time_on_air = toa;
             msg.arrival_start = now + GetLinkDelay(source, dest_address);
             msg.delivery_time = msg.arrival_start + toa;
+            msg.preamble_ms = preamble_ms;
             msg.rssi = rssi;
             msg.snr = snr;
             arrivals.push_back(std::move(msg));
@@ -750,6 +764,44 @@ class VirtualNetwork {
         return dropped_message_count_.load();
     }
 
+    /**
+     * @brief Duration of the preamble and sync word of a frame
+     */
+    static uint32_t PreambleTimeMs(const RadioConfig& config) {
+        const double symbol_ms =
+            static_cast<double>(1UL << config.getSpreadingFactor()) /
+            config.getBandwidth();
+        return static_cast<uint32_t>(
+            std::ceil((config.getPreambleLength() + 4.25) * symbol_ms));
+    }
+
+    /**
+     * @brief Whether a radio in receive mode sees a frame arriving now
+     *
+     * A frame is seen from the end of its preamble until its last symbol,
+     * by a radio that was in receive mode before the preamble ended.
+     *
+     * @param address Receiving node
+     * @param listening_since Time the radio entered receive mode
+     * @return true if such a frame is on the air towards @p address
+     */
+    bool IsFrameArriving(uint32_t address, uint32_t listening_since) const {
+        std::lock_guard<std::mutex> lock(pending_messages_mutex_);
+        const uint32_t now = GetCurrentTime();
+        const auto it = arrivals_.find(address);
+        if (it == arrivals_.end()) {
+            return false;
+        }
+        for (const auto& frame : it->second) {
+            const uint32_t detected_at = frame.start + frame.preamble_ms;
+            if (detected_at <= now && now < frame.end &&
+                listening_since <= detected_at) {
+                return true;
+            }
+        }
+        return false;
+    }
+
     void ResetDroppedMessageCount() { dropped_message_count_ = 0; }
 
     /**
@@ -856,6 +908,7 @@ class VirtualNetwork {
         uint32_t time_on_air = 0;    ///< Duration of transmission in ms
         uint32_t arrival_start = 0;  ///< transmission_start + link delay
         uint32_t delivery_time = 0;  ///< arrival_start + time_on_air
+        uint32_t preamble_ms = 0;    ///< Duration of the preamble
         float rssi = 0.0f;
         float snr = 0.0f;
     };
@@ -868,6 +921,7 @@ class VirtualNetwork {
         uint32_t source;
         uint32_t start;
         uint32_t end;
+        uint32_t preamble_ms = 0;  ///< Duration of the preamble
     };
 
     /// How long past its end an air interval is kept for overlap checks
@@ -1012,11 +1066,12 @@ class VirtualNetwork {
         std::lock_guard<std::mutex> lock(pending_messages_mutex_);
         const uint64_t packet_id = ++next_packet_id_;
         transmissions_[source].push_back(
-            AirInterval{packet_id, source, start, start + toa});
+            AirInterval{packet_id, source, start, start + toa, 0});
         for (auto& msg : arrivals) {
             msg.packet_id = packet_id;
-            arrivals_[msg.destination].push_back(AirInterval{
-                packet_id, source, msg.arrival_start, msg.delivery_time});
+            arrivals_[msg.destination].push_back(
+                AirInterval{packet_id, source, msg.arrival_start,
+                            msg.delivery_time, msg.preamble_ms});
             LOG_DEBUG(
                 "[%u ms] - Queued message from 0x%04X to 0x%04X for delivery "
                 "at %u ms (tx_start: %u, toa: %u)",
@@ -1118,7 +1173,8 @@ class VirtualNetwork {
 
         // Drop message if receiver can't accept it — matches real LoRa PHY
         // where packets arriving while the radio is off/busy are lost
-        if (!radio->CanReceive()) {
+        if (!radio->CanReceive() ||
+            !radio->ListeningSince(msg.arrival_start + msg.preamble_ms)) {
             LOG_DEBUG(
                 "[%u ms] Message from 0x%04X dropped at 0x%04X - receiver "
                 "unavailable (state=%d)",
@@ -1446,26 +1502,36 @@ class RadioToNetworkAdapter : public IRadioReceiver {
         EXPECT_CALL(*radio_, ClearActionReceive())
             .WillRepeatedly(testing::Return(Result::Success()));
         EXPECT_CALL(*radio_, Sleep())
-            .WillRepeatedly(
-                testing::DoAll(testing::Invoke([this]() {
-                                   current_radio_state_ =
-                                       loramesher::radio::RadioState::kSleep;
-                               }),
-                               testing::Return(Result::Success())));
+            .WillRepeatedly(testing::DoAll(
+                testing::Invoke([this]() {
+                    SetRadioState(loramesher::radio::RadioState::kSleep);
+                }),
+                testing::Return(Result::Success())));
 
         EXPECT_CALL(*radio_, StartReceive())
-            .WillRepeatedly(
-                testing::DoAll(testing::Invoke([this]() {
-                                   current_radio_state_ =
-                                       loramesher::radio::RadioState::kReceive;
-                               }),
-                               testing::Return(Result::Success())));
+            .WillRepeatedly(testing::DoAll(
+                testing::Invoke([this]() {
+                    SetRadioState(loramesher::radio::RadioState::kReceive);
+                }),
+                testing::Return(Result::Success())));
         EXPECT_CALL(*radio_, Begin(testing::_))
             .WillRepeatedly(testing::DoAll(
                 testing::Invoke([this](const RadioConfig&) {
-                    current_radio_state_ = loramesher::radio::RadioState::kIdle;
+                    SetRadioState(loramesher::radio::RadioState::kIdle);
                 }),
                 testing::Return(Result::Success())));
+
+        EXPECT_CALL(*radio_, getReceiveActivity())
+            .WillRepeatedly(
+                testing::Invoke([this]() -> loramesher::radio::ReceiveActivity {
+                    using loramesher::radio::ReceiveActivity;
+                    if (!reports_receive_activity_) {
+                        return ReceiveActivity::kUnsupported;
+                    }
+                    return network_.IsFrameArriving(address_, receive_since_ms_)
+                               ? ReceiveActivity::kFrame
+                               : ReceiveActivity::kIdle;
+                }));
 
         EXPECT_CALL(*radio_, getState())
             .WillRepeatedly(
@@ -1477,8 +1543,7 @@ class RadioToNetworkAdapter : public IRadioReceiver {
         EXPECT_CALL(*radio_, Send(testing::_, testing::_))
             .WillRepeatedly(testing::Invoke(
                 [this, address](const uint8_t* data, size_t len) -> Result {
-                    current_radio_state_ =
-                        loramesher::radio::RadioState::kTransmit;
+                    SetRadioState(loramesher::radio::RadioState::kTransmit);
 
                     // Convert data to vector for convenience
                     std::vector<uint8_t> packet(data, data + len);
@@ -1488,8 +1553,7 @@ class RadioToNetworkAdapter : public IRadioReceiver {
 
                     // After sending, reset the radio state
                     // to receive mode
-                    current_radio_state_ =
-                        loramesher::radio::RadioState::kReceive;
+                    SetRadioState(loramesher::radio::RadioState::kReceive);
 
                     return Result::Success();
                 }));
@@ -1556,6 +1620,32 @@ class RadioToNetworkAdapter : public IRadioReceiver {
         return current_radio_state_;
     }
 
+    bool ListeningSince(uint32_t time_ms) const override {
+        return current_radio_state_ ==
+                   loramesher::radio::RadioState::kReceive &&
+               receive_since_ms_ <= time_ms;
+    }
+
+    /**
+     * @brief Make the radio answer, or not, whether a frame is arriving
+     *
+     * @param reports False for a radio that cannot tell
+     */
+    void SetReportsReceiveActivity(bool reports) {
+        reports_receive_activity_ = reports;
+    }
+
+    /**
+     * @brief Total time this radio has spent in receive mode, in ms
+     */
+    uint32_t GetReceiveTimeMs() const {
+        uint32_t total = receive_total_ms_;
+        if (current_radio_state_ == loramesher::radio::RadioState::kReceive) {
+            total += network_.GetCurrentTime() - receive_since_ms_;
+        }
+        return total;
+    }
+
     /**
      * @brief Set radio configuration for ToA calculations
      * 
@@ -1570,6 +1660,20 @@ class RadioToNetworkAdapter : public IRadioReceiver {
         float snr;
     };
 
+    /// Change the radio state, keeping the time spent in receive mode
+    void SetRadioState(loramesher::radio::RadioState state) {
+        const bool was_receiving =
+            current_radio_state_ == loramesher::radio::RadioState::kReceive;
+        const bool receives = state == loramesher::radio::RadioState::kReceive;
+        const uint32_t now = network_.GetCurrentTime();
+        if (was_receiving && !receives) {
+            receive_total_ms_ += now - receive_since_ms_;
+        } else if (!was_receiving && receives) {
+            receive_since_ms_ = now;
+        }
+        current_radio_state_ = state;
+    }
+
     radio::test::MockRadio* radio_;
     VirtualNetwork& network_;
     AddressType address_;
@@ -1579,6 +1683,12 @@ class RadioToNetworkAdapter : public IRadioReceiver {
     std::atomic<loramesher::radio::RadioState> current_radio_state_{
         loramesher::radio::RadioState::kIdle};  ///< Track current radio state
     RadioConfig radio_config_;  ///< Radio configuration for ToA calculations
+    /// Virtual time the radio last entered receive mode
+    std::atomic<uint32_t> receive_since_ms_{0};
+    /// Time in receive mode before receive_since_ms_
+    std::atomic<uint32_t> receive_total_ms_{0};
+    /// False for a radio that cannot tell whether a frame is arriving
+    std::atomic<bool> reports_receive_activity_{true};
 };
 
 }  // namespace test

@@ -153,6 +153,12 @@ class DataBandBenchFixture : public RoutingTestFixture,
 
     // --- Network construction ----------------------------------------------
 
+    /// Settings a derived fixture applies to every node Build() creates
+    virtual void CustomizeNodeConfig(LoRaMeshProtocolConfig& /* config */) {}
+
+    /// Radio settings of every node Build() creates
+    virtual RadioConfig NodeRadioConfig() const { return RadioConfig(); }
+
     /**
      * @brief Create @p n nodes (node 0 is the manager) linked by @p edges
      */
@@ -161,7 +167,7 @@ class DataBandBenchFixture : public RoutingTestFixture,
         scenario_ = scenario;
         const BenchVariant variant = GetParam().variant;
         const uint8_t max_hops = max_hops_;
-        auto customizer = [variant, n,
+        auto customizer = [this, variant, n,
                            max_hops](LoRaMeshProtocolConfig& config) {
             if (max_hops != 0) {
                 config.setMaxHops(max_hops);
@@ -172,13 +178,14 @@ class DataBandBenchFixture : public RoutingTestFixture,
             config.setDataBandOrder(variant.interleaved
                                         ? DataBandOrder::INTERLEAVED
                                         : DataBandOrder::ASCENDING);
+            CustomizeNodeConfig(config);
         };
         for (int i = 0; i < n; i++) {
             const AddressType address =
                 static_cast<AddressType>(kBaseAddress + i);
             CreateNode("N" + std::to_string(i), address,
                        i == 0 ? NodeRole::NETWORK_MANAGER : NodeRole::NODE_ONLY,
-                       PinConfig(), RadioConfig(), customizer);
+                       PinConfig(), NodeRadioConfig(), customizer);
             net_.push_back(nodes_.back().get());
         }
         receptions_.assign(n, {});
