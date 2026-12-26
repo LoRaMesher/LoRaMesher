@@ -45,7 +45,9 @@ class MemberManagerChangeTest : public ::testing::Test {
     static constexpr AddressType kHighManager = 0x0A90;
     static constexpr AddressType kMember = 0x0A77;
     static constexpr uint16_t kNetwork = 0xBEEF;
-    static constexpr uint16_t kSlots = 20;
+    // Room for the 20 members of the largest network of these tests: a
+    // beacon that announces more bands than slots is discarded
+    static constexpr uint16_t kSlots = 24;
     static constexpr uint16_t kSlotMs = 1000;
     static constexpr uint32_t kSuperframeMs = kSlots * kSlotMs;
     static constexpr uint8_t kGrantedIndex = 2;
