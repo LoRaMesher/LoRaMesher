@@ -120,7 +120,7 @@ Result SyncBeaconService::SendSyncBeacon(const Context& ctx) {
     LOG_INFO("Queued sync beacon for transmission: %d total slots, %d max hops",
              total_slots, ctx.current_network_depth);
 
-    const SyncBeaconMessage& beacon = sync_beacon_opt.value();
+    const SyncBeaconMessage& beacon = *sync_beacon_opt;
     utils::ManagerCounts counts;
     counts.total_slots = beacon.GetTotalSlots();
     counts.control_slots = beacon.GetNodeCount();
