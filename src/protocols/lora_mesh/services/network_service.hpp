@@ -1291,6 +1291,12 @@ class NetworkService : public INetworkService {
     uint8_t GetJoinRetryCount() const { return join_retry_count_; }
 
     /**
+     * @brief Times this node left its manager for another manager of its
+     *        network and asked it for a new control slot index
+     */
+    uint32_t GetManagerChanges() const { return manager_changes_; }
+
+    /**
      * @brief Expand all sync beacon slots to RX after missed beacons
      *
      * When beacons are missed (e.g., because the node's hop distance changed
@@ -1853,6 +1859,37 @@ class NetworkService : public INetworkService {
     bool YieldsToManagerByNetworkTime(const SyncBeaconMessage& beacon);
 
     /**
+     * @brief Whether a beacon of this node's network names another manager
+     *        than the one this node follows
+     *
+     * A forwarded beacon carries the manager of the original, so a beacon
+     * of the same manager through another parent never matches.
+     */
+    bool NamesAnotherManager(const SyncBeaconMessage& beacon) const;
+
+    /**
+     * @brief Whether this node stays with its manager when a beacon of its
+     *        network names another one
+     *
+     * Two managers of one network are ordered by address and the higher one
+     * yields. A member of the lower one stays with it while its beacons
+     * arrive; once they have been missing for kExpandListeningThreshold
+     * superframes it follows the manager it hears.
+     */
+    bool KeepsManagerAgainst(const SyncBeaconMessage& beacon) const;
+
+    /**
+     * @brief Leave the manager this node follows for the one of a beacon
+     *
+     * The node gives back its control slot index and enters DISCOVERY, so
+     * the beacon starts a normal join: it sends no control or data frame
+     * until the new manager grants it an index. Routes are kept.
+     *
+     * @param beacon Beacon of this node's network under another manager
+     */
+    void LeaveManagerFor(const SyncBeaconMessage& beacon);
+
+    /**
      * @brief Stop managing the network and look for the given manager
      *
      * Enters DISCOVERY without creating a network: the node stops sending
@@ -2050,6 +2087,11 @@ class NetworkService : public INetworkService {
     static constexpr uint32_t kJoinTimeoutSuperframes =
         13;  ///< First superframe plus three attempts at the full window
     uint8_t join_retry_count_ = 0;  ///< Consecutive unanswered join attempts
+    /// Superframes the next join waits before its first request, drawn when
+    /// this node leaves its manager for another one
+    uint8_t rejoin_spread_superframes_ = 0;
+    /// Times this node left its manager for another one of its network
+    uint32_t manager_changes_ = 0;
 
     /// Join rounds a network may refuse or leave unanswered before the node
     /// gives it up. With the pauses of 2 and 4 superframes between them, a

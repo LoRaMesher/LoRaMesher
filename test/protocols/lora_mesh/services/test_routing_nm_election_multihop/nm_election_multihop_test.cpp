@@ -412,8 +412,13 @@ TEST_F(NMElectionMultiHopTests, DistantNodeWaitsForItsRelayToRejoin) {
     Observation obs = BeginObservation(survivors);
     const bool split =
         Observe(survivors, obs, ElectionBudgetMs(obs.superframe_ms, 2), true);
+    // R joins D first when D claims before R is back with W. Once R hears W
+    // it leaves D and asks W for a control slot index, and D yields when one
+    // of the beacons R forwards afterwards falls in a slot in which D
+    // listens: 21 to 53 superframes over seeds 1 to 15 and 42.
+    constexpr uint32_t kRelayObservedSuperframes = 70;
     if (split) {
-        Observe(survivors, obs, kObservedSuperframes * obs.superframe_ms,
+        Observe(survivors, obs, kRelayObservedSuperframes * obs.superframe_ms,
                 false);
     } else {
         Observe(survivors, obs, 6 * obs.superframe_ms, false);
@@ -424,9 +429,8 @@ TEST_F(NMElectionMultiHopTests, DistantNodeWaitsForItsRelayToRejoin) {
     // D claims the network before its relay is back and yields once it
     // hears the beacon of W, forwarded by R. That takes about 4 superframes
     // when R is a member of W again before D claims. When R is still joining
-    // at that moment its join runs into the join timeout first, and D
-    // yields about 27 superframes after its claim.
-    ExpectOneManagerWithin(obs, static_cast<double>(kObservedSuperframes));
+    // at that moment its join runs into the join timeout first.
+    ExpectOneManagerWithin(obs, static_cast<double>(kRelayObservedSuperframes));
 }
 
 // ---------------------------------------------------------------------------

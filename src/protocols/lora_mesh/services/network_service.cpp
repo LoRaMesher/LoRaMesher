@@ -1449,6 +1449,8 @@ Result NetworkService::StartJoining(AddressType /* manager_address */,
     // together come back after different backoffs.
     join_attempt_ = JoinAttempt::kIdle;
     join_backoff_remaining_ = (join_retry_count_ > 0) ? DrawJoinBackoff() : 0;
+    join_backoff_remaining_ += rejoin_spread_superframes_;
+    rejoin_spread_superframes_ = 0;
 
     // Record discovery start time
     joining_start_time_ = GetRTOS().getTickCount();
@@ -4257,6 +4259,22 @@ Result NetworkService::ProcessSyncBeacon(const BaseMessage& message,
         }
     }
 
+    // A control slot index is valid under the manager that granted it. A
+    // member that hears its network under another manager gives the index
+    // back and asks the manager of the beacon for one, like a node that
+    // hears the beacon in DISCOVERY.
+    if (state_ == ProtocolState::NORMAL_OPERATION &&
+        NamesAnotherManager(sync_beacon)) {
+        if (KeepsManagerAgainst(sync_beacon)) {
+            LOG_DEBUG(
+                "Ignoring SYNC_BEACON of manager 0x%04X: this node's manager "
+                "0x%04X outranks it and is still heard",
+                sync_beacon.GetNetworkManager(), network_manager_.load());
+            return Result::Success();
+        }
+        LeaveManagerFor(sync_beacon);
+    }
+
     // Only a beacon of the network this node follows counts as received, so
     // a foreign network nearby does not hide the loss of its own manager
     last_sync_beacon_received_ = current_time;
@@ -5252,6 +5270,7 @@ void NetworkService::ResetNetworkState() {
     }
     selected_sponsor_ = 0;
     my_control_slot_index_ = 0xFF;
+    rejoin_spread_superframes_ = 0;
 
     // Values learned from sync beacons
     current_network_depth_ = 0;
@@ -5516,6 +5535,42 @@ bool NetworkService::YieldsToManagerByNetworkTime(
         default:
             return false;
     }
+}
+
+bool NetworkService::NamesAnotherManager(
+    const SyncBeaconMessage& beacon) const {
+    const AddressType beacon_manager = beacon.GetNetworkManager();
+    return network_manager_ != 0 && beacon_manager != network_manager_ &&
+           beacon_manager != node_address_ && IsUnicastAddress(beacon_manager);
+}
+
+bool NetworkService::KeepsManagerAgainst(
+    const SyncBeaconMessage& beacon) const {
+    // Of two managers of one network the one with the higher address yields,
+    // so its beacons are not followed while the other one is alive
+    return beacon.GetNetworkManager() > network_manager_ &&
+           no_received_sync_beacon_count_ < kExpandListeningThreshold;
+}
+
+void NetworkService::LeaveManagerFor(const SyncBeaconMessage& beacon) {
+    LOG_WARNING(
+        "Network 0x%04X is now managed by 0x%04X (was 0x%04X): giving back "
+        "control slot index %d and joining it",
+        network_id_.load(), beacon.GetNetworkManager(), network_manager_.load(),
+        my_control_slot_index_);
+    my_control_slot_index_ = 0xFF;
+    selected_sponsor_ = 0;
+    manager_changes_++;
+    // Every member of the old manager hears the change within the same
+    // superframe, and the new manager admits kMaxPendingJoins nodes per
+    // superframe: the first request waits a random number of superframes
+    // inside the time the manager needs for all of them
+    const uint32_t window =
+        (static_cast<uint32_t>(beacon_node_count_) + kMaxPendingJoins - 1) /
+        kMaxPendingJoins;
+    rejoin_spread_superframes_ = static_cast<uint8_t>(
+        window > 1 ? GetRTOS().GetRandom() % std::min<uint32_t>(window, 8) : 0);
+    SetState(ProtocolState::DISCOVERY);
 }
 
 void NetworkService::YieldNetworkToManager(AddressType other_manager) {
