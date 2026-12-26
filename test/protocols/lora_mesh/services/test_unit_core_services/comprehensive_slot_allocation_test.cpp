@@ -1939,9 +1939,31 @@ class RoutingLogServiceTest : public ::testing::Test {
     }
 };
 
-TEST_F(RoutingLogServiceTest, ReceivedFrameIsLoggedWithAVerdictPerEntry) {
+TEST_F(RoutingLogServiceTest, ReceivedFrameAtInfoListsNotableEntries) {
     auto service = MakeService(true);
     LogCapture log;
+
+    ASSERT_TRUE(service->ProcessRoutingTableMessage(FrameFromNeighbor(), 5000));
+
+    // The added route is listed, the entry that is this node is not
+    EXPECT_EQ(log.StartingWith("RT_RX"),
+              std::vector<std::string>{
+                  "RT_RX n=2 p=1/1 from=1001 nm=0000 v=7 ci=5 caps=02 ds=3 "
+                  "rq=240 res=ok e=2000:1:2000:180:0:4:01:A"});
+    EXPECT_EQ(log.Count("Received routing table update"), 0u);
+
+    // A frame that only refreshes routes still has its line
+    log.Clear();
+    ASSERT_TRUE(service->ProcessRoutingTableMessage(FrameFromNeighbor(), 6000));
+    EXPECT_EQ(log.StartingWith("RT_RX"),
+              std::vector<std::string>{
+                  "RT_RX n=2 p=1/1 from=1001 nm=0000 v=7 ci=5 caps=02 ds=3 "
+                  "rq=240 res=ok e=-"});
+}
+
+TEST_F(RoutingLogServiceTest, ReceivedFrameAtDebugListsEveryEntry) {
+    auto service = MakeService(true);
+    LogCapture log(LogLevel::kDebug);
 
     ASSERT_TRUE(service->ProcessRoutingTableMessage(FrameFromNeighbor(), 5000));
 
@@ -1963,7 +1985,7 @@ TEST_F(RoutingLogServiceTest, FrameOfAnotherNetworkIsLoggedAsForeign) {
     auto service = MakeService(true);
     service->SetState(ProtocolState::NORMAL_OPERATION);
     service->SetNetworkManager(0x3000);
-    LogCapture log;
+    LogCapture log(LogLevel::kDebug);
 
     ASSERT_TRUE(
         service->ProcessRoutingTableMessage(FrameFromNeighbor(0x4000), 5000));
@@ -1974,6 +1996,16 @@ TEST_F(RoutingLogServiceTest, FrameOfAnotherNetworkIsLoggedAsForeign) {
                   "rq=240 res=foreign "
                   "e=2000:1:2000:180:0:4:01:-,1000:1:1000:250:240:-:00:-"});
     EXPECT_FALSE(service->GetRoutingTable()->IsNodePresent(kRemote));
+
+    // At INFO the line keeps the frame fields and lists no entry
+    LOG.SetLogLevel(LogLevel::kInfo);
+    log.Clear();
+    ASSERT_TRUE(
+        service->ProcessRoutingTableMessage(FrameFromNeighbor(0x4000), 6000));
+    EXPECT_EQ(log.StartingWith("RT_RX"),
+              std::vector<std::string>{
+                  "RT_RX n=2 p=1/1 from=1001 nm=4000 v=7 ci=5 caps=02 ds=3 "
+                  "rq=240 res=foreign e=-"});
 }
 
 TEST_F(RoutingLogServiceTest, SentFrameIsLoggedAfterTheRadioTookIt) {
@@ -2080,7 +2112,7 @@ TEST_F(RoutingLogServiceTest, SwitchOffWritesNoRoutingLine) {
     auto service = MakeService(false);
     service->SetState(ProtocolState::NETWORK_MANAGER);
     service->SetNetworkManager(kLocal);
-    LogCapture log;
+    LogCapture log(LogLevel::kDebug);
 
     service->ProcessRoutingTableMessage(FrameFromNeighbor(kLocal), 5000);
     auto frame = service->CreateRoutingTableMessage(0xFFFF);

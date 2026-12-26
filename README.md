@@ -618,11 +618,11 @@ The library logs WARNING and ERROR lines by default. Lines below `LORAMESHER_LOG
 
 `LORAMESHER_LOG_STACK_MONITOR=1` is the switch for field diagnosis of stack use in a WARNING build: the line reports the stack high-water mark of each library task on ESP32 and is written at INFO level.
 
-At INFO level a node also writes what its routing frames carry and what its routing table holds: `RT_TX` and `RT_RX` list every entry of a routing frame sent or received (the receiver adds what it did with each one), `RT_TABLE` is the routing table, written when its routes change and every 5 minutes, and `NM_COUNTS` is written by the manager when the slot counts it announces change. These lines are on by default at INFO, can be longer than other log lines, and are turned off for a node with `config.setRoutingLog(false)`. Their format and cost are in [docs/ROUTING_LOG.md](docs/ROUTING_LOG.md).
+At INFO level a node also writes what its routing frames carry and what its routing table holds: `RT_TX` lists every entry of a routing frame sent, `RT_RX` lists the entries of a frame received that changed the table or were refused, with what the node did with each one (every entry at DEBUG), `RT_TABLE` is the routing table, written when its routes change and every 5 minutes, and `NM_COUNTS` is written by the manager when the slot counts it announces change. These lines are on by default at INFO, can be longer than other log lines, and are turned off for a node with `config.setRoutingLog(false)`. Their format and cost are in [docs/ROUTING_LOG.md](docs/ROUTING_LOG.md).
 
 ```
 [INFO] [0x1000] RT_TX n=2 p=1/1 to=FFFF nm=1000 v=3 ci=0 caps=00 ds=2 e=1001:1:1001:64:0:1:00,1002:2:1001:64:0:2:00
-[INFO] [0x1001] RT_RX n=2 p=1/1 from=1000 nm=1000 v=3 ci=0 caps=00 ds=2 rq=0 res=ok e=1001:1:1001:64:0:1:00:S,1002:2:1001:64:0:2:00:H
+[INFO] [0x1002] RT_RX n=2 p=1/1 from=1001 nm=1000 v=2 ci=1 caps=00 ds=2 rq=0 res=ok e=1000:1:1000:189:189:0:00:U
 [INFO] [0x1001] RT_TABLE n=2 p=1/1 why=change e=1000:1:1000:A:189:0:00:0,1002:1:1002:A:128:2:00:2
 ```
 

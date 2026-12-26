@@ -23,7 +23,12 @@ Every other number is decimal. A control slot index that is not assigned is
 entry goes at its end, so a tool that reads the fields it knows keeps working.
 
 These lines can be longer than the 127 characters of other log lines. The
-longest possible line is under 640 characters.
+longest possible line is an `RT_RX` with 16 entries, 579 characters without
+the `[INFO] [0x....] ` prefix. The buffer holds 640.
+
+`RT_RX` lists every entry of the frame only when the node logs at DEBUG. At
+INFO it lists the entries that changed the table or were refused, see
+[which entries an RT_RX lists](#which-entries-an-rt_rx-lists).
 
 ## Examples
 
@@ -36,14 +41,26 @@ at `[INFO]`.
 [1018550 ms] [INFO] [0x1000] PKT_TX dst=0xFFFF src=0x1000 type=0x32 size=33
 [1018550 ms] [INFO] [0x1000] RT_TX n=2 p=1/1 to=FFFF nm=1000 v=3 ci=0 caps=00 ds=2 e=1001:1:1001:64:0:1:00,1002:2:1001:64:0:2:00
 [1018622 ms] [INFO] [0x1001] PKT_RX src=0x1000 dst=0xFFFF type=0x32 size=33 rssi=-100.0 snr=0.0
-[1018622 ms] [INFO] [0x1001] RT_RX n=2 p=1/1 from=1000 nm=1000 v=3 ci=0 caps=00 ds=2 rq=0 res=ok e=1001:1:1001:64:0:1:00:S,1002:2:1001:64:0:2:00:H
+[1018622 ms] [INFO] [0x1001] RT_RX n=2 p=1/1 from=1000 nm=1000 v=3 ci=0 caps=00 ds=2 rq=0 res=ok e=-
 [1019049 ms] [INFO] [0x1001] RT_TABLE n=2 p=1/1 why=change e=1000:1:1000:A:189:0:00:0,1002:1:1002:A:128:2:00:2
 [1017050 ms] [INFO] [0x1000] NM_COUNTS slots=18>26 ctrl=2>3 depth=1>2 slot_ms=500>500 why=ctrl_up+depth_up
 ```
 
 Read as: `0x1000` sent a routing frame with two entries. `0x1001` received it
-and used neither: the first entry is `0x1001` itself (`S`), and the second is
-a destination that `0x1000` reaches through `0x1001` (`H`).
+(`n=2`) and nothing in it changed its table or was refused, so the list is
+`e=-`. The same reception on a node that logs at DEBUG shows why:
+
+```
+[1018622 ms] [INFO] [0x1001] RT_RX n=2 p=1/1 from=1000 nm=1000 v=3 ci=0 caps=00 ds=2 rq=0 res=ok e=1001:1:1001:64:0:1:00:S,1002:2:1001:64:0:2:00:H
+```
+
+The first entry is `0x1001` itself (`S`), and the second is a destination
+that `0x1000` reaches through `0x1001` (`H`). A reception that changes the
+table lists the entry at INFO too:
+
+```
+[1019121 ms] [INFO] [0x1002] RT_RX n=2 p=1/1 from=1001 nm=1000 v=2 ci=1 caps=00 ds=2 rq=0 res=ok e=1000:1:1000:189:189:0:00:U
+```
 
 ## RT_TX and RT_RX
 
@@ -54,8 +71,8 @@ RT_RX n=<entries> p=<part>/<parts> from=<src> nm=<manager> v=<version> ci=<index
 
 | Field | Meaning |
 |---|---|
-| `n` | Number of entries in the frame |
-| `p` | Line number and number of lines for this frame. A line holds up to 16 entries, so `p=1/1` unless the frame has more |
+| `n` | Number of entries in the frame, also when `e=` lists fewer |
+| `p` | Line number and number of lines for this frame. A line holds up to 16 listed entries, so `p=1/1` unless more are listed |
 | `to` | Destination of the frame, `FFFF` for a broadcast |
 | `from` | Sender of the frame |
 | `nm` | Network manager the sender follows, `0000` when it has none |
@@ -65,7 +82,7 @@ RT_RX n=<entries> p=<part>/<parts> from=<src> nm=<manager> v=<version> ci=<index
 | `ds` | Data slots of the sender |
 | `rq` | `RT_RX` only: how well the sender says it hears this node, 0 to 255. 0 when the frame has no entry for this node |
 | `res` | `RT_RX` only: what was done with the frame, see below |
-| `e` | The entries, or `-` when there are none |
+| `e` | The listed entries, or `-` when there are none. `RT_TX` lists every entry of the frame. `RT_RX` lists what the log level selects, see below |
 
 An entry is `dest:hops:next:q:rq:ci:caps`, and in `RT_RX` a verdict letter
 follows: `dest:hops:next:q:rq:ci:caps:V`.
@@ -92,22 +109,43 @@ follows: `dest:hops:next:q:rq:ci:caps:V`.
 
 Verdict letters:
 
-| Letter | Meaning | Table changed |
-|---|---|---|
-| `A` | New destination, stored | yes |
-| `U` | The stored route took what the entry offers: next hop, hop count, quality, data slots or capabilities | yes |
-| `F` | Same route as stored, offered by its next hop. Its age was reset | no |
-| `K` | The stored route is at least as good. The entry was not used | no |
-| `W` | The stored route is inactive and needs more frames before it is used again | no |
-| `S` | The destination is the receiver itself | no |
-| `H` | The sender reaches the destination through the receiver (split horizon) | no |
-| `X` | The route would be longer than the hop limit | no |
-| `Z` | Destination 0 or hop count 255 | no |
-| `T` | New destination and no room in the table | no |
-| `-` | Not evaluated, see `res` | no |
+| Letter | Meaning | Table changed | Listed at |
+|---|---|---|---|
+| `A` | New destination, stored | yes | INFO |
+| `U` | The stored route took what the entry offers: next hop, hop count, quality, data slots or capabilities | yes | INFO |
+| `W` | The stored route is inactive and needs more frames before it is used again | no | INFO |
+| `X` | The route would be longer than the hop limit | no | INFO |
+| `Z` | Destination 0 or hop count 255 | no | INFO |
+| `T` | New destination and no room in the table | no | INFO |
+| `F` | Same route as stored, offered by its next hop. Its age was reset | no | DEBUG |
+| `K` | The stored route is at least as good. The entry was not used | no | DEBUG |
+| `S` | The destination is the receiver itself | no | DEBUG |
+| `H` | The sender reaches the destination through the receiver (split horizon) | no | DEBUG |
+| `-` | Not evaluated, see `res` | no | DEBUG |
 
 An entry "offered but not taken" is one with `K`, `W`, `H`, `X`, `Z` or `T`,
 or any entry of a frame with `res=nosrc` or `res=foreign`.
+
+### Which entries an RT_RX lists
+
+One `RT_RX` line is written for every routing frame received, at both
+levels, with all the frame fields and `n`, the number of entries of the
+frame. The level only selects the entries in `e=`:
+
+- At INFO (`LORAMESHER_LOG_LEVEL=1`, or a run-time level of INFO): the
+  entries with `A`, `U`, `W`, `X`, `Z` or `T`. These are the ones that
+  changed the table or that the node refused for a reason that is not the
+  normal state of a settled network. A frame with none of them has `e=-`.
+  So has a frame with `res=nosrc`, `res=foreign` or `res=bad`: its `res`
+  says what happened to all of its entries.
+- At DEBUG (`LORAMESHER_LOG_LEVEL=0` and a run-time level of DEBUG): every
+  entry, which adds `F`, `K`, `S`, `H` and `-`. These repeat in every frame
+  of a settled network.
+
+The line is an INFO line in both cases and its fields do not change. A tool
+that needs every entry of a frame reads the `RT_TX` of the sender, which
+always lists them all. When `e=` holds fewer entries than `n`, the others
+had one of the DEBUG verdicts.
 
 ## RT_TABLE
 
@@ -202,8 +240,8 @@ these lines it needs three additions to its line parser:
   routing frame lists its entries and verdicts.
 - `NM_COUNTS`: a marker on the manager's timeline row.
 
-With `grep`: `grep ' RT_RX ' capture.log | grep ':K\|:W\|:H\|:X\|:T'` lists
-the entries that were offered and not taken, and
+With `grep`: `grep ' RT_RX ' capture.log | grep -v ' e=-'` lists the frames
+that changed a table or had an entry refused, and
 `grep '\[0x1002\] RT_TABLE' capture.log` is the history of one node's table.
 
 ## Cost
@@ -214,7 +252,7 @@ announced last, the two settings): 1.3 kB of flash on an ESP32 and about
 300 bytes of RAM per node for the copy of the routing frame sent last.
 
 At INFO the lines add 4.9 kB of flash on an ESP32 (570883 to 575831 bytes
-for `examples/simple_example`).
+for `examples/simple_example`, measured with every entry listed).
 
 With the lines compiled in and switched off at run time, each place costs one
 test of the switch.
@@ -228,16 +266,20 @@ With the lines on:
 - The entries of a routing frame are copied (10 bytes each) when the frame is
   built. `RT_TX`, `RT_TABLE` and `NM_COUNTS` are written after the radio call
   returned, so they do not delay the start of a transmission. `RT_RX` is
-  written after the frame was processed, where `Received routing table update`
-  is written today.
+  written after the frame was processed. The line
+  `Received routing table update from 0x....` is a DEBUG line, since `RT_RX`
+  carries what it said.
 - Writing to a serial port is what takes time: a line of 450 characters takes
   39 ms at 115200 baud and 5 ms at 921600 baud.
 - Size of the lines, with the `[INFO] [0x....] ` prefix and the line end:
   about 77 characters plus 25 per entry for `RT_TX`, 92 plus 27 per entry for
   `RT_RX`, 51 plus 27 per row for `RT_TABLE`.
 - Example: 16 nodes that all hear each other, every routing frame with all 15
-  entries, a superframe of 38.7 s (93 per hour). A node writes one `RT_TX`
-  (452 bytes) and 15 `RT_RX` (497 bytes each) per superframe, 7.9 kB, which is
-  about 735 kB per hour and 0.7 s of serial time per superframe at 115200
-  baud. A node that hears 4 neighbours writes about 230 kB per hour. The
-  periodic `RT_TABLE` adds 5.5 kB per hour.
+  entries, a superframe of 38.7 s (93 per hour), a settled network. At INFO
+  a node writes one `RT_TX` (452 bytes) and 15 `RT_RX` with `e=-` (95 bytes
+  each) per superframe, 1.9 kB, which is about 175 kB per hour and 0.16 s of
+  serial time per superframe at 115200 baud. A node that hears 4 neighbours
+  writes about 77 kB per hour. The periodic `RT_TABLE` adds 5.5 kB per hour.
+- The same node at DEBUG lists every entry: 15 `RT_RX` of 497 bytes each,
+  7.9 kB per superframe, about 735 kB per hour and 0.7 s of serial time per
+  superframe.

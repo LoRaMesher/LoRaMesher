@@ -403,7 +403,7 @@ Result NetworkService::ProcessRoutingTableMessage(const BaseMessage& message,
         routing_msg.GetSourceAllocatedDataSlots();
     uint8_t source_control_slot_index = routing_msg.GetSourceControlSlotIndex();
 
-    LOG_INFO(
+    LOG_DEBUG(
         "Received routing table update from 0x%04X: version %d, %zu entries at "
         "timestamp %" PRIu32 " (caps: 0x%02X, data_slots: %d)",
         source, table_version, entries.size(), reception_timestamp,

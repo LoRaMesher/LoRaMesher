@@ -40,6 +40,30 @@ enum class RouteVerdict : char {
 };
 
 /**
+ * @brief Whether a verdict changed the table or refused the entry
+ *
+ * Added, updated, waiting, hop limit, invalid and table full are notable.
+ * Refreshed, kept, self, split horizon and not evaluated repeat in every
+ * frame of a settled network and are not.
+ */
+constexpr bool IsNotableVerdict(RouteVerdict verdict) {
+    return verdict == RouteVerdict::kAdded ||
+           verdict == RouteVerdict::kUpdated ||
+           verdict == RouteVerdict::kWaiting ||
+           verdict == RouteVerdict::kHopLimit ||
+           verdict == RouteVerdict::kInvalid ||
+           verdict == RouteVerdict::kTableFull;
+}
+
+/**
+ * @brief Which entries of a received frame an RT_RX line lists
+ */
+enum class RoutingEntryDetail : uint8_t {
+    kAll,     ///< Every entry of the frame
+    kNotable  ///< Only entries whose verdict is notable
+};
+
+/**
  * @brief What a node did with a routing frame as a whole (res= field)
  */
 enum class RoutingFrameResult : uint8_t {
@@ -114,21 +138,36 @@ constexpr size_t RoutingLogParts(size_t total) {
 }
 
 /**
+ * @brief Number of entries the lines of one routing frame list
+ *
+ * @param verdicts One verdict per entry, or nullptr
+ * @param total Number of entries of the frame
+ * @param detail kNotable counts the entries with a notable verdict, none
+ *        when @p verdicts is nullptr
+ */
+size_t RoutingLogListedEntries(const RouteVerdict* verdicts, size_t total,
+                               RoutingEntryDetail detail);
+
+/**
  * @brief Write one RT_TX or RT_RX line
+ *
+ * The n= field is always @p total. With kNotable the e= field can list
+ * fewer entries, and the p= field counts the lines of the listed entries.
  *
  * @param info Frame fields
  * @param entries All entries of the frame
  * @param verdicts One verdict per entry for an RT_RX line, or nullptr
  * @param total Number of entries of the frame
- * @param part Line number, from 0 to RoutingLogParts(total) - 1
+ * @param part Line number, from 0 to the number of parts - 1
  * @param buffer Destination, kRoutingLogLineSize bytes hold any line
  * @param size Size of @p buffer
+ * @param detail Which entries the line lists
  * @return Length of the text, 0 when @p size is too small
  */
-size_t FormatRoutingFrameLine(const RoutingFrameLogInfo& info,
-                              const RoutingTableEntry* entries,
-                              const RouteVerdict* verdicts, size_t total,
-                              size_t part, char* buffer, size_t size);
+size_t FormatRoutingFrameLine(
+    const RoutingFrameLogInfo& info, const RoutingTableEntry* entries,
+    const RouteVerdict* verdicts, size_t total, size_t part, char* buffer,
+    size_t size, RoutingEntryDetail detail = RoutingEntryDetail::kAll);
 
 /**
  * @brief Write one RT_TABLE line
@@ -174,10 +213,26 @@ inline bool RoutingLogCompiledAndVisible() {
 }
 
 /**
+ * @brief Which entries an RT_RX line lists at the current log level
+ *
+ * Every entry when DEBUG lines are compiled in and shown, the notable ones
+ * otherwise.
+ */
+inline RoutingEntryDetail ReceivedRoutingEntryDetail() {
+#if LORAMESHER_LOG_LEVEL <= 0
+    return LOG.IsEnabled(LogLevel::kDebug) ? RoutingEntryDetail::kAll
+                                           : RoutingEntryDetail::kNotable;
+#else
+    return RoutingEntryDetail::kNotable;
+#endif
+}
+
+/**
  * @brief Write the RT_TX or RT_RX lines of one routing frame to the log
  *
- * Does nothing when RoutingLogCompiledAndVisible() is false. Does not
- * allocate.
+ * An RT_TX lists every entry. An RT_RX lists what
+ * ReceivedRoutingEntryDetail() selects. Does nothing when
+ * RoutingLogCompiledAndVisible() is false. Does not allocate.
  */
 void LogRoutingFrame(const RoutingFrameLogInfo& info,
                      const RoutingTableEntry* entries,

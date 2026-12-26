@@ -2719,7 +2719,8 @@ TEST_F(RoutingTableUnitTest, RoutingLogLinesAreWrittenWithoutAllocating) {
     auto handler = std::make_unique<RoutingLineCounter>();
     auto* lines = handler.get();
     std::unique_ptr<LogHandler> previous = LOG.SetHandler(std::move(handler));
-    LOG.SetLogLevel(LogLevel::kInfo);
+    // DEBUG, so that the RT_RX lines list all the refreshed entries
+    LOG.SetLogLevel(LogLevel::kDebug);
 
     std::vector<RoutingTableEntry> entries;
     for (uint16_t i = 0; i < 20; ++i) {

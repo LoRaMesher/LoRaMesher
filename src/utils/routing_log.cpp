@@ -93,14 +93,25 @@ const char* ResultText(RoutingFrameResult result) {
     }
 }
 
-/// Writes " n=<total> p=<part>/<parts>".
-void WriteCountAndPart(LineWriter& out, size_t total, size_t part) {
+/// Writes " n=<total> p=<part>/<parts>", the parts being those of
+/// @p listed entries.
+void WriteCountAndPart(LineWriter& out, size_t total, size_t listed,
+                       size_t part) {
     out.Text(" n=");
     out.Dec(static_cast<uint32_t>(total));
     out.Text(" p=");
     out.Dec(static_cast<uint32_t>(part + 1));
     out.Char('/');
-    out.Dec(static_cast<uint32_t>(RoutingLogParts(total)));
+    out.Dec(static_cast<uint32_t>(RoutingLogParts(listed)));
+}
+
+/// Whether entry @p index of a frame is listed with @p detail.
+bool IsListed(const RouteVerdict* verdicts, size_t index,
+              RoutingEntryDetail detail) {
+    if (detail == RoutingEntryDetail::kAll) {
+        return true;
+    }
+    return verdicts != nullptr && IsNotableVerdict(verdicts[index]);
 }
 
 /// Writes "<name><old>><new>", for example " ctrl=3>4".
@@ -118,17 +129,32 @@ void WriteChange(LineWriter& out, const char* name, uint32_t previous,
 
 }  // namespace
 
+size_t RoutingLogListedEntries(const RouteVerdict* verdicts, size_t total,
+                               RoutingEntryDetail detail) {
+    size_t listed = 0;
+    for (size_t i = 0; i < total; ++i) {
+        if (IsListed(verdicts, i, detail)) {
+            ++listed;
+        }
+    }
+    return listed;
+}
+
 size_t FormatRoutingFrameLine(const RoutingFrameLogInfo& info,
                               const RoutingTableEntry* entries,
                               const RouteVerdict* verdicts, size_t total,
-                              size_t part, char* buffer, size_t size) {
+                              size_t part, char* buffer, size_t size,
+                              RoutingEntryDetail detail) {
     if (buffer == nullptr || size == 0) {
         return 0;
     }
     LineWriter out(buffer, size);
+    const size_t listed =
+        entries == nullptr ? 0
+                           : RoutingLogListedEntries(verdicts, total, detail);
 
     out.Text(info.received ? "RT_RX" : "RT_TX");
-    WriteCountAndPart(out, total, part);
+    WriteCountAndPart(out, total, listed, part);
     out.Text(info.received ? " from=" : " to=");
     out.Hex(info.peer, 4);
     out.Text(" nm=");
@@ -149,16 +175,24 @@ size_t FormatRoutingFrameLine(const RoutingFrameLogInfo& info,
     }
     out.Text(" e=");
 
+    // Position among the listed entries of the first one of this line and
+    // of the one after its last
     const size_t first = part * kRoutingLogEntriesPerLine;
-    const size_t last =
-        std::min(total, first + kRoutingLogEntriesPerLine);  // exclusive
-    if (entries == nullptr || first >= last) {
+    const size_t last = std::min(listed, first + kRoutingLogEntriesPerLine);
+    if (first >= last) {
         out.Char('-');
         return out.Finish(buffer);
     }
-    for (size_t i = first; i < last; ++i) {
+    size_t position = 0;
+    for (size_t i = 0; i < total && position < last; ++i) {
+        if (!IsListed(verdicts, i, detail)) {
+            continue;
+        }
+        if (position++ < first) {
+            continue;
+        }
         const RoutingTableEntry& entry = entries[i];
-        if (i != first) {
+        if (position - 1 != first) {
             out.Char(',');
         }
         out.Hex(entry.destination, 4);
@@ -193,7 +227,7 @@ size_t FormatRoutingTableLine(const RoutingTableLogRow* rows, size_t row_count,
     LineWriter out(buffer, size);
 
     out.Text("RT_TABLE");
-    WriteCountAndPart(out, total, part);
+    WriteCountAndPart(out, total, total, part);
     out.Text(periodic ? " why=timer" : " why=change");
     out.Text(" e=");
     if (rows == nullptr || row_count == 0) {
@@ -276,11 +310,15 @@ void LogRoutingFrame(const RoutingFrameLogInfo& info,
     if (!LOG.IsEnabled(LogLevel::kInfo)) {
         return;
     }
+    const RoutingEntryDetail detail =
+        info.received ? ReceivedRoutingEntryDetail() : RoutingEntryDetail::kAll;
     char line[kRoutingLogLineSize];
-    const size_t parts = RoutingLogParts(total);
+    const size_t parts = RoutingLogParts(
+        entries == nullptr ? 0
+                           : RoutingLogListedEntries(verdicts, total, detail));
     for (size_t part = 0; part < parts; ++part) {
         if (FormatRoutingFrameLine(info, entries, verdicts, total, part, line,
-                                   sizeof(line)) > 0) {
+                                   sizeof(line), detail) > 0) {
             LOG.LogRaw(LogLevel::kInfo, line);
         }
     }

@@ -133,6 +133,97 @@ TEST(RoutingLogFormatTest,
               "rq=240 res=foreign e=1002:1:1002:9:8:7:00:-");
 }
 
+TEST(RoutingLogFormatTest, NotableVerdictsAreThoseThatChangeOrRefuse) {
+    for (RouteVerdict verdict :
+         {RouteVerdict::kAdded, RouteVerdict::kUpdated, RouteVerdict::kWaiting,
+          RouteVerdict::kHopLimit, RouteVerdict::kInvalid,
+          RouteVerdict::kTableFull}) {
+        EXPECT_TRUE(utils::IsNotableVerdict(verdict))
+            << static_cast<char>(verdict);
+    }
+    for (RouteVerdict verdict :
+         {RouteVerdict::kRefreshed, RouteVerdict::kKept, RouteVerdict::kSelf,
+          RouteVerdict::kSplitHorizon, RouteVerdict::kNotEvaluated}) {
+        EXPECT_FALSE(utils::IsNotableVerdict(verdict))
+            << static_cast<char>(verdict);
+    }
+}
+
+TEST(RoutingLogFormatTest, NotableDetailListsOnlyNotableEntries) {
+    const std::vector<RoutingTableEntry> entries = ThreeEntries();
+    const std::vector<RouteVerdict> verdicts = {
+        RouteVerdict::kKept, RouteVerdict::kUpdated, RouteVerdict::kSelf};
+    char line[utils::kRoutingLogLineSize];
+    utils::FormatRoutingFrameLine(
+        ReceivedInfo(), entries.data(), verdicts.data(), entries.size(), 0,
+        line, sizeof(line), utils::RoutingEntryDetail::kNotable);
+    // n= is the size of the frame, e= holds the one entry that changed
+    EXPECT_STREQ(line,
+                 "RT_RX n=3 p=1/1 from=3428 nm=6464 v=12 ci=3 caps=00 ds=2 "
+                 "rq=240 res=ok e=77A4:1:77A4:255:240:1:00:U");
+}
+
+TEST(RoutingLogFormatTest, NotableDetailWithNothingNotableHasADash) {
+    const std::vector<RoutingTableEntry> entries = ThreeEntries();
+    const std::vector<RouteVerdict> verdicts = {RouteVerdict::kRefreshed,
+                                                RouteVerdict::kSplitHorizon,
+                                                RouteVerdict::kSelf};
+    char line[utils::kRoutingLogLineSize];
+    utils::FormatRoutingFrameLine(
+        ReceivedInfo(), entries.data(), verdicts.data(), entries.size(), 0,
+        line, sizeof(line), utils::RoutingEntryDetail::kNotable);
+    EXPECT_STREQ(line,
+                 "RT_RX n=3 p=1/1 from=3428 nm=6464 v=12 ci=3 caps=00 ds=2 "
+                 "rq=240 res=ok e=-");
+
+    // Without verdicts no entry is notable
+    utils::FormatRoutingFrameLine(ReceivedInfo(), entries.data(), nullptr,
+                                  entries.size(), 0, line, sizeof(line),
+                                  utils::RoutingEntryDetail::kNotable);
+    EXPECT_STREQ(line,
+                 "RT_RX n=3 p=1/1 from=3428 nm=6464 v=12 ci=3 caps=00 ds=2 "
+                 "rq=240 res=ok e=-");
+}
+
+TEST(RoutingLogFormatTest, NotableDetailSplitsOnTheListedEntries) {
+    std::vector<RoutingTableEntry> entries;
+    std::vector<RouteVerdict> verdicts;
+    for (uint16_t i = 0; i < 24; ++i) {
+        entries.push_back(Entry(static_cast<AddressType>(0x2000 + i), 2, 0x1001,
+                                100, 0, static_cast<uint8_t>(i), 0));
+        // Entries 0, 4, 8, 12, 16 and 20 only refresh a route
+        verdicts.push_back(i % 4 == 0 ? RouteVerdict::kRefreshed
+                                      : RouteVerdict::kAdded);
+    }
+    const auto detail = utils::RoutingEntryDetail::kNotable;
+    ASSERT_EQ(utils::RoutingLogListedEntries(verdicts.data(), 24, detail), 18u);
+    ASSERT_EQ(utils::RoutingLogListedEntries(verdicts.data(), 24,
+                                             utils::RoutingEntryDetail::kAll),
+              24u);
+
+    char line[utils::kRoutingLogLineSize];
+    utils::FormatRoutingFrameLine(ReceivedInfo(), entries.data(),
+                                  verdicts.data(), 24, 0, line, sizeof(line),
+                                  detail);
+    const std::string first = line;
+    utils::FormatRoutingFrameLine(ReceivedInfo(), entries.data(),
+                                  verdicts.data(), 24, 1, line, sizeof(line),
+                                  detail);
+    const std::string second = line;
+
+    EXPECT_EQ(first.substr(0, 17), "RT_RX n=24 p=1/2 ");
+    EXPECT_EQ(second.substr(0, 17), "RT_RX n=24 p=2/2 ");
+    EXPECT_EQ(std::count(first.begin(), first.end(), ','), 15);
+    EXPECT_EQ(std::count(second.begin(), second.end(), ','), 1);
+    EXPECT_NE(first.find(" e=2001:2:1001:100:0:1:00:A,2002:"),
+              std::string::npos);
+    EXPECT_EQ(first.find("2004:"), std::string::npos);
+    // The 16 listed entries of the first line end at entry 21
+    EXPECT_EQ(first.substr(first.size() - 25), "2015:2:1001:100:0:21:00:A");
+    EXPECT_EQ(second.substr(second.find(" e=")),
+              " e=2016:2:1001:100:0:22:00:A,2017:2:1001:100:0:23:00:A");
+}
+
 TEST(RoutingLogFormatTest, FrameWithoutEntriesHasADash) {
     RoutingFrameLogInfo info = SentInfo();
     info.control_slot_index = 0xFF;
