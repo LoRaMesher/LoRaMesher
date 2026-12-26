@@ -9,23 +9,28 @@ checked by the Lean kernel.
 ## Coverage
 
 <!-- coverage:begin (written by tools/coverage.py, do not edit by hand) -->
-**Model coverage: 42% of functions mirrored (280 of 666), 1381 theorems**
+**Model coverage: 27% of functions mirrored (276 of 1011), 1618 theorems**
 
 | Measure | Value |
 |---|---|
-| Non-trivial C++ functions that have a Lean mirror | 280 of 666 (42 %) |
-| Mirrored functions with at least one theorem about their mirror | 238 of 280 (85 % of the mirrored, 36 % of all) |
+| Non-trivial C++ functions that have a Lean mirror | 276 of 1011 (27 %) |
+| Mirrored functions with at least one theorem about their mirror | 234 of 276 (85 % of the mirrored, 23 % of all) |
 | Protocol questions of the checklist (14) | 8 any size, 4 bounded, 1 examples, 1 not modelled |
-| Theorems in the model | 1381 in 117 files |
+| Theorems in the model | 1618 in 131 files |
 
 These numbers count functions that have a model. They do not say that the model is
-faithful, and a theorem is a statement about the model. Details, per component and per
+faithful, and a theorem is a statement about the model. The mirrors were written against
+an earlier firmware. What the model does not have, and the details per component and per
 file: [COVERAGE.md](COVERAGE.md).
 <!-- coverage:end -->
 
 ## Components
 
-Seven folders mirror the firmware as it is.
+Seven folders mirror the firmware as it was on 22 December 2026 (commit `6f8ef0a`). The
+firmware has changed since. [COVERAGE.md](COVERAGE.md) says, per area, what the model has and
+what it does not have. It does not have today's routing frame (sequence, refresh entries),
+the wire version 2 beacon bytes, the position groups of the sync beacon, the partition heal
+order, the duty hold, the open superframe or the listening after missed sync beacons.
 
 | Folder | Component | C++ mirrored |
 |---|---|---|
@@ -55,6 +60,12 @@ Six folders are design studies built on top of them.
 | `LoRaMesher/Formation` | the cold start: how a network forms today, where two networks appear, and a "hail and defer" design | `Fsm`, `Election`, `Merge` |
 | `LoRaMesher/Merge` | two networks that meet: what the firmware does with foreign frames today, when one network hears the other, which network survives, a handshake and a timed switch | `Basic`, `Slots`, `Election` |
 
+One folder is a hand model of the mode with a network key.
+
+| Folder | Content | Builds on |
+|---|---|---|
+| `LoRaMesher/Security` | frame protection: tag input, seal and open, keystream separation, network time, the time gate of a slot, the join challenge, the timing proof and its bound, the composition of one manager with its members. AES and CMAC are abstract functions. It has no `-- mirrors:` line and was written against the wire version 1 beacon | `Codec`, `Config`, `Slots` |
+
 `LoRaSpec/Airtime.lean` is the exact Semtech time on air formula that the timing model
 compares the firmware against.
 
@@ -68,7 +79,10 @@ compares the firmware against.
 - `gain_<name>`: a proven gain of a proposed improvement.
 - `safe_<name>`, `risk_<name>`, `cost_<name>`: in the design studies, what a proposed change
   keeps, what it can break and what it costs.
-- every other theorem is a property proven for the model of the firmware as it is.
+- every other theorem is a property proven for the model.
+
+Say "proved on the model" when you quote a result. No theorem here says that the firmware is
+verified, correct or secure.
 
 A line `-- mirrors: src/<file>::<Class>::<Function>` above a definition names the C++ function
 the definition mirrors. [tools/coverage.py](tools/coverage.py) reads these lines.
@@ -236,8 +250,11 @@ both when `formal/` or `src/` changes.
 
 The build prints no warning. No `sorry`, no `native_decide`, no added axiom: each component
 has an `Audit.lean` that fails the build or prints the axioms when a declaration depends on
-anything other than `propext`, `Classical.choice` and `Quot.sound`. A full build takes
-9 to 14 minutes on a laptop. The slow parts are `LoRaMesher/Timing/Airtime.lean` (the kernel checks
+anything other than `propext`, `Classical.choice` and `Quot.sound`. A `sorry` does not stop
+`lake build`: it prints a warning, and the workflow fails on any warning. A proof that does
+not check stops the build. A full build of the 268 modules takes 9 to 14 minutes on a laptop
+without the `Security` folder, and took 19 minutes with it on a laptop that ran a C++ test
+tier at the same time. The slow parts are `LoRaMesher/Timing/Airtime.lean` (the kernel checks
 18,432 radio settings) and the grid checks of `LoRaMesher/Config`.
 
 ## Limits

@@ -10,7 +10,7 @@ import LoRaMesher.Reliab.Cache
 namespace LoRaMesher.Reliab
 
 -- mirrors: src/protocols/lora_mesh/services/network_service.cpp::NetworkService::ProcessDataMessage
--- mirrors: src/protocols/lora_mesh/services/network_service.cpp::NetworkService::ForwardDataMessage
+-- mirrors: src/protocols/lora_mesh/services/network_service.cpp::NetworkService::ForwardDataFrame
 -- mirrors: src/types/messages/loramesher/broadcast_message.cpp::BroadcastMessage::CreateForwarded
 -- mirrors: src/types/messages/loramesher/data_message.cpp::DataMessage::CreateForwarded
 -- mirrors: src/types/messages/loramesher/group_message.cpp::GroupMessage::CreateForwarded
@@ -75,7 +75,7 @@ inductive Action where
 
 -- mirrors: src/protocols/lora_mesh/services/network_service.cpp::NetworkService::FindNextHop
 -- mirrors: src/protocols/lora_mesh/services/network_service.cpp::NetworkService::ProcessDataMessage
--- mirrors: src/protocols/lora_mesh/services/network_service.cpp::NetworkService::ForwardDataMessage
+-- mirrors: src/protocols/lora_mesh/services/network_service.cpp::NetworkService::ForwardDataFrame
 /-- `ProcessDataMessage` (network_service.cpp:2296-2380) with
     `ForwardDataMessage` (2382-2426). `cached` is `message_cache_.Contains(
     source, seq)`, `route` is `FindNextHop(destination)` (0 when none). -/

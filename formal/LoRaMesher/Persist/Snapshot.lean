@@ -13,12 +13,15 @@ namespace LoRaMesher.Persist
 
 /-! ## Address classes -/
 
--- mirrors: src/types/storage/snapshot_codec.cpp::IsUnicast
-/-- `IsUnicast` of `snapshot_codec.cpp:21-23` (file-local helper): every
-address except 0 and broadcast. It accepts the group range. -/
+/-- `IsUnicast` of `snapshot_codec.cpp` as it was when this model was written
+(file-local helper): every address except 0 and broadcast. It accepts the
+group range. The firmware no longer has this helper: the codec now calls
+`IsUnicastAddress`, so what is stated with `isUnicastCodec` is about the
+earlier codec. -/
 def isUnicastCodec (a : UInt16) : Bool := a != 0 && a != 0xFFFF
 
-/-- `IsUnicastAddress` (`src/types/messages/base_header.hpp:47-49`): the
+-- mirrors: src/types/messages/base_header.hpp::IsUnicastAddress
+/-- `IsUnicastAddress` (`src/types/messages/base_header.hpp`): the
 unicast range `[0x0001, 0x7FFF]`. -/
 def isUnicastAddress (a : UInt16) : Bool := decide (1 ≤ a) && decide (a ≤ 0x7FFF)
 

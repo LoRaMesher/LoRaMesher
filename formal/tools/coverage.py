@@ -84,6 +84,7 @@ SCOPE = [
     ("src/types/storage/", "Persistence, power, address"),
     ("src/utils/address_generator", "Persistence, power, address"),
     ("src/types/configurations/", "Configuration"),
+    ("src/security/", "Security (frames with a network key)"),
     ("src/utils/lora_airtime.hpp", "Time and air time helpers"),
     ("src/utils/time_utils.hpp", "Time and air time helpers"),
     ("src/protocols/lora_mesh/", "Protocol core"),
@@ -101,6 +102,7 @@ COMPONENT_ORDER = [
     "Wire formats",
     "Persistence, power, address",
     "Configuration",
+    "Security (frames with a network key)",
     "Time and air time helpers",
     "Other protocol code and public API",
 ]
@@ -108,6 +110,9 @@ EXTENSIONS = (".cpp", ".hpp", ".h")
 README_BEGIN = "<!-- coverage:begin (written by tools/coverage.py, do not edit by hand) -->"
 README_END = "<!-- coverage:end -->"
 STATUSES = ["any size", "bounded", "examples", "not modelled"]
+# Hand-written page that says which firmware the model was written against
+# and what it does not have. It is copied into COVERAGE.md as it is.
+MODEL_STATE = "tools/model_state.md"
 
 
 class CoverageError(Exception):
@@ -821,7 +826,8 @@ def readme_block(s) -> str:
         "| Theorems in the model | %d in %d files |" % (t["lean_theorems"], t["lean_files"]),
         "",
         "These numbers count functions that have a model. They do not say that the model is",
-        "faithful, and a theorem is a statement about the model. Details, per component and per",
+        "faithful, and a theorem is a statement about the model. The mirrors were written against",
+        "an earlier firmware. What the model does not have, and the details per component and per",
         "file: [COVERAGE.md](COVERAGE.md).",
         README_END,
     ]
@@ -835,7 +841,7 @@ def table(header, rows):
     return out
 
 
-def coverage_md(s) -> str:
+def coverage_md(s, model_state: str = "") -> str:
     t = s["totals"]
     st = s["properties"]["by_status"]
     L = []
@@ -863,6 +869,9 @@ def coverage_md(s) -> str:
     A("They do not measure how correct the firmware is, and a high number is no proof that the")
     A("firmware has no defects.")
     A("")
+    if model_state:
+        L.extend(model_state.rstrip("\n").split("\n"))
+        A("")
     A("## The three numbers")
     A("")
     L.extend(table(["Measure", "Value"], [
@@ -999,8 +1008,10 @@ def main(argv=None) -> int:
                         f["operators"], f["trivial"] or "non-trivial"))
             return 0
         s = summarise(*build(args.src, args.formal))
+        state_path = args.formal / MODEL_STATE
+        model_state = read_norm(state_path) if state_path.exists() else ""
         outputs = {
-            args.formal / "COVERAGE.md": coverage_md(s),
+            args.formal / "COVERAGE.md": coverage_md(s, model_state),
             args.formal / "coverage.json": json.dumps(s, indent=1, ensure_ascii=False) + "\n",
         }
         readme = args.formal / "README.md"

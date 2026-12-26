@@ -16,6 +16,7 @@
   "src/protocols/lora_mesh/services/sync_beacon_service",
   "src/protocols/lora_mesh_protocol",
   "src/protocols/reliability/",
+  "src/security/",
   "src/types/",
   "src/types/configurations/",
   "src/types/messages/",
@@ -37,21 +38,21 @@
   "non_trivial": "not a constructor, destructor, operator or test hook, and the body has a branch, an operator or more than one statement"
  },
  "totals": {
-  "function_bodies": 1221,
-  "trivial": 555,
-  "non_trivial": 666,
-  "mirrored": 280,
-  "mirrored_percent": 42,
+  "function_bodies": 1833,
+  "trivial": 822,
+  "non_trivial": 1011,
+  "mirrored": 276,
+  "mirrored_percent": 27,
   "mirrored_only_in_part": 29,
-  "mirrored_with_theorem": 238,
+  "mirrored_with_theorem": 234,
   "mirrored_with_theorem_percent_of_mirrored": 85,
-  "mirrored_with_theorem_percent_of_all": 36,
-  "trivial_functions_with_a_mirror": 6,
+  "mirrored_with_theorem_percent_of_all": 23,
+  "trivial_functions_with_a_mirror": 10,
   "mirror_tags": 366,
   "tagged_definitions": 296,
-  "lean_theorems": 1381,
-  "lean_definitions": 1157,
-  "lean_files": 117
+  "lean_theorems": 1618,
+  "lean_definitions": 1373,
+  "lean_files": 131
  },
  "properties": {
   "by_status": {
@@ -207,78 +208,96 @@
  },
  "components": {
   "Protocol core": {
-   "functions": 150,
+   "functions": 263,
    "mirrored": 56,
    "with_theorem": 52,
-   "trivial": 91
+   "trivial": 123
   },
   "Routing": {
-   "functions": 65,
-   "mirrored": 32,
-   "with_theorem": 15,
-   "trivial": 27
+   "functions": 102,
+   "mirrored": 31,
+   "with_theorem": 14,
+   "trivial": 36
   },
   "Slots and superframe": {
-   "functions": 83,
+   "functions": 95,
    "mirrored": 33,
    "with_theorem": 26,
-   "trivial": 39
+   "trivial": 41
   },
   "Reliability and queues": {
-   "functions": 81,
+   "functions": 89,
    "mirrored": 26,
    "with_theorem": 23,
-   "trivial": 14
+   "trivial": 19
   },
   "Wire formats": {
-   "functions": 146,
-   "mirrored": 87,
-   "with_theorem": 82,
-   "trivial": 172
+   "functions": 165,
+   "mirrored": 85,
+   "with_theorem": 80,
+   "trivial": 199
   },
   "Persistence, power, address": {
-   "functions": 54,
-   "mirrored": 36,
-   "with_theorem": 31,
-   "trivial": 24
+   "functions": 55,
+   "mirrored": 35,
+   "with_theorem": 30,
+   "trivial": 28
   },
   "Configuration": {
-   "functions": 34,
+   "functions": 41,
    "mirrored": 4,
    "with_theorem": 3,
-   "trivial": 120
+   "trivial": 156
+  },
+  "Security (frames with a network key)": {
+   "functions": 141,
+   "mirrored": 0,
+   "with_theorem": 0,
+   "trivial": 121
   },
   "Time and air time helpers": {
-   "functions": 4,
+   "functions": 8,
    "mirrored": 4,
    "with_theorem": 4,
    "trivial": 0
   },
   "Other protocol code and public API": {
-   "functions": 49,
+   "functions": 52,
    "mirrored": 2,
    "with_theorem": 2,
-   "trivial": 68
+   "trivial": 99
   }
  },
  "files": {
   "src/loramesher.cpp": {
-   "functions": 22,
+   "functions": 25,
    "mirrored": 2,
    "with_theorem": 2,
-   "trivial": 23
+   "trivial": 32
   },
-  "src/protocols/lora_mesh/interfaces/i_routing_table.hpp": {
+  "src/protocols/lora_mesh/interfaces/i_message_queue_service.hpp": {
    "functions": 0,
    "mirrored": 0,
    "with_theorem": 0,
-   "trivial": 1
+   "trivial": 3
+  },
+  "src/protocols/lora_mesh/interfaces/i_routing_table.hpp": {
+   "functions": 1,
+   "mirrored": 0,
+   "with_theorem": 0,
+   "trivial": 6
+  },
+  "src/protocols/lora_mesh/routing/broadcast_slice_layout.hpp": {
+   "functions": 1,
+   "mirrored": 0,
+   "with_theorem": 0,
+   "trivial": 0
   },
   "src/protocols/lora_mesh/routing/distance_vector_routing_table.cpp": {
-   "functions": 35,
-   "mirrored": 15,
-   "with_theorem": 9,
-   "trivial": 8
+   "functions": 70,
+   "mirrored": 14,
+   "with_theorem": 8,
+   "trivial": 12
   },
   "src/protocols/lora_mesh/routing/distance_vector_routing_table.hpp": {
    "functions": 0,
@@ -292,56 +311,68 @@
    "with_theorem": 0,
    "trivial": 1
   },
-  "src/protocols/lora_mesh/services/message_cache.hpp": {
-   "functions": 9,
-   "mirrored": 7,
-   "with_theorem": 6,
-   "trivial": 2
-  },
-  "src/protocols/lora_mesh/services/message_queue_service.cpp": {
-   "functions": 11,
-   "mirrored": 2,
-   "with_theorem": 2,
-   "trivial": 2
-  },
-  "src/protocols/lora_mesh/services/network_service.cpp": {
-   "functions": 93,
-   "mirrored": 45,
-   "with_theorem": 41,
-   "trivial": 44
-  },
-  "src/protocols/lora_mesh/services/network_service.hpp": {
-   "functions": 3,
+  "src/protocols/lora_mesh/services/manager_rank.hpp": {
+   "functions": 2,
    "mirrored": 0,
    "with_theorem": 0,
-   "trivial": 18
+   "trivial": 0
   },
-  "src/protocols/lora_mesh/services/reliable_messaging.cpp": {
-   "functions": 34,
-   "mirrored": 5,
-   "with_theorem": 5,
-   "trivial": 6
-  },
-  "src/protocols/lora_mesh/services/slot_scheduler.cpp": {
-   "functions": 16,
-   "mirrored": 6,
+  "src/protocols/lora_mesh/services/message_cache.hpp": {
+   "functions": 10,
+   "mirrored": 7,
    "with_theorem": 6,
    "trivial": 4
   },
+  "src/protocols/lora_mesh/services/message_queue_service.cpp": {
+   "functions": 15,
+   "mirrored": 2,
+   "with_theorem": 2,
+   "trivial": 3
+  },
+  "src/protocols/lora_mesh/services/network_service.cpp": {
+   "functions": 149,
+   "mirrored": 45,
+   "with_theorem": 41,
+   "trivial": 47
+  },
+  "src/protocols/lora_mesh/services/network_service.hpp": {
+   "functions": 5,
+   "mirrored": 0,
+   "with_theorem": 0,
+   "trivial": 34
+  },
+  "src/protocols/lora_mesh/services/reliable_messaging.cpp": {
+   "functions": 37,
+   "mirrored": 5,
+   "with_theorem": 5,
+   "trivial": 8
+  },
+  "src/protocols/lora_mesh/services/slot_plan.cpp": {
+   "functions": 10,
+   "mirrored": 0,
+   "with_theorem": 0,
+   "trivial": 0
+  },
+  "src/protocols/lora_mesh/services/slot_scheduler.cpp": {
+   "functions": 23,
+   "mirrored": 6,
+   "with_theorem": 6,
+   "trivial": 5
+  },
   "src/protocols/lora_mesh/services/slot_scheduler.hpp": {
-   "functions": 0,
+   "functions": 2,
    "mirrored": 0,
    "with_theorem": 0,
    "trivial": 2
   },
   "src/protocols/lora_mesh/services/slot_tx_budget.hpp": {
-   "functions": 1,
+   "functions": 2,
    "mirrored": 1,
    "with_theorem": 1,
    "trivial": 0
   },
   "src/protocols/lora_mesh/services/subslot_scheduler.cpp": {
-   "functions": 4,
+   "functions": 5,
    "mirrored": 1,
    "with_theorem": 1,
    "trivial": 0
@@ -356,31 +387,37 @@
    "functions": 0,
    "mirrored": 0,
    "with_theorem": 0,
-   "trivial": 15
+   "trivial": 16
+  },
+  "src/protocols/lora_mesh/services/sync_beacon_position.cpp": {
+   "functions": 7,
+   "mirrored": 0,
+   "with_theorem": 0,
+   "trivial": 0
   },
   "src/protocols/lora_mesh/services/sync_beacon_service.cpp": {
-   "functions": 4,
+   "functions": 5,
    "mirrored": 4,
    "with_theorem": 4,
    "trivial": 1
   },
+  "src/protocols/lora_mesh/services/timing_renewal_schedule.hpp": {
+   "functions": 5,
+   "mirrored": 0,
+   "with_theorem": 0,
+   "trivial": 1
+  },
   "src/protocols/lora_mesh_protocol.cpp": {
-   "functions": 54,
+   "functions": 84,
    "mirrored": 11,
    "with_theorem": 11,
-   "trivial": 26
+   "trivial": 32
   },
   "src/protocols/lora_mesh_protocol.hpp": {
-   "functions": 0,
+   "functions": 1,
    "mirrored": 0,
    "with_theorem": 0,
-   "trivial": 3
-  },
-  "src/protocols/ping_pong_protocol.cpp": {
-   "functions": 12,
-   "mirrored": 0,
-   "with_theorem": 0,
-   "trivial": 4
+   "trivial": 6
   },
   "src/protocols/protocol_manager.cpp": {
    "functions": 7,
@@ -392,7 +429,7 @@
    "functions": 0,
    "mirrored": 0,
    "with_theorem": 0,
-   "trivial": 1
+   "trivial": 2
   },
   "src/protocols/reliability/delivery_windows.cpp": {
    "functions": 6,
@@ -418,23 +455,191 @@
    "with_theorem": 3,
    "trivial": 0
   },
-  "src/types/configurations/loramesher_configuration.cpp": {
+  "src/security/aes_modes.cpp": {
+   "functions": 7,
+   "mirrored": 0,
+   "with_theorem": 0,
+   "trivial": 0
+  },
+  "src/security/crypto_backend.hpp": {
    "functions": 6,
    "mirrored": 0,
    "with_theorem": 0,
+   "trivial": 2
+  },
+  "src/security/fail_counter.hpp": {
+   "functions": 1,
+   "mirrored": 0,
+   "with_theorem": 0,
+   "trivial": 2
+  },
+  "src/security/frame_tag.cpp": {
+   "functions": 11,
+   "mirrored": 0,
+   "with_theorem": 0,
    "trivial": 3
+  },
+  "src/security/frame_tag.hpp": {
+   "functions": 0,
+   "mirrored": 0,
+   "with_theorem": 0,
+   "trivial": 2
+  },
+  "src/security/i_crypto_backend.hpp": {
+   "functions": 1,
+   "mirrored": 0,
+   "with_theorem": 0,
+   "trivial": 1
+  },
+  "src/security/join_challenge.cpp": {
+   "functions": 5,
+   "mirrored": 0,
+   "with_theorem": 0,
+   "trivial": 0
+  },
+  "src/security/join_challenge.hpp": {
+   "functions": 4,
+   "mirrored": 0,
+   "with_theorem": 0,
+   "trivial": 2
+  },
+  "src/security/kdf.cpp": {
+   "functions": 1,
+   "mirrored": 0,
+   "with_theorem": 0,
+   "trivial": 0
+  },
+  "src/security/mbedtls_aes128.hpp": {
+   "functions": 1,
+   "mirrored": 0,
+   "with_theorem": 0,
+   "trivial": 3
+  },
+  "src/security/memory_security_store.hpp": {
+   "functions": 3,
+   "mirrored": 0,
+   "with_theorem": 0,
+   "trivial": 5
+  },
+  "src/security/net_time.hpp": {
+   "functions": 2,
+   "mirrored": 0,
+   "with_theorem": 0,
+   "trivial": 0
+  },
+  "src/security/network_key.hpp": {
+   "functions": 3,
+   "mirrored": 0,
+   "with_theorem": 0,
+   "trivial": 3
+  },
+  "src/security/nvs_security_store.cpp": {
+   "functions": 2,
+   "mirrored": 0,
+   "with_theorem": 0,
+   "trivial": 1
+  },
+  "src/security/security_engine.cpp": {
+   "functions": 43,
+   "mirrored": 0,
+   "with_theorem": 0,
+   "trivial": 6
+  },
+  "src/security/security_engine.hpp": {
+   "functions": 9,
+   "mirrored": 0,
+   "with_theorem": 0,
+   "trivial": 66
+  },
+  "src/security/security_store.cpp": {
+   "functions": 5,
+   "mirrored": 0,
+   "with_theorem": 0,
+   "trivial": 0
+  },
+  "src/security/security_store.hpp": {
+   "functions": 0,
+   "mirrored": 0,
+   "with_theorem": 0,
+   "trivial": 1
+  },
+  "src/security/software_aes128.cpp": {
+   "functions": 2,
+   "mirrored": 0,
+   "with_theorem": 0,
+   "trivial": 2
+  },
+  "src/security/software_aes128.hpp": {
+   "functions": 0,
+   "mirrored": 0,
+   "with_theorem": 0,
+   "trivial": 1
+  },
+  "src/security/tag_context.hpp": {
+   "functions": 4,
+   "mirrored": 0,
+   "with_theorem": 0,
+   "trivial": 4
+  },
+  "src/security/time_gate.cpp": {
+   "functions": 9,
+   "mirrored": 0,
+   "with_theorem": 0,
+   "trivial": 0
+  },
+  "src/security/time_gate.hpp": {
+   "functions": 2,
+   "mirrored": 0,
+   "with_theorem": 0,
+   "trivial": 16
+  },
+  "src/security/timing_bound.hpp": {
+   "functions": 16,
+   "mirrored": 0,
+   "with_theorem": 0,
+   "trivial": 1
+  },
+  "src/security/timing_proof.hpp": {
+   "functions": 4,
+   "mirrored": 0,
+   "with_theorem": 0,
+   "trivial": 0
+  },
+  "src/types/configurations/duty_cycle_config.hpp": {
+   "functions": 1,
+   "mirrored": 0,
+   "with_theorem": 0,
+   "trivial": 0
+  },
+  "src/types/configurations/loramesher_configuration.cpp": {
+   "functions": 3,
+   "mirrored": 0,
+   "with_theorem": 0,
+   "trivial": 7
   },
   "src/types/configurations/loramesher_configuration.hpp": {
    "functions": 0,
    "mirrored": 0,
    "with_theorem": 0,
-   "trivial": 7
+   "trivial": 9
   },
-  "src/types/configurations/pin_configuration.cpp": {
-   "functions": 6,
+  "src/types/configurations/network_preset.cpp": {
+   "functions": 12,
    "mirrored": 0,
    "with_theorem": 0,
    "trivial": 2
+  },
+  "src/types/configurations/network_preset.hpp": {
+   "functions": 0,
+   "mirrored": 0,
+   "with_theorem": 0,
+   "trivial": 1
+  },
+  "src/types/configurations/pin_configuration.cpp": {
+   "functions": 2,
+   "mirrored": 0,
+   "with_theorem": 0,
+   "trivial": 6
   },
   "src/types/configurations/pin_configuration.hpp": {
    "functions": 1,
@@ -443,22 +648,28 @@
    "trivial": 10
   },
   "src/types/configurations/protocol_configuration.hpp": {
-   "functions": 9,
+   "functions": 12,
    "mirrored": 3,
    "with_theorem": 2,
-   "trivial": 77
+   "trivial": 92
   },
   "src/types/configurations/radio_configuration.cpp": {
-   "functions": 11,
+   "functions": 6,
    "mirrored": 1,
    "with_theorem": 1,
-   "trivial": 9
+   "trivial": 16
   },
   "src/types/configurations/radio_configuration.hpp": {
    "functions": 1,
    "mirrored": 0,
    "with_theorem": 0,
    "trivial": 12
+  },
+  "src/types/configurations/slot_config.hpp": {
+   "functions": 3,
+   "mirrored": 0,
+   "with_theorem": 0,
+   "trivial": 1
   },
   "src/types/error_codes/loramesher_error_codes.hpp": {
    "functions": 0,
@@ -467,16 +678,16 @@
    "trivial": 3
   },
   "src/types/error_codes/result.hpp": {
-   "functions": 4,
+   "functions": 8,
    "mirrored": 0,
    "with_theorem": 0,
-   "trivial": 13
+   "trivial": 12
   },
   "src/types/hardware/i_hardware_manager.hpp": {
    "functions": 0,
    "mirrored": 0,
    "with_theorem": 0,
-   "trivial": 2
+   "trivial": 13
   },
   "src/types/messages/base_header.cpp": {
    "functions": 4,
@@ -486,21 +697,21 @@
   },
   "src/types/messages/base_header.hpp": {
    "functions": 3,
-   "mirrored": 0,
-   "with_theorem": 0,
+   "mirrored": 1,
+   "with_theorem": 1,
    "trivial": 5
   },
   "src/types/messages/base_message.cpp": {
-   "functions": 6,
+   "functions": 11,
    "mirrored": 4,
    "with_theorem": 4,
-   "trivial": 7
+   "trivial": 13
   },
   "src/types/messages/base_message.hpp": {
-   "functions": 1,
+   "functions": 2,
    "mirrored": 0,
    "with_theorem": 0,
-   "trivial": 6
+   "trivial": 16
   },
   "src/types/messages/loramesher/ack_payload.hpp": {
    "functions": 3,
@@ -509,10 +720,10 @@
    "trivial": 0
   },
   "src/types/messages/loramesher/broadcast_message.cpp": {
-   "functions": 6,
-   "mirrored": 6,
-   "with_theorem": 6,
-   "trivial": 1
+   "functions": 9,
+   "mirrored": 5,
+   "with_theorem": 5,
+   "trivial": 2
   },
   "src/types/messages/loramesher/broadcast_message.hpp": {
    "functions": 1,
@@ -533,19 +744,19 @@
    "trivial": 3
   },
   "src/types/messages/loramesher/data_message.cpp": {
-   "functions": 7,
-   "mirrored": 6,
-   "with_theorem": 6,
-   "trivial": 11
-  },
-  "src/types/messages/loramesher/group_message.cpp": {
-   "functions": 5,
+   "functions": 10,
    "mirrored": 5,
    "with_theorem": 5,
-   "trivial": 1
+   "trivial": 12
+  },
+  "src/types/messages/loramesher/group_message.cpp": {
+   "functions": 8,
+   "mirrored": 4,
+   "with_theorem": 4,
+   "trivial": 2
   },
   "src/types/messages/loramesher/group_message.hpp": {
-   "functions": 2,
+   "functions": 3,
    "mirrored": 0,
    "with_theorem": 0,
    "trivial": 7
@@ -599,7 +810,7 @@
    "trivial": 7
   },
   "src/types/messages/loramesher/routing_table_entry.hpp": {
-   "functions": 3,
+   "functions": 6,
    "mirrored": 3,
    "with_theorem": 3,
    "trivial": 1
@@ -617,10 +828,10 @@
    "trivial": 6
   },
   "src/types/messages/loramesher/routing_table_message.cpp": {
-   "functions": 7,
+   "functions": 9,
    "mirrored": 6,
    "with_theorem": 5,
-   "trivial": 10
+   "trivial": 11
   },
   "src/types/messages/loramesher/slot_allocation_message.cpp": {
    "functions": 3,
@@ -647,46 +858,34 @@
    "trivial": 3
   },
   "src/types/messages/loramesher/sync_beacon_header.cpp": {
-   "functions": 5,
+   "functions": 7,
    "mirrored": 3,
    "with_theorem": 3,
-   "trivial": 2
+   "trivial": 3
   },
   "src/types/messages/loramesher/sync_beacon_header.hpp": {
    "functions": 5,
    "mirrored": 1,
    "with_theorem": 0,
-   "trivial": 9
+   "trivial": 20
   },
   "src/types/messages/loramesher/sync_beacon_message.cpp": {
    "functions": 9,
    "mirrored": 7,
    "with_theorem": 7,
-   "trivial": 16
+   "trivial": 23
   },
   "src/types/messages/message_type.hpp": {
-   "functions": 8,
+   "functions": 10,
    "mirrored": 1,
    "with_theorem": 1,
    "trivial": 0
   },
-  "src/types/messages/ping_pong/ping_pong_header.cpp": {
+  "src/types/messages/wire_version.hpp": {
    "functions": 4,
    "mirrored": 0,
    "with_theorem": 0,
-   "trivial": 1
-  },
-  "src/types/messages/ping_pong/ping_pong_header.hpp": {
-   "functions": 2,
-   "mirrored": 0,
-   "with_theorem": 0,
-   "trivial": 3
-  },
-  "src/types/messages/ping_pong/ping_pong_message.cpp": {
-   "functions": 5,
-   "mirrored": 0,
-   "with_theorem": 0,
-   "trivial": 9
+   "trivial": 0
   },
   "src/types/power/power_types.hpp": {
    "functions": 2,
@@ -748,11 +947,17 @@
    "with_theorem": 0,
    "trivial": 3
   },
-  "src/types/radio/radio.hpp": {
-   "functions": 0,
+  "src/types/radio/message_pool.hpp": {
+   "functions": 7,
    "mirrored": 0,
    "with_theorem": 0,
-   "trivial": 3
+   "trivial": 4
+  },
+  "src/types/radio/radio.hpp": {
+   "functions": 1,
+   "mirrored": 0,
+   "with_theorem": 0,
+   "trivial": 14
   },
   "src/types/radio/radio_event.hpp": {
    "functions": 4,
@@ -764,13 +969,13 @@
    "functions": 0,
    "mirrored": 0,
    "with_theorem": 0,
-   "trivial": 1
+   "trivial": 2
   },
   "src/types/storage/memory_state_store.hpp": {
    "functions": 3,
    "mirrored": 0,
    "with_theorem": 0,
-   "trivial": 1
+   "trivial": 3
   },
   "src/types/storage/network_snapshot.hpp": {
    "functions": 0,
@@ -797,7 +1002,7 @@
    "trivial": 6
   },
   "src/types/storage/resume_snapshot_codec.cpp": {
-   "functions": 24,
+   "functions": 26,
    "mirrored": 17,
    "with_theorem": 17,
    "trivial": 6
@@ -808,10 +1013,16 @@
    "with_theorem": 1,
    "trivial": 0
   },
+  "src/types/storage/rtc_state_store.hpp": {
+   "functions": 0,
+   "mirrored": 0,
+   "with_theorem": 0,
+   "trivial": 1
+  },
   "src/types/storage/snapshot_codec.cpp": {
-   "functions": 6,
-   "mirrored": 6,
-   "with_theorem": 6,
+   "functions": 5,
+   "mirrored": 5,
+   "with_theorem": 5,
    "trivial": 0
   },
   "src/utils/address_generator.cpp": {
@@ -827,13 +1038,13 @@
    "trivial": 1
   },
   "src/utils/byte_operations.h": {
-   "functions": 13,
+   "functions": 14,
    "mirrored": 8,
    "with_theorem": 8,
-   "trivial": 5
+   "trivial": 6
   },
   "src/utils/lora_airtime.hpp": {
-   "functions": 2,
+   "functions": 6,
    "mirrored": 2,
    "with_theorem": 2,
    "trivial": 0
@@ -852,7 +1063,7 @@
    "theorems": 166,
    "tags": 103,
    "tagged_definitions": 74,
-   "functions_mirrored": 86
+   "functions_mirrored": 83
   },
   "Compose": {
    "files": 2,
@@ -932,7 +1143,15 @@
    "theorems": 98,
    "tags": 47,
    "tagged_definitions": 42,
-   "functions_mirrored": 38
+   "functions_mirrored": 37
+  },
+  "Security": {
+   "files": 14,
+   "definitions": 216,
+   "theorems": 237,
+   "tags": 0,
+   "tagged_definitions": 0,
+   "functions_mirrored": 0
   },
   "Sleep": {
    "files": 5,
@@ -970,7 +1189,37 @@
  "largest_unmirrored": [
   {
    "id": "src/protocols/lora_mesh_protocol.cpp::LoRaMeshProtocol::ProcessSlotMessages",
-   "lines_about": 160,
+   "lines_about": 200,
+   "component": "Protocol core"
+  },
+  {
+   "id": "src/protocols/lora_mesh/routing/distance_vector_routing_table.cpp::DistanceVectorRoutingTable::ApplyAdvertisedEntry",
+   "lines_about": 140,
+   "component": "Routing"
+  },
+  {
+   "id": "src/security/security_engine.cpp::SecurityEngine::OpenFinalJoinResponse",
+   "lines_about": 140,
+   "component": "Security (frames with a network key)"
+  },
+  {
+   "id": "src/protocols/lora_mesh_protocol.cpp::LoRaMeshProtocol::Configure",
+   "lines_about": 130,
+   "component": "Protocol core"
+  },
+  {
+   "id": "src/security/security_engine.cpp::SecurityEngine::OnBeacon",
+   "lines_about": 130,
+   "component": "Security (frames with a network key)"
+  },
+  {
+   "id": "src/protocols/lora_mesh/routing/distance_vector_routing_table.cpp::DistanceVectorRoutingTable::FillNextBroadcastFrame",
+   "lines_about": 110,
+   "component": "Routing"
+  },
+  {
+   "id": "src/protocols/lora_mesh/services/slot_plan.cpp::ComputeSlotPlan",
+   "lines_about": 110,
    "component": "Protocol core"
   },
   {
@@ -979,24 +1228,49 @@
    "component": "Protocol core"
   },
   {
+   "id": "src/security/security_engine.cpp::SecurityEngine::Open",
+   "lines_about": 110,
+   "component": "Security (frames with a network key)"
+  },
+  {
+   "id": "src/security/security_engine.cpp::SecurityEngine::Seal",
+   "lines_about": 110,
+   "component": "Security (frames with a network key)"
+  },
+  {
+   "id": "src/protocols/lora_mesh/services/network_service.cpp::NetworkService::ForwardJoinResponseToSponsoredNode",
+   "lines_about": 100,
+   "component": "Protocol core"
+  },
+  {
    "id": "src/protocols/lora_mesh/services/superframe_service.cpp::SuperframeService::UpdateTaskFunction",
    "lines_about": 100,
    "component": "Slots and superframe"
   },
   {
-   "id": "src/protocols/lora_mesh_protocol.cpp::LoRaMeshProtocol::Configure",
-   "lines_about": 90,
-   "component": "Protocol core"
-  },
-  {
    "id": "src/protocols/lora_mesh_protocol.cpp::LoRaMeshProtocol::Start",
+   "lines_about": 100,
+   "component": "Protocol core"
+  },
+  {
+   "id": "src/protocols/lora_mesh_protocol.cpp::LoRaMeshProtocol::SleepThroughSleepRun",
    "lines_about": 90,
    "component": "Protocol core"
   },
   {
-   "id": "src/protocols/ping_pong_protocol.cpp::PingPongProtocol::Init",
+   "id": "src/types/configurations/network_preset.cpp::NetworkPresetConfig::Validate",
    "lines_about": 90,
-   "component": "Other protocol code and public API"
+   "component": "Configuration"
+  },
+  {
+   "id": "src/protocols/lora_mesh/routing/distance_vector_routing_table.cpp::DistanceVectorRoutingTable::FillSliceLocked",
+   "lines_about": 80,
+   "component": "Routing"
+  },
+  {
+   "id": "src/protocols/lora_mesh/services/network_service.cpp::NetworkService::ApplyResumeSnapshot",
+   "lines_about": 80,
+   "component": "Protocol core"
   },
   {
    "id": "src/protocols/lora_mesh/services/network_service.cpp::NetworkService::ForwardJoinResponse",
@@ -1004,7 +1278,7 @@
    "component": "Protocol core"
   },
   {
-   "id": "src/protocols/lora_mesh/services/network_service.cpp::NetworkService::ForwardJoinResponseToSponsoredNode",
+   "id": "src/protocols/lora_mesh/services/network_service.cpp::NetworkService::SendJoinRequest",
    "lines_about": 80,
    "component": "Protocol core"
   },
@@ -1014,22 +1288,17 @@
    "component": "Reliability and queues"
   },
   {
-   "id": "src/protocols/lora_mesh_protocol.cpp::LoRaMeshProtocol::ProcessRadioEvents",
+   "id": "src/protocols/lora_mesh_protocol.cpp::LoRaMeshProtocol::DispatchReceivedMessage",
    "lines_about": 80,
    "component": "Protocol core"
   },
   {
-   "id": "src/protocols/lora_mesh_protocol.cpp::LoRaMeshProtocol::SleepThroughSleepRun",
+   "id": "src/security/security_engine.cpp::SecurityEngine::Restore",
    "lines_about": 80,
-   "component": "Protocol core"
+   "component": "Security (frames with a network key)"
   },
   {
-   "id": "src/protocols/protocol_manager.cpp::ProtocolManager::CreateProtocolWithConfig",
-   "lines_about": 80,
-   "component": "Other protocol code and public API"
-  },
-  {
-   "id": "src/protocols/lora_mesh/services/network_service.cpp::NetworkService::ApplyResumeSnapshot",
+   "id": "src/protocols/lora_mesh/services/network_service.cpp::NetworkService::ForwardJoinRequest",
    "lines_about": 70,
    "component": "Protocol core"
   },
@@ -1039,134 +1308,84 @@
    "component": "Protocol core"
   },
   {
-   "id": "src/protocols/lora_mesh/services/network_service.cpp::NetworkService::ForwardJoinRequest",
-   "lines_about": 60,
+   "id": "src/protocols/lora_mesh/services/network_service.cpp::NetworkService::NextNetworkDepth",
+   "lines_about": 70,
    "component": "Protocol core"
   },
   {
-   "id": "src/protocols/ping_pong_protocol.cpp::PingPongProtocol::ProcessReceivedRadioEvent",
-   "lines_about": 60,
-   "component": "Other protocol code and public API"
-  },
-  {
-   "id": "src/protocols/protocol_manager.cpp::ProtocolManager::ConfigureProtocol",
-   "lines_about": 60,
-   "component": "Other protocol code and public API"
-  },
-  {
-   "id": "src/protocols/lora_mesh/routing/distance_vector_routing_table.cpp::DistanceVectorRoutingTable::UpdateNode",
-   "lines_about": 50,
-   "component": "Routing"
-  },
-  {
-   "id": "src/protocols/lora_mesh/services/network_service.cpp::NetworkService::ProcessSlotRequest",
-   "lines_about": 50,
-   "component": "Protocol core"
-  },
-  {
-   "id": "src/protocols/lora_mesh/services/network_service.cpp::NetworkService::SendJoinRequest",
-   "lines_about": 50,
+   "id": "src/protocols/lora_mesh/services/network_service.cpp::NetworkService::NoteJoinRoundFailed",
+   "lines_about": 70,
    "component": "Protocol core"
   },
   {
    "id": "src/protocols/lora_mesh/services/reliable_messaging.cpp::ReliableMessaging::SendReliableAttempt",
-   "lines_about": 50,
+   "lines_about": 70,
    "component": "Reliability and queues"
   },
   {
-   "id": "src/protocols/lora_mesh/services/superframe_service.cpp::SuperframeService::NotifyUpdateTask",
-   "lines_about": 50,
-   "component": "Slots and superframe"
-  },
-  {
-   "id": "src/protocols/lora_mesh/services/superframe_service.cpp::SuperframeService::StartSuperframe",
-   "lines_about": 50,
-   "component": "Slots and superframe"
-  },
-  {
-   "id": "src/protocols/lora_mesh_protocol.cpp::LoRaMeshProtocol::WireCallbacks",
-   "lines_about": 50,
+   "id": "src/protocols/lora_mesh_protocol.cpp::LoRaMeshProtocol::GetNextSilentWindow",
+   "lines_about": 70,
    "component": "Protocol core"
   },
   {
-   "id": "src/loramesher.cpp::LoraMesher::GetClosestNodeByCapability",
-   "lines_about": 40,
+   "id": "src/security/security_engine.cpp::SecurityEngine::Init",
+   "lines_about": 70,
+   "component": "Security (frames with a network key)"
+  },
+  {
+   "id": "src/loramesher.cpp::LoraMesher::InitializeProtocol",
+   "lines_about": 60,
    "component": "Other protocol code and public API"
   },
   {
-   "id": "src/protocols/lora_mesh/routing/distance_vector_routing_table.cpp::DistanceVectorRoutingTable::AddNode",
-   "lines_about": 40,
+   "id": "src/protocols/lora_mesh/routing/distance_vector_routing_table.cpp::DistanceVectorRoutingTable::UpdateRouteToSource",
+   "lines_about": 60,
    "component": "Routing"
   },
   {
-   "id": "src/protocols/lora_mesh/routing/distance_vector_routing_table.cpp::DistanceVectorRoutingTable::RememberCapabilities",
-   "lines_about": 40,
-   "component": "Routing"
-  },
-  {
-   "id": "src/protocols/lora_mesh/services/network_service.cpp::NetworkService::Configure",
-   "lines_about": 40,
+   "id": "src/protocols/lora_mesh/services/network_service.cpp::NetworkService::ApplyTimingProof",
+   "lines_about": 60,
    "component": "Protocol core"
   },
   {
-   "id": "src/protocols/lora_mesh/services/network_service.cpp::NetworkService::RecordSleepClockDrift",
-   "lines_about": 40,
+   "id": "src/protocols/lora_mesh/services/network_service.cpp::NetworkService::CheckBeaconCompatibility",
+   "lines_about": 60,
    "component": "Protocol core"
   },
   {
-   "id": "src/protocols/lora_mesh/services/reliable_messaging.cpp::ReliableMessaging::ApplyResumeState",
-   "lines_about": 40,
-   "component": "Reliability and queues"
+   "id": "src/protocols/lora_mesh/services/network_service.cpp::NetworkService::RenewTimingBudgetIfDue",
+   "lines_about": 60,
+   "component": "Protocol core"
   },
   {
-   "id": "src/protocols/lora_mesh/services/reliable_messaging.cpp::ReliableMessaging::EnqueueAck",
-   "lines_about": 40,
-   "component": "Reliability and queues"
-  },
-  {
-   "id": "src/protocols/lora_mesh/services/reliable_messaging.cpp::ReliableMessaging::SendGroup",
-   "lines_about": 40,
-   "component": "Reliability and queues"
-  },
-  {
-   "id": "src/protocols/lora_mesh/services/subslot_scheduler.cpp::SubslotScheduler::ValidateConfig",
-   "lines_about": 40,
+   "id": "src/protocols/lora_mesh/services/superframe_service.cpp::SuperframeService::StartSuperframe",
+   "lines_about": 60,
    "component": "Slots and superframe"
   },
   {
    "id": "src/protocols/lora_mesh_protocol.cpp::LoRaMeshProtocol::OnSlotTransition",
-   "lines_about": 40,
+   "lines_about": 60,
    "component": "Protocol core"
   },
   {
-   "id": "src/protocols/lora_mesh_protocol.cpp::LoRaMeshProtocol::SendMessage",
-   "lines_about": 40,
+   "id": "src/protocols/lora_mesh_protocol.cpp::LoRaMeshProtocol::SendOrKeepQueued",
+   "lines_about": 60,
    "component": "Protocol core"
   },
   {
-   "id": "src/protocols/lora_mesh_protocol.cpp::LoRaMeshProtocol::StopLocked",
-   "lines_about": 40,
-   "component": "Protocol core"
-  },
-  {
-   "id": "src/protocols/ping_pong_protocol.cpp::PingPongProtocol::CheckTimeouts",
-   "lines_about": 40,
+   "id": "src/protocols/protocol_manager.cpp::ProtocolManager::CreateProtocolWithConfig",
+   "lines_about": 60,
    "component": "Other protocol code and public API"
   },
   {
-   "id": "src/protocols/ping_pong_protocol.cpp::PingPongProtocol::MessageProcessTaskFunction",
-   "lines_about": 40,
-   "component": "Other protocol code and public API"
+   "id": "src/security/security_engine.cpp::SecurityEngine::ManagerSuperframeStart",
+   "lines_about": 60,
+   "component": "Security (frames with a network key)"
   },
   {
-   "id": "src/protocols/ping_pong_protocol.cpp::PingPongProtocol::ProcessPong",
-   "lines_about": 40,
-   "component": "Other protocol code and public API"
-  },
-  {
-   "id": "src/protocols/ping_pong_protocol.cpp::PingPongProtocol::SendPing",
-   "lines_about": 40,
-   "component": "Other protocol code and public API"
+   "id": "src/types/configurations/network_preset.cpp::NetworkPresetConfig::Estimate",
+   "lines_about": 60,
+   "component": "Configuration"
   }
  ],
  "functions": [
@@ -1208,6 +1427,12 @@
   },
   {
    "id": "src/loramesher.cpp::LoraMesher::SendBroadcast",
+   "component": "Other protocol code and public API",
+   "mirrors": [],
+   "theorems": []
+  },
+  {
+   "id": "src/loramesher.cpp::LoraMesher::IsJoinSuspended",
    "component": "Other protocol code and public API",
    "mirrors": [],
    "theorems": []
@@ -1256,6 +1481,18 @@
   },
   {
    "id": "src/loramesher.cpp::LoraMesher::GetClosestNodeByCapability",
+   "component": "Other protocol code and public API",
+   "mirrors": [],
+   "theorems": []
+  },
+  {
+   "id": "src/loramesher.cpp::LoraMesher::GetDutyCycleStatus",
+   "component": "Other protocol code and public API",
+   "mirrors": [],
+   "theorems": []
+  },
+  {
+   "id": "src/loramesher.cpp::LoraMesher::IsSilentWindowValid",
    "component": "Other protocol code and public API",
    "mirrors": [],
    "theorems": []
@@ -1317,6 +1554,18 @@
    ]
   },
   {
+   "id": "src/protocols/lora_mesh/interfaces/i_routing_table.hpp::IRoutingTable::SetNetworkManagerFlag",
+   "component": "Routing",
+   "mirrors": [],
+   "theorems": []
+  },
+  {
+   "id": "src/protocols/lora_mesh/routing/broadcast_slice_layout.hpp::CapabilityPlacesPerSlice",
+   "component": "Routing",
+   "mirrors": [],
+   "theorems": []
+  },
+  {
    "id": "src/protocols/lora_mesh/routing/distance_vector_routing_table.cpp::DistanceVectorRoutingTable::FindNextHop",
    "component": "Routing",
    "mirrors": [
@@ -1333,6 +1582,78 @@
    "mirrors": [
     "Routing/Model: Table.updateRoute"
    ],
+   "theorems": []
+  },
+  {
+   "id": "src/protocols/lora_mesh/routing/distance_vector_routing_table.cpp::DistanceVectorRoutingTable::ApplyAdvertisementToKnownRoute",
+   "component": "Routing",
+   "mirrors": [],
+   "theorems": []
+  },
+  {
+   "id": "src/protocols/lora_mesh/routing/distance_vector_routing_table.cpp::DistanceVectorRoutingTable::AdvertisementReplacesRoute",
+   "component": "Routing",
+   "mirrors": [],
+   "theorems": []
+  },
+  {
+   "id": "src/protocols/lora_mesh/routing/distance_vector_routing_table.cpp::DistanceVectorRoutingTable::CountAdvertisementForInactiveRoute",
+   "component": "Routing",
+   "mirrors": [],
+   "theorems": []
+  },
+  {
+   "id": "src/protocols/lora_mesh/routing/distance_vector_routing_table.cpp::DistanceVectorRoutingTable::FollowManager",
+   "component": "Routing",
+   "mirrors": [],
+   "theorems": []
+  },
+  {
+   "id": "src/protocols/lora_mesh/routing/distance_vector_routing_table.cpp::DistanceVectorRoutingTable::IsFeasible",
+   "component": "Routing",
+   "mirrors": [],
+   "theorems": []
+  },
+  {
+   "id": "src/protocols/lora_mesh/routing/distance_vector_routing_table.cpp::DistanceVectorRoutingTable::RaiseHeldHops",
+   "component": "Routing",
+   "mirrors": [],
+   "theorems": []
+  },
+  {
+   "id": "src/protocols/lora_mesh/routing/distance_vector_routing_table.cpp::DistanceVectorRoutingTable::NoteHeldHops",
+   "component": "Routing",
+   "mirrors": [],
+   "theorems": []
+  },
+  {
+   "id": "src/protocols/lora_mesh/routing/distance_vector_routing_table.cpp::DistanceVectorRoutingTable::ReleaseFeasibleDistances",
+   "component": "Routing",
+   "mirrors": [],
+   "theorems": []
+  },
+  {
+   "id": "src/protocols/lora_mesh/routing/distance_vector_routing_table.cpp::DistanceVectorRoutingTable::ReplaceRoute",
+   "component": "Routing",
+   "mirrors": [],
+   "theorems": []
+  },
+  {
+   "id": "src/protocols/lora_mesh/routing/distance_vector_routing_table.cpp::DistanceVectorRoutingTable::TrustsAdvertisedCapabilities",
+   "component": "Routing",
+   "mirrors": [],
+   "theorems": []
+  },
+  {
+   "id": "src/protocols/lora_mesh/routing/distance_vector_routing_table.cpp::DistanceVectorRoutingTable::AdoptAdvertisedCapabilities",
+   "component": "Routing",
+   "mirrors": [],
+   "theorems": []
+  },
+  {
+   "id": "src/protocols/lora_mesh/routing/distance_vector_routing_table.cpp::DistanceVectorRoutingTable::CapabilitiesForNewNode",
+   "component": "Routing",
+   "mirrors": [],
    "theorems": []
   },
   {
@@ -1392,30 +1713,40 @@
    "theorems": []
   },
   {
+   "id": "src/protocols/lora_mesh/routing/distance_vector_routing_table.cpp::DistanceVectorRoutingTable::CopyNodesInto",
+   "component": "Routing",
+   "mirrors": [],
+   "theorems": []
+  },
+  {
    "id": "src/protocols/lora_mesh/routing/distance_vector_routing_table.cpp::DistanceVectorRoutingTable::GetRoutingEntries",
    "component": "Routing",
    "mirrors": [],
    "theorems": []
   },
   {
-   "id": "src/protocols/lora_mesh/routing/distance_vector_routing_table.cpp::DistanceVectorRoutingTable::GetNextBroadcastSlice",
+   "id": "src/protocols/lora_mesh/routing/distance_vector_routing_table.cpp::DistanceVectorRoutingTable::FillNextBroadcastSlice",
    "component": "Routing",
-   "mirrors": [
-    "Routing/Model: priorityPart",
-    "Routing/Model: normalPart",
-    "Routing/Model: Table.nextSlice"
-   ],
-   "theorems": [
-    "Routing.priorityPart_length",
-    "Routing.priorityPart_budget_one",
-    "Routing.priorityPart_nonempty",
-    "Routing.normalPart_length",
-    "Routing.normalPart_cursor",
-    "Routing.normal_rotation_covers",
-    "Routing.slice_length_le",
-    "Routing.defect_priority_starved_budget_one",
-    "Routing.fixed_priority_starved_budget_one"
-   ]
+   "mirrors": [],
+   "theorems": []
+  },
+  {
+   "id": "src/protocols/lora_mesh/routing/distance_vector_routing_table.cpp::DistanceVectorRoutingTable::CanSendAsRefresh",
+   "component": "Routing",
+   "mirrors": [],
+   "theorems": []
+  },
+  {
+   "id": "src/protocols/lora_mesh/routing/distance_vector_routing_table.cpp::DistanceVectorRoutingTable::FillNextBroadcastFrame",
+   "component": "Routing",
+   "mirrors": [],
+   "theorems": []
+  },
+  {
+   "id": "src/protocols/lora_mesh/routing/distance_vector_routing_table.cpp::DistanceVectorRoutingTable::FillSliceLocked",
+   "component": "Routing",
+   "mirrors": [],
+   "theorems": []
   },
   {
    "id": "src/protocols/lora_mesh/routing/distance_vector_routing_table.cpp::DistanceVectorRoutingTable::GetLinkQuality",
@@ -1441,6 +1772,18 @@
    "mirrors": [
     "Routing/Model: Table.degradeRouteQuality"
    ],
+   "theorems": []
+  },
+  {
+   "id": "src/protocols/lora_mesh/routing/distance_vector_routing_table.cpp::DistanceVectorRoutingTable::SetNetworkManagerFlag",
+   "component": "Routing",
+   "mirrors": [],
+   "theorems": []
+  },
+  {
+   "id": "src/protocols/lora_mesh/routing/distance_vector_routing_table.cpp::DistanceVectorRoutingTable::ReserveWorkingMemory",
+   "component": "Routing",
+   "mirrors": [],
    "theorems": []
   },
   {
@@ -1545,6 +1888,72 @@
    ]
   },
   {
+   "id": "src/protocols/lora_mesh/routing/distance_vector_routing_table.cpp::DistanceVectorRoutingTable::UpdateSourceNeighbor",
+   "component": "Routing",
+   "mirrors": [],
+   "theorems": []
+  },
+  {
+   "id": "src/protocols/lora_mesh/routing/distance_vector_routing_table.cpp::DistanceVectorRoutingTable::RecordSourceReception",
+   "component": "Routing",
+   "mirrors": [],
+   "theorems": []
+  },
+  {
+   "id": "src/protocols/lora_mesh/routing/distance_vector_routing_table.cpp::DistanceVectorRoutingTable::UpdateSourceAttributes",
+   "component": "Routing",
+   "mirrors": [],
+   "theorems": []
+  },
+  {
+   "id": "src/protocols/lora_mesh/routing/distance_vector_routing_table.cpp::DistanceVectorRoutingTable::UpdateRouteToSource",
+   "component": "Routing",
+   "mirrors": [],
+   "theorems": []
+  },
+  {
+   "id": "src/protocols/lora_mesh/routing/distance_vector_routing_table.cpp::DistanceVectorRoutingTable::AddSourceNeighbor",
+   "component": "Routing",
+   "mirrors": [],
+   "theorems": []
+  },
+  {
+   "id": "src/protocols/lora_mesh/routing/distance_vector_routing_table.cpp::DistanceVectorRoutingTable::CapRouteQualityThroughNeighbor",
+   "component": "Routing",
+   "mirrors": [],
+   "theorems": []
+  },
+  {
+   "id": "src/protocols/lora_mesh/routing/distance_vector_routing_table.cpp::DistanceVectorRoutingTable::ApplyAdvertisedEntry",
+   "component": "Routing",
+   "mirrors": [],
+   "theorems": []
+  },
+  {
+   "id": "src/protocols/lora_mesh/routing/distance_vector_routing_table.cpp::DistanceVectorRoutingTable::IsSequenceNews",
+   "component": "Routing",
+   "mirrors": [],
+   "theorems": []
+  },
+  {
+   "id": "src/protocols/lora_mesh/routing/distance_vector_routing_table.cpp::DistanceVectorRoutingTable::IsSequenceCurrent",
+   "component": "Routing",
+   "mirrors": [],
+   "theorems": []
+  },
+  {
+   "id": "src/protocols/lora_mesh/routing/distance_vector_routing_table.cpp::DistanceVectorRoutingTable::ApplyRefreshEntry",
+   "component": "Routing",
+   "mirrors": [],
+   "theorems": []
+  },
+  {
+   "id": "src/protocols/lora_mesh/routing/distance_vector_routing_table.cpp::DistanceVectorRoutingTable::AddAdvertisedNode",
+   "component": "Routing",
+   "mirrors": [],
+   "theorems": []
+  },
+  {
    "id": "src/protocols/lora_mesh/routing/distance_vector_routing_table.cpp::DistanceVectorRoutingTable::GetNode",
    "component": "Routing",
    "mirrors": [
@@ -1599,6 +2008,12 @@
    "theorems": []
   },
   {
+   "id": "src/protocols/lora_mesh/routing/distance_vector_routing_table.cpp::DistanceVectorRoutingTable::MakeRoomForNode",
+   "component": "Routing",
+   "mirrors": [],
+   "theorems": []
+  },
+  {
    "id": "src/protocols/lora_mesh/routing/distance_vector_routing_table.cpp::DistanceVectorRoutingTable::RemoveOldestNode",
    "component": "Routing",
    "mirrors": [
@@ -1624,6 +2039,24 @@
    "theorems": []
   },
   {
+   "id": "src/protocols/lora_mesh/routing/distance_vector_routing_table.cpp::DistanceVectorRoutingTable::MeasuredLinkQuality",
+   "component": "Routing",
+   "mirrors": [],
+   "theorems": []
+  },
+  {
+   "id": "src/protocols/lora_mesh/routing/distance_vector_routing_table.cpp::DistanceVectorRoutingTable::IsDirectRoute",
+   "component": "Routing",
+   "mirrors": [],
+   "theorems": []
+  },
+  {
+   "id": "src/protocols/lora_mesh/routing/distance_vector_routing_table.cpp::DistanceVectorRoutingTable::IsActiveDirectNeighbor",
+   "component": "Routing",
+   "mirrors": [],
+   "theorems": []
+  },
+  {
    "id": "src/protocols/lora_mesh/routing/distance_vector_routing_table.cpp::DistanceVectorRoutingTable::NotifyRouteUpdate",
    "component": "Routing",
    "mirrors": [],
@@ -1632,6 +2065,30 @@
   {
    "id": "src/protocols/lora_mesh/routing/distance_vector_routing_table.cpp::DistanceVectorRoutingTable::FormatRouteEntry",
    "component": "Routing",
+   "mirrors": [],
+   "theorems": []
+  },
+  {
+   "id": "src/protocols/lora_mesh/routing/distance_vector_routing_table.cpp::DistanceVectorRoutingTable::FormatRouteEntry#2",
+   "component": "Routing",
+   "mirrors": [],
+   "theorems": []
+  },
+  {
+   "id": "src/protocols/lora_mesh/routing/distance_vector_routing_table.cpp::DistanceVectorRoutingTable::RouteSignatureLocked",
+   "component": "Routing",
+   "mirrors": [],
+   "theorems": []
+  },
+  {
+   "id": "src/protocols/lora_mesh/services/manager_rank.hpp::IsNewerManagerTerm",
+   "component": "Protocol core",
+   "mirrors": [],
+   "theorems": []
+  },
+  {
+   "id": "src/protocols/lora_mesh/services/manager_rank.hpp::OutranksAsManager",
+   "component": "Protocol core",
    "mirrors": [],
    "theorems": []
   },
@@ -1713,6 +2170,12 @@
    "theorems": []
   },
   {
+   "id": "src/protocols/lora_mesh/services/message_cache.hpp::MessageCache::IsExpired",
+   "component": "Reliability and queues",
+   "mirrors": [],
+   "theorems": []
+  },
+  {
    "id": "src/protocols/lora_mesh/services/message_cache.hpp::MessageCache::ContainsLocked",
    "component": "Reliability and queues",
    "mirrors": [
@@ -1748,6 +2211,18 @@
    ]
   },
   {
+   "id": "src/protocols/lora_mesh/services/message_queue_service.cpp::MessageQueueService::ReserveQueues",
+   "component": "Reliability and queues",
+   "mirrors": [],
+   "theorems": []
+  },
+  {
+   "id": "src/protocols/lora_mesh/services/message_queue_service.cpp::MessageQueueService::NewMessage",
+   "component": "Reliability and queues",
+   "mirrors": [],
+   "theorems": []
+  },
+  {
    "id": "src/protocols/lora_mesh/services/message_queue_service.cpp::MessageQueueService::AddMessageToQueue",
    "component": "Reliability and queues",
    "mirrors": [
@@ -1769,6 +2244,18 @@
    "theorems": [
     "Reliab.extract_fifo"
    ]
+  },
+  {
+   "id": "src/protocols/lora_mesh/services/message_queue_service.cpp::MessageQueueService::RequeueMessage",
+   "component": "Reliability and queues",
+   "mirrors": [],
+   "theorems": []
+  },
+  {
+   "id": "src/protocols/lora_mesh/services/message_queue_service.cpp::MessageQueueService::RequeueMessageFirst",
+   "component": "Reliability and queues",
+   "mirrors": [],
+   "theorems": []
   },
   {
    "id": "src/protocols/lora_mesh/services/message_queue_service.cpp::MessageQueueService::IsQueueEmpty",
@@ -1821,6 +2308,12 @@
   {
    "id": "src/protocols/lora_mesh/services/message_queue_service.cpp::MessageQueueService::RemoveMessage",
    "component": "Reliability and queues",
+   "mirrors": [],
+   "theorems": []
+  },
+  {
+   "id": "src/protocols/lora_mesh/services/network_service.cpp::NetworkService::ColdStartStreamEpoch",
+   "component": "Protocol core",
    "mirrors": [],
    "theorems": []
   },
@@ -1883,6 +2376,12 @@
    ]
   },
   {
+   "id": "src/protocols/lora_mesh/services/network_service.cpp::NetworkService::IsRoutingTableOfAnotherNetwork",
+   "component": "Protocol core",
+   "mirrors": [],
+   "theorems": []
+  },
+  {
    "id": "src/protocols/lora_mesh/services/network_service.cpp::NetworkService::ProcessRoutingTableMessage",
    "component": "Protocol core",
    "mirrors": [
@@ -1903,6 +2402,18 @@
     "Routing.defect_evicts_source_of_message",
     "Routing.fixed_evicts_source_of_message"
    ]
+  },
+  {
+   "id": "src/protocols/lora_mesh/services/network_service.cpp::NetworkService::RoutingLogEnabled",
+   "component": "Protocol core",
+   "mirrors": [],
+   "theorems": []
+  },
+  {
+   "id": "src/protocols/lora_mesh/services/network_service.cpp::NetworkService::WriteDeferredRoutingLog",
+   "component": "Protocol core",
+   "mirrors": [],
+   "theorems": []
   },
   {
    "id": "src/protocols/lora_mesh/services/network_service.cpp::NetworkService::SendRoutingTableUpdate",
@@ -1994,6 +2505,18 @@
    "theorems": []
   },
   {
+   "id": "src/protocols/lora_mesh/services/network_service.cpp::NetworkService::IsMemberControlSlotIndex",
+   "component": "Protocol core",
+   "mirrors": [],
+   "theorems": []
+  },
+  {
+   "id": "src/protocols/lora_mesh/services/network_service.cpp::NetworkService::IsResumeSnapshotUsable",
+   "component": "Protocol core",
+   "mirrors": [],
+   "theorems": []
+  },
+  {
    "id": "src/protocols/lora_mesh/services/network_service.cpp::NetworkService::GetDeepSleepBlocker",
    "component": "Protocol core",
    "mirrors": [],
@@ -2001,6 +2524,42 @@
   },
   {
    "id": "src/protocols/lora_mesh/services/network_service.cpp::NetworkService::RecordSleepForCalibration",
+   "component": "Protocol core",
+   "mirrors": [],
+   "theorems": []
+  },
+  {
+   "id": "src/protocols/lora_mesh/services/network_service.cpp::NetworkService::SleepClockPpm",
+   "component": "Protocol core",
+   "mirrors": [],
+   "theorems": []
+  },
+  {
+   "id": "src/protocols/lora_mesh/services/network_service.cpp::NetworkService::MakeBeaconTiming",
+   "component": "Protocol core",
+   "mirrors": [],
+   "theorems": []
+  },
+  {
+   "id": "src/protocols/lora_mesh/services/network_service.cpp::NetworkService::BookTimingDriftBeforeSleep",
+   "component": "Protocol core",
+   "mirrors": [],
+   "theorems": []
+  },
+  {
+   "id": "src/protocols/lora_mesh/services/network_service.cpp::NetworkService::RenewTimingBudgetIfDue",
+   "component": "Protocol core",
+   "mirrors": [],
+   "theorems": []
+  },
+  {
+   "id": "src/protocols/lora_mesh/services/network_service.cpp::NetworkService::RestartTimingStep",
+   "component": "Protocol core",
+   "mirrors": [],
+   "theorems": []
+  },
+  {
+   "id": "src/protocols/lora_mesh/services/network_service.cpp::NetworkService::ApplyTimingProof",
    "component": "Protocol core",
    "mirrors": [],
    "theorems": []
@@ -2024,7 +2583,19 @@
    "theorems": []
   },
   {
+   "id": "src/protocols/lora_mesh/services/network_service.cpp::NetworkService::RetireExpiredHolds",
+   "component": "Protocol core",
+   "mirrors": [],
+   "theorems": []
+  },
+  {
    "id": "src/protocols/lora_mesh/services/network_service.cpp::NetworkService::HeardSyncBeaconThisSuperframe",
+   "component": "Protocol core",
+   "mirrors": [],
+   "theorems": []
+  },
+  {
+   "id": "src/protocols/lora_mesh/services/network_service.cpp::NetworkService::MayTransmitInDataSlots",
    "component": "Protocol core",
    "mirrors": [],
    "theorems": []
@@ -2043,6 +2614,12 @@
   },
   {
    "id": "src/protocols/lora_mesh/services/network_service.cpp::NetworkService::ResumeNetworkAsManager",
+   "component": "Protocol core",
+   "mirrors": [],
+   "theorems": []
+  },
+  {
+   "id": "src/protocols/lora_mesh/services/network_service.cpp::NetworkService::HoldControlSlotsOfRemovedNodes",
    "component": "Protocol core",
    "mirrors": [],
    "theorems": []
@@ -2092,6 +2669,12 @@
    ]
   },
   {
+   "id": "src/protocols/lora_mesh/services/network_service.cpp::NetworkService::HearsManagerDirectly",
+   "component": "Protocol core",
+   "mirrors": [],
+   "theorems": []
+  },
+  {
    "id": "src/protocols/lora_mesh/services/network_service.cpp::NetworkService::IsSponsoredJoin",
    "component": "Protocol core",
    "mirrors": [],
@@ -2099,6 +2682,12 @@
   },
   {
    "id": "src/protocols/lora_mesh/services/network_service.cpp::NetworkService::ResetJoinRetryState",
+   "component": "Protocol core",
+   "mirrors": [],
+   "theorems": []
+  },
+  {
+   "id": "src/protocols/lora_mesh/services/network_service.cpp::NetworkService::DuplicateLifetimeMs",
    "component": "Protocol core",
    "mirrors": [],
    "theorems": []
@@ -2140,6 +2729,12 @@
    "theorems": []
   },
   {
+   "id": "src/protocols/lora_mesh/services/network_service.cpp::NetworkService::SetState",
+   "component": "Protocol core",
+   "mirrors": [],
+   "theorems": []
+  },
+  {
    "id": "src/protocols/lora_mesh/services/network_service.cpp::NetworkService::SetNetworkManager",
    "component": "Protocol core",
    "mirrors": [],
@@ -2147,6 +2742,12 @@
   },
   {
    "id": "src/protocols/lora_mesh/services/network_service.cpp::NetworkService::Configure",
+   "component": "Protocol core",
+   "mirrors": [],
+   "theorems": []
+  },
+  {
+   "id": "src/protocols/lora_mesh/services/network_service.cpp::NetworkService::ComputeBroadcastEntryBytes",
    "component": "Protocol core",
    "mirrors": [],
    "theorems": []
@@ -2200,6 +2801,12 @@
    ]
   },
   {
+   "id": "src/protocols/lora_mesh/services/network_service.cpp::NetworkService::GetSecuritySchedule",
+   "component": "Protocol core",
+   "mirrors": [],
+   "theorems": []
+  },
+  {
    "id": "src/protocols/lora_mesh/services/network_service.cpp::NetworkService::PerformTimingSynchronization",
    "component": "Protocol core",
    "mirrors": [
@@ -2218,6 +2825,12 @@
     "Timing.defect_zero_slot_duration_divides_by_zero",
     "Timing.fixed_zero_slot_duration"
    ]
+  },
+  {
+   "id": "src/protocols/lora_mesh/services/network_service.cpp::NetworkService::ReserveWorkingMemory",
+   "component": "Protocol core",
+   "mirrors": [],
+   "theorems": []
   },
   {
    "id": "src/protocols/lora_mesh/services/network_service.cpp::NetworkService::ScheduleRoutingMessageExpectations",
@@ -2239,6 +2852,12 @@
     "Timing.airtime_underestimate_example",
     "Timing.spec_9_3_table_mismatch"
    ]
+  },
+  {
+   "id": "src/protocols/lora_mesh/services/network_service.cpp::NetworkService::BeaconTagSize",
+   "component": "Protocol core",
+   "mirrors": [],
+   "theorems": []
   },
   {
    "id": "src/protocols/lora_mesh/services/network_service.cpp::NetworkService::CalculateNMTxTimeMs",
@@ -2313,6 +2932,18 @@
    ]
   },
   {
+   "id": "src/protocols/lora_mesh/services/network_service.cpp::NetworkService::DropTentativeNetwork",
+   "component": "Protocol core",
+   "mirrors": [],
+   "theorems": []
+  },
+  {
+   "id": "src/protocols/lora_mesh/services/network_service.cpp::NetworkService::DropUnusedJoin",
+   "component": "Protocol core",
+   "mirrors": [],
+   "theorems": []
+  },
+  {
    "id": "src/protocols/lora_mesh/services/network_service.cpp::NetworkService::SendJoinResponse",
    "component": "Protocol core",
    "mirrors": [
@@ -2346,7 +2977,7 @@
    ]
   },
   {
-   "id": "src/protocols/lora_mesh/services/network_service.cpp::NetworkService::ForwardDataMessage",
+   "id": "src/protocols/lora_mesh/services/network_service.cpp::NetworkService::ForwardDataFrame",
    "component": "Protocol core",
    "mirrors": [
     "Reliab/Forward: forwardedTtl",
@@ -2412,7 +3043,7 @@
    ]
   },
   {
-   "id": "src/protocols/lora_mesh/services/network_service.cpp::NetworkService::ForwardBroadcastMessage",
+   "id": "src/protocols/lora_mesh/services/network_service.cpp::NetworkService::ForwardBroadcastFrame",
    "component": "Protocol core",
    "mirrors": [],
    "theorems": []
@@ -2430,6 +3061,36 @@
    "theorems": []
   },
   {
+   "id": "src/protocols/lora_mesh/services/network_service.cpp::NetworkService::UpdateSlotTableIfDirty",
+   "component": "Protocol core",
+   "mirrors": [],
+   "theorems": []
+  },
+  {
+   "id": "src/protocols/lora_mesh/services/network_service.cpp::NetworkService::RequestOpenSuperframe",
+   "component": "Protocol core",
+   "mirrors": [],
+   "theorems": []
+  },
+  {
+   "id": "src/protocols/lora_mesh/services/network_service.cpp::NetworkService::TurnOpenSuperframe",
+   "component": "Protocol core",
+   "mirrors": [],
+   "theorems": []
+  },
+  {
+   "id": "src/protocols/lora_mesh/services/network_service.cpp::NetworkService::ExpandSyncBeaconListening",
+   "component": "Protocol core",
+   "mirrors": [],
+   "theorems": []
+  },
+  {
+   "id": "src/protocols/lora_mesh/services/network_service.cpp::NetworkService::ListenInEverySlot",
+   "component": "Protocol core",
+   "mirrors": [],
+   "theorems": []
+  },
+  {
    "id": "src/protocols/lora_mesh/services/network_service.cpp::NetworkService::PerformDiscovery",
    "component": "Protocol core",
    "mirrors": [
@@ -2439,6 +3100,30 @@
     "Fsm.discoveryTimeout_state",
     "Fsm.nodeOnly_stays_in_discovery"
    ]
+  },
+  {
+   "id": "src/protocols/lora_mesh/services/network_service.cpp::NetworkService::NoteJoinRoundFailed",
+   "component": "Protocol core",
+   "mirrors": [],
+   "theorems": []
+  },
+  {
+   "id": "src/protocols/lora_mesh/services/network_service.cpp::NetworkService::PauseNetwork",
+   "component": "Protocol core",
+   "mirrors": [],
+   "theorems": []
+  },
+  {
+   "id": "src/protocols/lora_mesh/services/network_service.cpp::NetworkService::IsJoinHeldOff",
+   "component": "Protocol core",
+   "mirrors": [],
+   "theorems": []
+  },
+  {
+   "id": "src/protocols/lora_mesh/services/network_service.cpp::NetworkService::ResetJoinRounds",
+   "component": "Protocol core",
+   "mirrors": [],
+   "theorems": []
   },
   {
    "id": "src/protocols/lora_mesh/services/network_service.cpp::NetworkService::PerformJoining",
@@ -2527,6 +3212,24 @@
    ]
   },
   {
+   "id": "src/protocols/lora_mesh/services/network_service.cpp::NetworkService::CheckBeaconCompatibility",
+   "component": "Protocol core",
+   "mirrors": [],
+   "theorems": []
+  },
+  {
+   "id": "src/protocols/lora_mesh/services/network_service.cpp::NetworkService::AnnouncedLayoutFlags",
+   "component": "Protocol core",
+   "mirrors": [],
+   "theorems": []
+  },
+  {
+   "id": "src/protocols/lora_mesh/services/network_service.cpp::NetworkService::ReportIncompatibleNetwork",
+   "component": "Protocol core",
+   "mirrors": [],
+   "theorems": []
+  },
+  {
    "id": "src/protocols/lora_mesh/services/network_service.cpp::NetworkService::ProcessSyncBeacon",
    "component": "Protocol core",
    "mirrors": [
@@ -2553,6 +3256,72 @@
     "Timing.defect_beacon_limiter_after_wrap",
     "Timing.defect_beacons_ignored_after_wrap"
    ]
+  },
+  {
+   "id": "src/protocols/lora_mesh/services/network_service.cpp::NetworkService::IsAvoidedSponsor",
+   "component": "Protocol core",
+   "mirrors": [],
+   "theorems": []
+  },
+  {
+   "id": "src/protocols/lora_mesh/services/network_service.cpp::NetworkService::TakeEarlierCopy",
+   "component": "Protocol core",
+   "mirrors": [],
+   "theorems": []
+  },
+  {
+   "id": "src/protocols/lora_mesh/services/network_service.cpp::NetworkService::HoldSyncBeacon",
+   "component": "Protocol core",
+   "mirrors": [],
+   "theorems": []
+  },
+  {
+   "id": "src/protocols/lora_mesh/services/network_service.cpp::NetworkService::StartedInSyncBand",
+   "component": "Protocol core",
+   "mirrors": [],
+   "theorems": []
+  },
+  {
+   "id": "src/protocols/lora_mesh/services/network_service.cpp::NetworkService::IsBeaconOutOfStep",
+   "component": "Protocol core",
+   "mirrors": [],
+   "theorems": []
+  },
+  {
+   "id": "src/protocols/lora_mesh/services/network_service.cpp::NetworkService::AnchorSecurityToBeacon",
+   "component": "Protocol core",
+   "mirrors": [],
+   "theorems": []
+  },
+  {
+   "id": "src/protocols/lora_mesh/services/network_service.cpp::NetworkService::ListensForAnotherManager",
+   "component": "Protocol core",
+   "mirrors": [],
+   "theorems": []
+  },
+  {
+   "id": "src/protocols/lora_mesh/services/network_service.cpp::NetworkService::AnnouncedLayoutKey",
+   "component": "Protocol core",
+   "mirrors": [],
+   "theorems": []
+  },
+  {
+   "id": "src/protocols/lora_mesh/services/network_service.cpp::NetworkService::SendSyncBeacon",
+   "component": "Protocol core",
+   "mirrors": [],
+   "theorems": []
+  },
+  {
+   "id": "src/protocols/lora_mesh/services/network_service.cpp::NetworkService::GetSyncSubslotsPerSlot",
+   "component": "Protocol core",
+   "mirrors": [],
+   "theorems": []
+  },
+  {
+   "id": "src/protocols/lora_mesh/services/network_service.cpp::NetworkService::GetSyncForwardPosition",
+   "component": "Protocol core",
+   "mirrors": [],
+   "theorems": []
   },
   {
    "id": "src/protocols/lora_mesh/services/network_service.cpp::NetworkService::HandleSuperframeStart",
@@ -2614,6 +3383,12 @@
    "theorems": []
   },
   {
+   "id": "src/protocols/lora_mesh/services/network_service.cpp::NetworkService::MayRelayJoinResponse",
+   "component": "Protocol core",
+   "mirrors": [],
+   "theorems": []
+  },
+  {
    "id": "src/protocols/lora_mesh/services/network_service.cpp::NetworkService::ResetNetworkState",
    "component": "Protocol core",
    "mirrors": [
@@ -2622,6 +3397,18 @@
    "theorems": [
     "Fsm.nodeOnlyOk_reset"
    ]
+  },
+  {
+   "id": "src/protocols/lora_mesh/services/network_service.cpp::NetworkService::DepthRiseSuperframes",
+   "component": "Protocol core",
+   "mirrors": [],
+   "theorems": []
+  },
+  {
+   "id": "src/protocols/lora_mesh/services/network_service.cpp::NetworkService::NextNetworkDepth",
+   "component": "Protocol core",
+   "mirrors": [],
+   "theorems": []
   },
   {
    "id": "src/protocols/lora_mesh/services/network_service.cpp::NetworkService::FindLowestAvailableControlSlot",
@@ -2651,6 +3438,12 @@
     "Fsm.defect_election_tie_distinct_nodes",
     "Fsm.defect_election_tie_general"
    ]
+  },
+  {
+   "id": "src/protocols/lora_mesh/services/network_service.cpp::NetworkService::CanBecomeManager",
+   "component": "Protocol core",
+   "mirrors": [],
+   "theorems": []
   },
   {
    "id": "src/protocols/lora_mesh/services/network_service.cpp::NetworkService::StartElectionBackoff",
@@ -2691,7 +3484,37 @@
    ]
   },
   {
-   "id": "src/protocols/lora_mesh/services/network_service.cpp::NetworkService::HandleForeignBeacon",
+   "id": "src/protocols/lora_mesh/services/network_service.cpp::NetworkService::YieldsToManagerOfSameNetwork",
+   "component": "Protocol core",
+   "mirrors": [],
+   "theorems": []
+  },
+  {
+   "id": "src/protocols/lora_mesh/services/network_service.cpp::NetworkService::YieldsToManagerByNetworkTime",
+   "component": "Protocol core",
+   "mirrors": [],
+   "theorems": []
+  },
+  {
+   "id": "src/protocols/lora_mesh/services/network_service.cpp::NetworkService::NamesAnotherManager",
+   "component": "Protocol core",
+   "mirrors": [],
+   "theorems": []
+  },
+  {
+   "id": "src/protocols/lora_mesh/services/network_service.cpp::NetworkService::KeepsManagerAgainst",
+   "component": "Protocol core",
+   "mirrors": [],
+   "theorems": []
+  },
+  {
+   "id": "src/protocols/lora_mesh/services/network_service.cpp::NetworkService::LeaveManagerFor",
+   "component": "Protocol core",
+   "mirrors": [],
+   "theorems": []
+  },
+  {
+   "id": "src/protocols/lora_mesh/services/network_service.cpp::NetworkService::YieldNetworkToManager",
    "component": "Protocol core",
    "mirrors": [],
    "theorems": []
@@ -2730,7 +3553,25 @@
    ]
   },
   {
+   "id": "src/protocols/lora_mesh/services/network_service.hpp::NetworkService::ManagerListensInTurn",
+   "component": "Protocol core",
+   "mirrors": [],
+   "theorems": []
+  },
+  {
    "id": "src/protocols/lora_mesh/services/network_service.hpp::NetworkService::IsAwaitingResync",
+   "component": "Protocol core",
+   "mirrors": [],
+   "theorems": []
+  },
+  {
+   "id": "src/protocols/lora_mesh/services/network_service.hpp::NetworkService::IsAnnouncingJoin",
+   "component": "Protocol core",
+   "mirrors": [],
+   "theorems": []
+  },
+  {
+   "id": "src/protocols/lora_mesh/services/network_service.hpp::NetworkService::IsJoinSuspended",
    "component": "Protocol core",
    "mirrors": [],
    "theorems": []
@@ -2742,13 +3583,19 @@
    "theorems": []
   },
   {
-   "id": "src/protocols/lora_mesh/services/network_service.hpp::NetworkService::EnqueueForTransmission",
-   "component": "Protocol core",
+   "id": "src/protocols/lora_mesh/services/reliable_messaging.cpp::ReliableMessaging::BuildReliableHost",
+   "component": "Reliability and queues",
    "mirrors": [],
    "theorems": []
   },
   {
-   "id": "src/protocols/lora_mesh/services/reliable_messaging.cpp::ReliableMessaging::BuildReliableHost",
+   "id": "src/protocols/lora_mesh/services/reliable_messaging.cpp::ReliableMessaging::NewMessage",
+   "component": "Reliability and queues",
+   "mirrors": [],
+   "theorems": []
+  },
+  {
+   "id": "src/protocols/lora_mesh/services/reliable_messaging.cpp::ReliableMessaging::NowMs",
    "component": "Reliability and queues",
    "mirrors": [],
    "theorems": []
@@ -2773,6 +3620,12 @@
   },
   {
    "id": "src/protocols/lora_mesh/services/reliable_messaging.cpp::ReliableMessaging::LeaveGroup",
+   "component": "Reliability and queues",
+   "mirrors": [],
+   "theorems": []
+  },
+  {
+   "id": "src/protocols/lora_mesh/services/reliable_messaging.cpp::ReliableMessaging::HasJoinedAGroup",
    "component": "Reliability and queues",
    "mirrors": [],
    "theorems": []
@@ -2815,7 +3668,7 @@
    ]
   },
   {
-   "id": "src/protocols/lora_mesh/services/reliable_messaging.cpp::ReliableMessaging::ForwardGroupMessage",
+   "id": "src/protocols/lora_mesh/services/reliable_messaging.cpp::ReliableMessaging::ForwardGroupFrame",
    "component": "Reliability and queues",
    "mirrors": [],
    "theorems": []
@@ -2975,6 +3828,66 @@
    "theorems": []
   },
   {
+   "id": "src/protocols/lora_mesh/services/slot_plan.cpp::CeilToSlots",
+   "component": "Protocol core",
+   "mirrors": [],
+   "theorems": []
+  },
+  {
+   "id": "src/protocols/lora_mesh/services/slot_plan.cpp::SyncBandSlots",
+   "component": "Protocol core",
+   "mirrors": [],
+   "theorems": []
+  },
+  {
+   "id": "src/protocols/lora_mesh/services/slot_plan.cpp::ComputeSlotPlan",
+   "component": "Protocol core",
+   "mirrors": [],
+   "theorems": []
+  },
+  {
+   "id": "src/protocols/lora_mesh/services/slot_plan.cpp::ComputeSlotDurationMs",
+   "component": "Protocol core",
+   "mirrors": [],
+   "theorems": []
+  },
+  {
+   "id": "src/protocols/lora_mesh/services/slot_plan.cpp::AuthenticatedMaxPacketSize",
+   "component": "Protocol core",
+   "mirrors": [],
+   "theorems": []
+  },
+  {
+   "id": "src/protocols/lora_mesh/services/slot_plan.cpp::RoutingFrameEntryBytes",
+   "component": "Protocol core",
+   "mirrors": [],
+   "theorems": []
+  },
+  {
+   "id": "src/protocols/lora_mesh/services/slot_plan.cpp::LargestRoutingFrameSize",
+   "component": "Protocol core",
+   "mirrors": [],
+   "theorems": []
+  },
+  {
+   "id": "src/protocols/lora_mesh/services/slot_plan.cpp::ComputeManagerTxTimeMs",
+   "component": "Protocol core",
+   "mirrors": [],
+   "theorems": []
+  },
+  {
+   "id": "src/protocols/lora_mesh/services/slot_plan.cpp::ComputeSlotPlanWithRenewals",
+   "component": "Protocol core",
+   "mirrors": [],
+   "theorems": []
+  },
+  {
+   "id": "src/protocols/lora_mesh/services/slot_plan.cpp::RenewalDutyShare",
+   "component": "Protocol core",
+   "mirrors": [],
+   "theorems": []
+  },
+  {
    "id": "src/protocols/lora_mesh/services/slot_scheduler.cpp::SlotScheduler::UpdateSlotTableIfDirty",
    "component": "Slots and superframe",
    "mirrors": [],
@@ -3006,6 +3919,30 @@
   },
   {
    "id": "src/protocols/lora_mesh/services/slot_scheduler.cpp::SlotScheduler::ForEachSlot",
+   "component": "Slots and superframe",
+   "mirrors": [],
+   "theorems": []
+  },
+  {
+   "id": "src/protocols/lora_mesh/services/slot_scheduler.cpp::SlotScheduler::LookUpSlot",
+   "component": "Slots and superframe",
+   "mirrors": [],
+   "theorems": []
+  },
+  {
+   "id": "src/protocols/lora_mesh/services/slot_scheduler.cpp::SlotScheduler::FindSilentRun",
+   "component": "Slots and superframe",
+   "mirrors": [],
+   "theorems": []
+  },
+  {
+   "id": "src/protocols/lora_mesh/services/slot_scheduler.cpp::SlotScheduler::SetSlotTypeLocked",
+   "component": "Slots and superframe",
+   "mirrors": [],
+   "theorems": []
+  },
+  {
+   "id": "src/protocols/lora_mesh/services/slot_scheduler.cpp::SlotScheduler::ComputeControlSlots",
    "component": "Slots and superframe",
    "mirrors": [],
    "theorems": []
@@ -3067,6 +4004,12 @@
    ]
   },
   {
+   "id": "src/protocols/lora_mesh/services/slot_scheduler.cpp::SlotScheduler::ReserveWorkingMemory",
+   "component": "Slots and superframe",
+   "mirrors": [],
+   "theorems": []
+  },
+  {
    "id": "src/protocols/lora_mesh/services/slot_scheduler.cpp::SlotScheduler::RebuildSlotTable",
    "component": "Slots and superframe",
    "mirrors": [
@@ -3110,6 +4053,18 @@
    "theorems": []
   },
   {
+   "id": "src/protocols/lora_mesh/services/slot_scheduler.cpp::SlotScheduler::ListenInEverySlot",
+   "component": "Slots and superframe",
+   "mirrors": [],
+   "theorems": []
+  },
+  {
+   "id": "src/protocols/lora_mesh/services/slot_scheduler.cpp::SlotScheduler::ListenInSleepSlots",
+   "component": "Slots and superframe",
+   "mirrors": [],
+   "theorems": []
+  },
+  {
    "id": "src/protocols/lora_mesh/services/slot_scheduler.cpp::SlotScheduler::RestoreSyncBeaconTxSlot",
    "component": "Slots and superframe",
    "mirrors": [],
@@ -3128,6 +4083,18 @@
    "theorems": []
   },
   {
+   "id": "src/protocols/lora_mesh/services/slot_scheduler.hpp::SlotScheduler::IsSleepSlotLocked",
+   "component": "Slots and superframe",
+   "mirrors": [],
+   "theorems": []
+  },
+  {
+   "id": "src/protocols/lora_mesh/services/slot_scheduler.hpp::SlotScheduler::IsInSleepBandLocked",
+   "component": "Slots and superframe",
+   "mirrors": [],
+   "theorems": []
+  },
+  {
    "id": "src/protocols/lora_mesh/services/slot_tx_budget.hpp::FitsInSlot",
    "component": "Slots and superframe",
    "mirrors": [
@@ -3140,6 +4107,12 @@
     "Slots.fixed_subslot_witnesses",
     "Timing.fitsInSlot_iff"
    ]
+  },
+  {
+   "id": "src/protocols/lora_mesh/services/slot_tx_budget.hpp::SenderStartLimitMs",
+   "component": "Slots and superframe",
+   "mirrors": [],
+   "theorems": []
   },
   {
    "id": "src/protocols/lora_mesh/services/subslot_scheduler.cpp::SubslotScheduler::ComputeTiming",
@@ -3163,6 +4136,12 @@
     "Slots.defect_subslot_valid_but_never_fits",
     "Slots.fixed_agrees_on_existing_tests"
    ]
+  },
+  {
+   "id": "src/protocols/lora_mesh/services/subslot_scheduler.cpp::SubslotScheduler::SubslotsThatFit",
+   "component": "Slots and superframe",
+   "mirrors": [],
+   "theorems": []
   },
   {
    "id": "src/protocols/lora_mesh/services/subslot_scheduler.cpp::SubslotScheduler::ValidateConfig",
@@ -3451,6 +4430,48 @@
    "theorems": []
   },
   {
+   "id": "src/protocols/lora_mesh/services/sync_beacon_position.cpp::SequenceDigit",
+   "component": "Protocol core",
+   "mirrors": [],
+   "theorems": []
+  },
+  {
+   "id": "src/protocols/lora_mesh/services/sync_beacon_position.cpp::SyncPositionGroups",
+   "component": "Protocol core",
+   "mirrors": [],
+   "theorems": []
+  },
+  {
+   "id": "src/protocols/lora_mesh/services/sync_beacon_position.cpp::SuperframeCounterModulus",
+   "component": "Protocol core",
+   "mirrors": [],
+   "theorems": []
+  },
+  {
+   "id": "src/protocols/lora_mesh/services/sync_beacon_position.cpp::MaxSharedGroupRun",
+   "component": "Protocol core",
+   "mirrors": [],
+   "theorems": []
+  },
+  {
+   "id": "src/protocols/lora_mesh/services/sync_beacon_position.cpp::SyncSlotsPerLayer",
+   "component": "Protocol core",
+   "mirrors": [],
+   "theorems": []
+  },
+  {
+   "id": "src/protocols/lora_mesh/services/sync_beacon_position.cpp::SyncPositionGroup",
+   "component": "Protocol core",
+   "mirrors": [],
+   "theorems": []
+  },
+  {
+   "id": "src/protocols/lora_mesh/services/sync_beacon_position.cpp::PickSyncBeaconPosition",
+   "component": "Protocol core",
+   "mirrors": [],
+   "theorems": []
+  },
+  {
    "id": "src/protocols/lora_mesh/services/sync_beacon_service.cpp::SyncBeaconService::SetSyncBeaconPreSendCallback",
    "component": "Slots and superframe",
    "mirrors": [
@@ -3478,6 +4499,12 @@
    ]
   },
   {
+   "id": "src/protocols/lora_mesh/services/sync_beacon_service.cpp::SyncBeaconService::TakeAnnouncedCountsChange",
+   "component": "Slots and superframe",
+   "mirrors": [],
+   "theorems": []
+  },
+  {
    "id": "src/protocols/lora_mesh/services/sync_beacon_service.cpp::SyncBeaconService::ForwardSyncBeacon",
    "component": "Slots and superframe",
    "mirrors": [
@@ -3496,6 +4523,36 @@
    "theorems": [
     "Timing.forwarded_hop_no_wrap"
    ]
+  },
+  {
+   "id": "src/protocols/lora_mesh/services/timing_renewal_schedule.hpp::TimingRenewalSchedule::RetrySpread",
+   "component": "Protocol core",
+   "mirrors": [],
+   "theorems": []
+  },
+  {
+   "id": "src/protocols/lora_mesh/services/timing_renewal_schedule.hpp::TimingRenewalSchedule::RequestNow",
+   "component": "Protocol core",
+   "mirrors": [],
+   "theorems": []
+  },
+  {
+   "id": "src/protocols/lora_mesh/services/timing_renewal_schedule.hpp::TimingRenewalSchedule::RequestSent",
+   "component": "Protocol core",
+   "mirrors": [],
+   "theorems": []
+  },
+  {
+   "id": "src/protocols/lora_mesh/services/timing_renewal_schedule.hpp::TimingRenewalSchedule::Reset",
+   "component": "Protocol core",
+   "mirrors": [],
+   "theorems": []
+  },
+  {
+   "id": "src/protocols/lora_mesh/services/timing_renewal_schedule.hpp::TimingRenewalSchedule::StayAwake",
+   "component": "Protocol core",
+   "mirrors": [],
+   "theorems": []
   },
   {
    "id": "src/protocols/lora_mesh_protocol.cpp::LoRaMeshProtocol::Init",
@@ -3528,7 +4585,115 @@
    "theorems": []
   },
   {
+   "id": "src/protocols/lora_mesh_protocol.cpp::LoRaMeshProtocol::ConfigureSecurity",
+   "component": "Protocol core",
+   "mirrors": [],
+   "theorems": []
+  },
+  {
+   "id": "src/protocols/lora_mesh_protocol.cpp::LoRaMeshProtocol::GetSecurityStats",
+   "component": "Protocol core",
+   "mirrors": [],
+   "theorems": []
+  },
+  {
+   "id": "src/protocols/lora_mesh_protocol.cpp::LoRaMeshProtocol::FrameOverhead",
+   "component": "Protocol core",
+   "mirrors": [],
+   "theorems": []
+  },
+  {
+   "id": "src/protocols/lora_mesh_protocol.cpp::LoRaMeshProtocol::OnAirSize",
+   "component": "Protocol core",
+   "mirrors": [],
+   "theorems": []
+  },
+  {
+   "id": "src/protocols/lora_mesh_protocol.cpp::LoRaMeshProtocol::GetMaxDataPayloadSize",
+   "component": "Protocol core",
+   "mirrors": [],
+   "theorems": []
+  },
+  {
+   "id": "src/protocols/lora_mesh_protocol.cpp::LoRaMeshProtocol::TagCheckCap",
+   "component": "Protocol core",
+   "mirrors": [],
+   "theorems": []
+  },
+  {
+   "id": "src/protocols/lora_mesh_protocol.cpp::LoRaMeshProtocol::StartLimitMs",
+   "component": "Protocol core",
+   "mirrors": [],
+   "theorems": []
+  },
+  {
+   "id": "src/protocols/lora_mesh_protocol.cpp::LoRaMeshProtocol::TrackOtherKindFrames",
+   "component": "Protocol core",
+   "mirrors": [],
+   "theorems": []
+  },
+  {
+   "id": "src/protocols/lora_mesh_protocol.cpp::LoRaMeshProtocol::SendOrKeepQueued",
+   "component": "Protocol core",
+   "mirrors": [],
+   "theorems": []
+  },
+  {
+   "id": "src/protocols/lora_mesh_protocol.cpp::LoRaMeshProtocol::DispatchReceivedMessage",
+   "component": "Protocol core",
+   "mirrors": [],
+   "theorems": []
+  },
+  {
    "id": "src/protocols/lora_mesh_protocol.cpp::LoRaMeshProtocol::Start",
+   "component": "Protocol core",
+   "mirrors": [],
+   "theorems": []
+  },
+  {
+   "id": "src/protocols/lora_mesh_protocol.cpp::LoRaMeshProtocol::RequiredMessagePoolBlocks",
+   "component": "Protocol core",
+   "mirrors": [],
+   "theorems": []
+  },
+  {
+   "id": "src/protocols/lora_mesh_protocol.cpp::LoRaMeshProtocol::SetUpMessagePool",
+   "component": "Protocol core",
+   "mirrors": [],
+   "theorems": []
+  },
+  {
+   "id": "src/protocols/lora_mesh_protocol.cpp::LoRaMeshProtocol::GetInterruptTransmitStats",
+   "component": "Protocol core",
+   "mirrors": [],
+   "theorems": []
+  },
+  {
+   "id": "src/protocols/lora_mesh_protocol.cpp::LoRaMeshProtocol::GetDutyHoldStats",
+   "component": "Protocol core",
+   "mirrors": [],
+   "theorems": []
+  },
+  {
+   "id": "src/protocols/lora_mesh_protocol.cpp::LoRaMeshProtocol::NoteFrameSent",
+   "component": "Protocol core",
+   "mirrors": [],
+   "theorems": []
+  },
+  {
+   "id": "src/protocols/lora_mesh_protocol.cpp::LoRaMeshProtocol::DutyLimitAllowsDiscoveryFrame",
+   "component": "Protocol core",
+   "mirrors": [],
+   "theorems": []
+  },
+  {
+   "id": "src/protocols/lora_mesh_protocol.cpp::LoRaMeshProtocol::SelectTransmitMode",
+   "component": "Protocol core",
+   "mirrors": [],
+   "theorems": []
+  },
+  {
+   "id": "src/protocols/lora_mesh_protocol.cpp::LoRaMeshProtocol::TransmitStillInTheAir",
    "component": "Protocol core",
    "mirrors": [],
    "theorems": []
@@ -3644,6 +4809,12 @@
    "theorems": []
   },
   {
+   "id": "src/protocols/lora_mesh_protocol.cpp::LoRaMeshProtocol::IsJoinSuspended",
+   "component": "Protocol core",
+   "mirrors": [],
+   "theorems": []
+  },
+  {
    "id": "src/protocols/lora_mesh_protocol.cpp::LoRaMeshProtocol::IsSynchronized",
    "component": "Protocol core",
    "mirrors": [],
@@ -3733,6 +4904,12 @@
    "theorems": []
   },
   {
+   "id": "src/protocols/lora_mesh_protocol.cpp::LoRaMeshProtocol::SetRadioStateAfterEvent",
+   "component": "Protocol core",
+   "mirrors": [],
+   "theorems": []
+  },
+  {
    "id": "src/protocols/lora_mesh_protocol.cpp::LoRaMeshProtocol::OnSlotTransition",
    "component": "Protocol core",
    "mirrors": [],
@@ -3763,6 +4940,12 @@
    ]
   },
   {
+   "id": "src/protocols/lora_mesh_protocol.cpp::LoRaMeshProtocol::CanEverFitInSlot",
+   "component": "Protocol core",
+   "mirrors": [],
+   "theorems": []
+  },
+  {
    "id": "src/protocols/lora_mesh_protocol.cpp::LoRaMeshProtocol::TrySendGuardedMessage",
    "component": "Protocol core",
    "mirrors": [
@@ -3777,6 +4960,24 @@
     "Reliab.txSlot_keeps_unsendable",
     "Reliab.gain_skip_today"
    ]
+  },
+  {
+   "id": "src/protocols/lora_mesh_protocol.cpp::LoRaMeshProtocol::PacketLogEnabled",
+   "component": "Protocol core",
+   "mirrors": [],
+   "theorems": []
+  },
+  {
+   "id": "src/protocols/lora_mesh_protocol.cpp::LoRaMeshProtocol::FillSchedulePosition",
+   "component": "Protocol core",
+   "mirrors": [],
+   "theorems": []
+  },
+  {
+   "id": "src/protocols/lora_mesh_protocol.cpp::LoRaMeshProtocol::SendToRadio",
+   "component": "Protocol core",
+   "mirrors": [],
+   "theorems": []
   },
   {
    "id": "src/protocols/lora_mesh_protocol.cpp::LoRaMeshProtocol::ComputeSubslotIdentifier",
@@ -3827,6 +5028,18 @@
   },
   {
    "id": "src/protocols/lora_mesh_protocol.cpp::LoRaMeshProtocol::SleepThroughSleepRun",
+   "component": "Protocol core",
+   "mirrors": [],
+   "theorems": []
+  },
+  {
+   "id": "src/protocols/lora_mesh_protocol.cpp::LoRaMeshProtocol::CheckResumeStateCapacity",
+   "component": "Protocol core",
+   "mirrors": [],
+   "theorems": []
+  },
+  {
+   "id": "src/protocols/lora_mesh_protocol.cpp::LoRaMeshProtocol::DiscardStoredState",
    "component": "Protocol core",
    "mirrors": [],
    "theorems": []
@@ -3884,6 +5097,30 @@
    "theorems": []
   },
   {
+   "id": "src/protocols/lora_mesh_protocol.cpp::LoRaMeshProtocol::HasMemberSchedule",
+   "component": "Protocol core",
+   "mirrors": [],
+   "theorems": []
+  },
+  {
+   "id": "src/protocols/lora_mesh_protocol.cpp::LoRaMeshProtocol::PlaceSilentWindow",
+   "component": "Protocol core",
+   "mirrors": [],
+   "theorems": []
+  },
+  {
+   "id": "src/protocols/lora_mesh_protocol.cpp::LoRaMeshProtocol::GetNextSilentWindow",
+   "component": "Protocol core",
+   "mirrors": [],
+   "theorems": []
+  },
+  {
+   "id": "src/protocols/lora_mesh_protocol.cpp::LoRaMeshProtocol::IsSilentWindowValid",
+   "component": "Protocol core",
+   "mirrors": [],
+   "theorems": []
+  },
+  {
    "id": "src/protocols/lora_mesh_protocol.cpp::LoRaMeshProtocol::AddRoutingMessageToQueueService",
    "component": "Protocol core",
    "mirrors": [],
@@ -3908,74 +5145,8 @@
    "theorems": []
   },
   {
-   "id": "src/protocols/ping_pong_protocol.cpp::PingPongProtocol::Start",
-   "component": "Other protocol code and public API",
-   "mirrors": [],
-   "theorems": []
-  },
-  {
-   "id": "src/protocols/ping_pong_protocol.cpp::PingPongProtocol::Stop",
-   "component": "Other protocol code and public API",
-   "mirrors": [],
-   "theorems": []
-  },
-  {
-   "id": "src/protocols/ping_pong_protocol.cpp::PingPongProtocol::Init",
-   "component": "Other protocol code and public API",
-   "mirrors": [],
-   "theorems": []
-  },
-  {
-   "id": "src/protocols/ping_pong_protocol.cpp::PingPongProtocol::MessageProcessTaskFunction",
-   "component": "Other protocol code and public API",
-   "mirrors": [],
-   "theorems": []
-  },
-  {
-   "id": "src/protocols/ping_pong_protocol.cpp::PingPongProtocol::TimeoutCheckTaskFunction",
-   "component": "Other protocol code and public API",
-   "mirrors": [],
-   "theorems": []
-  },
-  {
-   "id": "src/protocols/ping_pong_protocol.cpp::PingPongProtocol::ProcessReceivedRadioEvent",
-   "component": "Other protocol code and public API",
-   "mirrors": [],
-   "theorems": []
-  },
-  {
-   "id": "src/protocols/ping_pong_protocol.cpp::PingPongProtocol::SendMessage",
-   "component": "Other protocol code and public API",
-   "mirrors": [],
-   "theorems": []
-  },
-  {
-   "id": "src/protocols/ping_pong_protocol.cpp::PingPongProtocol::SendPing",
-   "component": "Other protocol code and public API",
-   "mirrors": [],
-   "theorems": []
-  },
-  {
-   "id": "src/protocols/ping_pong_protocol.cpp::PingPongProtocol::CheckTimeouts",
-   "component": "Other protocol code and public API",
-   "mirrors": [],
-   "theorems": []
-  },
-  {
-   "id": "src/protocols/ping_pong_protocol.cpp::PingPongProtocol::SendPong",
-   "component": "Other protocol code and public API",
-   "mirrors": [],
-   "theorems": []
-  },
-  {
-   "id": "src/protocols/ping_pong_protocol.cpp::PingPongProtocol::ProcessPong",
-   "component": "Other protocol code and public API",
-   "mirrors": [],
-   "theorems": []
-  },
-  {
-   "id": "src/protocols/ping_pong_protocol.cpp::PingPongProtocol::GetNextSequenceNumber",
-   "component": "Other protocol code and public API",
+   "id": "src/protocols/lora_mesh_protocol.hpp::LoRaMeshProtocol::GuardWaitMs",
+   "component": "Protocol core",
    "mirrors": [],
    "theorems": []
   },
@@ -4251,25 +5422,853 @@
    ]
   },
   {
-   "id": "src/types/configurations/loramesher_configuration.cpp::Config::setPinConfig",
-   "component": "Configuration",
+   "id": "src/security/aes_modes.cpp::DoubleBlock",
+   "component": "Security (frames with a network key)",
    "mirrors": [],
    "theorems": []
   },
   {
-   "id": "src/types/configurations/loramesher_configuration.cpp::Config::setRadioConfig",
-   "component": "Configuration",
+   "id": "src/security/aes_modes.cpp::ConstantTimeEqual",
+   "component": "Security (frames with a network key)",
    "mirrors": [],
    "theorems": []
   },
   {
-   "id": "src/types/configurations/loramesher_configuration.cpp::Config::setProtocolConfig",
-   "component": "Configuration",
+   "id": "src/security/aes_modes.cpp::SecureZero",
+   "component": "Security (frames with a network key)",
    "mirrors": [],
    "theorems": []
   },
   {
-   "id": "src/types/configurations/loramesher_configuration.cpp::Config::setSleepDuration",
+   "id": "src/security/aes_modes.cpp::CmacSubkey",
+   "component": "Security (frames with a network key)",
+   "mirrors": [],
+   "theorems": []
+  },
+  {
+   "id": "src/security/aes_modes.cpp::Cmac",
+   "component": "Security (frames with a network key)",
+   "mirrors": [],
+   "theorems": []
+  },
+  {
+   "id": "src/security/aes_modes.cpp::CmacWithSubkey",
+   "component": "Security (frames with a network key)",
+   "mirrors": [],
+   "theorems": []
+  },
+  {
+   "id": "src/security/aes_modes.cpp::Cmac#2",
+   "component": "Security (frames with a network key)",
+   "mirrors": [],
+   "theorems": []
+  },
+  {
+   "id": "src/security/crypto_backend.hpp::BlockCryptoBackend::CmacParts",
+   "component": "Security (frames with a network key)",
+   "mirrors": [],
+   "theorems": []
+  },
+  {
+   "id": "src/security/crypto_backend.hpp::BlockCryptoBackend::EncryptBlock",
+   "component": "Security (frames with a network key)",
+   "mirrors": [],
+   "theorems": []
+  },
+  {
+   "id": "src/security/crypto_backend.hpp::BlockCryptoBackend::Forget",
+   "component": "Security (frames with a network key)",
+   "mirrors": [],
+   "theorems": []
+  },
+  {
+   "id": "src/security/crypto_backend.hpp::BlockCryptoBackend::IsCmacTagSize",
+   "component": "Security (frames with a network key)",
+   "mirrors": [],
+   "theorems": []
+  },
+  {
+   "id": "src/security/crypto_backend.hpp::BlockCryptoBackend::Kept::Clear",
+   "component": "Security (frames with a network key)",
+   "mirrors": [],
+   "theorems": []
+  },
+  {
+   "id": "src/security/crypto_backend.hpp::BlockCryptoBackend::KeptFor",
+   "component": "Security (frames with a network key)",
+   "mirrors": [],
+   "theorems": []
+  },
+  {
+   "id": "src/security/fail_counter.hpp::FailCounter::Add",
+   "component": "Security (frames with a network key)",
+   "mirrors": [],
+   "theorems": []
+  },
+  {
+   "id": "src/security/frame_tag.cpp::ClassifyFrame",
+   "component": "Security (frames with a network key)",
+   "mirrors": [],
+   "theorems": []
+  },
+  {
+   "id": "src/security/frame_tag.cpp::ReadTag",
+   "component": "Security (frames with a network key)",
+   "mirrors": [],
+   "theorems": []
+  },
+  {
+   "id": "src/security/frame_tag.cpp::StripTag",
+   "component": "Security (frames with a network key)",
+   "mirrors": [],
+   "theorems": []
+  },
+  {
+   "id": "src/security/frame_tag.cpp::FrameTagger::SetNetworkKey",
+   "component": "Security (frames with a network key)",
+   "mirrors": [],
+   "theorems": []
+  },
+  {
+   "id": "src/security/frame_tag.cpp::FrameTagger::ComputeTag",
+   "component": "Security (frames with a network key)",
+   "mirrors": [],
+   "theorems": []
+  },
+  {
+   "id": "src/security/frame_tag.cpp::TagSizeFitsDomain",
+   "component": "Security (frames with a network key)",
+   "mirrors": [],
+   "theorems": []
+  },
+  {
+   "id": "src/security/frame_tag.cpp::FrameTagger::Seal",
+   "component": "Security (frames with a network key)",
+   "mirrors": [],
+   "theorems": []
+  },
+  {
+   "id": "src/security/frame_tag.cpp::FrameTagger::Verify",
+   "component": "Security (frames with a network key)",
+   "mirrors": [],
+   "theorems": []
+  },
+  {
+   "id": "src/security/frame_tag.cpp::FrameTagger::KeystreamSeed",
+   "component": "Security (frames with a network key)",
+   "mirrors": [],
+   "theorems": []
+  },
+  {
+   "id": "src/security/frame_tag.cpp::FrameTagger::Crypt",
+   "component": "Security (frames with a network key)",
+   "mirrors": [],
+   "theorems": []
+  },
+  {
+   "id": "src/security/frame_tag.cpp::FrameTagger::WipeBody",
+   "component": "Security (frames with a network key)",
+   "mirrors": [],
+   "theorems": []
+  },
+  {
+   "id": "src/security/i_crypto_backend.hpp::ICryptoBackend::Cmac",
+   "component": "Security (frames with a network key)",
+   "mirrors": [],
+   "theorems": []
+  },
+  {
+   "id": "src/security/join_challenge.cpp::JoinChallenge::Prepare",
+   "component": "Security (frames with a network key)",
+   "mirrors": [],
+   "theorems": []
+  },
+  {
+   "id": "src/security/join_challenge.cpp::JoinChallenge::Next",
+   "component": "Security (frames with a network key)",
+   "mirrors": [],
+   "theorems": []
+  },
+  {
+   "id": "src/security/join_challenge.cpp::SponsorTable::Remember",
+   "component": "Security (frames with a network key)",
+   "mirrors": [],
+   "theorems": []
+  },
+  {
+   "id": "src/security/join_challenge.cpp::SponsorTable::Find",
+   "component": "Security (frames with a network key)",
+   "mirrors": [],
+   "theorems": []
+  },
+  {
+   "id": "src/security/join_challenge.cpp::SponsorTable::Clear",
+   "component": "Security (frames with a network key)",
+   "mirrors": [],
+   "theorems": []
+  },
+  {
+   "id": "src/security/join_challenge.hpp::EncodeChallenge",
+   "component": "Security (frames with a network key)",
+   "mirrors": [],
+   "theorems": []
+  },
+  {
+   "id": "src/security/join_challenge.hpp::DecodeChallenge",
+   "component": "Security (frames with a network key)",
+   "mirrors": [],
+   "theorems": []
+  },
+  {
+   "id": "src/security/join_challenge.hpp::JoinChallenge::Ready",
+   "component": "Security (frames with a network key)",
+   "mirrors": [],
+   "theorems": []
+  },
+  {
+   "id": "src/security/join_challenge.hpp::JoinChallenge::NearlyUsedUp",
+   "component": "Security (frames with a network key)",
+   "mirrors": [],
+   "theorems": []
+  },
+  {
+   "id": "src/security/kdf.cpp::DeriveKey",
+   "component": "Security (frames with a network key)",
+   "mirrors": [],
+   "theorems": []
+  },
+  {
+   "id": "src/security/mbedtls_aes128.hpp::MbedTlsAes128::EncryptBlock",
+   "component": "Security (frames with a network key)",
+   "mirrors": [],
+   "theorems": []
+  },
+  {
+   "id": "src/security/memory_security_store.hpp::MemorySecurityStore::Load",
+   "component": "Security (frames with a network key)",
+   "mirrors": [],
+   "theorems": []
+  },
+  {
+   "id": "src/security/memory_security_store.hpp::MemorySecurityStore::Store",
+   "component": "Security (frames with a network key)",
+   "mirrors": [],
+   "theorems": []
+  },
+  {
+   "id": "src/security/memory_security_store.hpp::MemorySecurityStore::CorruptRecord",
+   "component": "Security (frames with a network key)",
+   "mirrors": [],
+   "theorems": []
+  },
+  {
+   "id": "src/security/net_time.hpp::NextManagerTerm",
+   "component": "Security (frames with a network key)",
+   "mirrors": [],
+   "theorems": []
+  },
+  {
+   "id": "src/security/net_time.hpp::JudgeBeacon",
+   "component": "Security (frames with a network key)",
+   "mirrors": [],
+   "theorems": []
+  },
+  {
+   "id": "src/security/network_key.hpp::EraseKey",
+   "component": "Security (frames with a network key)",
+   "mirrors": [],
+   "theorems": []
+  },
+  {
+   "id": "src/security/network_key.hpp::NetworkKeySlot::Take",
+   "component": "Security (frames with a network key)",
+   "mirrors": [],
+   "theorems": []
+  },
+  {
+   "id": "src/security/network_key.hpp::NetworkKeySlot::Clear",
+   "component": "Security (frames with a network key)",
+   "mirrors": [],
+   "theorems": []
+  },
+  {
+   "id": "src/security/nvs_security_store.cpp::NvsSecurityStore::Load",
+   "component": "Security (frames with a network key)",
+   "mirrors": [],
+   "theorems": []
+  },
+  {
+   "id": "src/security/nvs_security_store.cpp::NvsSecurityStore::Store",
+   "component": "Security (frames with a network key)",
+   "mirrors": [],
+   "theorems": []
+  },
+  {
+   "id": "src/security/security_engine.cpp::ReadUint16",
+   "component": "Security (frames with a network key)",
+   "mirrors": [],
+   "theorems": []
+  },
+  {
+   "id": "src/security/security_engine.cpp::ReadUint32",
+   "component": "Security (frames with a network key)",
+   "mirrors": [],
+   "theorems": []
+  },
+  {
+   "id": "src/security/security_engine.cpp::WriteUint32",
+   "component": "Security (frames with a network key)",
+   "mirrors": [],
+   "theorems": []
+  },
+  {
+   "id": "src/security/security_engine.cpp::HasProtectedForm",
+   "component": "Security (frames with a network key)",
+   "mirrors": [],
+   "theorems": []
+  },
+  {
+   "id": "src/security/security_engine.cpp::IsFinalJoinResponse",
+   "component": "Security (frames with a network key)",
+   "mirrors": [],
+   "theorems": []
+  },
+  {
+   "id": "src/security/security_engine.cpp::SealedFrameSize",
+   "component": "Security (frames with a network key)",
+   "mirrors": [],
+   "theorems": []
+  },
+  {
+   "id": "src/security/security_engine.cpp::SecurityEngine::Init",
+   "component": "Security (frames with a network key)",
+   "mirrors": [],
+   "theorems": []
+  },
+  {
+   "id": "src/security/security_engine.cpp::SecurityEngine::GetStats",
+   "component": "Security (frames with a network key)",
+   "mirrors": [],
+   "theorems": []
+  },
+  {
+   "id": "src/security/security_engine.cpp::SecurityEngine::Count",
+   "component": "Security (frames with a network key)",
+   "mirrors": [],
+   "theorems": []
+  },
+  {
+   "id": "src/security/security_engine.cpp::SecurityEngine::CountMalformed",
+   "component": "Security (frames with a network key)",
+   "mirrors": [],
+   "theorems": []
+  },
+  {
+   "id": "src/security/security_engine.cpp::SecurityEngine::Raise",
+   "component": "Security (frames with a network key)",
+   "mirrors": [],
+   "theorems": []
+  },
+  {
+   "id": "src/security/security_engine.cpp::SecurityEngine::CountFailure",
+   "component": "Security (frames with a network key)",
+   "mirrors": [],
+   "theorems": []
+  },
+  {
+   "id": "src/security/security_engine.cpp::SecurityEngine::NoteTerm",
+   "component": "Security (frames with a network key)",
+   "mirrors": [],
+   "theorems": []
+  },
+  {
+   "id": "src/security/security_engine.cpp::SecurityEngine::RawTimeAt",
+   "component": "Security (frames with a network key)",
+   "mirrors": [],
+   "theorems": []
+  },
+  {
+   "id": "src/security/security_engine.cpp::SecurityEngine::StampAt",
+   "component": "Security (frames with a network key)",
+   "mirrors": [],
+   "theorems": []
+  },
+  {
+   "id": "src/security/security_engine.cpp::SecurityEngine::SlotOffsetAt",
+   "component": "Security (frames with a network key)",
+   "mirrors": [],
+   "theorems": []
+  },
+  {
+   "id": "src/security/security_engine.cpp::SecurityEngine::ClockAt",
+   "component": "Security (frames with a network key)",
+   "mirrors": [],
+   "theorems": []
+  },
+  {
+   "id": "src/security/security_engine.cpp::SecurityEngine::ReportNoTermLeft",
+   "component": "Security (frames with a network key)",
+   "mirrors": [],
+   "theorems": []
+  },
+  {
+   "id": "src/security/security_engine.cpp::SecurityEngine::StartTerm",
+   "component": "Security (frames with a network key)",
+   "mirrors": [],
+   "theorems": []
+  },
+  {
+   "id": "src/security/security_engine.cpp::SecurityEngine::ManagerSuperframeStart",
+   "component": "Security (frames with a network key)",
+   "mirrors": [],
+   "theorems": []
+  },
+  {
+   "id": "src/security/security_engine.cpp::SecurityEngine::HasDeferredWrite",
+   "component": "Security (frames with a network key)",
+   "mirrors": [],
+   "theorems": []
+  },
+  {
+   "id": "src/security/security_engine.cpp::SecurityEngine::RunDeferredWrites",
+   "component": "Security (frames with a network key)",
+   "mirrors": [],
+   "theorems": []
+  },
+  {
+   "id": "src/security/security_engine.cpp::SecurityEngine::AdoptTentative",
+   "component": "Security (frames with a network key)",
+   "mirrors": [],
+   "theorems": []
+  },
+  {
+   "id": "src/security/security_engine.cpp::SecurityEngine::OnBeacon",
+   "component": "Security (frames with a network key)",
+   "mirrors": [],
+   "theorems": []
+  },
+  {
+   "id": "src/security/security_engine.cpp::SecurityEngine::LateBeacon",
+   "component": "Security (frames with a network key)",
+   "mirrors": [],
+   "theorems": []
+  },
+  {
+   "id": "src/security/security_engine.cpp::SecurityEngine::IsEarlierCopy",
+   "component": "Security (frames with a network key)",
+   "mirrors": [],
+   "theorems": []
+  },
+  {
+   "id": "src/security/security_engine.cpp::SecurityEngine::TakeOtherNetworkHeard",
+   "component": "Security (frames with a network key)",
+   "mirrors": [],
+   "theorems": []
+  },
+  {
+   "id": "src/security/security_engine.cpp::SecurityEngine::NoteOtherNetwork",
+   "component": "Security (frames with a network key)",
+   "mirrors": [],
+   "theorems": []
+  },
+  {
+   "id": "src/security/security_engine.cpp::SecurityEngine::TimingTaken",
+   "component": "Security (frames with a network key)",
+   "mirrors": [],
+   "theorems": []
+  },
+  {
+   "id": "src/security/security_engine.cpp::SecurityEngine::TakeTimingProof",
+   "component": "Security (frames with a network key)",
+   "mirrors": [],
+   "theorems": []
+  },
+  {
+   "id": "src/security/security_engine.cpp::SecurityEngine::KeepScheduleAfterProof",
+   "component": "Security (frames with a network key)",
+   "mirrors": [],
+   "theorems": []
+  },
+  {
+   "id": "src/security/security_engine.cpp::SecurityEngine::ForwardMarkOf",
+   "component": "Security (frames with a network key)",
+   "mirrors": [],
+   "theorems": []
+  },
+  {
+   "id": "src/security/security_engine.cpp::SecurityEngine::beacon_fwd_high",
+   "component": "Security (frames with a network key)",
+   "mirrors": [],
+   "theorems": []
+  },
+  {
+   "id": "src/security/security_engine.cpp::SecurityEngine::AnchorToBeacon",
+   "component": "Security (frames with a network key)",
+   "mirrors": [],
+   "theorems": []
+  },
+  {
+   "id": "src/security/security_engine.cpp::SecurityEngine::LeaveNetwork",
+   "component": "Security (frames with a network key)",
+   "mirrors": [],
+   "theorems": []
+  },
+  {
+   "id": "src/security/security_engine.cpp::SecurityEngine::NewJoinChallenge",
+   "component": "Security (frames with a network key)",
+   "mirrors": [],
+   "theorems": []
+  },
+  {
+   "id": "src/security/security_engine.cpp::SecurityEngine::SealBeacon",
+   "component": "Security (frames with a network key)",
+   "mirrors": [],
+   "theorems": []
+  },
+  {
+   "id": "src/security/security_engine.cpp::SecurityEngine::Seal",
+   "component": "Security (frames with a network key)",
+   "mirrors": [],
+   "theorems": []
+  },
+  {
+   "id": "src/security/security_engine.cpp::SecurityEngine::OpenBeacon",
+   "component": "Security (frames with a network key)",
+   "mirrors": [],
+   "theorems": []
+  },
+  {
+   "id": "src/security/security_engine.cpp::SecurityEngine::OpenFinalJoinResponse",
+   "component": "Security (frames with a network key)",
+   "mirrors": [],
+   "theorems": []
+  },
+  {
+   "id": "src/security/security_engine.cpp::SecurityEngine::Open",
+   "component": "Security (frames with a network key)",
+   "mirrors": [],
+   "theorems": []
+  },
+  {
+   "id": "src/security/security_engine.cpp::SecurityEngine::Capture",
+   "component": "Security (frames with a network key)",
+   "mirrors": [],
+   "theorems": []
+  },
+  {
+   "id": "src/security/security_engine.cpp::SecurityEngine::Restore",
+   "component": "Security (frames with a network key)",
+   "mirrors": [],
+   "theorems": []
+  },
+  {
+   "id": "src/security/security_engine.hpp::OpenStatusName",
+   "component": "Security (frames with a network key)",
+   "mirrors": [],
+   "theorems": []
+  },
+  {
+   "id": "src/security/security_engine.hpp::EngineSchedule::Duration",
+   "component": "Security (frames with a network key)",
+   "mirrors": [],
+   "theorems": []
+  },
+  {
+   "id": "src/security/security_engine.hpp::EngineSchedule::IsValid",
+   "component": "Security (frames with a network key)",
+   "mirrors": [],
+   "theorems": []
+  },
+  {
+   "id": "src/security/security_engine.hpp::SecurityEngine::AddTimingDrift",
+   "component": "Security (frames with a network key)",
+   "mirrors": [],
+   "theorems": []
+  },
+  {
+   "id": "src/security/security_engine.hpp::SecurityEngine::AddProofWaitDrift",
+   "component": "Security (frames with a network key)",
+   "mirrors": [],
+   "theorems": []
+  },
+  {
+   "id": "src/security/security_engine.hpp::SecurityEngine::TimingRenewalDue",
+   "component": "Security (frames with a network key)",
+   "mirrors": [],
+   "theorems": []
+  },
+  {
+   "id": "src/security/security_engine.hpp::SecurityEngine::TimingRenewalWanted",
+   "component": "Security (frames with a network key)",
+   "mirrors": [],
+   "theorems": []
+  },
+  {
+   "id": "src/security/security_engine.hpp::SecurityEngine::TimingRenewalAskNow",
+   "component": "Security (frames with a network key)",
+   "mirrors": [],
+   "theorems": []
+  },
+  {
+   "id": "src/security/security_engine.hpp::SecurityEngine::InStep",
+   "component": "Security (frames with a network key)",
+   "mirrors": [],
+   "theorems": []
+  },
+  {
+   "id": "src/security/security_store.cpp::Crc16",
+   "component": "Security (frames with a network key)",
+   "mirrors": [],
+   "theorems": []
+  },
+  {
+   "id": "src/security/security_store.cpp::PutUint32",
+   "component": "Security (frames with a network key)",
+   "mirrors": [],
+   "theorems": []
+  },
+  {
+   "id": "src/security/security_store.cpp::GetUint32",
+   "component": "Security (frames with a network key)",
+   "mirrors": [],
+   "theorems": []
+  },
+  {
+   "id": "src/security/security_store.cpp::EncodeSecurityRecord",
+   "component": "Security (frames with a network key)",
+   "mirrors": [],
+   "theorems": []
+  },
+  {
+   "id": "src/security/security_store.cpp::DecodeSecurityRecord",
+   "component": "Security (frames with a network key)",
+   "mirrors": [],
+   "theorems": []
+  },
+  {
+   "id": "src/security/software_aes128.cpp::Xtime",
+   "component": "Security (frames with a network key)",
+   "mirrors": [],
+   "theorems": []
+  },
+  {
+   "id": "src/security/software_aes128.cpp::SoftwareAes128::EncryptBlock",
+   "component": "Security (frames with a network key)",
+   "mirrors": [],
+   "theorems": []
+  },
+  {
+   "id": "src/security/tag_context.hpp::MakeNetTime",
+   "component": "Security (frames with a network key)",
+   "mirrors": [],
+   "theorems": []
+  },
+  {
+   "id": "src/security/tag_context.hpp::TermOf",
+   "component": "Security (frames with a network key)",
+   "mirrors": [],
+   "theorems": []
+  },
+  {
+   "id": "src/security/tag_context.hpp::SfOf",
+   "component": "Security (frames with a network key)",
+   "mirrors": [],
+   "theorems": []
+  },
+  {
+   "id": "src/security/tag_context.hpp::EncodeContext",
+   "component": "Security (frames with a network key)",
+   "mirrors": [],
+   "theorems": []
+  },
+  {
+   "id": "src/security/time_gate.cpp::TimeGate::FloorOf",
+   "component": "Security (frames with a network key)",
+   "mirrors": [],
+   "theorems": []
+  },
+  {
+   "id": "src/security/time_gate.cpp::TimeGate::WindowEndOf",
+   "component": "Security (frames with a network key)",
+   "mirrors": [],
+   "theorems": []
+  },
+  {
+   "id": "src/security/time_gate.cpp::TimeGate::CheckSeal",
+   "component": "Security (frames with a network key)",
+   "mirrors": [],
+   "theorems": []
+  },
+  {
+   "id": "src/security/time_gate.cpp::TimeGate::RecordSeal",
+   "component": "Security (frames with a network key)",
+   "mirrors": [],
+   "theorems": []
+  },
+  {
+   "id": "src/security/time_gate.cpp::TimeGate::CheckOpen",
+   "component": "Security (frames with a network key)",
+   "mirrors": [],
+   "theorems": []
+  },
+  {
+   "id": "src/security/time_gate.cpp::TimeGate::RecordOpen",
+   "component": "Security (frames with a network key)",
+   "mirrors": [],
+   "theorems": []
+  },
+  {
+   "id": "src/security/time_gate.cpp::TimeGate::RestoreMarks",
+   "component": "Security (frames with a network key)",
+   "mirrors": [],
+   "theorems": []
+  },
+  {
+   "id": "src/security/time_gate.cpp::TimeGate::ExportFlags",
+   "component": "Security (frames with a network key)",
+   "mirrors": [],
+   "theorems": []
+  },
+  {
+   "id": "src/security/time_gate.cpp::TimeGate::InCache",
+   "component": "Security (frames with a network key)",
+   "mirrors": [],
+   "theorems": []
+  },
+  {
+   "id": "src/security/time_gate.hpp::TimeGate::HasCheckLeft",
+   "component": "Security (frames with a network key)",
+   "mirrors": [],
+   "theorems": []
+  },
+  {
+   "id": "src/security/time_gate.hpp::TimeGate::CountCheck",
+   "component": "Security (frames with a network key)",
+   "mirrors": [],
+   "theorems": []
+  },
+  {
+   "id": "src/security/timing_bound.hpp::ClockDriftUs",
+   "component": "Security (frames with a network key)",
+   "mirrors": [],
+   "theorems": []
+  },
+  {
+   "id": "src/security/timing_bound.hpp::DriftCeilMs",
+   "component": "Security (frames with a network key)",
+   "mirrors": [],
+   "theorems": []
+  },
+  {
+   "id": "src/security/timing_bound.hpp::TimingBudgetMaxMs",
+   "component": "Security (frames with a network key)",
+   "mirrors": [],
+   "theorems": []
+  },
+  {
+   "id": "src/security/timing_bound.hpp::LatenessBoundMs",
+   "component": "Security (frames with a network key)",
+   "mirrors": [],
+   "theorems": []
+  },
+  {
+   "id": "src/security/timing_bound.hpp::TimingBudgetSpent",
+   "component": "Security (frames with a network key)",
+   "mirrors": [],
+   "theorems": []
+  },
+  {
+   "id": "src/security/timing_bound.hpp::TimingRenewalDue",
+   "component": "Security (frames with a network key)",
+   "mirrors": [],
+   "theorems": []
+  },
+  {
+   "id": "src/security/timing_bound.hpp::TimingRenewalWanted",
+   "component": "Security (frames with a network key)",
+   "mirrors": [],
+   "theorems": []
+  },
+  {
+   "id": "src/security/timing_bound.hpp::IsRenewalTurn",
+   "component": "Security (frames with a network key)",
+   "mirrors": [],
+   "theorems": []
+  },
+  {
+   "id": "src/security/timing_bound.hpp::RenewalTurnsFit",
+   "component": "Security (frames with a network key)",
+   "mirrors": [],
+   "theorems": []
+  },
+  {
+   "id": "src/security/timing_bound.hpp::TimingRenewalAskNow",
+   "component": "Security (frames with a network key)",
+   "mirrors": [],
+   "theorems": []
+  },
+  {
+   "id": "src/security/timing_bound.hpp::TimingInBudget",
+   "component": "Security (frames with a network key)",
+   "mirrors": [],
+   "theorems": []
+  },
+  {
+   "id": "src/security/timing_bound.hpp::TimingRenewalNear",
+   "component": "Security (frames with a network key)",
+   "mirrors": [],
+   "theorems": []
+  },
+  {
+   "id": "src/security/timing_bound.hpp::TimingOffsetMs",
+   "component": "Security (frames with a network key)",
+   "mirrors": [],
+   "theorems": []
+  },
+  {
+   "id": "src/security/timing_bound.hpp::TimingBooked",
+   "component": "Security (frames with a network key)",
+   "mirrors": [],
+   "theorems": []
+  },
+  {
+   "id": "src/security/timing_bound.hpp::SleepClockErrorPpm",
+   "component": "Security (frames with a network key)",
+   "mirrors": [],
+   "theorems": []
+  },
+  {
+   "id": "src/security/timing_bound.hpp::SuperframesPerRenewal",
+   "component": "Security (frames with a network key)",
+   "mirrors": [],
+   "theorems": []
+  },
+  {
+   "id": "src/security/timing_proof.hpp::EncodeTimingEcho",
+   "component": "Security (frames with a network key)",
+   "mirrors": [],
+   "theorems": []
+  },
+  {
+   "id": "src/security/timing_proof.hpp::DecodeTimingEcho",
+   "component": "Security (frames with a network key)",
+   "mirrors": [],
+   "theorems": []
+  },
+  {
+   "id": "src/security/timing_proof.hpp::ProvenSlotStartMs",
+   "component": "Security (frames with a network key)",
+   "mirrors": [],
+   "theorems": []
+  },
+  {
+   "id": "src/security/timing_proof.hpp::AnswerDelayMs",
+   "component": "Security (frames with a network key)",
+   "mirrors": [],
+   "theorems": []
+  },
+  {
+   "id": "src/types/configurations/duty_cycle_config.hpp::DutyCycleConfig::IsValid",
    "component": "Configuration",
    "mirrors": [],
    "theorems": []
@@ -4287,25 +6286,79 @@
    "theorems": []
   },
   {
-   "id": "src/types/configurations/pin_configuration.cpp::PinConfig::setNss",
+   "id": "src/types/configurations/loramesher_configuration.cpp::Config::Check",
    "component": "Configuration",
    "mirrors": [],
    "theorems": []
   },
   {
-   "id": "src/types/configurations/pin_configuration.cpp::PinConfig::setReset",
+   "id": "src/types/configurations/network_preset.cpp::ValuesOf",
    "component": "Configuration",
    "mirrors": [],
    "theorems": []
   },
   {
-   "id": "src/types/configurations/pin_configuration.cpp::PinConfig::setDio0",
+   "id": "src/types/configurations/network_preset.cpp::PresetPacketSize",
    "component": "Configuration",
    "mirrors": [],
    "theorems": []
   },
   {
-   "id": "src/types/configurations/pin_configuration.cpp::PinConfig::setDio1",
+   "id": "src/types/configurations/network_preset.cpp::ValidateChannel",
+   "component": "Configuration",
+   "mirrors": [],
+   "theorems": []
+  },
+  {
+   "id": "src/types/configurations/network_preset.cpp::FrameOverhead",
+   "component": "Configuration",
+   "mirrors": [],
+   "theorems": []
+  },
+  {
+   "id": "src/types/configurations/network_preset.cpp::EffectiveMaxPacketSize",
+   "component": "Configuration",
+   "mirrors": [],
+   "theorems": []
+  },
+  {
+   "id": "src/types/configurations/network_preset.cpp::SyncSlotsPerLayerFor",
+   "component": "Configuration",
+   "mirrors": [],
+   "theorems": []
+  },
+  {
+   "id": "src/types/configurations/network_preset.cpp::PlanFor",
+   "component": "Configuration",
+   "mirrors": [],
+   "theorems": []
+  },
+  {
+   "id": "src/types/configurations/network_preset.cpp::MeetsDutyTarget",
+   "component": "Configuration",
+   "mirrors": [],
+   "theorems": []
+  },
+  {
+   "id": "src/types/configurations/network_preset.cpp::NetworkPresetConfig::Create",
+   "component": "Configuration",
+   "mirrors": [],
+   "theorems": []
+  },
+  {
+   "id": "src/types/configurations/network_preset.cpp::NetworkPresetConfig::Create#2",
+   "component": "Configuration",
+   "mirrors": [],
+   "theorems": []
+  },
+  {
+   "id": "src/types/configurations/network_preset.cpp::NetworkPresetConfig::Estimate",
+   "component": "Configuration",
+   "mirrors": [],
+   "theorems": []
+  },
+  {
+   "id": "src/types/configurations/network_preset.cpp::NetworkPresetConfig::Validate",
    "component": "Configuration",
    "mirrors": [],
    "theorems": []
@@ -4329,18 +6382,6 @@
    "theorems": []
   },
   {
-   "id": "src/types/configurations/protocol_configuration.hpp::PingPongProtocolConfig::IsValid",
-   "component": "Configuration",
-   "mirrors": [],
-   "theorems": []
-  },
-  {
-   "id": "src/types/configurations/protocol_configuration.hpp::PingPongProtocolConfig::Validate",
-   "component": "Configuration",
-   "mirrors": [],
-   "theorems": []
-  },
-  {
    "id": "src/types/configurations/protocol_configuration.hpp::LoRaMeshProtocolConfig::ApplySfDerivedDefaults",
    "component": "Configuration",
    "mirrors": [
@@ -4349,6 +6390,18 @@
    "theorems": [
     "Persist.maxPacketSizeForSf_range"
    ]
+  },
+  {
+   "id": "src/types/configurations/protocol_configuration.hpp::LoRaMeshProtocolConfig::setNodeCapabilities",
+   "component": "Configuration",
+   "mirrors": [],
+   "theorems": []
+  },
+  {
+   "id": "src/types/configurations/protocol_configuration.hpp::LoRaMeshProtocolConfig::setNetworkKey#2",
+   "component": "Configuration",
+   "mirrors": [],
+   "theorems": []
   },
   {
    "id": "src/types/configurations/protocol_configuration.hpp::LoRaMeshProtocolConfig::Validate",
@@ -4365,6 +6418,24 @@
    ]
   },
   {
+   "id": "src/types/configurations/protocol_configuration.hpp::LoRaMeshProtocolConfig::MaxSleepClockPpmForAuthenticatedMode",
+   "component": "Configuration",
+   "mirrors": [],
+   "theorems": []
+  },
+  {
+   "id": "src/types/configurations/protocol_configuration.hpp::LoRaMeshProtocolConfig::ValidateSleepClockForAuthenticatedMode",
+   "component": "Configuration",
+   "mirrors": [],
+   "theorems": []
+  },
+  {
+   "id": "src/types/configurations/protocol_configuration.hpp::LoRaMeshProtocolConfig::ValidateSlotParameters",
+   "component": "Configuration",
+   "mirrors": [],
+   "theorems": []
+  },
+  {
    "id": "src/types/configurations/protocol_configuration.hpp::LoRaMeshProtocolConfig::ValidateDeepSleepPolicy",
    "component": "Configuration",
    "mirrors": [
@@ -4373,7 +6444,7 @@
    "theorems": []
   },
   {
-   "id": "src/types/configurations/protocol_configuration.hpp::ProtocolConfig::getPingPongConfig",
+   "id": "src/types/configurations/protocol_configuration.hpp::ProtocolConfig::tryGetLoRaMeshConfig",
    "component": "Configuration",
    "mirrors": [],
    "theorems": []
@@ -4392,42 +6463,6 @@
   },
   {
    "id": "src/types/configurations/protocol_configuration.hpp::ProtocolConfig::Validate",
-   "component": "Configuration",
-   "mirrors": [],
-   "theorems": []
-  },
-  {
-   "id": "src/types/configurations/radio_configuration.cpp::RadioConfig::setFrequency",
-   "component": "Configuration",
-   "mirrors": [],
-   "theorems": []
-  },
-  {
-   "id": "src/types/configurations/radio_configuration.cpp::RadioConfig::setSpreadingFactor",
-   "component": "Configuration",
-   "mirrors": [],
-   "theorems": []
-  },
-  {
-   "id": "src/types/configurations/radio_configuration.cpp::RadioConfig::setBandwidth",
-   "component": "Configuration",
-   "mirrors": [],
-   "theorems": []
-  },
-  {
-   "id": "src/types/configurations/radio_configuration.cpp::RadioConfig::setCodingRate",
-   "component": "Configuration",
-   "mirrors": [],
-   "theorems": []
-  },
-  {
-   "id": "src/types/configurations/radio_configuration.cpp::RadioConfig::setPower",
-   "component": "Configuration",
-   "mirrors": [],
-   "theorems": []
-  },
-  {
-   "id": "src/types/configurations/radio_configuration.cpp::RadioConfig::setCurrentLimit",
    "component": "Configuration",
    "mirrors": [],
    "theorems": []
@@ -4452,13 +6487,19 @@
    "theorems": []
   },
   {
-   "id": "src/types/configurations/radio_configuration.cpp::RadioConfig::setTcxoVoltage",
+   "id": "src/types/configurations/radio_configuration.cpp::RadioConfig::IsValid",
    "component": "Configuration",
    "mirrors": [],
    "theorems": []
   },
   {
-   "id": "src/types/configurations/radio_configuration.cpp::RadioConfig::IsValid",
+   "id": "src/types/configurations/radio_configuration.cpp::RadioConfig::IsCurrentLimitInRange",
+   "component": "Configuration",
+   "mirrors": [],
+   "theorems": []
+  },
+  {
+   "id": "src/types/configurations/radio_configuration.cpp::RadioConfig::IsTcxoVoltageInRange",
    "component": "Configuration",
    "mirrors": [],
    "theorems": []
@@ -4472,6 +6513,36 @@
   {
    "id": "src/types/configurations/radio_configuration.hpp::RadioConfig::IsCurrentLimitAuto",
    "component": "Configuration",
+   "mirrors": [],
+   "theorems": []
+  },
+  {
+   "id": "src/types/configurations/slot_config.hpp::SlotConfig::Sanitized",
+   "component": "Configuration",
+   "mirrors": [],
+   "theorems": []
+  },
+  {
+   "id": "src/types/configurations/slot_config.hpp::SlotConfig::ConfigHash",
+   "component": "Configuration",
+   "mirrors": [],
+   "theorems": []
+  },
+  {
+   "id": "src/types/configurations/slot_config.hpp::DataSlotControlIndex",
+   "component": "Configuration",
+   "mirrors": [],
+   "theorems": []
+  },
+  {
+   "id": "src/types/error_codes/result.hpp::Result::getErrorCode",
+   "component": "Other protocol code and public API",
+   "mirrors": [],
+   "theorems": []
+  },
+  {
+   "id": "src/types/error_codes/result.hpp::Result::GetAllErrorCodes",
+   "component": "Other protocol code and public API",
    "mirrors": [],
    "theorems": []
   },
@@ -4495,6 +6566,18 @@
   },
   {
    "id": "src/types/error_codes/result.hpp::Result::MergeErrors",
+   "component": "Other protocol code and public API",
+   "mirrors": [],
+   "theorems": []
+  },
+  {
+   "id": "src/types/error_codes/result.hpp::Result::HoldsSingleCode",
+   "component": "Other protocol code and public API",
+   "mirrors": [],
+   "theorems": []
+  },
+  {
+   "id": "src/types/error_codes/result.hpp::Result::StoreSingleCodeInList",
    "component": "Other protocol code and public API",
    "mirrors": [],
    "theorems": []
@@ -4569,8 +6652,23 @@
   {
    "id": "src/types/messages/base_header.hpp::IsUnicastAddress",
    "component": "Wire formats",
-   "mirrors": [],
-   "theorems": []
+   "mirrors": [
+    "Persist/Snapshot: isUnicastAddress"
+   ],
+   "theorems": [
+    "Persist.foldToUnicast_unicast",
+    "Persist.isValidAddress_of_unicast",
+    "Persist.generateFallback_unicast",
+    "Persist.generate_unicast",
+    "Persist.defect_snapshot_accepts_group_address",
+    "Persist.resLoopFixed_unicast",
+    "Persist.fixed_snapshot_accepts_group_address",
+    "Persist.encodeResume_none_of_foreign_seen",
+    "Persist.encodeResume_none_of_foreign_delivery",
+    "Persist.encodeResume_none_of_foreign_route",
+    "Persist.defect_foreign_source_blocks_deep_sleep",
+    "Persist.fixed_foreign_source_blocks_deep_sleep"
+   ]
   },
   {
    "id": "src/types/messages/base_header.hpp::BaseHeader::Size",
@@ -4663,6 +6761,18 @@
    ]
   },
   {
+   "id": "src/types/messages/base_message.cpp::BaseMessage::CreateFromSerialized#2",
+   "component": "Wire formats",
+   "mirrors": [],
+   "theorems": []
+  },
+  {
+   "id": "src/types/messages/base_message.cpp::BaseMessage::AnnouncedPayloadSize",
+   "component": "Wire formats",
+   "mirrors": [],
+   "theorems": []
+  },
+  {
    "id": "src/types/messages/base_message.cpp::BaseMessage::Serialize",
    "component": "Wire formats",
    "mirrors": [
@@ -4703,6 +6813,12 @@
     "Codec.spec_sync_beacon_payload_size",
     "Codec.spec_no_checksum"
    ]
+  },
+  {
+   "id": "src/types/messages/base_message.cpp::BaseMessage::SerializeInto",
+   "component": "Wire formats",
+   "mirrors": [],
+   "theorems": []
   },
   {
    "id": "src/types/messages/base_message.cpp::BaseMessage::ValidateInputs",
@@ -4772,7 +6888,25 @@
    "theorems": []
   },
   {
+   "id": "src/types/messages/base_message.cpp::StoredMessage::BlockBytes",
+   "component": "Wire formats",
+   "mirrors": [],
+   "theorems": []
+  },
+  {
+   "id": "src/types/messages/base_message.cpp::StoredMessage::ConstructInBlock",
+   "component": "Wire formats",
+   "mirrors": [],
+   "theorems": []
+  },
+  {
    "id": "src/types/messages/base_message.hpp::BaseMessage::GetTotalSize",
+   "component": "Wire formats",
+   "mirrors": [],
+   "theorems": []
+  },
+  {
+   "id": "src/types/messages/base_message.hpp::StoredMessage::GetTotalSize",
    "component": "Wire formats",
    "mirrors": [],
    "theorems": []
@@ -4929,6 +7063,12 @@
    ]
   },
   {
+   "id": "src/types/messages/loramesher/broadcast_message.cpp::BroadcastMessage::Parse",
+   "component": "Wire formats",
+   "mirrors": [],
+   "theorems": []
+  },
+  {
    "id": "src/types/messages/loramesher/broadcast_message.cpp::BroadcastMessage::CreateFromBaseMessage",
    "component": "Wire formats",
    "mirrors": [
@@ -4971,6 +7111,18 @@
    ]
   },
   {
+   "id": "src/types/messages/loramesher/broadcast_message.cpp::BroadcastMessage::Build",
+   "component": "Wire formats",
+   "mirrors": [],
+   "theorems": []
+  },
+  {
+   "id": "src/types/messages/loramesher/broadcast_message.cpp::BroadcastMessage::BuildForwarded",
+   "component": "Wire formats",
+   "mirrors": [],
+   "theorems": []
+  },
+  {
    "id": "src/types/messages/loramesher/broadcast_message.cpp::BroadcastMessage::CreateForwarded",
    "component": "Wire formats",
    "mirrors": [
@@ -4984,30 +7136,10 @@
    ]
   },
   {
-   "id": "src/types/messages/loramesher/broadcast_message.cpp::BroadcastMessage::ToBaseMessage",
+   "id": "src/types/messages/loramesher/broadcast_message.cpp::BroadcastMessage::Assemble",
    "component": "Wire formats",
-   "mirrors": [
-    "Codec/Data: BroadcastMsg.toBase"
-   ],
-   "theorems": [
-    "Codec.RoutingMsg.fromBase_toBase",
-    "Codec.JoinRequestMsg.fromBase_toBase",
-    "Codec.JoinRequestMsg.fromBase_sound",
-    "Codec.JoinResponseMsg.toBase_eq",
-    "Codec.JoinResponseMsg.fromBase_toBase",
-    "Codec.SyncBeaconMsg.toBase_eq",
-    "Codec.SyncBeaconMsg.fromBase_toBase",
-    "Codec.NMClaimMsg.fromBase_toBase",
-    "Codec.SlotRequestMsg.toBase_eq",
-    "Codec.SlotRequestMsg.fromBase_toBase",
-    "Codec.DataMsg.fromBase_toBase",
-    "Codec.DataMsg.fromBase_sound",
-    "Codec.BroadcastMsg.fromBase_toBase",
-    "Codec.GroupMsg.fromBase_toBase",
-    "Codec.fixed_group_parser_roundtrip",
-    "Codec.decode_toBase",
-    "Codec.layout_ack"
-   ]
+   "mirrors": [],
+   "theorems": []
   },
   {
    "id": "src/types/messages/loramesher/broadcast_message.cpp::BroadcastMessage::Serialize",
@@ -5262,6 +7394,12 @@
    ]
   },
   {
+   "id": "src/types/messages/loramesher/data_message.cpp::DataMessage::Parse",
+   "component": "Wire formats",
+   "mirrors": [],
+   "theorems": []
+  },
+  {
    "id": "src/types/messages/loramesher/data_message.cpp::DataMessage::CreateFromBaseMessage",
    "component": "Wire formats",
    "mirrors": [
@@ -5304,36 +7442,28 @@
    ]
   },
   {
+   "id": "src/types/messages/loramesher/data_message.cpp::DataMessage::Build",
+   "component": "Wire formats",
+   "mirrors": [],
+   "theorems": []
+  },
+  {
+   "id": "src/types/messages/loramesher/data_message.cpp::DataMessage::BuildForwarded",
+   "component": "Wire formats",
+   "mirrors": [],
+   "theorems": []
+  },
+  {
    "id": "src/types/messages/loramesher/data_message.cpp::DataMessage::GetTotalSize",
    "component": "Wire formats",
    "mirrors": [],
    "theorems": []
   },
   {
-   "id": "src/types/messages/loramesher/data_message.cpp::DataMessage::ToBaseMessage",
+   "id": "src/types/messages/loramesher/data_message.cpp::DataMessage::Assemble",
    "component": "Wire formats",
-   "mirrors": [
-    "Codec/Data: DataMsg.toBase"
-   ],
-   "theorems": [
-    "Codec.RoutingMsg.fromBase_toBase",
-    "Codec.JoinRequestMsg.fromBase_toBase",
-    "Codec.JoinRequestMsg.fromBase_sound",
-    "Codec.JoinResponseMsg.toBase_eq",
-    "Codec.JoinResponseMsg.fromBase_toBase",
-    "Codec.SyncBeaconMsg.toBase_eq",
-    "Codec.SyncBeaconMsg.fromBase_toBase",
-    "Codec.NMClaimMsg.fromBase_toBase",
-    "Codec.SlotRequestMsg.toBase_eq",
-    "Codec.SlotRequestMsg.fromBase_toBase",
-    "Codec.DataMsg.fromBase_toBase",
-    "Codec.DataMsg.fromBase_sound",
-    "Codec.BroadcastMsg.fromBase_toBase",
-    "Codec.GroupMsg.fromBase_toBase",
-    "Codec.fixed_group_parser_roundtrip",
-    "Codec.decode_toBase",
-    "Codec.layout_ack"
-   ]
+   "mirrors": [],
+   "theorems": []
   },
   {
    "id": "src/types/messages/loramesher/data_message.cpp::DataMessage::Serialize",
@@ -5439,6 +7569,12 @@
    ]
   },
   {
+   "id": "src/types/messages/loramesher/group_message.cpp::GroupMessage::Parse",
+   "component": "Wire formats",
+   "mirrors": [],
+   "theorems": []
+  },
+  {
    "id": "src/types/messages/loramesher/group_message.cpp::GroupMessage::CreateFromBaseMessage",
    "component": "Wire formats",
    "mirrors": [
@@ -5481,6 +7617,18 @@
    ]
   },
   {
+   "id": "src/types/messages/loramesher/group_message.cpp::GroupMessage::Build",
+   "component": "Wire formats",
+   "mirrors": [],
+   "theorems": []
+  },
+  {
+   "id": "src/types/messages/loramesher/group_message.cpp::GroupMessage::BuildForwarded",
+   "component": "Wire formats",
+   "mirrors": [],
+   "theorems": []
+  },
+  {
    "id": "src/types/messages/loramesher/group_message.cpp::GroupMessage::CreateForwarded",
    "component": "Wire formats",
    "mirrors": [
@@ -5494,30 +7642,10 @@
    ]
   },
   {
-   "id": "src/types/messages/loramesher/group_message.cpp::GroupMessage::ToBaseMessage",
+   "id": "src/types/messages/loramesher/group_message.cpp::GroupMessage::Assemble",
    "component": "Wire formats",
-   "mirrors": [
-    "Codec/Data: GroupMsg.toBase"
-   ],
-   "theorems": [
-    "Codec.RoutingMsg.fromBase_toBase",
-    "Codec.JoinRequestMsg.fromBase_toBase",
-    "Codec.JoinRequestMsg.fromBase_sound",
-    "Codec.JoinResponseMsg.toBase_eq",
-    "Codec.JoinResponseMsg.fromBase_toBase",
-    "Codec.SyncBeaconMsg.toBase_eq",
-    "Codec.SyncBeaconMsg.fromBase_toBase",
-    "Codec.NMClaimMsg.fromBase_toBase",
-    "Codec.SlotRequestMsg.toBase_eq",
-    "Codec.SlotRequestMsg.fromBase_toBase",
-    "Codec.DataMsg.fromBase_toBase",
-    "Codec.DataMsg.fromBase_sound",
-    "Codec.BroadcastMsg.fromBase_toBase",
-    "Codec.GroupMsg.fromBase_toBase",
-    "Codec.fixed_group_parser_roundtrip",
-    "Codec.decode_toBase",
-    "Codec.layout_ack"
-   ]
+   "mirrors": [],
+   "theorems": []
   },
   {
    "id": "src/types/messages/loramesher/group_message.cpp::GroupMessage::Serialize",
@@ -5560,6 +7688,12 @@
     "Codec.spec_sync_beacon_payload_size",
     "Codec.spec_no_checksum"
    ]
+  },
+  {
+   "id": "src/types/messages/loramesher/group_message.hpp::GroupMessage::View::RequestAcks",
+   "component": "Wire formats",
+   "mirrors": [],
+   "theorems": []
   },
   {
    "id": "src/types/messages/loramesher/group_message.hpp::GroupMessage::RequestAcks",
@@ -6476,6 +8610,24 @@
    ]
   },
   {
+   "id": "src/types/messages/loramesher/routing_table_entry.hpp::RoutingRefreshEntry::Size",
+   "component": "Wire formats",
+   "mirrors": [],
+   "theorems": []
+  },
+  {
+   "id": "src/types/messages/loramesher/routing_table_entry.hpp::RoutingRefreshEntry::Serialize",
+   "component": "Wire formats",
+   "mirrors": [],
+   "theorems": []
+  },
+  {
+   "id": "src/types/messages/loramesher/routing_table_entry.hpp::RoutingRefreshEntry::Deserialize",
+   "component": "Wire formats",
+   "mirrors": [],
+   "theorems": []
+  },
+  {
    "id": "src/types/messages/loramesher/routing_table_header.cpp::RoutingTableHeader::SetRoutingTableInfo",
    "component": "Wire formats",
    "mirrors": [],
@@ -6553,6 +8705,12 @@
   },
   {
    "id": "src/types/messages/loramesher/routing_table_header.hpp::RoutingTableHeader::GetSize",
+   "component": "Wire formats",
+   "mirrors": [],
+   "theorems": []
+  },
+  {
+   "id": "src/types/messages/loramesher/routing_table_message.cpp::RoutingTableMessage::ReadEntries",
    "component": "Wire formats",
    "mirrors": [],
    "theorems": []
@@ -6708,6 +8866,12 @@
     "Codec.GroupMsg.wire_roundtrip",
     "Codec.data_payload_le_of_radio"
    ]
+  },
+  {
+   "id": "src/types/messages/loramesher/routing_table_message.cpp::RoutingTableMessage::Lists",
+   "component": "Wire formats",
+   "mirrors": [],
+   "theorems": []
   },
   {
    "id": "src/types/messages/loramesher/routing_table_message.cpp::RoutingTableMessage::GetReceptionQualityFor",
@@ -6939,6 +9103,12 @@
    "theorems": []
   },
   {
+   "id": "src/types/messages/loramesher/sync_beacon_header.cpp::SyncBeaconHeader::SetNetTime",
+   "component": "Wire formats",
+   "mirrors": [],
+   "theorems": []
+  },
+  {
    "id": "src/types/messages/loramesher/sync_beacon_header.cpp::SyncBeaconHeader::CreateForwardedBeacon",
    "component": "Wire formats",
    "mirrors": [
@@ -7005,6 +9175,12 @@
     "Codec.GroupMsg.wire_roundtrip",
     "Codec.data_payload_le_of_radio"
    ]
+  },
+  {
+   "id": "src/types/messages/loramesher/sync_beacon_header.cpp::SyncBeaconHeader::DeserializeFields",
+   "component": "Wire formats",
+   "mirrors": [],
+   "theorems": []
   },
   {
    "id": "src/types/messages/loramesher/sync_beacon_header.hpp::SyncBeaconHeader::GetSuperframeDuration",
@@ -7335,6 +9511,18 @@
    "theorems": []
   },
   {
+   "id": "src/types/messages/message_type.hpp::IsProtectedType",
+   "component": "Wire formats",
+   "mirrors": [],
+   "theorems": []
+  },
+  {
+   "id": "src/types/messages/message_type.hpp::IsReservedBulkType",
+   "component": "Wire formats",
+   "mirrors": [],
+   "theorems": []
+  },
+  {
    "id": "src/types/messages/message_type.hpp::IsValidType",
    "component": "Wire formats",
    "mirrors": [
@@ -7350,67 +9538,25 @@
    ]
   },
   {
-   "id": "src/types/messages/ping_pong/ping_pong_header.cpp::PingPongHeader::SetPingPongInfo",
+   "id": "src/types/messages/wire_version.hpp::MakeVerFlags",
    "component": "Wire formats",
    "mirrors": [],
    "theorems": []
   },
   {
-   "id": "src/types/messages/ping_pong/ping_pong_header.cpp::PingPongHeader::Serialize",
+   "id": "src/types/messages/wire_version.hpp::GetWireVersion",
    "component": "Wire formats",
    "mirrors": [],
    "theorems": []
   },
   {
-   "id": "src/types/messages/ping_pong/ping_pong_header.cpp::PingPongHeader::Deserialize",
+   "id": "src/types/messages/wire_version.hpp::GetLayoutFlags",
    "component": "Wire formats",
    "mirrors": [],
    "theorems": []
   },
   {
-   "id": "src/types/messages/ping_pong/ping_pong_header.cpp::PingPongHeader::IsValidSubtype",
-   "component": "Wire formats",
-   "mirrors": [],
-   "theorems": []
-  },
-  {
-   "id": "src/types/messages/ping_pong/ping_pong_header.hpp::PingPongHeader::PingPongFieldsSize",
-   "component": "Wire formats",
-   "mirrors": [],
-   "theorems": []
-  },
-  {
-   "id": "src/types/messages/ping_pong/ping_pong_header.hpp::PingPongHeader::GetSize",
-   "component": "Wire formats",
-   "mirrors": [],
-   "theorems": []
-  },
-  {
-   "id": "src/types/messages/ping_pong/ping_pong_message.cpp::PingPongMessage::Create",
-   "component": "Wire formats",
-   "mirrors": [],
-   "theorems": []
-  },
-  {
-   "id": "src/types/messages/ping_pong/ping_pong_message.cpp::PingPongMessage::CreateFromSerialized",
-   "component": "Wire formats",
-   "mirrors": [],
-   "theorems": []
-  },
-  {
-   "id": "src/types/messages/ping_pong/ping_pong_message.cpp::PingPongMessage::CalculateRTT",
-   "component": "Wire formats",
-   "mirrors": [],
-   "theorems": []
-  },
-  {
-   "id": "src/types/messages/ping_pong/ping_pong_message.cpp::PingPongMessage::ToBaseMessage",
-   "component": "Wire formats",
-   "mirrors": [],
-   "theorems": []
-  },
-  {
-   "id": "src/types/messages/ping_pong/ping_pong_message.cpp::PingPongMessage::Serialize",
+   "id": "src/types/messages/wire_version.hpp::Crc8",
    "component": "Wire formats",
    "mirrors": [],
    "theorems": []
@@ -7892,6 +10038,54 @@
    "theorems": []
   },
   {
+   "id": "src/types/radio/message_pool.hpp::MessagePool::MakeMessage#2",
+   "component": "Other protocol code and public API",
+   "mirrors": [],
+   "theorems": []
+  },
+  {
+   "id": "src/types/radio/message_pool.hpp::MessagePool::GetMaxPayloadSize",
+   "component": "Other protocol code and public API",
+   "mirrors": [],
+   "theorems": []
+  },
+  {
+   "id": "src/types/radio/message_pool.hpp::MessagePool::GetStats",
+   "component": "Other protocol code and public API",
+   "mirrors": [],
+   "theorems": []
+  },
+  {
+   "id": "src/types/radio/message_pool.hpp::MessagePool::MessageBlockBytes",
+   "component": "Other protocol code and public API",
+   "mirrors": [],
+   "theorems": []
+  },
+  {
+   "id": "src/types/radio/message_pool.hpp::NewMessage",
+   "component": "Other protocol code and public API",
+   "mirrors": [],
+   "theorems": []
+  },
+  {
+   "id": "src/types/radio/message_pool.hpp::NewMessage#2",
+   "component": "Other protocol code and public API",
+   "mirrors": [],
+   "theorems": []
+  },
+  {
+   "id": "src/types/radio/message_pool.hpp::NewRadioEvent",
+   "component": "Other protocol code and public API",
+   "mirrors": [],
+   "theorems": []
+  },
+  {
+   "id": "src/types/radio/radio.hpp::IRadio::StartSend",
+   "component": "Other protocol code and public API",
+   "mirrors": [],
+   "theorems": []
+  },
+  {
    "id": "src/types/radio/radio_event.hpp::CreateReceivedEvent",
    "component": "Other protocol code and public API",
    "mirrors": [],
@@ -7947,6 +10141,12 @@
   },
   {
    "id": "src/types/storage/nvs_state_store.cpp::NvsStateStore::Clear",
+   "component": "Persistence, power, address",
+   "mirrors": [],
+   "theorems": []
+  },
+  {
+   "id": "src/types/storage/resume_snapshot_codec.cpp::IsOwnNextHop",
    "component": "Persistence, power, address",
    "mirrors": [],
    "theorems": []
@@ -8143,6 +10343,12 @@
    ]
   },
   {
+   "id": "src/types/storage/resume_snapshot_codec.cpp::ResumeSnapshotCodec::WorstCaseSize",
+   "component": "Persistence, power, address",
+   "mirrors": [],
+   "theorems": []
+  },
+  {
    "id": "src/types/storage/resume_snapshot_codec.cpp::ResumeSnapshotCodec::HasMagic",
    "component": "Persistence, power, address",
    "mirrors": [],
@@ -8228,18 +10434,6 @@
    "component": "Persistence, power, address",
    "mirrors": [],
    "theorems": []
-  },
-  {
-   "id": "src/types/storage/snapshot_codec.cpp::IsUnicast",
-   "component": "Persistence, power, address",
-   "mirrors": [
-    "Persist/Snapshot: isUnicastCodec"
-   ],
-   "theorems": [
-    "Persist.resLoop_of_inv",
-    "Persist.capture_valid",
-    "Persist.capture_encodes"
-   ]
   },
   {
    "id": "src/types/storage/snapshot_codec.cpp::SnapshotCodec::EncodedSize",
@@ -8438,6 +10632,12 @@
    "theorems": []
   },
   {
+   "id": "src/utils/byte_operations.h::ByteSerializer::Reserve",
+   "component": "Wire formats",
+   "mirrors": [],
+   "theorems": []
+  },
+  {
    "id": "src/utils/byte_operations.h::ByteDeserializer::ReadUint16",
    "component": "Wire formats",
    "mirrors": [
@@ -8513,6 +10713,12 @@
    "theorems": []
   },
   {
+   "id": "src/utils/lora_airtime.hpp::AreRadioSettingsInRange",
+   "component": "Time and air time helpers",
+   "mirrors": [],
+   "theorems": []
+  },
+  {
    "id": "src/utils/lora_airtime.hpp::ShouldEnableLdro",
    "component": "Time and air time helpers",
    "mirrors": [
@@ -8536,6 +10742,24 @@
     "Timing.airtime_underestimate_example",
     "Timing.spec_9_3_table_mismatch"
    ]
+  },
+  {
+   "id": "src/utils/lora_airtime.hpp::DemodulatorReportLatencyUs",
+   "component": "Time and air time helpers",
+   "mirrors": [],
+   "theorems": []
+  },
+  {
+   "id": "src/utils/lora_airtime.hpp::FrameLatencyMs",
+   "component": "Time and air time helpers",
+   "mirrors": [],
+   "theorems": []
+  },
+  {
+   "id": "src/utils/lora_airtime.hpp::CalculateTimeOnAirUs",
+   "component": "Time and air time helpers",
+   "mirrors": [],
+   "theorems": []
   },
   {
    "id": "src/utils/time_utils.hpp::TimeReached",
@@ -8566,6 +10790,14 @@
  ],
  "trivial_with_mirror": [
   {
+   "id": "src/protocols/lora_mesh/routing/distance_vector_routing_table.cpp::DistanceVectorRoutingTable::GetNextBroadcastSlice",
+   "mirrors": [
+    "Routing/Model: priorityPart",
+    "Routing/Model: normalPart",
+    "Routing/Model: Table.nextSlice"
+   ]
+  },
+  {
    "id": "src/protocols/lora_mesh/services/message_cache.hpp::MessageCache::RestoreLastSeq",
    "mirrors": [
     "Persist/Restore: warmRestartSeq"
@@ -8587,6 +10819,24 @@
    "id": "src/types/messages/base_message.hpp::BaseMessage::MutablePayload",
    "mirrors": [
     "Codec/Base: BaseMessage"
+   ]
+  },
+  {
+   "id": "src/types/messages/loramesher/broadcast_message.cpp::BroadcastMessage::ToBaseMessage",
+   "mirrors": [
+    "Codec/Data: BroadcastMsg.toBase"
+   ]
+  },
+  {
+   "id": "src/types/messages/loramesher/data_message.cpp::DataMessage::ToBaseMessage",
+   "mirrors": [
+    "Codec/Data: DataMsg.toBase"
+   ]
+  },
+  {
+   "id": "src/types/messages/loramesher/group_message.cpp::GroupMessage::ToBaseMessage",
+   "mirrors": [
+    "Codec/Data: GroupMsg.toBase"
    ]
   },
   {
