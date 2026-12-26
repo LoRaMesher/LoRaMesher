@@ -582,9 +582,9 @@ TEST_F(TaskWatchdogTest, SlowestRadioSettingsNeedMoreThanTheDefaultTimeout) {
  */
 TEST_F(TaskWatchdogTest, EveryPresetRunsUnderTheTimeoutItReports) {
     const NetworkPreset presets[] = {
-        NetworkPreset::BALANCED,        NetworkPreset::BATTERY_SENSOR,
-        NetworkPreset::LOW_LATENCY,     NetworkPreset::HIGH_THROUGHPUT,
-        NetworkPreset::LONG_RANGE,      NetworkPreset::LARGE_NETWORK};
+        NetworkPreset::BALANCED,    NetworkPreset::BATTERY_SENSOR,
+        NetworkPreset::LOW_LATENCY, NetworkPreset::HIGH_THROUGHPUT,
+        NetworkPreset::LONG_RANGE,  NetworkPreset::LARGE_NETWORK};
     AddressType address = 0x1200;
     for (const NetworkPreset preset : presets) {
         const NetworkPresetConfig preset_config =
@@ -593,8 +593,8 @@ TEST_F(TaskWatchdogTest, EveryPresetRunsUnderTheTimeoutItReports) {
         SCOPED_TRACE(preset_name);
         Mock()->SetWatchdogTimeoutMs(kStatedTimeoutMs);
         TestNode& manager = CreateNode(
-            preset_name, address++, NodeRole::NETWORK_MANAGER,
-            PinConfig(), preset_config.radio,
+            preset_name, address++, NodeRole::NETWORK_MANAGER, PinConfig(),
+            preset_config.radio,
             [preset_config](LoRaMeshProtocolConfig& config) {
                 LoRaMeshProtocolConfig from_preset = preset_config.protocol;
                 from_preset.setNodeAddress(config.getNodeAddress());
@@ -606,21 +606,23 @@ TEST_F(TaskWatchdogTest, EveryPresetRunsUnderTheTimeoutItReports) {
                 config = from_preset;
             });
         ASSERT_TRUE(StartNode(manager));
-        const uint32_t superframe_ms = manager.protocol->GetSuperframeDuration();
+        const uint32_t superframe_ms =
+            manager.protocol->GetSuperframeDuration();
         const uint32_t step_ms =
             std::clamp<uint32_t>(GetSlotDuration(manager) / 10, 15, 100);
-        ASSERT_TRUE(
-            AdvanceTime(superframe_ms * 4, superframe_ms * 4, step_ms, 0, [&]() {
-                return manager.protocol->GetState() ==
-                       ProtocolState::NETWORK_MANAGER;
-            }));
+        ASSERT_TRUE(AdvanceTime(superframe_ms * 4, superframe_ms * 4, step_ms,
+                                0, [&]() {
+                                    return manager.protocol->GetState() ==
+                                           ProtocolState::NETWORK_MANAGER;
+                                }));
 
         std::vector<TestNode*> nodes{&manager};
         const uint32_t required_ms = TightenWatchdog(nodes);
         auto* network = manager.protocol->GetNetworkServiceForTest();
         ASSERT_NE(network, nullptr);
         const uint32_t open_before = network->GetOpenSuperframes();
-        const uint32_t budget_ms = manager.protocol->GetSuperframeDuration() * 20;
+        const uint32_t budget_ms =
+            manager.protocol->GetSuperframeDuration() * 20;
         AdvanceTime(budget_ms, budget_ms, step_ms, 0, []() { return false; });
 
         const TaskHealth health = manager.protocol->GetTaskHealth();
