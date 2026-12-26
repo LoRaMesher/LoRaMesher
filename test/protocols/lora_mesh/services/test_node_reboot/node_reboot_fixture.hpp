@@ -141,6 +141,8 @@ class NodeRebootFixture : public RoutingTestFixture {
         DataBandOrder member_data_band_order = DataBandOrder::ASCENDING;
         /// Every node runs in authenticated mode with one network key
         bool authenticated = false;
+        /// Applied last to the protocol configuration of every node
+        std::function<void(LoRaMeshProtocolConfig&)> extra_config;
     };
 
    protected:
@@ -264,6 +266,9 @@ class NodeRebootFixture : public RoutingTestFixture {
                 config.setSecurityStore(security_it->second);
             }
 #endif
+            if (spec_.extra_config) {
+                spec_.extra_config(config);
+            }
         };
     }
 

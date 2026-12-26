@@ -55,6 +55,38 @@ using namespace loramesher;
 #define NODE_MANAGER_ADDRESS 0x3ADF
 
 // =============================================================================
+// Task Watchdog (optional)
+// =============================================================================
+// Build with -DLORAMESHER_EXAMPLE_TASK_WATCHDOG to put the library's tasks
+// under the ESP-IDF task watchdog: a library task that stops running its loop
+// then restarts the node. The watchdog's timeout belongs to the application.
+// The Arduino core starts it with 5 s, which covers the radio settings of
+// this example. Slower settings need more, and Start() fails with a message
+// that names the value when the timeout is too short.
+#if defined(LORAMESHER_EXAMPLE_TASK_WATCHDOG) && defined(ARDUINO_ARCH_ESP32)
+#include <esp_idf_version.h>
+#include <esp_task_wdt.h>
+
+constexpr uint32_t kTaskWatchdogTimeoutMs = 10000;
+
+/** @brief Gives the task watchdog the timeout this application wants */
+void ConfigureTaskWatchdog() {
+#if ESP_IDF_VERSION >= ESP_IDF_VERSION_VAL(5, 0, 0)
+    // Arduino core 3.x. Keep watching the idle task of core 0, as the core
+    // does, and restart on a trip
+    esp_task_wdt_config_t config = {};
+    config.timeout_ms = kTaskWatchdogTimeoutMs;
+    config.idle_core_mask = 1U << 0;
+    config.trigger_panic = true;
+    esp_task_wdt_reconfigure(&config);
+#else
+    // Arduino core 2.x
+    esp_task_wdt_init(kTaskWatchdogTimeoutMs / 1000, true);
+#endif
+}
+#endif
+
+// =============================================================================
 // Global Variables
 // =============================================================================
 
@@ -189,6 +221,15 @@ void ConfigureAndUseLoraMesher() {
     } else {
         mesh_config.setNodeRole(NodeRole::NODE_ONLY);
     }
+
+#if defined(LORAMESHER_EXAMPLE_TASK_WATCHDOG) && defined(ARDUINO_ARCH_ESP32)
+    // Same as Builder::withTaskWatchdog(kTaskWatchdogTimeoutMs)
+    ConfigureTaskWatchdog();
+    TaskWatchdogConfig task_watchdog;
+    task_watchdog.enabled = true;
+    task_watchdog.platform_timeout_ms = kTaskWatchdogTimeoutMs;
+    mesh_config.setTaskWatchdog(task_watchdog);
+#endif
 
     // Step 4: Build and configure LoraMesher instance
     mesher = LoraMesher::Builder()
