@@ -2616,18 +2616,6 @@ Result NetworkService::ProcessJoinRequest(const BaseMessage& message,
     LOG_INFO("Join request from 0x%04X: slots=%d, hops=%d", source,
              requested_slots, hop_count);
 
-    // A request on its way to a sponsor was overheard: the sponsor relays it
-    // in the next discovery slot, and an answer sent in that slot would meet
-    // the relayed copy on the air. The relayed copy is the one answered.
-    if (sponsor_address != 0 && sponsor_address != node_address_ &&
-        next_hop == sponsor_address) {
-        LOG_INFO(
-            "Join request from 0x%04X names sponsor 0x%04X: waiting for the "
-            "relayed copy",
-            source, sponsor_address);
-        return Result::Success();
-    }
-
     // Check for duplicate from same source
     for (const auto& pending : pending_joins_) {
         if (pending.GetSource() == source) {
