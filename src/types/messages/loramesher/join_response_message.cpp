@@ -203,7 +203,7 @@ BaseMessage JoinResponseMessage::ToBaseMessage() const {
                            MessageType::JOIN_RESPONSE, {});
     }
 
-    return base_message.value();
+    return *base_message;
 }
 
 std::optional<std::vector<uint8_t>> JoinResponseMessage::Serialize() const {

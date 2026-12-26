@@ -102,7 +102,7 @@ Result SyncBeaconService::SendSyncBeacon(const Context& ctx) {
     }
 
     // Convert to base message and queue for transmission
-    BaseMessage base_msg = sync_beacon_opt.value().ToBaseMessage();
+    BaseMessage base_msg = sync_beacon_opt->ToBaseMessage();
 
     // Set callback to update propagation_delay right before transmission
     SetSyncBeaconPreSendCallback(base_msg);
@@ -135,7 +135,7 @@ Result SyncBeaconService::ForwardSyncBeacon(
     }
 
     // Convert to base message and queue for transmission
-    BaseMessage base_msg = forwarded_beacon_opt.value().ToBaseMessage();
+    BaseMessage base_msg = forwarded_beacon_opt->ToBaseMessage();
 
     // Set pre-send callback to capture actual TX time including subslot wait.
     // CreateForwardedBeacon sets an initial propagation_delay estimate, but the
@@ -165,7 +165,7 @@ Result SyncBeaconService::ForwardSyncBeacon(
     LOG_INFO("Queued forwarded sync beacon for transmission");
 
     LOG_INFO("Forwarded sync beacon, new hop count %d",
-             forwarded_beacon_opt.value().GetHopCount());
+             forwarded_beacon_opt->GetHopCount());
 
     return Result::Success();
 }

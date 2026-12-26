@@ -471,7 +471,11 @@ inline void PrintReport(const SymbolTable& table, const WindowReport& report,
 void* operator new(std::size_t size) {
     void* block = loramesher::test::alloc_trace::Allocate(size);
     if (block == nullptr) {
+#if defined(__cpp_exceptions)
         throw std::bad_alloc();
+#else
+        std::abort();
+#endif
     }
     return block;
 }
@@ -479,7 +483,11 @@ void* operator new(std::size_t size) {
 void* operator new[](std::size_t size) {
     void* block = loramesher::test::alloc_trace::Allocate(size);
     if (block == nullptr) {
+#if defined(__cpp_exceptions)
         throw std::bad_alloc();
+#else
+        std::abort();
+#endif
     }
     return block;
 }

@@ -404,7 +404,7 @@ Result NetworkService::ProcessRoutingTableMessage(const BaseMessage& message,
                   message.GetSource());
         return Result::Error(LoraMesherErrorCode::kSerializationError);
     }
-    const auto& routing_msg = routing_msg_opt.value();
+    const auto& routing_msg = *routing_msg_opt;
 
     auto source = message.GetSource();
     auto network_manager = routing_msg.GetNetworkManager();
@@ -1836,7 +1836,7 @@ MessagePtr NetworkService::CreateRoutingTableMessage(AddressType destination) {
         return nullptr;
     }
 
-    RoutingTableMessage routing_msg = std::move(routing_msg_opt.value());
+    RoutingTableMessage routing_msg = std::move(*routing_msg_opt);
 
     auto message =
         message_queue_service_->NewMessage(routing_msg.ToBaseMessage());
@@ -4197,7 +4197,7 @@ Result NetworkService::ProcessSyncBeacon(const BaseMessage& message,
         if (!nm_beacon_opt.has_value()) {
             return Result::Success();
         }
-        const auto& sb = nm_beacon_opt.value();
+        const auto& sb = *nm_beacon_opt;
         uint16_t bid = sb.GetNetworkId();
         if (network_id_ != 0 && bid != 0 && bid != network_id_) {
             if (kNetworkMergeEnabled) {
@@ -4241,7 +4241,7 @@ Result NetworkService::ProcessSyncBeacon(const BaseMessage& message,
         return Result::Error(LoraMesherErrorCode::kSerializationError);
     }
 
-    const auto& sync_beacon = sync_beacon_opt.value();
+    const auto& sync_beacon = *sync_beacon_opt;
 
     LOG_DEBUG(
         "Received sync beacon from 0x%04X, hop count %d at timestamp %" PRIu32,

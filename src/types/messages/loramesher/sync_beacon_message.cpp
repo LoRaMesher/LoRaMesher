@@ -241,7 +241,7 @@ BaseMessage SyncBeaconMessage::ToBaseMessage() const {
                            header_.GetType(), {});
     }
 
-    return base_message.value();
+    return *base_message;
 }
 
 std::optional<std::vector<uint8_t>> SyncBeaconMessage::Serialize() const {

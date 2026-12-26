@@ -337,9 +337,9 @@ TEST_F(LoraMesherInitializationTest, ConfigurationValidation) {
 
 #if LORAMESHER_ENABLE_AUTHENTICATED_MODE
 /**
- * @brief A configuration the authenticated mode refuses gives no instance
- * and throws nothing: here a node with a key that deep sleeps on the
- * default sleep clock. The reason is in the log and in Validate().
+ * @brief A configuration the authenticated mode refuses gives no instance:
+ * here a node with a key that deep sleeps on the default sleep clock. The
+ * reason is in the log and in Validate().
  */
 TEST_F(LoraMesherInitializationTest, InvalidModeConfigurationGivesNoInstance) {
     security::Key128 key{};
@@ -347,18 +347,16 @@ TEST_F(LoraMesherInitializationTest, InvalidModeConfigurationGivesNoInstance) {
     mesh_config_.setNodeAddress(0x1001);
     power::DeepSleepPolicy policy;
     policy.enabled = true;
-    std::unique_ptr<LoraMesher> mesher;
-    EXPECT_NO_THROW({
-        mesher = LoraMesher::Builder()
-                     .withRadioConfig(radio_config_)
-                     .withPinConfig(pin_config_)
-                     .withLoRaMeshProtocol(mesh_config_)
-                     .withNetworkKey(key)
-                     .withSecurityStore(
-                         std::make_shared<security::MemorySecurityStore>())
-                     .withDeepSleep(policy)
-                     .Build();
-    });
+    std::unique_ptr<LoraMesher> mesher =
+        LoraMesher::Builder()
+            .withRadioConfig(radio_config_)
+            .withPinConfig(pin_config_)
+            .withLoRaMeshProtocol(mesh_config_)
+            .withNetworkKey(key)
+            .withSecurityStore(
+                std::make_shared<security::MemorySecurityStore>())
+            .withDeepSleep(policy)
+            .Build();
     EXPECT_EQ(mesher, nullptr);
 }
 
