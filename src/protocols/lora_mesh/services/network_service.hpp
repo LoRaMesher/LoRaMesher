@@ -2091,6 +2091,9 @@ class NetworkService : public INetworkService {
     std::vector<DepthRecord> depth_records_;
     uint8_t shallower_superframes_ = 0;  ///< In a row below the announced depth
     uint8_t shallower_peak_ = 0;         ///< Deepest value in that time
+    /// Hops to the manager by the last sync beacon accepted: the hop count
+    /// of the beacon plus one. 0 until a beacon was accepted.
+    std::atomic<uint8_t> beacon_hops_to_nm_{0};
 
     uint8_t no_received_sync_beacon_count_ =
         0;  ///< Consecutive superframes that ended without a sync beacon

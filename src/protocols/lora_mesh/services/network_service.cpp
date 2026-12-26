@@ -3920,6 +3920,16 @@ uint8_t NetworkService::GetHopDistanceToNM() const {
     }
 
     auto nm_node = routing_table_->FindNode(network_manager_);
+    if (nm_node && nm_node->is_active) {
+        return nm_node->routing_entry.hop_count;
+    }
+
+    // Without an active route the sync beacon this node follows tells the
+    // distance: one hop more than the node that sent it
+    const uint8_t beacon_hops = beacon_hops_to_nm_;
+    if (beacon_hops != 0) {
+        return beacon_hops;
+    }
     if (nm_node) {
         return nm_node->routing_entry.hop_count;
     }
@@ -4542,6 +4552,7 @@ Result NetworkService::ProcessSyncBeacon(const BaseMessage& message,
     AddressType beacon_nm = sync_beacon.GetNetworkManager();
     uint8_t our_hop_count_to_nm = sync_beacon.GetHopCount() + 1;
     if (beacon_nm != node_address_) {
+        beacon_hops_to_nm_ = our_hop_count_to_nm;
         current_time = GetRTOS().getTickCount();
         bool direct_nm_beacon = (beacon_source == beacon_nm);
         const auto nm_route = routing_table_->FindNode(beacon_nm);
@@ -5419,6 +5430,7 @@ void NetworkService::ResetNetworkState() {
     ResetJoinRounds();
     layout_unsettled_beacons_ = 0;
     settled_superframes_ = 0;
+    beacon_hops_to_nm_ = 0;
     relayed_joiner_ = 0;
     incompatible_beacon_count_ = 0;
     reported_incompatible_ = {};

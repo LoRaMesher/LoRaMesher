@@ -297,6 +297,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   goes through another node. In a ring of six that loses the link next to
   the manager, the node behind the cut link now gets its route the long way
   round after 23 to 27 superframes. Before it had none after 150.
+### Fixed
+- A member without an active route to the Network Manager counted itself in
+  the wrong sync band layer. It took the hop count of its inactive route, or
+  1 when it had no entry of the manager, so it listened for the sync beacon
+  in the wrong slot and forwarded it in the slot of another layer. A member
+  that had just joined through a sponsor two hops out forwarded with the
+  first layer until it learned a route. A member that lost its route and
+  now hears the beacon from farther out heard it only through the widened
+  listening after two missed beacons. Such a member now takes the hop count
+  of the sync beacon it follows plus one.
 
 ## [3.0.0] - 2026-12-24
 
