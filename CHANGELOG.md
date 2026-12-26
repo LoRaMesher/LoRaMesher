@@ -485,8 +485,11 @@ Other changes:
 - Task health and task watchdog. `LoraMesher::GetTaskHealth()` reports a
   loop counter for each of the three library tasks (protocol, superframe,
   radio event), so an application supervisor can see a task that stopped
-  looping. `Builder::withTaskWatchdog(platform_timeout_ms)`, off by default,
-  subscribes the three tasks to the ESP-IDF task watchdog. Each task feeds
+  looping. The counters are always on.
+  `Builder::withTaskWatchdog(platform_timeout_ms)`, off by default,
+  subscribes the three tasks to the ESP-IDF task watchdog, which restarts
+  the node when one stops looping. Switch it on for a device nobody can
+  restart by hand. Each task feeds
   once per pass of its own loop and leaves the watchdog while the protocol is
   paused or stopped, while the radio sleeps (radio event task) and while the
   MCU sleeps. The library does not change the watchdog's timeout: `Start()`

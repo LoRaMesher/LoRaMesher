@@ -4189,6 +4189,43 @@ Recovery flow when sync is lost:
    with that beacon, for every role. A node with the NETWORK_MANAGER role therefore joins the
    manager it hears and does not create a second network.
 
+#### 8.2.4 Task Supervision (Actual Implementation)
+
+The implementation runs three tasks: the protocol task, the superframe task and the radio
+event task. The protocol task also seals and checks the frames of a network with a key, and
+the radio event task also handles the end of a frame sent with the interrupt-driven transmit.
+
+Always on:
+- Each task counts the passes of its loop. `GetTaskHealth()` reports the three counters, the
+  time since the schedule last started a slot, and the watchdog timeout the live
+  configuration needs.
+
+Off by default:
+- The tasks subscribe to the task watchdog of the platform (`withTaskWatchdog()`), which
+  restarts the node when a task stops looping. Switch it on for a device nobody can restart
+  by hand. It is off by default because a restart hides the fault on a device that is being
+  debugged, and because an application callback that takes longer than about a second trips
+  it.
+
+The timeout the watchdog needs is derived by the node:
+
+```
+required = max(slot duration, 1 s) + 2 x time on air of the largest frame + 1 s
+```
+
+The number of slots in the superframe does not enter, because a task waits one slot at
+most. An open superframe has the same slots. The node does not change the timeout of the
+platform's watchdog. `Start()` fails with the needed value when the stated timeout is
+shorter, and a member that joins a network with longer slots takes its tasks out of the
+watchdog and reports it. A task leaves the watchdog while the protocol is paused or
+stopped, while the radio sleeps (radio event task) and while the processor sleeps.
+
+A watchdog restart is a processor reset. The protocol has no frame for it and the other
+nodes see a node that went silent and joins again (Section 6). A node with a network key
+keeps only its security record. It writes a new boot number before its first join, sends a
+join request with a challenge made from that number, and takes its timing from the join
+answer before it seals any frame (Section 6.5 for what a state store brings back).
+
 
 ---
 

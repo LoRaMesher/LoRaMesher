@@ -630,7 +630,7 @@ What it does and does not do:
 
 **Task health and the task watchdog**
 
-The library runs three long-lived tasks: the protocol task, the superframe task and the radio event task. Each counts the passes of its own loop, and the counters can be read at any time:
+The library runs three long-lived tasks: the protocol task, the superframe task and the radio event task. They are all the tasks it creates. Interrupt-driven transmit has no task of its own: the radio event task handles the end of a frame and wakes at the deadline of a frame in the air. In a network with a key the protocol task seals and checks every frame. Each task counts the passes of its own loop. The counters are always on and can be read at any time:
 
 ```cpp
 TaskHealth health = mesher->GetTaskHealth();
@@ -654,7 +654,7 @@ if (health.superframes_since_last_slot >= 3) {
 
 The figure is 0 while the protocol is stopped. It is read from the 32-bit millisecond clock, so it wraps with that clock after 49.7 days. A light sleep longer than a superframe shows in it until the first slot after the wake up, so read it while the node is awake.
 
-The tasks can also be put under the ESP-IDF task watchdog. The switch is off by default. The short form takes the timeout the SDK was built with:
+The automatic restart is a separate switch. The tasks can be put under the ESP-IDF task watchdog, which restarts the node when one of them stops looping. The switch is off by default. **Switch it on for a device nobody can restart by hand.** Leave it off on a device on the desk or under a debugger, where a restart hides the fault you want to see, and in an application whose callbacks can take longer than about a second. The short form takes the timeout the SDK was built with:
 
 ```cpp
 auto mesher = LoraMesher::Builder()
@@ -697,7 +697,20 @@ The timeout:
 - The value without an argument is `CONFIG_ESP_TASK_WDT_TIMEOUT_S` from the SDK's `sdkconfig.h`, read when the library is compiled. ESP-IDF has no call that returns the timeout the watchdog runs with, so the library cannot read it back. The two differ when the application, or another library, called `esp_task_wdt_reconfigure()` or `esp_task_wdt_init()` at run time, and when the watchdog was never started (`CONFIG_ESP_TASK_WDT_INIT` off in an ESP-IDF project). In those cases pass the real value. A watchdog that runs with a shorter timeout than the one the library assumes can restart a healthy node.
 - On a build with no such value (the host build, or an SDK with the task watchdog off) `withTaskWatchdog()` without a value makes `Start()` fail with a message that says the timeout is not known.
 - The timeout must cover the longest time a healthy task stays away from the top of its loop: `max(slot duration, 1 s) + 2 × time on air of the largest frame + 1 s`. A transmission blocks the sending task for the whole time on air. `Start()` fails with a message that names the value when the stated timeout is shorter, and `GetTaskHealth().watchdog_required_timeout_ms` reports it with the switch on or off.
+- You do not compute the value. The node derives it from its slot duration and radio settings, `GetTaskHealth().watchdog_required_timeout_ms` reports it, and the message of a failed `Start()` names it. The length of the superframe does not enter: a task waits one slot at most, however many slots the superframe has, and an open superframe (a node that listens in its sleep slots) has the same slots.
 - Two examples from the host simulation: SF7 at 125 kHz with 500 ms slots needs 2760 ms, so the 5 s of the Arduino core are enough. SF12 at 125 kHz (51-byte frames, 2600 ms slots) needs 8532 ms, so the 5 s are too short and the timeout has to be raised.
+- The network presets at the spreading factor each is designed for, from the host simulation with no network key:
+
+  | Preset | Slot | Needed timeout | 5 s of the Arduino core |
+  |---|---|---|---|
+  | `BALANCED` | 250 ms | 2298 ms | enough |
+  | `BATTERY_SENSOR` | 250 ms | 2206 ms | enough |
+  | `LOW_LATENCY` | 250 ms | 2206 ms | enough |
+  | `HIGH_THROUGHPUT` | 500 ms | 2760 ms | enough |
+  | `LARGE_NETWORK` | 300 ms | 2360 ms | enough |
+  | `LONG_RANGE` | 1750 ms | 6044 ms | too short, raise it |
+
+  A network key makes the frames of `LONG_RANGE` longer, and its needed timeout with them. Read the value from `GetTaskHealth()` on your configuration.
 - A node that joins a network whose slots are longer than its timeout covers takes its tasks out of the watchdog, logs a warning and reports `watchdog_active == false`. It does not restart a healthy node.
 - Callbacks (data, route update, prepare sleep, wake up) run on the library's tasks. With the switch on, a callback that does not return within about a second can trip the watchdog. Hand long work to an application task.
 
@@ -708,6 +721,13 @@ What the application configures:
 What happens on a trip:
 - ESP-IDF prints `Task watchdog got triggered` with the names of the tasks that did not feed (`LoRaMeshMain`, `SuperframeUpdate`, or the radio type for the radio event task), then panics and restarts when the panic option is on. The application can define `esp_task_wdt_isr_user_handler()` to run code in the interrupt before the panic.
 - After the restart `esp_reset_reason()` is `ESP_RST_TASK_WDT`. A node with an `RtcStateStore` starts cold: that store only returns its content after a deep sleep or a software restart. A node with an `NvsStateStore` applies the snapshot of its last `SaveState()`, if one is still stored, and otherwise starts cold. A node without a store starts cold. A cold start means discovery and a new join.
+
+A node with a network key after a watchdog restart:
+- The restart is a reset of the processor. The node loses everything it kept in RAM: its network time, its timing and its slots. The 20-byte security record in flash stays.
+- It starts in discovery and joins again. Before that join it writes the record with a new boot number, and its join request carries a challenge made from that number, so no challenge of the life before the restart is used again. It takes its timing from the join answer, which is the only way a keyed node gets one, and it seals nothing until then.
+- Frames are stamped with the network time and not with a counter the node keeps. The node has no network time after the restart until it follows a beacon again.
+- A keyed manager that restarts starts its network with a new term, which it writes to the record first.
+- Host tests cover a keyed member that restarts and joins again (`AuthenticatedModeNetworkTests.MemberRestartJoinsAgain`) and the keyed cases of `test_node_reboot`. A restart caused by a real watchdog on a board has not been run.
 
 The simple example shows the setup: build it with `-DLORAMESHER_EXAMPLE_TASK_WATCHDOG`. The switch has been run in the host simulation only, not yet on a board.
 
