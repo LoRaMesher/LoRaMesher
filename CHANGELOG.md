@@ -100,6 +100,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Resume snapshots of a node in authenticated mode use format version 7
   and are 39 bytes longer. Snapshots of a node with the mode off stay at
   version 6.
+### Changed
+- `PKT_TX` and `PKT_RX` (INFO) keep their fields and gain `via`, `seq`,
+  `slot`, `sf`, `t` and `res` at the end. They are written by the mesh
+  protocol: `PKT_TX` after the radio call, `PKT_RX` after the frame is
+  processed, and neither uses floating-point formatting. The line format is
+  fixed in `docs/LOG_FORMAT.md`.
+
+### Added
+- `tools/lm_trace.py`: per-packet timeline, data flows and link table from
+  the log captures of several nodes.
+- `log_analyzer.html` reads the new packet fields and names the
+  `DATA_BROADCAST`, `DATA_RELIABLE` and `DATA_GROUP` frames.
 
 ## [3.0.0] - 2026-12-24
 

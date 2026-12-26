@@ -124,17 +124,6 @@ Result HardwareManager::SendMessage(const BaseMessage& message) {
         return StartMessage(message);
     }
 
-    // The addresses of a frame with an authentication tag are encrypted.
-    // The protocol writes the line of such a frame from the plain fields.
-    if (!message_type::IsProtectedType(
-            static_cast<uint8_t>(message.GetHeader().GetType()))) {
-        LOG_INFO("PKT_TX dst=0x%04X src=0x%04X type=0x%02X size=%u",
-                 message.GetHeader().GetDestination(),
-                 message.GetHeader().GetSource(),
-                 static_cast<unsigned>(message.GetHeader().GetType()),
-                 static_cast<unsigned>(message.GetTotalSize()));
-    }
-
     const size_t frame_size = message.SerializeInto(tx_buffer_);
     if (frame_size == 0) {
         return Result(LoraMesherErrorCode::kSerializationError,
@@ -177,18 +166,6 @@ Result HardwareManager::StartMessage(const BaseMessage& message) {
 
     if (!result) {
         return result;
-    }
-
-    // The line is written with the frame already in the air, so writing it
-    // does not delay the start. The protocol writes the line of a frame
-    // with an authentication tag, whose addresses are encrypted.
-    if (!message_type::IsProtectedType(
-            static_cast<uint8_t>(message.GetHeader().GetType()))) {
-        LOG_INFO("PKT_TX dst=0x%04X src=0x%04X type=0x%02X size=%u",
-                 message.GetHeader().GetDestination(),
-                 message.GetHeader().GetSource(),
-                 static_cast<unsigned>(message.GetHeader().GetType()),
-                 static_cast<unsigned>(message.GetTotalSize()));
     }
 
     duty_cycle_ledger_.Record(

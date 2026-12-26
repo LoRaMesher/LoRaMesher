@@ -600,7 +600,7 @@ Result LoRaMeshProtocol::SendOrKeepQueued(
     BaseMessage message = stored->ToBaseMessage();
     message.InvokePreSendCallback();
     if (!security_engine_) {
-        return hardware_->SendMessage(message);
+        return SendToRadio(message);
     }
 
     auto frame = message.Serialize();
@@ -648,26 +648,38 @@ Result LoRaMeshProtocol::SendOrKeepQueued(
         return Result(LoraMesherErrorCode::kSerializationError,
                       "Sealed frame cannot be parsed");
     }
-    // The line the hardware writes for a plain frame, with the addresses
-    // as they are before the frame is encrypted
-    LOG_INFO("PKT_TX dst=0x%04X src=0x%04X type=0x%02X size=%u",
-             message.GetHeader().GetDestination(),
-             message.GetHeader().GetSource(),
-             static_cast<unsigned>(sealed->GetHeader().GetType()),
-             static_cast<unsigned>(sealed->GetTotalSize()));
-    return hardware_->SendMessage(*sealed);
+    // The line has the addresses as they are before the frame is encrypted
+    return SendToRadio(*sealed, &message);
 }
 
 void LoRaMeshProtocol::DispatchReceivedMessage(const BaseMessage& message,
                                                uint32_t reception_timestamp,
                                                float rssi, float snr) {
+    // The schedule position is read before the frame is processed: a sync
+    // beacon moves the schedule
+    utils::PacketLogRecord record;
+    const bool log_packet = PacketLogEnabled();
+    if (log_packet) {
+        record.received = true;
+        record.time_ms = reception_timestamp;
+        record.rssi_dbm = rssi;
+        record.snr_db = snr;
+        FillSchedulePosition(record);
+    }
     // The tick at which the frame ended on the air
     reception_timestamp -= lora_mesh::kRxReportLatencyIsFixed
                                ? lora_mesh::kRxReportLatencyCompMs
                                : hardware_->getFrameLatencyMs();
     if (!security_engine_) {
-        network_service_->ProcessReceivedMessage(message, reception_timestamp,
-                                                 rssi, snr);
+        if (log_packet) {
+            utils::DescribePacket(message, record);
+        }
+        Result processed = network_service_->ProcessReceivedMessage(
+            message, reception_timestamp, rssi, snr);
+        if (log_packet) {
+            record.result = static_cast<int>(processed.getErrorCode());
+            utils::LogPacket(record);
+        }
         return;
     }
 
@@ -700,16 +712,19 @@ void LoRaMeshProtocol::DispatchReceivedMessage(const BaseMessage& message,
         security_engine_->CountMalformed(1);
         return;
     }
-    // The line the radio writes for a plain frame, with the decrypted
-    // addresses
-    LOG_INFO(
-        "PKT_RX src=0x%04X dst=0x%04X type=0x%02X size=%u rssi=%.1f snr=%.1f",
-        static_cast<unsigned>(plain->GetHeader().GetSource()),
-        static_cast<unsigned>(plain->GetHeader().GetDestination()), air_type,
-        static_cast<unsigned>(air_size), static_cast<double>(rssi),
-        static_cast<double>(snr));
-    network_service_->ProcessReceivedMessage(*plain, reception_timestamp, rssi,
-                                             snr);
+    // The line has the decrypted addresses, and the type and size of the
+    // frame on air
+    if (log_packet) {
+        utils::DescribePacket(*plain, record);
+        record.type = static_cast<uint8_t>(air_type);
+        record.size = air_size;
+    }
+    Result processed = network_service_->ProcessReceivedMessage(
+        *plain, reception_timestamp, rssi, snr);
+    if (log_packet) {
+        record.result = static_cast<int>(processed.getErrorCode());
+        utils::LogPacket(record);
+    }
 }
 
 Result LoRaMeshProtocol::Start() {
@@ -2077,6 +2092,65 @@ Result LoRaMeshProtocol::TrySendGuardedMessage(
     }
 
     return SendOrKeepQueued(slot_type, std::move(message));
+}
+
+bool LoRaMeshProtocol::PacketLogEnabled() const {
+#if LORAMESHER_LOG_LEVEL > 1
+    return false;
+#else
+    return LOG.IsEnabled(LogLevel::kInfo);
+#endif
+}
+
+void LoRaMeshProtocol::FillSchedulePosition(
+    utils::PacketLogRecord& record) const {
+    const auto stats = superframe_service_->GetSuperframeStats();
+    const uint32_t slot_duration = superframe_service_->GetSlotDuration();
+    const uint32_t total_slots = superframe_service_->GetTotalSlots();
+    uint32_t slot = stats.current_slot;
+    uint32_t superframe = stats.superframes_completed;
+
+    // A frame older than the time spent in the current slot belongs to an
+    // earlier slot: step back one slot per slot duration of extra age
+    const uint32_t age = GetRTOS().getTickCount() - record.time_ms;
+    if (age > stats.time_in_current_slot_ms && slot_duration > 0 &&
+        total_slots > 0) {
+        uint32_t slots_back =
+            (age - stats.time_in_current_slot_ms + slot_duration - 1) /
+            slot_duration;
+        slots_back = std::min(slots_back, total_slots);
+        for (; slots_back > 0; slots_back--) {
+            if (slot > 0) {
+                slot--;
+            } else {
+                slot = total_slots - 1;
+                superframe = superframe > 0 ? superframe - 1 : 0;
+            }
+        }
+    }
+    record.slot = static_cast<uint16_t>(slot);
+    record.superframe = superframe;
+}
+
+Result LoRaMeshProtocol::SendToRadio(const BaseMessage& message,
+                                     const BaseMessage* plain) {
+    if (!PacketLogEnabled()) {
+        return hardware_->SendMessage(message);
+    }
+    utils::PacketLogRecord record;
+    record.time_ms = GetRTOS().getTickCount();
+    FillSchedulePosition(record);
+    Result result = hardware_->SendMessage(message);
+    // The line is written after the radio call, so it adds no delay before
+    // the transmission
+    utils::DescribePacket(plain ? *plain : message, record);
+    if (plain) {
+        record.type = static_cast<uint8_t>(message.GetType());
+        record.size = message.GetTotalSize();
+    }
+    record.result = static_cast<int>(result.getErrorCode());
+    utils::LogPacket(record);
+    return result;
 }
 
 uint16_t LoRaMeshProtocol::ComputeSubslotIdentifier(

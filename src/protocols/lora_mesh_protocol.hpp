@@ -27,6 +27,7 @@
 #include "types/protocols/protocol.hpp"
 #include "types/radio/message_pool.hpp"
 #include "utils/compat/span.hpp"
+#include "utils/packet_log.hpp"
 
 namespace loramesher {
 namespace protocols {
@@ -1067,6 +1068,21 @@ class LoRaMeshProtocol : public Protocol {
 
     /// Raises the events for frames of the other kind on the channel
     void TrackOtherKindFrames();
+
+    /// Whether the PKT_TX and PKT_RX lines are written: INFO is compiled in
+    /// and passes the run-time level.
+    bool PacketLogEnabled() const;
+
+    /// Sets the slot and superframe of a record to the position of the
+    /// node's schedule at record.time_ms.
+    void FillSchedulePosition(utils::PacketLogRecord& record) const;
+
+    /// Hands a frame to the radio and writes its PKT_TX line with the result.
+    /// For a sealed frame @p plain is the frame before the seal: the line
+    /// has its addresses, next hop and sequence, and the type and size of
+    /// the frame on air.
+    Result SendToRadio(const BaseMessage& message,
+                       const BaseMessage* plain = nullptr);
 
     /// Extracts a queued message and sends it with guard-time + ToA check.
     /// A message that fits no slot is discarded.
