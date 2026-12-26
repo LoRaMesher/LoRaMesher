@@ -98,9 +98,9 @@ inline constexpr bool FitsInSlot(uint32_t time_in_slot_ms, uint32_t guard_ms,
  */
 inline constexpr uint32_t SenderStartLimitMs(uint32_t guard_ms,
                                              uint32_t slot_ms) {
-    return guard_ms != 0 && static_cast<uint64_t>(2) * guard_ms +
-                                    kStartLimitLatencyMs <
-                                slot_ms
+    return guard_ms != 0 &&
+                   static_cast<uint64_t>(2) * guard_ms + kStartLimitLatencyMs <
+                       slot_ms
                ? guard_ms + kStartLimitLatencyMs
                : 0;
 }
