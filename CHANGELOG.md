@@ -103,6 +103,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   climbs to `max_hops` before the route is removed.
 
 ### Added
+- **Listen windows.** A node keeps its radio in receive mode only around
+  the offsets at which a sender of the slot may start, asks the radio at
+  the close of the window whether a frame is arriving, and sleeps the radio
+  for the rest of the slot when none is. On by default, off with
+  `LoRaMeshProtocolConfig::setShortListenWindow(false)`. A node listens to
+  whole slots while its schedule is not confirmed by a sync beacon and on
+  a radio that cannot answer the query (PROTOCOL_SPEC Section 5.8.5).
+  With the option on, a frame that would start after the window of its
+  receivers stays queued for the next slot (`TX skip: ... of the listen
+  window`).
+- `IRadio::getReceiveActivity()` and
+  `IHardwareManager::GetReceiveActivity()`: whether a frame is arriving.
+  Implemented for SX126x and SX127x. The default answer is
+  `ReceiveActivity::kUnsupported`.
+- `NetworkService::GetConfirmedScheduleAgeMs()`: time since the sync
+  beacon that confirms the node's schedule.
 - `NetworkService::GetControlSlotRejoins()`: times a member joined again
   because the announced control band ended before its control slot.
 

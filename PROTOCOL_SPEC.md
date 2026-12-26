@@ -2246,6 +2246,8 @@ A node acts on a slot only while that slot is the current one. When the protocol
 | DISCOVERY_RX | Listen for discovery; fallback TX if queued | Active (Medium Power) |
 | SLEEP | Radio power down | Sleep (Minimal Power) |
 
+In the RX slot types the radio is in receive mode only inside the listen windows of the slot (Section 5.8.5).
+
 #### 5.8.2 Power-Optimized Slot Allocation Formula
 
 For N-node network (1 manager + N-1 regular nodes):
@@ -2504,6 +2506,63 @@ managers hear no beacon and never calibrate.
 
 Neighbours do not see the sleep: the node misses no active slot, keeps its control slot, and its
 routing broadcasts keep listing its neighbours with their link qualities.
+
+#### 5.8.5 Listen Windows
+
+A node in a listening slot keeps its radio in receive mode only around the offsets at which a sender of that slot may start. Outside these listen windows the radio sleeps. At the close of a window the node asks the radio whether a frame is arriving (a detected preamble or a valid header). If one is, the radio stays in receive mode until the frame has been read, or until the end of the slot when no frame is delivered. The option is on by default and is turned off with `LoRaMeshProtocolConfig::setShortListenWindow(false)`, which makes the node listen to whole slots.
+
+**Window of a slot with one sender** (RX, CONTROL_RX, and SYNC_BEACON_RX in slot 0, where the network manager sends its beacon after one guard time):
+
+```
+open  = 0
+close = guard_time + kTxStartLatencyBudgetMs + drift + detect + kListenQueryMarginMs
+detect = ceil((preamble_symbols + kDetectExtraSymbols) × symbol_time)
+drift  = ceil(kClockDriftPpm × schedule_age / 10⁶)
+```
+
+| Constant | Value | Meaning |
+|----------|-------|---------|
+| `kTxStartLatencyBudgetMs` | 100 ms | Latest time into its slot at which a sender is served |
+| `kClockDriftPpm` | 100 | Allowed clock difference between a sender and a receiver (50 ppm for each against the network manager) |
+| `kDetectExtraSymbols` | 5 | Symbols after the preamble until the radio reports the frame |
+| `kListenQueryMarginMs` | 5 ms | Time for the query itself |
+| `kSubslotStartJitterMs` | 30 ms | Latest start of a sender that waited for its subslot |
+
+`schedule_age` is the time since the node last heard a sync beacon. For the network manager it is the time since the start of the superframe.
+
+With a 50 ms guard time, 125 kHz, 8 preamble symbols and a schedule that is 10 s old (`drift` = 1 ms):
+
+| SF | Detect | Window | Slot of a 51 byte packet | Share of the slot listened to |
+|----|--------|--------|--------------------------|-------------------------------|
+| 7  | 14 ms  | 0 to 170 ms | 250 ms  | 68 % |
+| 10 | 107 ms | 0 to 263 ms | 900 ms  | 29 % |
+| 12 | 426 ms | 0 to 582 ms | 3300 ms | 18 % |
+
+With a schedule that is 500 s old `drift` is 50 ms and the windows close 50 ms later.
+
+**Window of a subslotted slot** (SYNC_BEACON_RX after slot 0, SYNC_BEACON_TX of a forwarder, DISCOVERY_RX): one window per subslot start of the slot's layout (Section 5.5.3), for the frame the layout is sized for (the sync beacon, or the join request).
+
+```
+open  = subslot_start − drift − side − kListenQueryMarginMs
+close = subslot_start + late + drift + side + detect + kListenQueryMarginMs
+late  = kTxStartLatencyBudgetMs for the first subslot, kSubslotStartJitterMs for the others
+side  = guard_time in DISCOVERY_RX (a joining node took its timing from one beacon), 0 otherwise
+```
+
+The first window opens at the start of the slot. Windows that touch are joined. A forwarder in its SYNC_BEACON_TX slot listens through the windows before and after its own transmission.
+
+**Whole-slot listening.** The node listens to the whole slot when any of these holds:
+
+- The option is off.
+- The radio cannot tell whether a frame is arriving. The node finds this out at its first window and stays with whole slots.
+- The node has not heard a sync beacon since it joined, missed the sync beacon of the last superframe, waits for a beacon after a deep-sleep resume, or has widened its beacon listening (Section 5.9).
+- `drift` is larger than the guard time.
+- The windows of the slot leave less than `kRxProcessingMarginMs` of the slot to sleep in. This is the case for the discovery slot at SF7 with the default five subslots.
+- The node is not in NORMAL_OPERATION or NETWORK_MANAGER state.
+
+**Sender rule.** With the option on, a sender does not start a frame later than its receivers wait for it. In a slot with one sender, a frame whose guard time would start more than `kTxStartLatencyBudgetMs` into the slot is not transmitted and stays queued for the node's next slot of that type. In a subslotted slot, a frame that would start more than `kSubslotStartJitterMs` after its subslot start (or `kTxStartLatencyBudgetMs` after the first one) stays queued in the same way. The node logs `TX skip: in_slot=N is past the latest start N of the listen window`. With the option on and a schedule confirmed as above, the radio of a node also sleeps in its own TX and CONTROL_TX slots until it transmits.
+
+All nodes of a network use the same guard time, spreading factor, bandwidth and preamble length, so sender and receiver compute the same windows. The option is set per node. A node with the option off, or with a radio that cannot answer the query, hears every frame of a network whose other nodes use windows. It does not apply the sender rule, so a frame it starts after the window of its receivers is lost to the nodes that use windows.
 
 ### 5.9 Network Manager Election Sequence
 
