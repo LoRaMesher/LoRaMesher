@@ -15,6 +15,7 @@
 #include <algorithm>
 #include <map>
 #include <memory>
+#include <optional>
 #include <vector>
 
 #include "os/os_port.hpp"
@@ -97,11 +98,13 @@ class RoutingRotationTest : public ::testing::TestWithParam<int> {
     }
 
     /// The next routing frame of @p sender, sent
-    std::unique_ptr<BaseMessage> NextFrame(Node& sender) {
-        auto frame = sender.service->CreateRoutingTableMessage();
-        if (frame) {
-            EXPECT_TRUE(frame->InvokePreSendCallback());
+    std::optional<BaseMessage> NextFrame(Node& sender) {
+        auto stored = sender.service->CreateRoutingTableMessage();
+        if (!stored) {
+            return std::nullopt;
         }
+        BaseMessage frame = stored->ToBaseMessage();
+        EXPECT_TRUE(frame.InvokePreSendCallback());
         return frame;
     }
 
@@ -173,7 +176,7 @@ TEST_P(RoutingRotationTest, RouteSurvivesOneLostFrame) {
         // The sender keeps hearing its neighbours
         HearDestinations(sender, GetParam());
         auto frame = NextFrame(sender);
-        ASSERT_NE(frame, nullptr);
+        ASSERT_TRUE(frame.has_value());
         const auto destinations = DestinationsOf(*frame);
         const bool carries_watched =
             std::find(destinations.begin(), destinations.end(), watched) !=
@@ -222,7 +225,7 @@ TEST_P(RoutingRotationTest, GatewaysShareOnePlaceOfThree) {
     size_t most_gateways_in_a_frame = 0;
     for (size_t frame_number = 1; frame_number <= 80; frame_number++) {
         auto frame = NextFrame(sender);
-        ASSERT_NE(frame, nullptr);
+        ASSERT_TRUE(frame.has_value());
         size_t in_frame = 0;
         for (AddressType destination : DestinationsOf(*frame)) {
             const bool gateway = destination < Destination(gateways);
