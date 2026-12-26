@@ -22,7 +22,7 @@ A C++20 mesh networking library for LoRa nodes, built on a TDMA-based distance-v
 
 You can join LoRaMesher's and LoRaChat's developers and users on **[Discord](https://discord.gg/c45FbC6qg8)**.
 
-> **Upgrading?** 3.0.0 changes the sync beacon and 2.0.0 changes the wire format (flash every node together) and 1.0.0 was a full rewrite of 0.0.x — see [MIGRATION.md](MIGRATION.md) for the upgrade paths. Per-version changes live in [CHANGELOG.md](CHANGELOG.md); the wire protocol is documented in [PROTOCOL_SPEC.md](PROTOCOL_SPEC.md).
+> **Upgrading?** A whole network upgrades together. A 2.x node cannot read the frames of 3.0.0 and a 3.0.0 node refuses the beacon of 2.x, so flash every node in one window. A network with a key and a node without that key do not read each other either. 2.0.0 changed the wire format too, and 1.0.0 was a full rewrite of 0.0.x. See [MIGRATION.md](MIGRATION.md) for the upgrade paths. Per-version changes live in [CHANGELOG.md](CHANGELOG.md); the wire protocol is documented in [PROTOCOL_SPEC.md](PROTOCOL_SPEC.md).
 
 ---
 
@@ -590,6 +590,7 @@ What it does and does not do:
 - When no block is free the frame is dropped and counted in `exhausted_count`. `Send()` then returns `kMemoryError`. The node never waits for a block and never takes one from the heap in its place.
 - A `high_water_mark` well under `capacity` after a long run means `setMessagePoolBlocks()` can be lowered.
 - The node also reserves its working memory at `Start()`: the copies of the routing table it works on, the routing slice it sends and the list of join requests. In host tests with the pool the library then takes nothing from the heap while a network forms, while a node joins, while a node leaves and under traffic.
+- With a network key the node copies each frame into a heap buffer to encrypt it and to decrypt it. The frame itself still comes from the pool. The host tests that count allocations run without a key.
 - Still on the heap after `Start()`: what a call of the application asks for (`GetRoutingTable()` and the other getters that return a copy, a new callback), a change of configuration, `Stop()` and a new `Start()`, and the application's own code.
 
 **Interrupt-driven transmit**
@@ -736,7 +737,7 @@ The repository builds both ways: `pio run -e esp32_no_exceptions` compiles the l
 
 What does not change with the flag: the protocol, the frames and the public API. What you must know:
 
-- The standard library can still fail where the library uses it, mainly when memory runs out. The library allocates after `Start()`: a `BaseMessage` for each frame received, queued or sent, the payload vectors of data messages, the vectors of a routing broadcast, and a few `std::function` closures. With exceptions disabled a failed allocation ends in `abort()` and a restart. With exceptions enabled it is a `std::bad_alloc` that nothing in the library catches, which ends the same way. Keep free heap for the configured network size, and see [Restarts](#restarts-ota-updates-and-deep-sleep) for what a node keeps across a restart.
+- The standard library can still fail where the library uses it, mainly when memory runs out. With the message pool, which is on by default, the frames come from storage taken at `Start()`. The library still allocates after `Start()` in a few places: one buffer per frame in a network with a key, the copies that getters return, and a few `std::function` closures. With the pool turned off it allocates for every frame. With exceptions disabled a failed allocation ends in `abort()` and a restart. With exceptions enabled it is a `std::bad_alloc` that nothing in the library catches, which ends the same way. Keep free heap for the configured network size, and see [Restarts](#restarts-ota-updates-and-deep-sleep) for what a node keeps across a restart.
 - A callback of the application that throws must catch its own exceptions. With exceptions disabled it cannot throw at all.
 
 ### Network presets

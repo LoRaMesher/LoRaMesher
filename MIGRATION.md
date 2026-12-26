@@ -16,6 +16,10 @@ summary, see [CHANGELOG.md](CHANGELOG.md).
 > new type, so it never sees a 3.0.0 network. A 3.0.0 node refuses the old
 > beacon and reports the network with reason `kLegacyFormat`. 2.0.0 and 3.0.0
 > nodes cannot share a network. Flash every node in one window.
+>
+> The same holds for the network key. A node with a key and a node without
+> one do not read each other's frames, and neither do two nodes with
+> different keys. Give the key to every node of a network in the same window.
 
 - `max_hops` is at most 15 (was 16). `Validate()` refuses 16.
 - Every node of a network must use the same `default_data_slots`,

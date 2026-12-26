@@ -6,6 +6,8 @@
 
 This document provides the complete technical specification for the LoRaMesher protocol, a distance-vector routing protocol designed for LoRa mesh networks with TDMA coordination. Unimplemented and disabled features are described in [Section 10](#10-future-work-and-research-directions).
 
+**Compatibility.** All nodes of a network run the same release. A node of release 2.x cannot read the frames of release 3.0.0, and a 3.0.0 node refuses the sync beacon of 2.x (Section 3.2, receiver rules of the sync beacon). A network with a key and a node without that key do not read each other's frames ([Section 3.4.7](#347-mixed-networks)).
+
 ## Table of Contents
 
 1. [Protocol Overview](#1-protocol-overview)
