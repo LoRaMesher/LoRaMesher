@@ -21,7 +21,8 @@ namespace test {
 
 class FirstBeaconAfterJoinTest : public DataBandBenchFixture {
    protected:
-    static constexpr uint8_t kSyncBeaconType = 0x46;
+    static constexpr uint8_t kSyncBeaconType =
+        static_cast<uint8_t>(MessageType::SYNC_BEACON);
     static constexpr size_t kTypeOffset = 4;
 
     void SetUp() override {
