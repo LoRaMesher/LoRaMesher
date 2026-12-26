@@ -18,7 +18,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   a radio that cannot answer the query (PROTOCOL_SPEC Section 5.8.5).
   With the option on, a frame that would start later than one guard time
   and `kStartLimitLatencyMs` into its slot stays queued for the node's
-  next slot, with or without a network key (`TX skip`).
+  next slot, with or without a network key (`TX skip`). In authenticated
+  mode a frame that starts after the window of its receiver is not heard,
+  so `rx_late_start` counts fewer frames than with whole slots.
 - `IRadio::getReceiveActivity()` and
   `IHardwareManager::GetReceiveActivity()`: whether a frame is arriving.
   Implemented for SX126x and SX127x. The default answer is

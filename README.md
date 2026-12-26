@@ -468,7 +468,7 @@ config.protocol.setShortListenWindow(false);
 - A frame that the node would start later than its receivers wait for (more than one guard time and 100 ms into the slot) stays queued for the node's next slot. This is the start limit of authenticated mode, and with listen windows it also holds without a network key. The log line starts with `TX skip`.
 - Works with a network key. The windows of sync and discovery slots follow the longer frames of authenticated mode. A node whose schedule was moved by beacons since its timing proof widens its windows by that amount, and listens to whole slots when the amount passes the guard time. A frame that starts after the window is not heard, so `rx_late_start` counts fewer frames than with whole slots.
 - Use the same setting on all nodes of a network. A node with the option off still hears everything, and a frame it starts late can be missed by the others.
-- The saving grows with the spreading factor, since the window is a smaller part of a longer slot. By calculation, not yet measured on a board, the radio of a leaf node at SF10 with all slots in use draws 5.8 mA on average with windows and 9.9 mA without. The MCU is not part of this: it sleeps in SLEEP slots as before.
+- The saving grows with the spreading factor, since the window is a smaller part of a longer slot. By calculation, not yet measured on a board, the radio of a leaf node at SF10 with all slots in use draws 5.7 mA on average with windows and 9.8 mA without. The MCU is not part of this: it sleeps in SLEEP slots as before.
 
 See `PROTOCOL_SPEC.md` §5.8.5 for the window formulas.
 
