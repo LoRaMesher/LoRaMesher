@@ -20,7 +20,7 @@
  *  - Protocol task drains the notification and calls
  *    NetworkService::ApplyRoleChange(), which either CreateNetwork()s
  *    (promotion) or triggers the surrender path (demotion), reusing the
- *    existing NM-merge machinery.
+ *    existing election machinery.
  *
  * Run with:
  *   pio test -e test_native --filter "protocols/lora_mesh/services/test_routing_role_change"
@@ -312,7 +312,7 @@ TEST_F(RoleChangeTests, SameRoleRequestIsNoOp) {
 // NETWORK_MANAGER. The node sends an NM_CLAIM from its DISCOVERY_TX slot;
 // the incumbent compares priorities (our new role gives a lower priority
 // value because NETWORK_MANAGER role has base 0-63) and yields via the
-// standard NM-merge path. The former NODE_ONLY ends up NETWORK_MANAGER.
+// NM_CLAIM path. The former NODE_ONLY ends up NETWORK_MANAGER.
 //
 // Address design:
 //   incumbent=0x0080 (NETWORK_MANAGER role) -> priority = 0 + (0x80>>2) = 32

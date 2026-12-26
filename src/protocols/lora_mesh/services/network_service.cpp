@@ -2262,7 +2262,7 @@ Result NetworkService::ProcessJoinResponse(const BaseMessage& message,
         SetState(ProtocolState::NORMAL_OPERATION);
         ResetJoinRetryState();
 
-        // Joining a network completes any pending surrender (merge succeeded).
+        // Joining a network completes any pending surrender.
         surrendered_in_election_ = false;
         surrender_discovery_retries_ = 0;
 
@@ -3316,9 +3316,9 @@ bool IsPlausibleSyncBeacon(const SyncBeaconMessage& beacon) {
 
 Result NetworkService::ProcessSyncBeacon(const BaseMessage& message,
                                          uint32_t reception_timestamp) {
-    // A manager never synchronizes to another node's superframe. It reacts to
-    // a beacon in two cases: a foreign network (merge path), and its own
-    // network announced under another manager.
+    // A manager never synchronizes to another node's superframe. It ignores
+    // the beacon of another network and reacts to its own network announced
+    // under another manager.
     if (state_ == ProtocolState::NETWORK_MANAGER) {
         auto nm_beacon_opt = SyncBeaconMessage::CreateFromBaseMessage(message);
         if (!nm_beacon_opt.has_value()) {
@@ -3327,14 +3327,10 @@ Result NetworkService::ProcessSyncBeacon(const BaseMessage& message,
         const auto& sb = nm_beacon_opt.value();
         uint16_t bid = sb.GetNetworkId();
         if (network_id_ != 0 && bid != 0 && bid != network_id_) {
-            if (kNetworkMergeEnabled) {
-                HandleForeignBeacon(sb);
-            } else {
-                LOG_DEBUG(
-                    "Foreign network 0x%04X detected (ours: 0x%04X); merge "
-                    "disabled — see docs/todo_network_merge.md",
-                    bid, network_id_.load());
-            }
+            LOG_DEBUG(
+                "Ignoring SYNC_BEACON of network 0x%04X (ours: 0x%04X): "
+                "separate networks stay separate",
+                bid, network_id_.load());
             return Result::Success();
         }
         if (!YieldsToManagerOfSameNetwork(sb)) {
@@ -4390,14 +4386,6 @@ void NetworkService::YieldNetworkToManager(AddressType other_manager) {
     SetState(ProtocolState::DISCOVERY);
 }
 
-void NetworkService::HandleForeignBeacon(const SyncBeaconMessage& beacon) {
-    LOG_INFO(
-        "Foreign network 0x%04X detected (ours: 0x%04X) — broadcasting "
-        "NM_CLAIM so the secondary NM can compare priorities",
-        beacon.GetNetworkId(), network_id_.load());
-    SendNMClaim();
-}
-
 Result NetworkService::ProcessNMClaim(const BaseMessage& message) {
     auto claim_opt = NMClaimMessage::CreateFromBaseMessage(message);
     if (!claim_opt) {
@@ -4422,16 +4410,15 @@ Result NetworkService::ProcessNMClaim(const BaseMessage& message) {
         their_priority > election_priority_ ||
         (same_priority && claimant > node_address_);
 
-    // NETWORK_MANAGER state: cross-network merge path.
+    // NETWORK_MANAGER state: a claim for this manager's own network, sent by
+    // a member that was promoted or by a second claimant of one election.
     // If the incoming claim has a better (lower) priority we yield; otherwise
-    // we are the winner and the remote node will surrender when they hear our
-    // own NM_CLAIM (queued by HandleForeignBeacon on the next beacon exchange).
+    // we answer with our own claim so the claimant surrenders.
     if (state_ == ProtocolState::NETWORK_MANAGER) {
-        // While networks do not merge, a claim made for another network
-        // concerns that network only
+        // A claim made for another network concerns that network only
         const uint16_t claim_network_id = claim.GetNetworkId();
-        if (!kNetworkMergeEnabled && network_id_ != 0 &&
-            claim_network_id != 0 && claim_network_id != network_id_) {
+        if (network_id_ != 0 && claim_network_id != 0 &&
+            claim_network_id != network_id_) {
             LOG_DEBUG(
                 "Ignoring NM_CLAIM of 0x%04X for network 0x%04X (ours: "
                 "0x%04X)",
@@ -4440,7 +4427,7 @@ Result NetworkService::ProcessNMClaim(const BaseMessage& message) {
         }
         if (claimant_outranks_us) {
             LOG_INFO(
-                "Foreign NM 0x%04X priority 0x%02X beats ours 0x%02X — "
+                "Claimant 0x%04X priority 0x%02X beats ours 0x%02X: "
                 "yielding network 0x%04X",
                 claimant, their_priority, election_priority_,
                 network_id_.load());
