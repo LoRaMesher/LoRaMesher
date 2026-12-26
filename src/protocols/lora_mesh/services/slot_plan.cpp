@@ -31,6 +31,12 @@ SlotCount CeilToSlots(float slots, SlotCount ceiling) {
 
 }  // namespace
 
+SlotCount SyncBandSlots(uint8_t network_depth, uint8_t sync_slots_per_layer) {
+    return static_cast<SlotCount>(
+        1 + static_cast<uint32_t>(network_depth) *
+                std::max<uint8_t>(sync_slots_per_layer, 1));
+}
+
 SlotPlan ComputeSlotPlan(const SlotPlanInput& input) {
     const SlotConfig& config = input.config;
     const SlotCount ceiling =
@@ -48,8 +54,10 @@ SlotPlan ComputeSlotPlan(const SlotPlanInput& input) {
         static_cast<uint32_t>(plan.control_slots) * config.default_data_slots,
         config.max_data_slots));
 
-    // One sync beacon slot per hop layer
-    plan.sync_beacon_slots = static_cast<SlotCount>(hop_layers);
+    // One sync beacon slot for the manager, and for every hop layer after
+    // it as many as its forwarders need to stay apart
+    plan.sync_beacon_slots =
+        SyncBandSlots(input.network_depth, input.sync_slots_per_layer);
     plan.discovery_slots =
         static_cast<SlotCount>(hop_layers * config.discovery_slots_per_hop);
 

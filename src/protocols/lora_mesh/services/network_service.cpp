@@ -16,6 +16,7 @@
 #include "protocols/lora_mesh/routing/broadcast_slice_layout.hpp"
 #include "protocols/lora_mesh/routing/distance_vector_routing_table.hpp"
 #include "protocols/lora_mesh/services/slot_tx_budget.hpp"
+#include "protocols/lora_mesh/services/subslot_scheduler.hpp"
 #include "types/configurations/protocol_configuration.hpp"
 #include "types/storage/resume_snapshot_codec.hpp"
 #include "utils/time_utils.hpp"
@@ -215,6 +216,7 @@ SlotScheduler::Context NetworkService::MakeSlotContext() const {
     ctx.my_control_slot_index = my_control_slot_index_;
     ctx.reserved_control_slot_max = GetHighestReservedControlSlot();
     ctx.no_received_sync_beacon_count = no_received_sync_beacon_count_;
+    ctx.sync_slots_per_layer = GetSyncSlotsPerLayer();
     ctx.slots = config_.slots;
     ctx.slots.data_band_order = data_band_order_in_use_;
     ctx.now_ms = GetRTOS().getTickCount();
@@ -239,6 +241,8 @@ SyncBeaconService::Context NetworkService::MakeSyncContext() const {
     ctx.allocated_control_slots = GetAllocatedControlSlots();
     ctx.layout_flags = AnnouncedLayoutFlags();
     ctx.config_hash = config_.slots.ConfigHash();
+    ctx.superframe_counter = superframe_counter_;
+    ctx.manager_priority = election_priority_;
     if (security_engine_) {
         ctx.has_net_time = true;
         ctx.net_time = security_engine_->SeenNetTime();
@@ -4316,6 +4320,7 @@ Result NetworkService::ProcessSyncBeacon(const BaseMessage& message,
     uint8_t our_hop_count_to_nm = sync_beacon.GetHopCount() + 1;
     if (beacon_nm != node_address_) {
         beacon_hops_to_nm_ = our_hop_count_to_nm;
+        superframe_counter_ = sync_beacon.GetSuperframeCounter();
         current_time = GetRTOS().getTickCount();
         bool direct_nm_beacon = (beacon_source == beacon_nm);
         const auto nm_route = routing_table_->FindNode(beacon_nm);
@@ -4620,7 +4625,42 @@ void NetworkService::AnchorSecurityToBeacon(
 }
 
 Result NetworkService::SendSyncBeacon() {
+    // One step per beacon of the manager
+    superframe_counter_ = static_cast<uint8_t>(
+        (superframe_counter_ + 1) %
+        SuperframeCounterModulus(config_.slots.max_network_nodes));
     return sync_beacon_service_->SendSyncBeacon(MakeSyncContext());
+}
+
+uint8_t NetworkService::GetSyncSubslotsPerSlot() const {
+    uint32_t toa_ms = 0;
+    if (hardware_manager_) {
+        toa_ms = CalculateTimeOnAir(static_cast<uint8_t>(
+            BaseHeader::Size() + SyncBeaconHeader::SyncBeaconFieldsSize() +
+            (config_.frame_overhead != 0 ? wire::kAuthenticatedBeaconExtra
+                                         : 0)));
+    }
+    const uint32_t slot_duration_ms =
+        superframe_service_ ? superframe_service_->GetSlotDuration() : 0;
+    if (slot_duration_ms == 0) {
+        return std::max<uint8_t>(config_.sync_subslots.num_subslots, 1);
+    }
+    return SubslotScheduler::SubslotsThatFit(slot_duration_ms,
+                                             config_.sync_subslots, toa_ms);
+}
+
+uint8_t NetworkService::GetSyncSlotsPerLayer() const {
+    return SyncSlotsPerLayer(
+        SyncPositionGroups(config_.slots.max_network_nodes),
+        GetSyncSubslotsPerSlot());
+}
+
+SyncBeaconPosition NetworkService::GetSyncForwardPosition() const {
+    const uint8_t subslots = GetSyncSubslotsPerSlot();
+    const uint8_t max_nodes = config_.slots.max_network_nodes;
+    return PickSyncBeaconPosition(
+        max_nodes, SyncSlotsPerLayer(SyncPositionGroups(max_nodes), subslots),
+        subslots, my_control_slot_index_, node_address_, superframe_counter_);
 }
 
 Result NetworkService::ForwardSyncBeacon(

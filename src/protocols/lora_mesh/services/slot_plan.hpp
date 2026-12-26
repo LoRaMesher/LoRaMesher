@@ -26,6 +26,8 @@ struct SlotPlanInput {
     uint8_t control_slots = 0;
     /// Hops from the Network Manager to the farthest node
     uint8_t network_depth = 0;
+    /// Sync slots of every hop layer after the manager (at least 1)
+    uint8_t sync_slots_per_layer = 1;
     /// Superframe size the Network Manager announced (0: none yet)
     SlotCount announced_slots = 0;
     /// Time on air of the Network Manager per superframe (ms), creator only
@@ -54,6 +56,19 @@ struct SlotPlan {
     /// True when the active bands do not fit and the tail is cut off
     bool active_band_truncated = false;
 };
+
+/**
+ * @brief Slots of the sync band
+ *
+ * Slot 0 is the manager's. Every hop layer after it has
+ * @p sync_slots_per_layer slots: layer h owns the slots from
+ * 1 + (h - 1) * sync_slots_per_layer.
+ *
+ * @param network_depth Hops from the Network Manager to the farthest node
+ * @param sync_slots_per_layer Sync slots of a hop layer (at least 1)
+ * @return SlotCount Slots of the sync band
+ */
+SlotCount SyncBandSlots(uint8_t network_depth, uint8_t sync_slots_per_layer);
 
 /**
  * @brief Compute the band sizes and the length of the superframe

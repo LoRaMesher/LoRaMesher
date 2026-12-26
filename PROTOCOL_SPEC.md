@@ -1856,7 +1856,8 @@ The TDMA system organizes time into power-optimized superframes with multi-hop s
 **Allocation order** (`NetworkService::UpdateSlotTable()`):
 `sync_beacon → control → data → sleep (elastic) → discovery (tail)`. Sleep
 shrinks to 0 if necessary to preserve the discovery tail. Discovery count
-is `(max_hops + 1) * 2`; sync count is `(max_hops + 1)`; control count
+is `(max_hops + 1) * 2`; sync count is `1 + max_hops × S`, with `S` the
+sync slots of one hop layer (Section 5.5.3); control count
 equals the sync beacon's `node_count` (`N`); data count is
 `min(N × default_data_slots, max_data_slots)`.
 
@@ -2318,7 +2319,7 @@ All senders of a slot must divide it the same way, so the count is taken from on
 
 | Strategy | Formula | When Used |
 |----------|---------|-----------|
-| `ADDRESS_HASH` | `subslot = mix(node_address, superframe) % N` | Sync beacon forwarding (default) — deterministic per superframe; two forwarders whose addresses are congruent modulo `N` land in different subslots in most superframes instead of colliding in every one |
+| `ADDRESS_HASH` | `subslot = mix(node_address, superframe_counter) % N` | Sync beacon forwarding (default), inside the position group of the forwarder (see "Sync positions of a hop layer" below) |
 | `ADDRESS_MODULO` | `subslot = node_address % N` | Available for a fixed per-node subslot; not used by default |
 | `RANDOM` | `subslot = random() % N` | Discovery TX (default) — Slotted ALOHA approach; caller provides a hardware-generated random value via `RTOS::GetRandom()`, so each attempt picks a different subslot, resolving collisions probabilistically |
 
@@ -2342,9 +2343,37 @@ Time    NodeA (hash → subslot 1)    NodeB (hash → subslot 2)    Hop-2 nodes
 1000ms  Slot transition             Slot transition             Slot transition
 ```
 
+**Sync positions of a hop layer:**
+
+Two forwarders of one hop layer that are heard equally well by a node behind them destroy each other's beacon whenever they send at the same time. A member widens its listening after 2 missed beacons, listens in every sleep slot after 3 (Section 5.9) and leaves the network after 5 (Section 2.2, `NORMAL_OPERATION`), so two forwarders must not send at the same time for many superframes in a row. The rule below bounds that run for every pair of members, with any number of subslots.
+
+A hop layer has `S` sync slots of `N` subslots each, `S × N` positions in all. `N` is the number of subslots that fit the beacon (see "Message-Sized Subslots"). The positions are split in `G` groups, and `S` is the smallest number of slots that gives every group a position:
+
+| `max_network_nodes` | Groups `G` | Longest shared run | `superframe_counter` values | `S` with 1 subslot | `S` with 2 subslots | `S` with 3 subslots | `S` with 4 or more |
+|---------------------|------------|--------------------|-----------------------------|--------------------|---------------------|---------------------|--------------------|
+| up to 27 | 3 | 2 | 234 | 3 | 2 | 1 | 1 |
+| 28 to 81 | 3 | 3 | 240 | 3 | 2 | 1 | 1 |
+| 82 to 255 | 4 | 3 | 240 | 4 | 2 | 2 | 1 |
+
+The sync band has `1 + max_hops × S` slots: slot 0 for the manager, then `S` slots per hop layer. A node of hop distance `h` transmits in the slots `1 + (h - 1) × S` to `h × S` and listens in the `S` slots of the layer before it.
+
+In every superframe a forwarder takes one position:
+
+1. **Group.** The group comes from the forwarder's `control_slot_index` and the `superframe_counter` of the beacon it forwards (Section 3.2.4). Both are the same on every node that looks at them, and no two members hold the same index. The index is written in digits and multiplied, digit by digit, with the state of a maximal linear recurring sequence at step `superframe_counter`. The state starts at `(1, 0, 0, 0)` and is multiplied by `x` once per step.
+   - Up to 27 nodes: 3 digits of base 3 of the index modulo 27, sequence `x³ = x + 2` modulo 3 (period 26). The group is the sum modulo 3.
+   - 28 to 81 nodes: 4 digits of base 3 of the index modulo 81, sequence `x⁴ = 2x + 1` modulo 3 (period 80).
+   - Above 81 nodes: the group has two bits, one from the high 4 bits of the index and one from the low 4 bits, both with the sequence `x⁴ = x + 1` modulo 2 (period 15).
+2. **Position inside the group.** Group `g` owns the positions `p` with `p × G / (S × N) = g` (integer division). The forwarder takes position `first + mix(node_address, superframe_counter) % count` of them. Position `p` is subslot `p % N` of sync slot `p / N` of the layer.
+
+Two forwarders in different groups never send at the same time. Two different indices are in the same group for at most 2 superframes in a row with the degree 3 sequence and 3 with a degree 4 sequence: a sequence of degree `d` shows `d` equal digits in a row only for the index difference 0. The manager returns `superframe_counter` to 0 at a multiple of the period in use, so the bound holds across the return. Two indices share a group in 72 of 234 superframes (31 %) up to 27 nodes, in 78 of 240 (33 %) up to 81 nodes and in at most 112 of 240 above. The test `SyncBeaconPositionTest` checks every pair of indices for every row of the table over two turns of the counter.
+
+The cost is the longer sync band. With one sync subslot (SF10 with a 51-byte packet) a layer has 3 sync slots, where it had 1. The simplest advice: set `max_network_nodes` to the real size of the network. Up to 27 nodes two equal forwarders then never push the node behind them to 3 missed beacons by themselves.
+
+Limits. A forwarder that holds no control slot index (it lost it and has not joined again) uses the low byte of its address, and the bound does not hold for it. Every node of a network must use the same `SubslotConfig` for sync beacons and the same `max_network_nodes`. The second is part of `config_hash`, the first is not checked on the air. Three or more forwarders that a node hears equally well can still cover each other in turns: the bound is for pairs.
+
 **Same-Hop Collision Handling:**
 
-All forwarders of a hop layer share that layer's slot. `ADDRESS_HASH` reshuffles them every superframe, so two forwarders that pick the same subslot in one superframe usually pick different ones in the next. A remaining collision is resolved by LoRa's **capture effect** (the stronger signal is received, 3-6 dB advantage typical) or by the next superframe's beacon.
+Forwarders of one group share its positions. `ADDRESS_HASH` reshuffles them every superframe, and two forwarders leave a shared group after at most 3 superframes. A remaining collision is resolved by LoRa's **capture effect** (the stronger signal is received, 3-6 dB advantage typical) or by the next superframe's beacon.
 
 **Subslot Fallback:**
 

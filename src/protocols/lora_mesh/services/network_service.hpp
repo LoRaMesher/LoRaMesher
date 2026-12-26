@@ -20,6 +20,7 @@
 #include "protocols/lora_mesh/services/message_cache.hpp"
 #include "protocols/lora_mesh/services/reliable_messaging.hpp"
 #include "protocols/lora_mesh/services/slot_scheduler.hpp"
+#include "protocols/lora_mesh/services/sync_beacon_position.hpp"
 #include "protocols/lora_mesh/services/sync_beacon_service.hpp"
 #include "protocols/lora_mesh/services/timing_renewal_schedule.hpp"
 #include "protocols/reliability/reliable_delivery.hpp"
@@ -1429,6 +1430,32 @@ class NetworkService : public INetworkService {
     uint8_t GetHopDistanceToNM() const override;
 
     /**
+     * @brief Sync beacon subslots that fit in one slot
+     *
+     * From the time on air of a sync beacon of this network, the slot
+     * duration and the sync subslot configuration. Without a radio to ask
+     * for the time on air it is the configured count.
+     */
+    uint8_t GetSyncSubslotsPerSlot() const;
+
+    /**
+     * @brief Sync slots of every hop layer after the manager
+     *
+     * As many as it takes to give every position group of the network a
+     * position of its own (see sync_beacon_position.hpp).
+     */
+    uint8_t GetSyncSlotsPerLayer() const;
+
+    /**
+     * @brief Slot of its layer and subslot in which this node forwards the
+     *        sync beacon of the current superframe
+     */
+    SyncBeaconPosition GetSyncForwardPosition() const;
+
+    /// Superframe counter of the last sync beacon sent or accepted
+    uint8_t GetSuperframeCounter() const { return superframe_counter_; }
+
+    /**
      * @brief Callback type for protocol state changes
      */
     using StateChangeCallback = std::function<void(ProtocolState)>;
@@ -1871,6 +1898,9 @@ class NetworkService : public INetworkService {
     /// Hops to the manager by the last sync beacon accepted: the hop count
     /// of the beacon plus one. 0 until a beacon was accepted.
     std::atomic<uint8_t> beacon_hops_to_nm_{0};
+    /// Superframe counter: a manager advances it with every beacon it
+    /// sends, a member takes it from the beacon it accepted
+    std::atomic<uint8_t> superframe_counter_{0};
 
     uint8_t no_received_sync_beacon_count_ =
         0;  ///< Consecutive superframes that ended without a sync beacon

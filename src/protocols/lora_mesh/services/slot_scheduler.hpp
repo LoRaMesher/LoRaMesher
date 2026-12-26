@@ -73,6 +73,8 @@ class SlotScheduler {
         /// back after its restart (0 = none)
         uint8_t reserved_control_slot_max = 0;
         uint8_t no_received_sync_beacon_count = 0;
+        /// Sync slots of every hop layer after the manager (at least 1)
+        uint8_t sync_slots_per_layer = 1;
         /// Layout parameters of the superframe
         SlotConfig slots;
         /// Current time (ms)

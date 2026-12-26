@@ -10,10 +10,13 @@
 
 #include "protocols/lora_mesh/services/slot_plan.hpp"
 #include "protocols/lora_mesh/services/slot_tx_budget.hpp"
+#include "protocols/lora_mesh/services/subslot_scheduler.hpp"
+#include "protocols/lora_mesh/services/sync_beacon_position.hpp"
 #include "types/messages/base_header.hpp"
 #include "types/messages/loramesher/data_header.hpp"
 #include "types/messages/loramesher/routing_table_entry.hpp"
 #include "types/messages/loramesher/routing_table_header.hpp"
+#include "types/messages/loramesher/sync_beacon_header.hpp"
 #include "types/messages/wire_version.hpp"
 #include "utils/lora_airtime.hpp"
 
@@ -193,6 +196,23 @@ uint8_t EffectiveMaxPacketSize(const RadioConfig& radio,
 }
 
 /// Superframe the Network Manager announces for a network of the given size
+/// Sync slots of a hop layer after the manager with these settings
+uint8_t SyncSlotsPerLayerFor(const RadioConfig& radio,
+                             const LoRaMeshProtocolConfig& protocol,
+                             uint32_t slot_duration_ms) {
+    const size_t beacon_size =
+        BaseHeader::Size() + SyncBeaconHeader::SyncBeaconFieldsSize() +
+        (FrameOverhead(protocol) != 0 ? wire::kAuthenticatedBeaconExtra : 0);
+    const uint8_t subslots =
+        protocols::lora_mesh::SubslotScheduler::SubslotsThatFit(
+            slot_duration_ms, protocol.getSyncBeaconSubslotConfig(),
+            TimeOnAirMs(radio, static_cast<uint8_t>(beacon_size)));
+    return protocols::lora_mesh::SyncSlotsPerLayer(
+        protocols::lora_mesh::SyncPositionGroups(
+            protocol.getSlotConfig().Sanitized().max_network_nodes),
+        subslots);
+}
+
 SlotPlan PlanFor(const RadioConfig& radio,
                  const LoRaMeshProtocolConfig& protocol, uint8_t node_count,
                  uint8_t network_depth, uint32_t slot_duration_ms) {
@@ -206,6 +226,8 @@ SlotPlan PlanFor(const RadioConfig& radio,
     // In authenticated mode a beacon carries a network time, and every
     // frame a tag
     const size_t frame_overhead = FrameOverhead(protocol);
+    input.sync_slots_per_layer =
+        SyncSlotsPerLayerFor(radio, protocol, slot_duration_ms);
     input.nm_tx_time_ms = ComputeManagerTxTimeMs(
         input.control_slots, slots.default_data_slots,
         EffectiveMaxPacketSize(radio, protocol),
@@ -299,7 +321,10 @@ NetworkFigures NetworkPresetConfig::Estimate(uint8_t node_count,
     // forwards it in its own layer, and is awake in every control slot, in
     // its data slots and in those of the neighbours it hears, and in every
     // discovery slot
-    const uint32_t sync_slots = std::min<uint32_t>(plan.sync_beacon_slots, 3U);
+    const uint32_t layer_slots = SyncSlotsPerLayerFor(
+        radio, protocol, static_cast<uint32_t>(figures.slot_duration_ms));
+    const uint32_t sync_slots =
+        std::min<uint32_t>(plan.sync_beacon_slots, 1U + 2U * layer_slots);
     const uint32_t heard = std::min<uint32_t>(
         heard_neighbours, plan.control_slots > 0 ? plan.control_slots - 1U : 0);
     const uint32_t data_slots = std::min<uint32_t>(

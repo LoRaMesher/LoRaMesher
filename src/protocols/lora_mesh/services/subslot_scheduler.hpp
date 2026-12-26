@@ -105,6 +105,19 @@ class SubslotScheduler {
         types::protocols::lora_mesh::SlotAllocation::SlotType slot_type);
 
     /**
+     * @brief Number of subslots a slot is divided into for a frame
+     *
+     * @param slot_duration_ms Total slot duration in ms
+     * @param config Subslot configuration
+     * @param toa_ms Time on air of the frame in ms (0: unknown, the
+     *        configured count is returned)
+     * @return uint8_t Subslot count, at least 1
+     */
+    static uint8_t SubslotsThatFit(uint32_t slot_duration_ms,
+                                   const SubslotConfig& config,
+                                   uint32_t toa_ms);
+
+    /**
      * @brief Mix a node address with a superframe counter into a subslot
      *        identifier for the ADDRESS_HASH strategy.
      *

@@ -95,6 +95,8 @@ Result SyncBeaconService::SendSyncBeacon(const Context& ctx) {
     sync_beacon_opt->SetVersioned(
         wire::MakeVerFlags(wire::kWireVersion, ctx.layout_flags),
         ctx.config_hash);
+    sync_beacon_opt->SetSuperframeCounter(ctx.superframe_counter);
+    sync_beacon_opt->SetManagerRank(ctx.manager_priority, ctx.nm_term);
     if (ctx.has_net_time) {
         // The value is replaced when the frame is sealed, with the time of
         // the superframe the beacon opens

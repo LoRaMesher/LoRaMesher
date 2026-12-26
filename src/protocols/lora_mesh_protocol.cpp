@@ -362,6 +362,7 @@ Result LoRaMeshProtocol::Configure(const LoRaMeshProtocolConfig& config) {
         config.getMinConsecutiveForReactivation();
     net_config.frame_overhead =
         authenticated ? static_cast<uint8_t>(security::kTagSize) : 0;
+    net_config.sync_subslots = config.getSyncBeaconSubslotConfig();
     net_config.sleep_clock_ppm = config.getDeepSleepPolicy().clock_drift_ppm;
     net_config.sleep_clock_calibrated_ppm =
         config.getDeepSleepPolicy().calibrated_drift_ppm;
@@ -2160,11 +2161,21 @@ void LoRaMeshProtocol::ProcessSlotMessages(SlotAllocation::SlotType slot_type) {
                         result.GetErrorMessage().c_str());
                 }
                 in_subslotted_slot_ = true;
-                const auto& sync_subslot_config =
-                    config_.getSyncBeaconSubslotConfig();
+                // The position of this superframe names one slot of the
+                // layer and a subslot in it. In the other slots of the
+                // layer the beacon stays queued.
+                const uint8_t slots_per_layer =
+                    network_service_->GetSyncSlotsPerLayer();
+                const lora_mesh::SyncBeaconPosition position =
+                    network_service_->GetSyncForwardPosition();
+                const uint16_t slot_now = superframe_service_->GetCurrentSlot();
+                if (slot_now > 0 &&
+                    (slot_now - 1) % slots_per_layer != position.slot) {
+                    break;
+                }
                 result = TrySendSubslottedMessage(
-                    slot_type, sync_subslot_config,
-                    ComputeSubslotIdentifier(sync_subslot_config));
+                    slot_type, config_.getSyncBeaconSubslotConfig(),
+                    position.subslot);
             }
             if (!result) {
                 LOG_ERROR("Failed to send sync beacon: %s",

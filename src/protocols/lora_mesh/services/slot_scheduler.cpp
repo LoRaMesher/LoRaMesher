@@ -198,6 +198,7 @@ SlotPlan SlotScheduler::ComputeBandSizes(
     input.network_creator = ctx.network_creator;
     input.control_slots = ComputeControlSlots(ctx, nodes);
     input.network_depth = ctx.current_network_depth;
+    input.sync_slots_per_layer = ctx.sync_slots_per_layer;
     input.announced_slots = ctx.number_of_slots_per_superframe;
     input.slot_duration_ms = host_.get_slot_duration();
     if (ctx.network_creator) {
@@ -286,9 +287,14 @@ void SlotScheduler::FillSlotTableLocked(
     };
 
     // ── Phase 1: Sync beacon slots (hop-layered forwarding) ──────────────────
-    for (size_t hop_layer = 0;
-         hop_layer < plan.sync_beacon_slots && slot_index < slot_count_;
-         hop_layer++) {
+    const size_t slots_per_layer =
+        std::max<uint8_t>(ctx.sync_slots_per_layer, 1);
+    for (size_t sync_slot = 0;
+         sync_slot < plan.sync_beacon_slots && slot_index < slot_count_;
+         sync_slot++) {
+        // Slot 0 is layer 0, then every layer has slots_per_layer slots
+        const size_t hop_layer =
+            sync_slot == 0 ? 0 : 1 + (sync_slot - 1) / slots_per_layer;
         SlotAllocation::SlotType sync_type;
         if (hop_layer == 0) {
             sync_type = (ctx.in_network_manager_state &&
@@ -638,8 +644,8 @@ Result SlotScheduler::SetJoiningSlots(const Context& ctx) {
 }
 
 void SlotScheduler::ExpandSyncBeaconListening(const Context& ctx) {
-    const uint16_t sync_beacon_slots =
-        static_cast<uint16_t>(ctx.current_network_depth + 1);
+    const uint16_t sync_beacon_slots = static_cast<uint16_t>(
+        SyncBandSlots(ctx.current_network_depth, ctx.sync_slots_per_layer));
     std::lock_guard<std::mutex> lock(mutex_);
     const uint16_t limit = std::min(sync_beacon_slots, slot_count_);
 
@@ -663,8 +669,8 @@ void SlotScheduler::ExpandSyncBeaconListening(const Context& ctx) {
 }
 
 void SlotScheduler::ListenInEverySlot(const Context& ctx) {
-    const uint16_t sync_beacon_slots =
-        static_cast<uint16_t>(ctx.current_network_depth + 1);
+    const uint16_t sync_beacon_slots = static_cast<uint16_t>(
+        SyncBandSlots(ctx.current_network_depth, ctx.sync_slots_per_layer));
     std::lock_guard<std::mutex> lock(mutex_);
     const uint16_t sync_limit = std::min(sync_beacon_slots, slot_count_);
 
@@ -700,19 +706,23 @@ void SlotScheduler::RestoreSyncBeaconTxSlot(const Context& ctx) {
     if (our_hop_distance == 0) {
         return;
     }
-    uint16_t tx_index = static_cast<uint16_t>(our_hop_distance);
+    const uint16_t slots_per_layer =
+        std::max<uint8_t>(ctx.sync_slots_per_layer, 1);
+    const uint16_t first =
+        static_cast<uint16_t>(1 + (our_hop_distance - 1) * slots_per_layer);
     std::lock_guard<std::mutex> lock(mutex_);
-    if (tx_index >= slot_count_) {
-        return;
-    }
-    auto& slot = slot_table_[tx_index];
     using SlotType = SlotAllocation::SlotType;
-    if (slot.type == SlotType::SYNC_BEACON_RX) {
-        slot.type = SlotType::SYNC_BEACON_TX;
-        LOG_DEBUG(
-            "Restored SYNC_BEACON_TX at slot %u after receiving beacon in "
-            "expanded-listening mode",
-            tx_index);
+    for (uint16_t tx_index = first;
+         tx_index < first + slots_per_layer && tx_index < slot_count_;
+         tx_index++) {
+        auto& slot = slot_table_[tx_index];
+        if (slot.type == SlotType::SYNC_BEACON_RX) {
+            slot.type = SlotType::SYNC_BEACON_TX;
+            LOG_DEBUG(
+                "Restored SYNC_BEACON_TX at slot %u after receiving beacon "
+                "in expanded-listening mode",
+                tx_index);
+        }
     }
 }
 

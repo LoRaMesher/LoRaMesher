@@ -13,6 +13,7 @@
 #include "types/messages/base_message.hpp"
 #include "types/protocols/lora_mesh/network_node_route.hpp"
 #include "types/protocols/lora_mesh/protocol_state.hpp"
+#include "types/protocols/lora_mesh/subslot_config.hpp"
 
 namespace loramesher {
 namespace protocols {
@@ -88,6 +89,9 @@ class INetworkService {
         /// Bytes the authenticated mode adds to every frame on air: 0 with
         /// the mode off, 4 with it on. max_packet_size counts them.
         uint8_t frame_overhead = 0;
+
+        /// Subslot layout of the sync beacon slots
+        types::protocols::lora_mesh::SubslotConfig sync_subslots;
 
         /// Error bound of the sleep clock before and after its calibration,
         /// parts per million. The authenticated mode counts it as honest
