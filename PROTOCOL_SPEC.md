@@ -3525,6 +3525,8 @@ A sponsored JOIN_REQUEST is sent in the first discovery slot `d0`. Each relay fo
 
 When the sponsor forwards an ACCEPTED JOIN_RESPONSE it adds the joiner as a direct neighbour and records the control slot index the response carries. Its next slot table therefore listens to the joiner's data slots (Section 5.1) from the first superframe in which the joiner owns them. Other neighbours of the joiner learn its index from its first routing table message and listen from the superframe after that one.
 
+A JOIN_RESPONSE has no hop limit. Each node on the way relays it to the next hop of its own route to the sponsor, and the routes of two nodes can point at each other for a time. Two rules end such a circle: a node does not relay a JOIN_RESPONSE whose source is its own address, and a node relays or hands over the response for one joining node (`target_address`) once per superframe, for up to 8 joining nodes. The Network Manager answers a joining node at most once per superframe, so a second copy within a superframe is the same answer.
+
 #### 6.4.3 Message Routing Semantics
 
 **Key Routing Distinctions**:

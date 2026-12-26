@@ -1396,6 +1396,23 @@ class NetworkService : public INetworkService {
     bool HearsManagerDirectly() const;
 
     /**
+     * @brief Whether this node relays a join response it received
+     *
+     * A join response is relayed hop by hop along each node's own route to
+     * the sponsor and carries no hop limit. A node does not relay an answer
+     * it sent itself, and relays the answer for one joiner once per
+     * superframe, so a copy that travels a routing loop stops at the first
+     * node it reaches twice.
+     *
+     * @return false if the response must be dropped
+     */
+    bool MayRelayJoinResponse(const JoinResponseMessage& join_response);
+
+    /// Joiners whose join response this node relayed in this superframe
+    std::array<AddressType, 8> relayed_join_targets_{};
+    uint8_t relayed_join_target_count_ = 0;
+
+    /**
      * @brief Broadcast slot allocation to all nodes
      * 
      * Only network manager can broadcast allocation.

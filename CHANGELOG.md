@@ -204,6 +204,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   depth after 8 superframes. A new node and a node that comes closer count
   at once. In a 16-node host run with frame loss the superframe changed
   size 0.6 times an hour (was 3.3).
+### Fixed
+- **A join response could travel in a circle.** A join response is relayed
+  hop by hop along each node's own route to the sponsor and has no hop
+  limit. A relay whose route to the sponsor led back to the Network Manager
+  returned the answer, the manager relayed its own answer again, and the
+  frame was sent in every discovery slot, over the frames of other nodes.
+  A node now drops a join response that it sent itself
+  (`Not relaying own join response`), and relays the answer for one joiner
+  once per superframe.
 
 ## [3.0.0] - 2026-12-24
 
