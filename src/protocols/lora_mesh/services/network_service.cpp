@@ -350,8 +350,25 @@ size_t NetworkService::RemoveInactiveNodes() {
     const uint32_t scaled_node_timeout = std::max<uint32_t>(
         config_.node_timeout_ms, scaled_route_timeout + node_grace_ms);
 
+    // The manager derives the control band from the indices in its routing
+    // table: note them, so the index of a node that is removed stays held
+    std::vector<ControlSlotReservation> indexed_nodes;
+    if (state_ == ProtocolState::NETWORK_MANAGER) {
+        routing_table_->ForEachNode([&](const NetworkNodeRoute& node) {
+            if (node.control_slot_index != 0xFF) {
+                indexed_nodes.push_back({node.GetAddress(),
+                                         node.control_slot_index,
+                                         current_time + scaled_node_timeout});
+            }
+        });
+    }
+
     size_t nodes_removed = routing_table_->RemoveInactiveNodes(
         current_time, scaled_route_timeout, scaled_node_timeout);
+
+    if (nodes_removed > 0) {
+        HoldControlSlotsOfRemovedNodes(indexed_nodes);
+    }
 
     // Update topology if any nodes were removed
     if (nodes_removed > 0) {
@@ -1391,6 +1408,29 @@ Result NetworkService::ResumeNetworkAsManager() {
     return CreateNetwork();
 }
 
+void NetworkService::HoldControlSlotsOfRemovedNodes(
+    const std::vector<ControlSlotReservation>& indexed_nodes) {
+    std::lock_guard<std::mutex> lock(reservations_mutex_);
+    for (const auto& held : indexed_nodes) {
+        if (routing_table_->FindNode(held.address)) {
+            continue;
+        }
+        const bool known =
+            std::any_of(control_slot_reservations_.begin(),
+                        control_slot_reservations_.end(),
+                        [&](const ControlSlotReservation& reservation) {
+                            return reservation.address == held.address;
+                        });
+        if (!known) {
+            LOG_INFO(
+                "Holding control slot %d for 0x%04X, whose routing entry "
+                "timed out",
+                held.control_slot_index, held.address);
+            control_slot_reservations_.push_back(held);
+        }
+    }
+}
+
 bool NetworkService::PruneControlSlotReservations() {
     const uint32_t now = GetRTOS().getTickCount();
     std::lock_guard<std::mutex> lock(reservations_mutex_);
@@ -1403,7 +1443,7 @@ bool NetworkService::PruneControlSlotReservations() {
                 if (utils::TimeReached(now, reservation.expires_at_ms)) {
                     LOG_INFO(
                         "Released control slot %d held for 0x%04X: not heard "
-                        "since the restart",
+                        "for the hold time",
                         reservation.control_slot_index, reservation.address);
                     return true;
                 }
@@ -4422,6 +4462,32 @@ Result NetworkService::ProcessSyncBeacon(const BaseMessage& message,
         }
     }
 
+    // A member sends its routing frames in the control slot of its index.
+    // When the manager announces a control band that ends before that slot
+    // the manager no longer holds the index for this node: the node gives
+    // it back and asks for one, like a node that hears the beacon in
+    // DISCOVERY. A few beacons in a row are needed, since one beacon may
+    // predate the layout this node already follows.
+    if (state_ == ProtocolState::NORMAL_OPERATION &&
+        my_control_slot_index_ != 0xFF &&
+        my_control_slot_index_ >= beacon_node_count_) {
+        beacons_without_control_slot_++;
+        if (beacons_without_control_slot_ >= kBeaconsWithoutControlSlot) {
+            LOG_WARNING(
+                "Manager 0x%04X announces %d control slots and this node "
+                "holds index %d: giving it back and joining again",
+                network_manager_.load(), beacon_node_count_,
+                my_control_slot_index_);
+            my_control_slot_index_ = 0xFF;
+            selected_sponsor_ = 0;
+            beacons_without_control_slot_ = 0;
+            control_slot_rejoins_++;
+            SetState(ProtocolState::DISCOVERY);
+        }
+    } else {
+        beacons_without_control_slot_ = 0;
+    }
+
     // A node that lost its manager, or is electing itself, and hears a beacon
     // pivots to DISCOVERY so the block below joins the manager that sent it.
     // This holds for every role: a node with the NETWORK_MANAGER role would
@@ -5351,6 +5417,7 @@ void NetworkService::ResetNetworkState() {
     selected_sponsor_ = 0;
     my_control_slot_index_ = 0xFF;
     rejoin_spread_superframes_ = 0;
+    beacons_without_control_slot_ = 0;
 
     // Values learned from sync beacons
     current_network_depth_ = 0;

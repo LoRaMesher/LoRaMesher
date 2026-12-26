@@ -242,6 +242,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   by another neighbour, and the longer path of its own next hop no longer
   replaces it. The hop count of a route to a node that left no longer
   climbs to `max_hops` before the route is removed.
+### Fixed
+- A member could stay joined without a slot to send in. The manager sized
+  the control band by the highest control slot index in its routing table.
+  When the routing entry of the member with the highest index timed out,
+  the band lost that slot, and the member kept its index and stayed silent.
+  The manager now holds the control slot index of a node whose routing entry
+  timed out for one more node timeout. The band keeps the slot, so a member
+  that is still there sends in it and is learned again, and no other node
+  gets the index meanwhile. The slot is freed at the end of the hold,
+  at the next superframe start.
+- A member whose control slot index is at or above the control slot count of
+  three sync beacons in a row gives the index back and joins again. It got
+  no slot and did nothing about it.
+
+### Added
+- `NetworkService::GetControlSlotRejoins()`: times a member joined again
+  because the announced control band ended before its control slot.
 
 ## [3.0.0] - 2026-12-24
 
