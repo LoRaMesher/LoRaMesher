@@ -339,6 +339,83 @@ TEST_F(RTOSMockTimeTest, TaskDetachedByDeleteTaskExitsSafely) {
 }
 
 /**
+ * @brief A woken task that was kept off its core for longer than the
+ * budget, and then blocks again, is not a reblock timeout: the budget is
+ * processor time of the test program. The task stands still for 300 ms of
+ * wall time, as it does when another program has the core.
+ */
+TEST_F(RTOSMockTimeTest, TaskKeptOffItsCoreIsNotAReblockTimeout) {
+    struct State {
+        std::atomic<bool> waiting{false};
+        std::atomic<bool> resumed{false};
+    } state;
+
+    auto task_fn = [](void* p) {
+        auto* s = static_cast<State*>(p);
+        s->waiting = true;
+        GetRTOS().WaitForNotify(100000);
+        std::this_thread::sleep_for(std::chrono::milliseconds(300));
+        s->resumed = true;
+        GetRTOS().delay(100000);
+    };
+
+    os::TaskHandle_t task = nullptr;
+    ASSERT_TRUE(rtos_->CreateTask(task_fn, "Starved", 2048, &state, 1, &task));
+    taskHandles_.push_back(task);
+    for (int i = 0; i < 100 && !state.waiting; ++i) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    }
+    rtosMock_->waitForTasksToReblock(1000);
+    rtosMock_->resetReblockTimeoutCount();
+
+    rtos_->NotifyTask(task, 1);
+    rtosMock_->waitForTasksToReblock(100);
+
+    EXPECT_TRUE(state.resumed);
+    EXPECT_EQ(rtosMock_->getReblockTimeoutCount(), 0u);
+}
+
+/**
+ * @brief A woken task that keeps running is a reblock timeout once it has
+ * used the budget, which guards the order of execution of a virtual-time
+ * step
+ */
+TEST_F(RTOSMockTimeTest, TaskThatKeepsRunningIsAReblockTimeout) {
+    struct State {
+        std::atomic<bool> waiting{false};
+        std::atomic<bool> stop{false};
+        std::atomic<uint64_t> spins{0};
+    } state;
+
+    auto task_fn = [](void* p) {
+        auto* s = static_cast<State*>(p);
+        s->waiting = true;
+        GetRTOS().WaitForNotify(100000);
+        while (!s->stop) {
+            s->spins.fetch_add(1);
+        }
+        GetRTOS().delay(100000);
+    };
+
+    os::TaskHandle_t task = nullptr;
+    ASSERT_TRUE(rtos_->CreateTask(task_fn, "Spinner", 2048, &state, 1, &task));
+    taskHandles_.push_back(task);
+    for (int i = 0; i < 100 && !state.waiting; ++i) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    }
+    rtosMock_->waitForTasksToReblock(1000);
+    rtosMock_->resetReblockTimeoutCount();
+
+    rtos_->NotifyTask(task, 1);
+    rtosMock_->waitForTasksToReblock(100);
+    EXPECT_EQ(rtosMock_->getReblockTimeoutCount(), 1u);
+
+    state.stop = true;
+    rtosMock_->waitForTasksToReblock(1000);
+    rtosMock_->resetReblockTimeoutCount();
+}
+
+/**
  * @brief A task blocked sending to a full queue is busy once room appears
  */
 TEST_F(RTOSMockTimeTest, BlockedSenderIsBusyOnceQueueHasRoom) {

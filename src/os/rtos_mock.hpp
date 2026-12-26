@@ -29,6 +29,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <ctime>
 #include <functional>
 #include <future>
 #include <list>
@@ -107,9 +108,15 @@ class RTOSMock : public RTOS {
         virtual void ProcessNextEvent(uint64_t now) = 0;
     };
 
-    /// Real-time budget for woken tasks to block again before a step is
-    /// reported as a reblock timeout
+    /// Budget for woken tasks to block again before a step is reported as
+    /// a reblock timeout, in milliseconds of processor time of the test
+    /// program
     static constexpr uint32_t kReblockTimeoutMs = 1000;
+
+    /// How many times the budget may pass on the wall clock before a step
+    /// is reported although the program did not use its processor time: a
+    /// task that waits on something outside the mock never uses it
+    static constexpr uint32_t kReblockStallFactor = 10;
 
     /// Upper bound of events processed at one virtual instant; exceeding it
     /// means some task re-arms a zero-length wait forever
@@ -2576,10 +2583,31 @@ class RTOSMock : public RTOS {
         return {};
     }
 
+    /**
+     * @brief Processor time the test program has used, in milliseconds
+     *
+     * @param now The current time, used where the platform has no clock of
+     *        the processor time of a process
+     */
+    static uint64_t ProcessCpuTimeMs(
+        std::chrono::steady_clock::time_point now) {
+#if defined(__unix__) || defined(__APPLE__)
+        timespec used{};
+        if (clock_gettime(CLOCK_PROCESS_CPUTIME_ID, &used) == 0) {
+            return static_cast<uint64_t>(used.tv_sec) * 1000u +
+                   static_cast<uint64_t>(used.tv_nsec) / 1000000u;
+        }
+#endif
+        return static_cast<uint64_t>(
+            std::chrono::duration_cast<std::chrono::milliseconds>(
+                now.time_since_epoch())
+                .count());
+    }
+
     void LogReblockTimeout(const std::string& busy_task) {
         LOG_ERROR(
             "MOCK: reblock timeout at virtual time %llu ms: task '%s' did "
-            "not block again within %u ms",
+            "not block again within %u ms of processor time",
             (unsigned long long)virtualTimeMsAtomic_.load(
                 std::memory_order_acquire),
             busy_task.c_str(), kReblockTimeoutMs);
@@ -2593,11 +2621,21 @@ class RTOSMock : public RTOS {
      * to process their work and re-enter a wait state before allowing
      * further time advancement.
      *
-     * @param timeout_ms Maximum time to wait in real milliseconds (default 10ms)
+     * The budget is processor time of the test program, so a program that
+     * shares its core with others is given the time its tasks need. A task
+     * that keeps running uses the budget up at full speed. A task that
+     * waits on something outside the mock uses none, and is reported when
+     * kReblockStallFactor times the budget has passed on the wall clock.
+     *
+     * @param timeout_ms Budget in milliseconds
      */
     void waitForTasksToReblock(uint32_t timeout_ms = 100) {
-        auto deadline = std::chrono::steady_clock::now() +
-                        std::chrono::milliseconds(timeout_ms);
+        const auto start = std::chrono::steady_clock::now();
+        const auto stall_deadline =
+            start +
+            std::chrono::milliseconds(static_cast<uint64_t>(timeout_ms) *
+                                      kReblockStallFactor);
+        const uint64_t cpu_start_ms = ProcessCpuTimeMs(start);
         std::string busy_task;
         auto all_idle = [this, &busy_task]() {
             std::lock_guard<std::mutex> time_lock(timeMutex_);
@@ -2606,10 +2644,15 @@ class RTOSMock : public RTOS {
             return busy_task.empty();
         };
         std::unique_lock<std::mutex> lock(tasks_blocked_mutex_);
-        while (std::chrono::steady_clock::now() < deadline) {
+        while (true) {
             if (tasks_blocked_cv_.wait_for(lock, std::chrono::milliseconds(1),
                                            all_idle)) {
                 return;
+            }
+            const auto now = std::chrono::steady_clock::now();
+            if (now >= stall_deadline ||
+                ProcessCpuTimeMs(now) - cpu_start_ms >= timeout_ms) {
+                break;
             }
         }
         lock.unlock();
