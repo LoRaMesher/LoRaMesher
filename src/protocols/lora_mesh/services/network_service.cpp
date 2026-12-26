@@ -1253,11 +1253,22 @@ void NetworkService::RenewTimingBudgetIfDue() {
     if (!security_engine_ || !superframe_service_ ||
         state_ != ProtocolState::NORMAL_OPERATION) {
         timing_renewal_.Reset();
+        superframes_since_timing_proof_ = 0;
         return;
     }
-    if (!security_engine_->TimingRenewalDue(
-            superframe_service_->GetSlotDuration())) {
+    if (superframes_since_timing_proof_ < UINT32_MAX) {
+        ++superframes_since_timing_proof_;
+    }
+    const uint32_t slot_ms = superframe_service_->GetSlotDuration();
+    if (!security_engine_->TimingRenewalWanted(slot_ms)) {
         timing_renewal_.Reset();
+        return;
+    }
+    // The first request waits for the superframe that is this node's turn.
+    // Its repetitions follow the retry schedule.
+    if (!timing_renewal_.pending() &&
+        !security_engine_->TimingRenewalAskNow(
+            slot_ms, my_control_slot_index_, superframes_since_timing_proof_)) {
         return;
     }
     if (!timing_renewal_.RequestNow()) {
@@ -2871,6 +2882,7 @@ Result NetworkService::ProcessJoinResponse(const BaseMessage& message,
         if (join_response_opt->GetStatus() == JoinResponseStatus::ACCEPTED) {
             timing_renewal_.Reset();
             RestartTimingStep();
+            superframes_since_timing_proof_ = 0;
             const uint8_t control_slot =
                 join_response_opt->GetControlSlotIndex();
             if (control_slot != my_control_slot_index_) {

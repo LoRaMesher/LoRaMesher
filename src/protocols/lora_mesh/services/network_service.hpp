@@ -2444,6 +2444,9 @@ class NetworkService : public INetworkService {
     uint32_t timing_deep_drift_us_ = 0;   ///< Error of deep sleeps since then
     /// Rate at which two awake clocks drift apart, parts per million
     uint32_t awake_clock_ppm_ = security::kAwakeClockTolerancePpm;
+    /// Superframes in normal operation since the last timing proof, counted
+    /// from zero again after a deep sleep
+    uint32_t superframes_since_timing_proof_ = 0;
     /// The last timing synchronization moved the schedule
     bool schedule_moved_by_beacon_ = false;
     /// The join requests that renew the timing budget: when the next one

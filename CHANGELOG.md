@@ -66,6 +66,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Members whose timing renewal falls due in the same superframe no longer
   repeat an unanswered request in the same slot every time: each waits
   four to seven superframes, a number of its own each time.
+- Members that joined together no longer send the first request of a timing
+  renewal in the same discovery slot. From half of the budget on a member
+  asks in the superframe that is its turn, one in every 16, chosen by its
+  control slot index. Turns need a budget of about 64 superframes or more.
+  A member with a shorter budget, or one that deep-sleeps, asks at three
+  quarters of the budget as before.
 - The mode is new. It has run in host tests and for three hours on 16
   boards with one radio and one modulation (SX1276, SF10, 125 kHz). It is
   not yet recommended for field use.

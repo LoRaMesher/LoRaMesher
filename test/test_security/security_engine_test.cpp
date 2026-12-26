@@ -2183,6 +2183,105 @@ TEST_F(SecurityEngineTest, EarlyOffsetAfterMissedBeaconsBuysNoLateness) {
     EXPECT_EQ(node_a_.engine->timing().shift_ms, -40);
 }
 
+// Sixteen boards that joined within three superframes of each other use up
+// their budgets together. Each sends the first request of its renewal in
+// the superframe that is its turn, so no two of them ask in the same
+// superframe and none of them shares a discovery slot. Awake clocks, a
+// superframe of 43 slots of one second, three ways the joins can lie.
+// Lean: not modelled.
+TEST(TimingBound, BoardsThatJoinedTogetherAskInDifferentSuperframes) {
+    constexpr uint32_t kSlot = 1000;
+    constexpr uint32_t kSuperframe = 43 * kSlot;
+    constexpr uint32_t kFirstNetTime = (7u << 12) | 0x123;
+    constexpr uint32_t kBoards = 16;
+    {
+        for (uint32_t pattern = 0; pattern < 3; pattern++) {
+            std::set<uint32_t> asked_in;
+            std::set<uint32_t> due_in;
+            for (uint32_t board = 0; board < kBoards; board++) {
+                const uint32_t turn = board + 1;  // control slot index
+                const uint32_t joined =
+                    pattern == 0 ? 0 : (board * (pattern + 4)) % 3;
+                TimingState state;
+                bool asked = false;
+                for (uint32_t superframe = joined + 1; superframe < 100000;
+                     superframe++) {
+                    state.drift_us += ClockDriftUs(kSuperframe, 0, 0);
+                    if (!asked && TimingRenewalAskNow(
+                                      state, kSlot, kFirstNetTime + superframe,
+                                      turn, superframe - joined)) {
+                        asked = true;
+                        EXPECT_FALSE(TimingRenewalDue(state, kSlot))
+                            << "board " << board << " had no turn";
+                        EXPECT_TRUE(asked_in.insert(superframe).second)
+                            << "board " << board << " shares superframe "
+                            << superframe;
+                    }
+                    if (TimingRenewalDue(state, kSlot)) {
+                        due_in.insert(superframe);
+                        break;
+                    }
+                }
+                EXPECT_TRUE(asked);
+            }
+            EXPECT_EQ(asked_in.size(), kBoards);
+            // Without turns the boards would ask when three quarters of
+            // the budget are used: all in the few superframes they joined
+            // in
+            EXPECT_LE(due_in.size(), 3u);
+        }
+    }
+}
+
+// A node whose turn did not come before three quarters of the budget are
+// used asks at once: the turn never makes a request later than that
+TEST(TimingBound, RenewalWithoutATurnIsAskedWhenItIsDue) {
+    // Superframes since the proof of a budget that is long enough for turns
+    constexpr uint32_t kLong = 1000;
+    TimingState state;
+    state.drift_us = 250000;
+    EXPECT_FALSE(TimingRenewalWanted(state, 1000));
+    EXPECT_FALSE(TimingRenewalAskNow(state, 1000, 5, 5, kLong));
+    state.drift_us = 250001;
+    EXPECT_TRUE(TimingRenewalWanted(state, 1000));
+    EXPECT_TRUE(TimingRenewalAskNow(state, 1000, 5, 5, kLong));
+    EXPECT_TRUE(TimingRenewalAskNow(state, 1000, 16 + 5, 5, kLong));
+    EXPECT_TRUE(TimingRenewalAskNow(state, 1000, 5, 0xF5, kLong));
+    EXPECT_FALSE(TimingRenewalAskNow(state, 1000, 6, 5, kLong));
+    // The same drift in 31 superframes leaves fewer than 16 for the
+    // quarter in which turns are used: no turn, the node waits for the mark
+    EXPECT_TRUE(RenewalTurnsFit(state, 1000, 33));
+    EXPECT_FALSE(RenewalTurnsFit(state, 1000, 32));
+    EXPECT_FALSE(TimingRenewalAskNow(state, 1000, 5, 5, 31));
+    state.drift_us = 375001;
+    EXPECT_TRUE(TimingRenewalAskNow(state, 1000, 6, 5, kLong));
+    state.spent = true;
+    EXPECT_FALSE(TimingRenewalAskNow(state, 1000, 5, 5, kLong));
+
+    // A sleep clock of 500 ppm uses the quarter between the two marks in
+    // fewer superframes than one round of turns has. No board uses a turn
+    // then: each asks when three quarters are used, as without turns.
+    constexpr uint32_t kSuperframe = 43000;
+    for (uint32_t turn = 0; turn < kRenewalTurns; turn++) {
+        TimingState sleeper;
+        uint32_t asked_at = 0;
+        uint32_t due_at = 0;
+        for (uint32_t superframe = 1; due_at == 0; superframe++) {
+            sleeper.drift_us +=
+                ClockDriftUs(kSuperframe / 4, 3 * kSuperframe / 4, 500);
+            if (asked_at == 0 && TimingRenewalAskNow(sleeper, 1000, superframe,
+                                                     turn, superframe)) {
+                asked_at = superframe;
+            }
+            if (TimingRenewalDue(sleeper, 1000)) {
+                due_at = superframe;
+            }
+        }
+        EXPECT_NE(asked_at, 0u);
+        EXPECT_EQ(asked_at, due_at);
+    }
+}
+
 // The numbers of the budget. The allowance is the guard time, the bound is
 // the allowance plus twice the drift, and the node joins again before
 // twice the drift passes one slot.

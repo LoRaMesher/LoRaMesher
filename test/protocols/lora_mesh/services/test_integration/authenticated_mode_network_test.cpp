@@ -448,6 +448,56 @@ TEST_F(AuthenticatedModeNetworkTests, LineNetworkFormsAndDelivers) {
 }
 
 /**
+ * @brief A keyed node that names a member as its sponsor while the manager
+ * hears it too joins with its first request
+ *
+ * The manager hears the request on its first hop and leaves it to the
+ * sponsor. It answers the copy the sponsor sends on, so the sponsor is
+ * listening when the answer comes and builds the final answer with the
+ * timing echo, the only one the joiner takes. Lean: not modelled.
+ */
+TEST_F(AuthenticatedModeNetworkTests, ManagerInRangeLeavesTheJoinToTheSponsor) {
+    auto& manager =
+        CreateAuthenticatedNode("Manager", 0x1001, NodeRole::NETWORK_MANAGER);
+    auto& sponsor =
+        CreateAuthenticatedNode("Sponsor", 0x1002, NodeRole::NODE_ONLY);
+    auto& joiner =
+        CreateAuthenticatedNode("Joiner", 0x1003, NodeRole::NODE_ONLY);
+    SetLinkStatus(manager, sponsor, true);
+    SetLinkStatus(sponsor, joiner, true);
+    SetLinkStatus(manager, joiner, false);
+
+    StartUntilManager(manager);
+    ASSERT_TRUE(StartNode(sponsor));
+    ASSERT_TRUE(WaitUntilJoined(sponsor, manager)) << "sponsor did not join";
+    const uint32_t superframe = GetSuperframeDuration(manager);
+    AdvanceTime(3 * superframe, 3 * superframe, 15, 0, []() { return false; });
+
+    // The joiner hears only the member until it has chosen its sponsor
+    ASSERT_TRUE(StartNode(joiner));
+    const uint32_t timeout = GetDiscoveryTimeout(joiner) * 4;
+    ASSERT_TRUE(AdvanceTime(timeout, timeout, 15, 0, [&]() {
+        return joiner.protocol->GetState() == ProtocolState::JOINING;
+    }));
+    SetLinkStatus(manager, joiner, true);
+
+    const uint8_t kJoinRequest = 0xCA;
+    const uint8_t kJoinResponse = 0xCB;
+    const size_t answers_before = CountSentOfType(manager, kJoinResponse);
+    const size_t forwards_before = CountSentOfType(sponsor, kJoinRequest);
+    const uint32_t bound = 3 * superframe;
+    ASSERT_TRUE(AdvanceTime(bound, bound, 15, 0, [&]() {
+        return CountSentOfType(manager, kJoinResponse) > answers_before;
+    }));
+    EXPECT_GT(CountSentOfType(sponsor, kJoinRequest), forwards_before)
+        << "the manager answered the copy it heard on its first hop";
+    EXPECT_TRUE(AdvanceTime(bound, bound, 15, 0, [&]() {
+        return joiner.protocol->GetState() == ProtocolState::NORMAL_OPERATION;
+    })) << "the joiner did not join with its first request";
+    EXPECT_EQ(CountSentOfType(manager, kJoinResponse), answers_before + 1);
+}
+
+/**
  * @brief Section 13 test 22, section 8. A node in authenticated mode and a
  * plain network ignore each other and both report it. The node then creates
  * its own network. Lean: safe_mixed_accept_only_own_kind.

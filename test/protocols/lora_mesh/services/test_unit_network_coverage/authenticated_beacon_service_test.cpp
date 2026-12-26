@@ -493,6 +493,38 @@ TEST_F(AuthenticatedBeaconServiceTest, UsedUpBudgetLeadsToAJoinAndAnEvent) {
 }
 
 /**
+ * A budget that lasts 250 superframes has room for turns. The member sends
+ * the first request of its renewal in the first superframe after half of
+ * the budget whose network time is its turn, and does not wait for three
+ * quarters. Lean: not modelled.
+ */
+TEST_F(AuthenticatedBeaconServiceTest, FirstRenewalRequestWaitsForTheTurn) {
+    // 100 ppm of 20 s is 2 ms a superframe: the budget of a 1 s slot lasts
+    // 250 superframes
+    service_->SetAwakeClockTolerancePpm(100);
+    const uint32_t budget = security::SuperframesPerRenewal(100, kTotalSlots);
+    ASSERT_EQ(budget, 250u);
+
+    uint32_t first_request = 0;
+    uint32_t request_time = 0;
+    for (uint32_t superframe = 1;
+         superframe <= 3 * budget / 4 && first_request == 0; ++superframe) {
+        NextSuperframe();
+        mock_->advanceTime(kInBandMs);
+        ASSERT_TRUE(Receive(Beacon(TimeNow())));
+        ASSERT_EQ(service_->GetState(), ProtocolState::NORMAL_OPERATION);
+        if (message_queue_->HasMessage(MessageType::JOIN_REQUEST)) {
+            first_request = superframe;
+            request_time = TimeNow();
+        }
+    }
+    EXPECT_GT(first_request, budget / 2);
+    EXPECT_LE(first_request, budget / 2 + security::kRenewalTurns);
+    EXPECT_TRUE(security::IsRenewalTurn(request_time,
+                                        service_->GetMyControlSlotIndex()));
+}
+
+/**
  * The answer to a timing renewal is timed on the node's tick counter from
  * the request on, and a deep sleep ends that count. So a member holds its
  * sleeps for two superframes after each renewal request, and sleeps again

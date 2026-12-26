@@ -18,13 +18,16 @@ namespace lora_mesh {
  *
  * Members that joined in the same superframe use up their timing budget in
  * the same superframe, and all of them send in the first discovery slot
- * after the beacon that says so. The first request leaves at once. A
+ * after the beacon that says so. The first request leaves in the
+ * superframe that is the turn of the node (security::IsRenewalTurn), which
+ * the caller checks. A
  * request that got no answer is repeated after a number of superframes
  * that each member draws from its address and from how many requests it
  * has sent, so two requests that met on the air do not meet again every
  * time.
  *
- * One call of RequestNow() per superframe while the renewal is due.
+ * One call of RequestNow() per superframe from the first request on, and
+ * in the superframe of the first request.
  */
 class TimingRenewalSchedule {
    public:
