@@ -18,6 +18,8 @@ if(ESP_PLATFORM)
         REQUIRES 
             driver
             esp_timer
+            mbedtls
+            nvs_flash
     )
     
     # Add Arduino define for ESP-IDF when using Arduino as framework
@@ -60,6 +62,11 @@ elseif(BUILD_DESKTOP)
     # Define DEBUG for test builds to enable mock infrastructure
     if(BUILD_TESTING)
         target_compile_definitions(loramesher_lib PUBLIC DEBUG)
+        # Setters that only tests call
+        target_compile_definitions(loramesher_lib PUBLIC LORAMESHER_TEST_HOOKS)
+        # The tests cover the authenticated mode
+        target_compile_definitions(loramesher_lib PUBLIC
+            LORAMESHER_ENABLE_AUTHENTICATED_MODE=1)
     endif()
 
     # Set output name and version properties

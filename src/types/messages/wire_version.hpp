@@ -33,6 +33,34 @@ inline constexpr uint8_t kLayoutFlagDataBandOrder = 0x01;
 /// node's own configuration.
 inline constexpr uint8_t kSupportedLayoutFlags = kLayoutFlagDataBandOrder;
 
+/// Layout flag bit 1: the beacon carries a network time and an
+/// authentication tag. Set in every beacon of a network in authenticated
+/// mode and in no other.
+inline constexpr uint8_t kLayoutFlagProtected = 0x02;
+
+/// Bytes the network time adds to a beacon with kLayoutFlagProtected
+inline constexpr size_t kBeaconNetTimeSize = 4;
+
+/// Layout flag bit 2: the tag of the beacon is 8 bytes long. Set in every
+/// beacon of a network in authenticated mode, together with
+/// kLayoutFlagProtected.
+inline constexpr uint8_t kLayoutFlagBeaconTag8 = 0x04;
+
+/// Layout flags of a beacon in authenticated mode
+inline constexpr uint8_t kAuthenticatedLayoutFlags =
+    kLayoutFlagProtected | kLayoutFlagBeaconTag8;
+
+/// Bytes of tag at the end of a beacon with kLayoutFlagBeaconTag8
+inline constexpr size_t kBeaconTagSize = 8;
+
+/// Bytes of tag at the end of every other frame in authenticated mode
+inline constexpr size_t kFrameTagSize = 4;
+
+/// Bytes a beacon in authenticated mode is longer on air than a plain one:
+/// its network time and its tag
+inline constexpr size_t kAuthenticatedBeaconExtra =
+    kBeaconNetTimeSize + kBeaconTagSize;
+
 /// Value of `config_hash` that a receiver does not check
 inline constexpr uint8_t kConfigHashUnchecked = 0x00;
 

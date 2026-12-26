@@ -13,7 +13,11 @@
 
 #include "os/os_port.hpp"
 #include "protocols/lora_mesh/routing/distance_vector_routing_table.hpp"
+#include "protocols/lora_mesh/services/slot_plan.hpp"
 #include "protocols/lora_mesh/services/slot_tx_budget.hpp"
+#include "security/join_challenge.hpp"
+#include "security/nvs_security_store.hpp"
+#include "types/messages/loramesher/data_header.hpp"
 #include "types/messages/loramesher/join_request_header.hpp"
 #include "types/messages/message_type.hpp"
 #include "types/radio/radio_event.hpp"
@@ -32,6 +36,16 @@ using namespace loramesher::types::protocols::lora_mesh;
 constexpr uint8_t kDiscoveryLayoutFrameSize = static_cast<uint8_t>(
     loramesher::BaseHeader::Size() +
     loramesher::JoinRequestHeader::JoinRequestFieldsSize());
+
+/// The largest join frame in authenticated mode: the last hop of a join
+/// answer with its timing proof and its tag. It is one byte longer than a
+/// join request with its challenge and its tag.
+constexpr uint8_t kDiscoveryLayoutFrameSizeAuthenticated = static_cast<uint8_t>(
+    kDiscoveryLayoutFrameSize + loramesher::security::kChallengeSize +
+    loramesher::security::kTagSize + 1);
+
+/// Superframes in a row with frames of the other kind before the event
+constexpr uint8_t kOtherKindSuperframes = 3;
 }  // namespace
 
 namespace loramesher {
@@ -282,6 +296,18 @@ Result LoRaMeshProtocol::Configure(const LoRaMeshProtocolConfig& config) {
     config_ = config;
     pending_role_.store(config.getNodeRole(), std::memory_order_release);
 
+    // A network key turns the authenticated mode on
+    const bool authenticated =
+        config.getSecurityMode() == security::SecurityMode::kAuthenticated;
+    if (authenticated) {
+        Result security_result = ConfigureSecurity();
+        if (!security_result) {
+            return security_result;
+        }
+    } else {
+        security_engine_.reset();
+    }
+
     // Cap max_packet_size to the physical SF-safe limit for the live radio
     // settings. A value above the cap (or the 255 default) is clamped so it
     // can never produce a slot duration the radio cannot transmit within.
@@ -298,6 +324,22 @@ Result LoRaMeshProtocol::Configure(const LoRaMeshProtocolConfig& config) {
                 static_cast<unsigned>(requested), static_cast<unsigned>(sf),
                 static_cast<double>(bw_khz), static_cast<unsigned>(sf_safe),
                 static_cast<unsigned>(sf_safe));
+        }
+        if (authenticated) {
+            // The slot follows from the largest packet and must hold the
+            // frames of the mode
+            const uint8_t configured = config_.getMaxPacketSize();
+            const uint8_t needed = lora_mesh::AuthenticatedMaxPacketSize(
+                configured, sf_safe, config_.getGuardTime(),
+                [this](uint8_t size) { return hardware_->getTimeOnAir(size); });
+            if (needed != configured) {
+                config_.max_packet_size_ = needed;
+                LOG_WARNING(
+                    "Authenticated mode: max_packet_size raised from %u to "
+                    "%u so that a slot holds the frames of the mode",
+                    static_cast<unsigned>(configured),
+                    static_cast<unsigned>(needed));
+            }
         }
     }
 
@@ -318,12 +360,21 @@ Result LoRaMeshProtocol::Configure(const LoRaMeshProtocolConfig& config) {
         config.getConsecutiveMissedForInactivation();
     net_config.min_consecutive_for_reactivation =
         config.getMinConsecutiveForReactivation();
+    net_config.frame_overhead =
+        authenticated ? static_cast<uint8_t>(security::kTagSize) : 0;
+    net_config.sleep_clock_ppm = config.getDeepSleepPolicy().clock_drift_ppm;
+    net_config.sleep_clock_calibrated_ppm =
+        config.getDeepSleepPolicy().calibrated_drift_ppm;
 
     Result result = network_service_->Configure(net_config);
     if (!result) {
         LOG_ERROR("Failed to configure network service: %s",
                   result.GetErrorMessage().c_str());
         return result;
+    }
+    network_service_->SetSecurityEngine(security_engine_);
+    if (hardware_) {
+        hardware_->SetAcceptProtectedFrames(authenticated);
     }
 
     // Configure message queue size
@@ -354,6 +405,278 @@ Result LoRaMeshProtocol::Configure(const LoRaMeshProtocolConfig& config) {
     }
 
     return Result::Success();
+}
+
+Result LoRaMeshProtocol::ConfigureSecurity() {
+#if !LORAMESHER_ENABLE_AUTHENTICATED_MODE
+    // The node does not start without the protection it was asked for
+    config_.network_key_.Clear();
+    return Result(LoraMesherErrorCode::kSecurityNotBuilt,
+                  "This build has no authenticated mode: compile with "
+                  "LORAMESHER_ENABLE_AUTHENTICATED_MODE=1");
+#else
+    security::Key128 key{};
+    if (!config_.network_key_.Take(key)) {
+        // A second Configure() finds the key consumed and keeps the state
+        // derived from it
+        if (security_engine_) {
+            return Result::Success();
+        }
+        return Result(LoraMesherErrorCode::kSecurityNotConfigured,
+                      "Authenticated mode needs a network key");
+    }
+    std::shared_ptr<security::ISecurityStore> store =
+        config_.getSecurityStore();
+#if defined(ESP_PLATFORM)
+    if (!store) {
+        store = std::make_shared<security::NvsSecurityStore>();
+    }
+#endif
+    Result result = Result::Success();
+    if (!store) {
+        result = Result(LoraMesherErrorCode::kSecurityNotConfigured,
+                        "Authenticated mode needs a security store");
+    } else {
+        auto engine =
+            std::make_shared<security::SecurityEngine>(node_address_, store);
+        // A record that is replaced starts from a random boot number
+        const bool recovery = config_.getSecurityRecordRecovery();
+        // A new record starts its boot number and its first term at
+        // random places
+        const uint32_t random_boot = GetRTOS().GetRandom();
+        const uint32_t random_term = GetRTOS().GetRandom();
+        result = engine->Init(key, recovery, random_boot, random_term);
+        if (result) {
+            security_record_replaced_ = engine->RecordWasReplaced();
+            engine->SetEventCallback(
+                [this](security::SecurityEvent event, uint32_t value) {
+                    if (security_event_callback_) {
+                        security_event_callback_(event, value);
+                    }
+                });
+            security_engine_ = std::move(engine);
+        }
+    }
+    security::EraseKey(key);
+    return result;
+#endif  // LORAMESHER_ENABLE_AUTHENTICATED_MODE
+}
+
+void LoRaMeshProtocol::SetSecurityEventCallback(
+    security::SecurityEventCallback callback) {
+    security_event_callback_ = std::move(callback);
+}
+
+security::SecurityMode LoRaMeshProtocol::GetSecurityMode() const {
+    return security_engine_ ? security::SecurityMode::kAuthenticated
+                            : security::SecurityMode::kDisabled;
+}
+
+security::SecurityStats LoRaMeshProtocol::GetSecurityStats() const {
+    security::SecurityStats stats;
+    if (security_engine_) {
+        stats = security_engine_->GetStats();
+        // The protocol task seals and checks every frame
+        if (protocol_task_handle_) {
+            stats.seal_task_stack_free =
+                GetRTOS().getTaskStackWatermark(protocol_task_handle_);
+        }
+    }
+    if (hardware_) {
+        // Frames the radio refused before they reached the protocol
+        const radio::ProtectedFrameDrops drops =
+            hardware_->GetProtectedFrameDrops();
+        stats.rx_protected_dropped += drops.refused;
+        stats.rx_malformed += drops.malformed;
+    }
+    return stats;
+}
+
+size_t LoRaMeshProtocol::FrameOverhead() const {
+    return security_engine_ ? security::kTagSize : 0;
+}
+
+size_t LoRaMeshProtocol::OnAirSize(const BaseMessage& message) const {
+    size_t size = message.GetTotalSize() + FrameOverhead();
+    if (security_engine_ && message.GetType() == MessageType::SYNC_BEACON) {
+        // The tag of a beacon is the long one
+        size += security::kBeaconTagSize - security::kTagSize;
+    }
+    if (security_engine_ && message.GetType() == MessageType::JOIN_RESPONSE) {
+        // The last hop of a join answer carries the timing proof
+        size += security::kTimingEchoSize;
+    }
+    return size;
+}
+
+size_t LoRaMeshProtocol::GetMaxDataPayloadSize() const {
+    const size_t overhead =
+        BaseHeader::Size() + DataHeader::DataFieldsSize() + FrameOverhead();
+    const size_t max_packet_size = config_.getMaxPacketSize();
+    return max_packet_size > overhead ? max_packet_size - overhead : 0;
+}
+
+uint8_t LoRaMeshProtocol::TagCheckCap(
+    SlotAllocation::SlotType slot_type) const {
+    uint8_t subslots = 1;
+    switch (slot_type) {
+        case SlotAllocation::SlotType::SYNC_BEACON_RX:
+        case SlotAllocation::SlotType::SYNC_BEACON_TX:
+            subslots = config_.getSyncBeaconSubslotConfig().num_subslots;
+            break;
+        case SlotAllocation::SlotType::DISCOVERY_RX:
+        case SlotAllocation::SlotType::DISCOVERY_TX:
+            subslots = config_.getDiscoverySubslotConfig().num_subslots;
+            break;
+        default:
+            break;
+    }
+    const size_t cap = static_cast<size_t>(std::max<uint8_t>(subslots, 1)) + 1;
+    return static_cast<uint8_t>(
+        std::min<size_t>(cap, security::TimeGate::kCacheCapacity));
+}
+
+uint32_t LoRaMeshProtocol::StartLimitMs(
+    SlotAllocation::SlotType slot_type) const {
+    const uint32_t guard_ms = config_.getGuardTime();
+    if (!security_engine_ || guard_ms == 0 ||
+        (slot_type != SlotAllocation::SlotType::RX &&
+         slot_type != SlotAllocation::SlotType::CONTROL_RX)) {
+        return 0;
+    }
+    // The sender waits one guard time after its slot start and may start
+    // up to the latency budget later. A second guard time covers the error
+    // between two clocks that follow the same beacons, and the node's
+    // lateness bound covers how late its own slot start can be.
+    const uint32_t slot_ms =
+        superframe_service_ ? superframe_service_->GetSlotDuration() : 0;
+    const uint32_t sender_limit =
+        lora_mesh::SenderStartLimitMs(guard_ms, slot_ms);
+    if (sender_limit == 0) {
+        return 0;
+    }
+    const uint64_t bound =
+        security::LatenessBoundMs(security_engine_->timing(), guard_ms);
+    const uint64_t limit =
+        static_cast<uint64_t>(sender_limit) + guard_ms + bound;
+    // A limit that reaches the slot end limits nothing
+    return limit < slot_ms ? static_cast<uint32_t>(limit) : 0;
+}
+
+void LoRaMeshProtocol::TrackOtherKindFrames() {
+    // A node with the mode on counts the plain frames it drops, a node with
+    // the mode off the tagged ones
+    const security::SecurityStats stats = GetSecurityStats();
+    const uint32_t drops =
+        security_engine_ ? stats.rx_plain_dropped : stats.rx_protected_dropped;
+    if (drops == other_kind_drops_seen_) {
+        other_kind_superframes_ = 0;
+        return;
+    }
+    other_kind_drops_seen_ = drops;
+    if (other_kind_superframes_ < kOtherKindSuperframes) {
+        ++other_kind_superframes_;
+    }
+    if (other_kind_superframes_ >= kOtherKindSuperframes &&
+        !other_kind_event_raised_) {
+        other_kind_event_raised_ = true;
+        if (security_event_callback_) {
+            security_event_callback_(
+                security_engine_
+                    ? security::SecurityEvent::kPlainNetworkOnChannel
+                    : security::SecurityEvent::kProtectedNetworkOnChannel,
+                drops);
+        }
+    }
+}
+
+Result LoRaMeshProtocol::SendOrKeepQueued(
+    SlotAllocation::SlotType slot_type, std::unique_ptr<BaseMessage> message) {
+    message->InvokePreSendCallback();
+    if (!security_engine_) {
+        return hardware_->SendMessage(*message);
+    }
+
+    auto frame = message->Serialize();
+    if (!frame) {
+        return Result(LoraMesherErrorCode::kSerializationError,
+                      "Failed to serialize a frame for sealing");
+    }
+    const uint32_t airtime_ms = hardware_->getTimeOnAir(
+        static_cast<uint8_t>(security::SealedFrameSize(*frame)));
+    // The tick at which the frame starts on the air: a join request is
+    // timed from it, and so is the age in the answer to one
+    const uint32_t tx_start_ms =
+        GetRTOS().getTickCount() + lora_mesh::kTxStartLatencyCompMs;
+    switch (security_engine_->Seal(*frame, tx_start_ms, airtime_ms)) {
+        case security::SealStatus::kSealed:
+            break;
+        case security::SealStatus::kRefused: {
+            LOG_DEBUG("Frame of type 0x%02X not sealed now, queued again",
+                      static_cast<unsigned>(message->GetType()));
+            // The frame keeps its place in the queue. The discovery queue
+            // holds election claims and join frames, which are let through
+            // at different times: there the frame goes to the end, so a
+            // frame that has to wait does not hold back one that may leave.
+            Result requeue_result =
+                slot_type == SlotAllocation::SlotType::DISCOVERY_TX
+                    ? message_queue_service_->RequeueMessage(slot_type,
+                                                             std::move(message))
+                    : message_queue_service_->RequeueMessageFirst(
+                          slot_type, std::move(message));
+            if (!requeue_result) {
+                LOG_ERROR("Failed to re-queue a frame that was not sealed: %s",
+                          requeue_result.GetErrorMessage().c_str());
+            }
+            return Result::Success();
+        }
+        case security::SealStatus::kDropped:
+        default:
+            LOG_WARNING("Frame of type 0x%02X dropped: it cannot be sealed",
+                        static_cast<unsigned>(message->GetType()));
+            return Result::Success();
+    }
+
+    auto sealed = BaseMessage::CreateFromSerialized(*frame, true);
+    if (!sealed) {
+        return Result(LoraMesherErrorCode::kSerializationError,
+                      "Sealed frame cannot be parsed");
+    }
+    return hardware_->SendMessage(*sealed);
+}
+
+void LoRaMeshProtocol::DispatchReceivedMessage(const BaseMessage& message,
+                                               uint32_t reception_timestamp,
+                                               float rssi, float snr) {
+    // The tick at which the frame ended on the air
+    reception_timestamp -= lora_mesh::kRxReportLatencyIsFixed
+                               ? lora_mesh::kRxReportLatencyCompMs
+                               : hardware_->getFrameLatencyMs();
+    if (!security_engine_) {
+        network_service_->ProcessReceivedMessage(message, reception_timestamp,
+                                                 rssi, snr);
+        return;
+    }
+
+    auto frame = message.Serialize();
+    if (!frame) {
+        security_engine_->CountMalformed(1);
+        return;
+    }
+    const uint32_t airtime_ms =
+        hardware_->getTimeOnAir(static_cast<uint8_t>(frame->size()));
+    if (security_engine_->Open(*frame, reception_timestamp, airtime_ms,
+                               tag_check_cap_, start_limit_ms_) !=
+        security::OpenStatus::kAccepted) {
+        return;
+    }
+    auto plain = BaseMessage::CreateFromSerialized(*frame);
+    if (!plain) {
+        security_engine_->CountMalformed(1);
+        return;
+    }
+    network_service_->ProcessReceivedMessage(*plain, reception_timestamp, rssi,
+                                             snr);
 }
 
 Result LoRaMeshProtocol::Start() {
@@ -387,6 +710,16 @@ Result LoRaMeshProtocol::Start() {
     }
 
     LOG_DEBUG("Starting LoRaMesh protocol... for node 0x%04X", node_address_);
+
+    if (security_record_replaced_) {
+        // Reported once, at the first start after the record was replaced
+        security_record_replaced_ = false;
+        LOG_WARNING("Security record replaced: this node has no term left");
+        if (security_event_callback_) {
+            security_event_callback_(
+                security::SecurityEvent::kSecurityRecordReplaced, 0);
+        }
+    }
 
     DrainProtocolQueues();
 
@@ -866,10 +1199,16 @@ LoRaMeshProtocol::StartMode LoRaMeshProtocol::RestoreState() {
     }
     auto blob = store->Load();
     // The stored blob is for this start only: it is erased also when the
-    // store withholds it, so that no later start applies it
-    store->Clear();
+    // store withholds it, so that no later start applies it. In
+    // authenticated mode the erase is read back.
+    const bool erased = DiscardStoredState(*store);
     if (!blob) {
         LOG_INFO("No saved state: cold start");
+        return StartMode::kCold;
+    }
+    if (!erased) {
+        // A snapshot that is still stored could be applied a second time
+        LOG_ERROR("Saved state not erased: cold start");
         return StartMode::kCold;
     }
 
@@ -930,11 +1269,47 @@ bool LoRaMeshProtocol::ResumeAfterDeepSleep(
         return false;
     }
 
+    // A snapshot of the other mode, or of another key, is not resumed
+    const bool has_security_state = !snapshot.security.empty();
+    if (has_security_state != (security_engine_ != nullptr)) {
+        LOG_WARNING("Cannot resume: the snapshot is of another security mode");
+        if (security_event_callback_) {
+            security_event_callback_(
+                security::SecurityEvent::kSnapshotSecurityMismatch, 0);
+        }
+        return false;
+    }
+
     GetRTOS().ContinueTickCountFrom(timing.tick_at_save_ms +
                                     static_cast<uint32_t>(slept_ms));
+    if (security_engine_) {
+        // The network time runs on from the last beacon the node followed:
+        // the superframe that held it is found on the saved schedule
+        security::SecurityEngine::Schedule schedule;
+        schedule.slot_duration_ms = timing.slot_duration_ms;
+        schedule.total_slots = timing.total_slots;
+        const int64_t since_start = static_cast<int32_t>(
+            snapshot.member.last_sync_beacon_ms - timing.superframe_start_ms);
+        const int64_t duration = static_cast<int64_t>(superframe_ms);
+        int64_t superframes = duration > 0 ? since_start / duration : 0;
+        if (duration > 0 && since_start % duration < 0) {
+            --superframes;
+        }
+        schedule.superframe_start_ms = static_cast<uint32_t>(
+            static_cast<int64_t>(timing.superframe_start_ms) +
+            superframes * duration);
+        if (!security_engine_->Restore(
+                snapshot.security, snapshot.network.network_id, 0, schedule)) {
+            LOG_WARNING("Cannot resume: the snapshot is of another key");
+            return false;
+        }
+    }
     Result result = network_service_->ApplyResumeSnapshot(snapshot);
     if (!result) {
         LOG_WARNING("Cannot resume: %s", result.GetErrorMessage().c_str());
+        if (security_engine_) {
+            security_engine_->LeaveNetwork();
+        }
         return false;
     }
     result = superframe_service_->ResumeAt(
@@ -1323,9 +1698,8 @@ void LoRaMeshProtocol::ProcessRadioEvents() {
                 if (event->getType() == radio::RadioEventType::kReceived) {
                     // Extract the reception timestamp from the RadioEvent
                     uint32_t reception_timestamp = event->getTimestamp();
-                    network_service_->ProcessReceivedMessage(
-                        *message, reception_timestamp, event->getRssi(),
-                        event->getSnr());
+                    DispatchReceivedMessage(*message, reception_timestamp,
+                                            event->getRssi(), event->getSnr());
                     // Stay in RX for the rest of any listening window (a
                     // subslotted slot or an RX/CONTROL_RX/SYNC_BEACON_RX slot)
                     // so a later transmission in the same slot is still caught.
@@ -1396,9 +1770,24 @@ void LoRaMeshProtocol::OnSlotTransition(uint16_t current_slot,
         network_service_->PerformNMElection();
     }
 
+    if (security_engine_) {
+        security_engine_->StartSlot();
+        tag_check_cap_ = TagCheckCap(SlotAllocation::SlotType::RX);
+        start_limit_ms_ = 0;
+        if (new_superframe && state_erase_pending_) {
+            // Once per superframe, in every state of the node
+            if (auto store = config_.getStateStore()) {
+                DiscardStoredState(*store);
+            }
+        }
+    }
+
     // Handle new superframe
     if (new_superframe) {
         network_service_->HandleSuperframeStart();
+        if (security_engine_ || security_event_callback_) {
+            TrackOtherKindFrames();
+        }
     }
 
     // A transition served after its slot ended keeps only the bookkeeping
@@ -1414,6 +1803,10 @@ void LoRaMeshProtocol::OnSlotTransition(uint16_t current_slot,
     // Get current slot type and its position within the discovery band
     const auto slot_lookup = network_service_->LookUpSlot(current_slot);
     const SlotAllocation::SlotType slot_type = slot_lookup.type;
+    if (security_engine_) {
+        tag_check_cap_ = TagCheckCap(slot_type);
+        start_limit_ms_ = StartLimitMs(slot_type);
+    }
 
     LOG_INFO("Slot %d transition: type=%s start=%" PRIu32 "%s", current_slot,
              slot_utils::SlotTypeToString(slot_type).c_str(),
@@ -1499,7 +1892,7 @@ Result LoRaMeshProtocol::TrySendGuardedMessage(
         return Result::Success();
 
     // Re-queuing a message that fits no slot would keep it queued forever.
-    if (!CanEverFitInSlot(message->GetTotalSize(), guard_time_ms)) {
+    if (!CanEverFitInSlot(OnAirSize(*message), guard_time_ms)) {
         LOG_WARNING(
             "Dropping %s message of %zu B from 0x%04X: it cannot fit a %" PRIu32
             " ms "
@@ -1510,7 +1903,7 @@ Result LoRaMeshProtocol::TrySendGuardedMessage(
         return Result::Success();
     }
 
-    if (!CanFitInSlot(static_cast<uint8_t>(message->GetTotalSize()),
+    if (!CanFitInSlot(static_cast<uint8_t>(OnAirSize(*message)),
                       guard_time_ms)) {
         Result requeue_result = message_queue_service_->RequeueMessage(
             slot_type, std::move(message));
@@ -1526,8 +1919,31 @@ Result LoRaMeshProtocol::TrySendGuardedMessage(
         GetRTOS().delay(guard_time_ms);
     }
 
-    message->InvokePreSendCallback();
-    return hardware_->SendMessage(*message);
+    if (security_engine_ &&
+        (slot_type == SlotAllocation::SlotType::TX ||
+         slot_type == SlotAllocation::SlotType::CONTROL_TX)) {
+        // A receiver refuses a frame that starts later in the slot than
+        // its start limit. A frame this node gets to that late waits for
+        // the node's next slot and keeps its place in the queue.
+        const uint32_t limit_ms = lora_mesh::SenderStartLimitMs(
+            guard_time_ms, superframe_service_->GetSlotDuration());
+        const uint32_t time_in_slot = superframe_service_->GetTimeInSlot();
+        if (limit_ms != 0 && time_in_slot > limit_ms) {
+            LOG_WARNING("TX skip: %" PRIu32 " ms into the slot, limit %" PRIu32
+                        " ms",
+                        time_in_slot, limit_ms);
+            security_engine_->CountTxLateStart();
+            Result requeue_result = message_queue_service_->RequeueMessageFirst(
+                slot_type, std::move(message));
+            if (!requeue_result) {
+                LOG_ERROR("Failed to re-queue a frame that started late: %s",
+                          requeue_result.GetErrorMessage().c_str());
+            }
+            return Result::Success();
+        }
+    }
+
+    return SendOrKeepQueued(slot_type, std::move(message));
 }
 
 uint16_t LoRaMeshProtocol::ComputeSubslotIdentifier(
@@ -1554,7 +1970,7 @@ Result LoRaMeshProtocol::TrySendSubslottedMessage(
     if (!message)
         return Result::Success();
 
-    uint8_t msg_size = static_cast<uint8_t>(message->GetTotalSize());
+    uint8_t msg_size = static_cast<uint8_t>(OnAirSize(*message));
     uint32_t msg_toa_ms = hardware_->getTimeOnAir(msg_size);
 
     // The subslot count depends on the time on air, so senders that share a
@@ -1563,7 +1979,9 @@ Result LoRaMeshProtocol::TrySendSubslottedMessage(
     // have one size.
     uint32_t layout_toa_ms = msg_toa_ms;
     if (slot_type == SlotAllocation::SlotType::DISCOVERY_TX) {
-        layout_toa_ms = hardware_->getTimeOnAir(kDiscoveryLayoutFrameSize);
+        layout_toa_ms = hardware_->getTimeOnAir(
+            security_engine_ ? kDiscoveryLayoutFrameSizeAuthenticated
+                             : kDiscoveryLayoutFrameSize);
     }
 
     auto subslot_timing = lora_mesh::SubslotScheduler::ComputeTiming(
@@ -1589,7 +2007,11 @@ Result LoRaMeshProtocol::TrySendSubslottedMessage(
     }
 
     if (!use_subslot) {
-        if (!CanFitInSlot(msg_size)) {
+        // In authenticated mode this path waits for the guard time like
+        // every other one, so sender and receiver name the same slot
+        const uint32_t guard_time_ms =
+            security_engine_ ? config_.getGuardTime() : 0;
+        if (!CanFitInSlot(msg_size, guard_time_ms)) {
             Result requeue_result = message_queue_service_->RequeueMessage(
                 slot_type, std::move(message));
             if (!requeue_result) {
@@ -1600,10 +2022,12 @@ Result LoRaMeshProtocol::TrySendSubslottedMessage(
             return Result::Success();
         }
         LOG_DEBUG("Subslot doesn't fit, sending immediately");
+        if (guard_time_ms > 0) {
+            GetRTOS().delay(guard_time_ms);
+        }
     }
 
-    message->InvokePreSendCallback();
-    return hardware_->SendMessage(*message);
+    return SendOrKeepQueued(slot_type, std::move(message));
 }
 
 void LoRaMeshProtocol::ProcessSlotMessages(SlotAllocation::SlotType slot_type) {
@@ -1762,6 +2186,12 @@ void LoRaMeshProtocol::ProcessSlotMessages(SlotAllocation::SlotType slot_type) {
 
         case SlotAllocation::SlotType::SLEEP:
         default:
+            if (security_engine_) {
+                // The node neither sends nor listens here: a write of the
+                // security record that waits is done now
+                security_engine_->RunDeferredWrites(
+                    superframe_service_->GetSlotDuration());
+            }
             SleepThroughSleepRun();
             break;
     }
@@ -1907,17 +2337,20 @@ Result LoRaMeshProtocol::CheckResumeStateCapacity(
     const size_t superframe_slots =
         std::min<size_t>(slots.max_superframe_slots, kMaxSuperframeSlots);
     const size_t nodes = config.getMaxNetworkNodes();
-    const size_t worst_case =
-        storage::ResumeSnapshotCodec::WorstCaseSize(nodes, superframe_slots);
+    // A node in authenticated mode saves the state of the mode as well
+    const bool authenticated =
+        config.getSecurityMode() == security::SecurityMode::kAuthenticated;
+    const size_t worst_case = storage::ResumeSnapshotCodec::WorstCaseSize(
+        nodes, superframe_slots, authenticated);
     const size_t capacity = store->Capacity();
     if (worst_case <= capacity) {
         return Result::Success();
     }
     // Largest network of the same superframe whose state always fits
     size_t fitting_nodes = 0;
-    while (fitting_nodes < nodes &&
-           storage::ResumeSnapshotCodec::WorstCaseSize(
-               fitting_nodes + 1, superframe_slots) <= capacity) {
+    while (fitting_nodes < nodes && storage::ResumeSnapshotCodec::WorstCaseSize(
+                                        fitting_nodes + 1, superframe_slots,
+                                        authenticated) <= capacity) {
         ++fitting_nodes;
     }
     return Result(
@@ -1932,11 +2365,31 @@ Result LoRaMeshProtocol::CheckResumeStateCapacity(
             "store");
 }
 
+bool LoRaMeshProtocol::DiscardStoredState(storage::IStateStore& store) {
+    store.Clear();
+    if (!security_engine_) {
+        return true;
+    }
+    if (store.Load().has_value()) {
+        if (!state_erase_pending_) {
+            LOG_ERROR("Resume snapshot not erased: the node stays silent");
+        }
+        state_erase_pending_ = true;
+        return false;
+    }
+    state_erase_pending_ = false;
+    security_engine_->Unlock();
+    return true;
+}
+
 bool LoRaMeshProtocol::TryDeepSleep(uint32_t until_active_ms,
                                     uint16_t next_active_slot) {
     const power::DeepSleepPolicy& policy = config_.getDeepSleepPolicy();
     auto store = config_.getStateStore();
     if (!policy.enabled || !store || !store->AllowsFrequentWrites()) {
+        return false;
+    }
+    if (state_erase_pending_ && !DiscardStoredState(*store)) {
         return false;
     }
     const power::SleepClockCalibration sleep_clock =
@@ -1977,10 +2430,26 @@ bool LoRaMeshProtocol::TryDeepSleep(uint32_t until_active_ms,
         superframe_service_->GetSuperframeStats().superframes_completed;
     timing.slot_duration_ms = superframe_service_->GetSlotDuration();
     timing.total_slots = superframe_service_->GetTotalSlots();
+    if (security_engine_) {
+        // From here to the resume the node seals and accepts nothing. Each
+        // way out of this function that does not sleep lifts the lock.
+        network_service_->BookTimingDriftBeforeSleep();
+        // A write that waits is done before the sleep
+        security_engine_->RunDeferredWrites(
+            superframe_service_->GetSlotDuration());
+        const auto security_state = security_engine_->Capture();
+        snapshot->security.assign(security_state.begin(), security_state.end());
+    }
+    const auto keep_awake = [this]() {
+        if (security_engine_) {
+            security_engine_->Unlock();
+        }
+        return false;
+    };
     auto blob = storage::ResumeSnapshotCodec::Encode(*snapshot);
     if (!blob) {
         LOG_WARNING("No deep sleep: the state cannot be encoded");
-        return false;
+        return keep_awake();
     }
 
     if (prepare_sleep_callback_) {
@@ -1991,18 +2460,24 @@ bool LoRaMeshProtocol::TryDeepSleep(uint32_t until_active_ms,
         ctx.sleep_duration_ms = sleep_ms;
         if (!prepare_sleep_callback_(ctx).allow_sleep) {
             LOG_DEBUG("Deep sleep vetoed by user callback");
-            return false;
+            return keep_awake();
         }
     }
 
     Result result = store->Save(*blob);
     if (!result) {
         LOG_WARNING("No deep sleep: %s", result.GetErrorMessage().c_str());
-        return false;
+        if (security_engine_) {
+            // The node goes on sealing only once whatever part of the state
+            // was written is erased, so that it is never resumed
+            DiscardStoredState(*store);
+            return false;
+        }
+        return keep_awake();
     }
     // The application may have queued a message meanwhile; it would be lost
     if (message_queue_service_->HasAnyMessages()) {
-        store->Clear();
+        DiscardStoredState(*store);
         LOG_DEBUG("No deep sleep: messages queued");
         return false;
     }

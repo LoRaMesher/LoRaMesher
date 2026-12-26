@@ -170,6 +170,18 @@ TEST_F(VersionedBeaconTest, OtherWireVersionIsRefused) {
     EXPECT_EQ(LastReport().expected, wire::kWireVersion);
 }
 
+/**
+ * A beacon with the network time of authenticated mode is refused by its
+ * size by a node with the mode off.
+ */
+TEST_F(VersionedBeaconTest, BeaconWithANetworkTimeIsRefusedBySize) {
+    SyncBeaconMessage beacon = MakeBeacon(GoodVerFlags(), OwnHash());
+    beacon.SetNetTime(0x00001005);
+    ExpectRefused(beacon.ToBaseMessage(), wire::BeaconRefusal::kSize);
+    EXPECT_EQ(LastReport().seen, 19);
+    EXPECT_EQ(LastReport().expected, 15);
+}
+
 TEST_F(VersionedBeaconTest, EveryUnknownLayoutFlagIsRefused) {
     for (uint8_t bit = 0; bit < wire::kLayoutFlagBits; ++bit) {
         const uint8_t flags = static_cast<uint8_t>(1u << bit);

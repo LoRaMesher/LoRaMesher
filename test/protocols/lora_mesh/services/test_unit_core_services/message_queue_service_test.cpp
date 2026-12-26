@@ -393,6 +393,27 @@ TEST_F(MessageQueueServiceTest, PutBackMessageGoesToTheEndOfTheQueue) {
     EXPECT_EQ(next->GetType(), MessageType::DATA);
 }
 
+TEST_F(MessageQueueServiceTest, PutBackFirstKeepsTheOrderOfTheQueue) {
+    service_.AddMessageToQueue(SlotType::TX, MakeMessage(MessageType::ACK));
+    service_.AddMessageToQueue(SlotType::TX, MakeMessage(MessageType::DATA));
+
+    auto head = service_.ExtractMessageOfType(SlotType::TX);
+    ASSERT_NE(head, nullptr);
+    ASSERT_TRUE(service_.RequeueMessageFirst(SlotType::TX, std::move(head)));
+    EXPECT_EQ(service_.GetQueueSize(SlotType::TX), 2u);
+
+    auto next = service_.ExtractMessageOfType(SlotType::TX);
+    ASSERT_NE(next, nullptr);
+    EXPECT_EQ(next->GetType(), MessageType::ACK);
+    next = service_.ExtractMessageOfType(SlotType::TX);
+    ASSERT_NE(next, nullptr);
+    EXPECT_EQ(next->GetType(), MessageType::DATA);
+
+    Result result =
+        service_.RequeueMessageFirst(static_cast<SlotType>(0), MakeMessage());
+    EXPECT_EQ(result.getErrorCode(), LoraMesherErrorCode::kInvalidArgument);
+}
+
 TEST_F(MessageQueueServiceTest, PutBackRejectsInvalidSlotType) {
     Result result =
         service_.RequeueMessage(static_cast<SlotType>(0), MakeMessage());

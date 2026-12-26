@@ -8,6 +8,7 @@
 #include <algorithm>
 #include <cstring>
 
+#include "protocols/lora_mesh/services/slot_tx_budget.hpp"
 #include "utils/logger.hpp"
 
 namespace loramesher {
@@ -26,7 +27,7 @@ void SyncBeaconService::SetSyncBeaconPreSendCallback(BaseMessage& base_msg) {
         constexpr uint32_t kSerializationOverheadMs = 1;
         uint32_t actual_time =
             superframe_service_->GetTimeSinceSuperframeStart() +
-            kSerializationOverheadMs;
+            kSerializationOverheadMs + kTxStartLatencyCompMs;
 
         auto payload = msg.MutablePayload();
         // 24-bit little-endian delay
@@ -94,6 +95,11 @@ Result SyncBeaconService::SendSyncBeacon(const Context& ctx) {
     sync_beacon_opt->SetVersioned(
         wire::MakeVerFlags(wire::kWireVersion, ctx.layout_flags),
         ctx.config_hash);
+    if (ctx.has_net_time) {
+        // The value is replaced when the frame is sealed, with the time of
+        // the superframe the beacon opens
+        sync_beacon_opt->SetNetTime(ctx.net_time);
+    }
 
     // Convert to base message and queue for transmission
     BaseMessage base_msg = sync_beacon_opt.value().ToBaseMessage();

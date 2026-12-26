@@ -20,6 +20,8 @@
 #include "lora_mesh/services/superframe_service.hpp"
 #include "os/rtos.hpp"
 #include "os/task_run_gate.hpp"
+#include "security/security_engine.hpp"
+#include "security/security_events.hpp"
 #include "types/application/application_types.hpp"
 #include "types/configurations/protocol_configuration.hpp"
 #include "types/protocols/protocol.hpp"
@@ -225,6 +227,27 @@ class LoRaMeshProtocol : public Protocol {
 
     /** @brief Number of sync beacons refused as incompatible */
     uint32_t GetIncompatibleBeaconCount() const;
+
+    /**
+     * @brief Register the callback for the events of the authenticated mode
+     *
+     * Called from the protocol task. Set it before Start().
+     */
+    void SetSecurityEventCallback(security::SecurityEventCallback callback);
+
+    /** @brief Counters of the authenticated mode */
+    security::SecurityStats GetSecurityStats() const;
+
+    /** @brief Frame protection the protocol runs with */
+    security::SecurityMode GetSecurityMode() const;
+
+    /**
+     * @brief Largest application payload of a DATA message, in bytes
+     *
+     * The configured maximum packet size less the DATA header, and less the
+     * 4-byte tag in authenticated mode.
+     */
+    size_t GetMaxDataPayloadSize() const;
 
     /**
      * @brief Pause all protocol services
@@ -718,6 +741,17 @@ class LoRaMeshProtocol : public Protocol {
     bool TryDeepSleep(uint32_t until_active_ms, uint16_t next_active_slot);
 
     /**
+     * @brief Erases a resume snapshot the node does not sleep with
+     *
+     * In authenticated mode the store is read back. While it still holds a
+     * snapshot the node stays locked, and the erase is tried again at the
+     * start of every superframe.
+     *
+     * @return true when the node may go on (the lock is lifted)
+     */
+    bool DiscardStoredState(storage::IStateStore& store);
+
+    /**
      * @brief Process messages for current slot type
      * 
      * @param slot_type Type of current slot
@@ -886,6 +920,51 @@ class LoRaMeshProtocol : public Protocol {
     /// @param min_delay_ms  Delay always waited before transmitting (guard time)
     bool CanEverFitInSlot(size_t message_size, uint32_t min_delay_ms) const;
 
+    /// Builds the state of the authenticated mode from the configured key
+    /// and store. The key is erased from the configuration.
+    Result ConfigureSecurity();
+
+    /// Bytes the authenticated mode adds to a frame on air (0 with it off)
+    size_t FrameOverhead() const;
+
+    /// Size on air of a queued message
+    size_t OnAirSize(const BaseMessage& message) const;
+
+    /// Sends a message taken from the queue of @p slot_type. In
+    /// authenticated mode the frame is sealed first. A frame that may not be
+    /// sealed now goes back to the front of its queue.
+    Result SendOrKeepQueued(
+        types::protocols::lora_mesh::SlotAllocation::SlotType slot_type,
+        std::unique_ptr<BaseMessage> message);
+
+    /// Hands a received frame to the network service. In authenticated mode
+    /// the frame is opened first and only an accepted one is handed over.
+    void DispatchReceivedMessage(const BaseMessage& message,
+                                 uint32_t reception_timestamp, float rssi,
+                                 float snr);
+
+    /// Tag checks allowed in a slot of type @p slot_type
+    uint8_t TagCheckCap(
+        types::protocols::lora_mesh::SlotAllocation::SlotType slot_type) const;
+
+    /**
+     * @brief Latest start of a frame after the start of a slot of a type
+     *
+     * In a data or control slot one node sends. It waits one guard time
+     * after the slot start and may start up to kTxStartLatencyBudgetMs
+     * later (SenderStartLimitMs, which the sender keeps). A frame that
+     * starts later than two guard times, that budget and the node's
+     * lateness bound is refused there. Slots with subslots
+     * have no limit, and neither has a slot that ends before the limit.
+     *
+     * @return The limit in ms, 0 for no limit
+     */
+    uint32_t StartLimitMs(
+        types::protocols::lora_mesh::SlotAllocation::SlotType slot_type) const;
+
+    /// Raises the events for frames of the other kind on the channel
+    void TrackOtherKindFrames();
+
     /// Extracts a queued message and sends it with guard-time + ToA check.
     /// A message that fits no slot is discarded.
     Result TrySendGuardedMessage(
@@ -943,6 +1022,24 @@ class LoRaMeshProtocol : public Protocol {
                 ///< radio stays in RX for the whole slot to catch every sender
     uint32_t current_slot_arrival_time_ms_ =
         0;  ///< GetTimeInSlot() at slot boundary (from SlotTransitionData)
+
+    /// Authenticated mode of the node, nullptr with the mode off
+    security::SecurityEngineHandle security_engine_;
+    security::SecurityEventCallback security_event_callback_;
+    /// Tag checks allowed in the slot in progress
+    uint8_t tag_check_cap_ = 2;
+    /// Latest start of a frame after the start of the current slot, in
+    /// ms, 0 when the slot has no such limit
+    uint32_t start_limit_ms_ = 0;
+    /// Frames of the other kind dropped until the last superframe start
+    uint32_t other_kind_drops_seen_ = 0;
+    /// The stored security record was replaced when the node was configured
+    bool security_record_replaced_ = false;
+    /// A discarded resume snapshot is still in the store
+    bool state_erase_pending_ = false;
+    /// Superframes in a row that brought frames of the other kind
+    uint8_t other_kind_superframes_ = 0;
+    bool other_kind_event_raised_ = false;
 
     // Runtime role change — written by application threads, read on the
     // protocol task when draining ROLE_CHANGE_REQUEST notifications.

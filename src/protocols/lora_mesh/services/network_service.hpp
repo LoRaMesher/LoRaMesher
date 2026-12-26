@@ -21,7 +21,9 @@
 #include "protocols/lora_mesh/services/reliable_messaging.hpp"
 #include "protocols/lora_mesh/services/slot_scheduler.hpp"
 #include "protocols/lora_mesh/services/sync_beacon_service.hpp"
+#include "protocols/lora_mesh/services/timing_renewal_schedule.hpp"
 #include "protocols/reliability/reliable_delivery.hpp"
+#include "security/security_engine.hpp"
 #include "types/application/application_types.hpp"
 #include "types/hardware/i_hardware_manager.hpp"
 #include "types/messages/loramesher/ack_payload.hpp"
@@ -491,6 +493,31 @@ class NetworkService : public INetworkService {
     void RecordSleepForCalibration(power::SleepKind kind, uint32_t slept_ms);
 
     /**
+     * @brief Books the clock error since the last followed beacon in the
+     * timing budget of the authenticated mode, before a deep sleep
+     */
+    void BookTimingDriftBeforeSleep();
+
+    /**
+     * @brief Asks for a renewal of the timing budget when it is due
+     *
+     * The node stays in normal operation. It sends a join request under a
+     * new challenge towards the manager, and the final answer under that
+     * challenge starts the budget again. The request is sent again every
+     * few superframes until it is answered.
+     */
+    void RenewTimingBudgetIfDue();
+
+#ifdef LORAMESHER_TEST_HOOKS
+    /**
+     * @brief Sets the rate at which two awake clocks are taken to drift
+     * apart. For tests that need a short timing budget: only a build with
+     * LORAMESHER_TEST_HOOKS has it, which the test environments set.
+     */
+    void SetAwakeClockTolerancePpm(uint32_t ppm) { awake_clock_ppm_ = ppm; }
+#endif
+
+    /**
      * @brief Identifier of the network this node belongs to (0 = none)
      */
     uint16_t GetNetworkId() const { return network_id_.load(); }
@@ -879,6 +906,78 @@ class NetworkService : public INetworkService {
      */
     void SetIncompatibleNetworkCallback(IncompatibleNetworkCallback callback);
 
+    /**
+     * @brief Gives the service the authenticated mode of the node
+     *
+     * Set once, before the protocol starts. Without it the service runs
+     * with the mode off.
+     *
+     * @param engine State of the authenticated mode, or nullptr
+     */
+    void SetSecurityEngine(security::SecurityEngineHandle engine);
+
+    /**
+     * @brief Schedule of the superframe in progress, for the network time
+     */
+    security::SecurityEngine::Schedule GetSecuritySchedule() const;
+
+   private:
+    /**
+     * @brief Handles a beacon of a new manager or time that waits for the
+     * next one to confirm it
+     */
+    void HoldSyncBeacon(const SyncBeaconMessage& sync_beacon,
+                        uint32_t current_time);
+
+    /// Error bound of the sleep clock of one kind, parts per million
+    uint32_t SleepClockPpm(power::SleepKind kind) const;
+
+    /// Where a beacon puts its superframe and the honest clock error since
+    /// the last beacon the node followed
+    security::BeaconTiming MakeBeaconTiming(
+        const SyncBeaconMessage& sync_beacon,
+        uint32_t reception_timestamp) const;
+
+    /// A beacon was followed, or a join was answered: the clock error is
+    /// counted from now
+    void RestartTimingStep();
+
+    /// Moves the schedule to the one a join answer proved, when the two
+    /// differ by half the guard time or more
+    void ApplyTimingProof();
+
+    /// The node may take the manager role: outside authenticated mode
+    /// always, in it while a term is left. Reports the missing term once.
+    bool CanBecomeManager();
+
+    /**
+     * @brief Whether a member that is in step leaves a beacon unhandled
+     *
+     * Authenticated mode. A member that heard the beacon of the current
+     * superframe handles no beacon outside the sync slots of its own
+     * schedule. A beacon of the network time it already follows changes
+     * nothing.
+     *
+     * @param sync_beacon Beacon that verified
+     * @param reception_timestamp Tick at which its reception ended
+     */
+    bool IsBeaconOutOfStep(const SyncBeaconMessage& sync_beacon,
+                           uint32_t reception_timestamp) const;
+
+    /**
+     * @brief Whether a reception that ended at a tick began in the sync
+     * slots of this node's schedule, with a quarter of a slot of tolerance
+     */
+    bool StartedInSyncBand(uint32_t reception_timestamp,
+                           uint32_t time_on_air_ms) const;
+
+    /**
+     * @brief Ties the network time of a beacon to the schedule taken from it
+     */
+    void AnchorSecurityToBeacon(const SyncBeaconMessage& sync_beacon,
+                                uint32_t reception_timestamp);
+
+   public:
     /**
      * @brief Number of sync beacons refused as incompatible
      */
@@ -1618,6 +1717,24 @@ class NetworkService : public INetworkService {
     bool YieldsToManagerOfSameNetwork(const SyncBeaconMessage& beacon) const;
 
     /**
+     * @brief The same decision in authenticated mode
+     *
+     * The network time orders two managers of one network before the
+     * address does. The manager judges the beacon as a member would:
+     *  - a beacon ahead of this node's time makes it yield once the next
+     *    beacon of that manager confirms it, or at once when it is too far
+     *    ahead to follow, whatever the two addresses are;
+     *  - a beacon at this node's time, or one superframe behind it, makes
+     *    it yield when the other manager's address is lower;
+     *  - an older beacon changes nothing.
+     *
+     * @param beacon Sync beacon heard in NETWORK_MANAGER state, already
+     *        checked by the security engine
+     * @return true if this node must yield to the beacon's manager
+     */
+    bool YieldsToManagerByNetworkTime(const SyncBeaconMessage& beacon);
+
+    /**
      * @brief Stop managing the network and look for the given manager
      *
      * Enters DISCOVERY without creating a network: the node stops sending
@@ -1715,6 +1832,10 @@ class NetworkService : public INetworkService {
     bool is_synchronized_;
     uint32_t last_sync_time_;
     uint32_t last_sync_beacon_received_ = 0;
+    /// Hop count of the beacon whose timing the node took last, 0xFF if none
+    uint8_t sync_beacon_hop_used_ = 0xFF;
+    /// Sender of the beacon whose timing the node took last, 0 if none
+    AddressType followed_beacon_source_ = 0;
     uint8_t table_version_;
     uint32_t discovery_start_time_;
     uint32_t joining_start_time_;
@@ -1799,6 +1920,22 @@ class NetworkService : public INetworkService {
     /// Tick count until which beacons of that network start no join round
     std::optional<uint32_t> join_holdoff_until_ms_;
 
+    /// A network that did not answer while another network was heard
+    struct PausedNetwork {
+        uint16_t network_id = 0;  ///< 0 = free entry
+        uint32_t until_ms = 0;    ///< Its beacons start no round before
+    };
+
+    /// Networks paused at the same time in authenticated mode
+    static constexpr size_t kPausedNetworks = 4;
+    /// Networks that got no answer while another network was on the air.
+    /// Each stays paused for kPausedNetworks join rounds, so that the
+    /// rounds that follow go to the networks not asked yet.
+    std::array<PausedNetwork, kPausedNetworks> paused_networks_{};
+
+    /// Puts a network into paused_networks_ until @p until_ms
+    void PauseNetwork(uint16_t network_id, uint32_t until_ms);
+
     /**
      * @brief Record a join round that ended without admission
      *
@@ -1807,8 +1944,60 @@ class NetworkService : public INetworkService {
      * network is given up: a NODE_ONLY node asks again once every
      * kJoinSuspendedSuperframes, any other node creates a network of its own
      * at its next discovery timeout.
+     *
+     * In authenticated mode a round during which a beacon of another
+     * network verified is not counted, up to kMaxJoinRounds times. After a
+     * round that got no answer the next round does not start from a beacon
+     * of the same sender while another sender may show up. A network
+     * that got no answer while another one was heard stays paused for
+     * kPausedNetworks join rounds, together with up to kPausedNetworks - 1
+     * others.
+     *
+     * @param answered The round ended with an answer that refused the node
      */
-    void NoteJoinRoundFailed();
+    void NoteJoinRoundFailed(bool answered);
+
+    /// Whether a beacon comes from the sender of the round that got no
+    /// answer and starts no round for that reason
+    bool IsAvoidedSponsor(const SyncBeaconMessage& sync_beacon);
+
+    /// Makes the engine of a node in discovery let go of the network it
+    /// heard and did not join
+    void DropTentativeNetwork();
+
+    /// Superframes another sender has to show up before the sender of a
+    /// round that got no answer starts the next round
+    static constexpr uint32_t kAvoidSponsorSuperframes = 2;
+    /// Rounds left out of the count of failed rounds (saturating)
+    uint8_t uncounted_join_rounds_ = 0;
+    /// Sender of the beacon that started the join round in progress
+    AddressType round_sponsor_ = 0;
+    /// Sender whose beacons start no round for now (0 = none)
+    AddressType avoid_sponsor_ = 0;
+    /// Tick count until which avoid_sponsor_ holds, set at its first beacon
+    std::optional<uint32_t> avoid_sponsor_until_ms_;
+
+    /// Bytes of tag a sync beacon carries on air, 0 without the
+    /// authenticated mode
+    size_t BeaconTagSize() const;
+
+    /**
+     * @brief Takes the timing of a copy of the followed beacon that puts
+     * the superframe earlier
+     *
+     * In authenticated mode the first copy of a beacon a member hears may
+     * be a late one. A later copy of the same network time that puts the
+     * superframe earlier by half the guard time or more is the truer one:
+     * the schedule moves to it and nothing else changes.
+     *
+     * @return true when the beacon was such a copy and is handled
+     */
+    bool TakeEarlierCopy(const SyncBeaconMessage& sync_beacon,
+                         uint32_t reception_timestamp);
+
+    /// Makes the engine leave a network whose join answer it accepted
+    /// while this service is in a state that does not use the answer
+    void DropUnusedJoin();
 
     /// True while a beacon of @p network_id must not start a join round
     bool IsJoinHeldOff(uint16_t network_id) const;
@@ -1887,6 +2076,19 @@ class NetworkService : public INetworkService {
     };
 
     SleepTally sleep_tally_;
+
+    // Honest clock error since the last beacon the node followed
+    // (authenticated mode)
+    uint32_t timing_mark_ms_ = 0;         ///< Tick of that beacon
+    uint32_t timing_light_slept_ms_ = 0;  ///< Light sleep since then
+    uint32_t timing_deep_drift_us_ = 0;   ///< Error of deep sleeps since then
+    /// Rate at which two awake clocks drift apart, parts per million
+    uint32_t awake_clock_ppm_ = security::kAwakeClockTolerancePpm;
+    /// The last timing synchronization moved the schedule
+    bool schedule_moved_by_beacon_ = false;
+    /// The join requests that renew the timing budget: when the next one
+    /// is sent and whether one is waiting for its answer
+    TimingRenewalSchedule timing_renewal_;
     /// How far ahead of the network the schedule was left at the last beacon
     /// (drifts below the resync threshold are not corrected)
     int32_t schedule_offset_ms_ = 0;
@@ -1974,6 +2176,8 @@ class NetworkService : public INetworkService {
         DataBandOrder::ASCENDING};
 
     IncompatibleNetworkCallback incompatible_network_callback_;
+    /// Authenticated mode of the node, nullptr with the mode off
+    security::SecurityEngineHandle security_engine_;
     /// Sync beacons refused as incompatible
     uint32_t incompatible_beacon_count_ = 0;
     /// Networks and reasons already reported to the application

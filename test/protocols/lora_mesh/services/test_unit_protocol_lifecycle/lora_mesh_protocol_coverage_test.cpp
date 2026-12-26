@@ -24,11 +24,15 @@
 #include "hardware/hardware_manager.hpp"
 #include "os/os_port.hpp"
 #include "protocols/lora_mesh_protocol.hpp"
+#include "security/build_options.hpp"
+#include "security/memory_security_store.hpp"
+#include "security/network_key.hpp"
 #include "types/configurations/protocol_configuration.hpp"
 #include "types/error_codes/loramesher_error_codes.hpp"
 #include "types/messages/base_message.hpp"
 #include "types/messages/message_type.hpp"
 #include "types/storage/memory_state_store.hpp"
+#include "types/storage/resume_snapshot_codec.hpp"
 
 namespace loramesher {
 namespace test {
@@ -536,6 +540,163 @@ TEST_F(LoraMeshProtocolCoverageTest, ConfigureWithCapabilities) {
 }
 
 // ---------------------------------------------------------------------------
+// Configure() in authenticated mode
+// ---------------------------------------------------------------------------
+
+#if LORAMESHER_ENABLE_AUTHENTICATED_MODE
+namespace {
+constexpr security::Key128 kLifecycleKey = {0x00, 0x01, 0x02, 0x03, 0x04, 0x05,
+                                            0x06, 0x07, 0x08, 0x09, 0x0A, 0x0B,
+                                            0x0C, 0x0D, 0x0E, 0x0F};
+}  // namespace
+
+/**
+ * @brief Section 10. A network key turns the mode on, and a configuration
+ * whose key was erased runs with the mode off. There is no second switch.
+ */
+TEST_F(LoraMeshProtocolCoverageTest, NetworkKeyTurnsTheModeOn) {
+    LoRaMeshProtocolConfig config(0x1001);
+    EXPECT_EQ(config.getSecurityMode(), security::SecurityMode::kDisabled);
+    config.setNetworkKey(kLifecycleKey);
+    EXPECT_EQ(config.getSecurityMode(), security::SecurityMode::kAuthenticated);
+    // Erasing the bytes of the key does not turn the mode off
+    config.clearNetworkKey();
+    EXPECT_EQ(config.getSecurityMode(), security::SecurityMode::kAuthenticated);
+    EXPECT_FALSE(config.hasNetworkKey());
+}
+
+/**
+ * @brief Section 10. On a platform without flash storage of its own the
+ * mode without a store is refused.
+ */
+TEST_F(LoraMeshProtocolCoverageTest, AuthenticatedModeWithoutStoreIsRefused) {
+    auto protocol = std::make_unique<protocols::LoRaMeshProtocol>();
+    ASSERT_TRUE(protocol->Init(hardware_manager_, 0x1001));
+    LoRaMeshProtocolConfig config(0x1001);
+    config.setNetworkKey(kLifecycleKey);
+    Result result = protocol->Configure(config);
+    EXPECT_FALSE(result);
+    EXPECT_EQ(result.getErrorCode(),
+              LoraMesherErrorCode::kSecurityNotConfigured);
+}
+
+/**
+ * @brief Section 5.3. A stored record that cannot be decoded stops the node
+ * with its own error code. When the application asks for it the record is
+ * replaced and the node is configured.
+ */
+TEST_F(LoraMeshProtocolCoverageTest, CorruptSecurityRecordIsRefusedOrReplaced) {
+    auto store = std::make_shared<security::MemorySecurityStore>();
+    store->CorruptRecord();
+
+    auto protocol = std::make_unique<protocols::LoRaMeshProtocol>();
+    ASSERT_TRUE(protocol->Init(hardware_manager_, 0x1001));
+    LoRaMeshProtocolConfig config(0x1001);
+    config.setNetworkKey(kLifecycleKey);
+    config.setSecurityStore(store);
+    Result result = protocol->Configure(config);
+    EXPECT_FALSE(result);
+    EXPECT_EQ(result.getErrorCode(),
+              LoraMesherErrorCode::kSecurityRecordCorrupt);
+    EXPECT_EQ(protocol->GetSecurityMode(), security::SecurityMode::kDisabled);
+    security::SecurityRecord record;
+    EXPECT_FALSE(store->Load(record));
+
+    // The application asks for the replacement
+    protocol = std::make_unique<protocols::LoRaMeshProtocol>();
+    ASSERT_TRUE(protocol->Init(hardware_manager_, 0x1001));
+    config.setNetworkKey(kLifecycleKey);
+    config.setSecurityRecordRecovery(true);
+    std::vector<security::SecurityEvent> events;
+    protocol->SetSecurityEventCallback(
+        [&events](security::SecurityEvent event, uint32_t) {
+            events.push_back(event);
+        });
+    ASSERT_TRUE(protocol->Configure(config));
+    EXPECT_EQ(protocol->GetSecurityMode(),
+              security::SecurityMode::kAuthenticated);
+    ASSERT_TRUE(store->Load(record));
+    EXPECT_EQ(record.reserved_term, security::kTermMax);
+
+    // The replacement is reported once, when the node starts
+    EXPECT_TRUE(events.empty());
+    ASSERT_TRUE(protocol->Start());
+    ASSERT_EQ(events.size(), 1u);
+    EXPECT_EQ(events.front(), security::SecurityEvent::kSecurityRecordReplaced);
+    ASSERT_TRUE(protocol->Stop());
+    ASSERT_TRUE(protocol->Start());
+    EXPECT_EQ(events.size(), 1u);
+    ASSERT_TRUE(protocol->Stop());
+}
+
+/**
+ * @brief Section 10. With a key and a store the mode is on, the payload
+ * limit is 4 bytes lower and the statistics start at zero. A configuration
+ * whose key was erased changes nothing.
+ */
+TEST_F(LoraMeshProtocolCoverageTest, AuthenticatedModeLowersThePayloadLimit) {
+    auto plain = CreateInitialized(0x1001);
+    const size_t plain_limit = plain->GetMaxDataPayloadSize();
+    EXPECT_EQ(plain->GetSecurityMode(), security::SecurityMode::kDisabled);
+    EXPECT_EQ(plain->GetSecurityStats().tx_sealed, 0u);
+    plain.reset();
+
+    auto protocol = std::make_unique<protocols::LoRaMeshProtocol>();
+    ASSERT_TRUE(protocol->Init(hardware_manager_, 0x1001));
+    LoRaMeshProtocolConfig config(0x1001);
+    config.setNetworkKey(kLifecycleKey);
+    config.setSecurityStore(std::make_shared<security::MemorySecurityStore>());
+    ASSERT_TRUE(protocol->Configure(config));
+    EXPECT_EQ(protocol->GetSecurityMode(),
+              security::SecurityMode::kAuthenticated);
+    EXPECT_EQ(protocol->GetMaxDataPayloadSize() + 4, plain_limit);
+    const security::SecurityStats stats = protocol->GetSecurityStats();
+    EXPECT_EQ(stats.tx_sealed, 0u);
+    EXPECT_EQ(stats.rx_accepted, 0u);
+    EXPECT_EQ(stats.fail_count, 0u);
+
+    // A payload at the plain limit no longer fits
+    std::vector<uint8_t> too_long(plain_limit, 0x55);
+    EXPECT_FALSE(protocol->SendData(0x1002, too_long));
+    protocol.reset();
+
+    auto keyed = std::make_unique<protocols::LoRaMeshProtocol>();
+    ASSERT_TRUE(keyed->Init(hardware_manager_, 0x1001));
+    LoRaMeshProtocolConfig keyed_config(0x1001);
+    keyed_config.setNetworkKey(kLifecycleKey);
+    keyed_config.clearNetworkKey();
+    // A configuration that had a key and lost its bytes configures no
+    // protocol: the node never runs without the mode
+    const Result without_bytes = keyed->Configure(keyed_config);
+    EXPECT_FALSE(without_bytes);
+    EXPECT_EQ(without_bytes.getErrorCode(),
+              LoraMesherErrorCode::kSecurityNotConfigured);
+}
+
+/**
+ * @brief The configuration gives the key away once and erases its copy.
+ */
+TEST_F(LoraMeshProtocolCoverageTest, NetworkKeySlotIsErasedWhenTaken) {
+    security::NetworkKeySlot slot;
+    EXPECT_FALSE(slot.Has());
+    security::Key128 out{};
+    EXPECT_FALSE(slot.Take(out));
+    slot.Set(kLifecycleKey);
+    EXPECT_TRUE(slot.Has());
+    ASSERT_TRUE(slot.Take(out));
+    EXPECT_EQ(out, kLifecycleKey);
+    EXPECT_FALSE(slot.Has());
+    EXPECT_FALSE(slot.Take(out));
+
+    LoRaMeshProtocolConfig config(0x1001);
+    config.setNetworkKey(kLifecycleKey);
+    EXPECT_TRUE(config.hasNetworkKey());
+    config.clearNetworkKey();
+    EXPECT_FALSE(config.hasNetworkKey());
+}
+#endif  // LORAMESHER_ENABLE_AUTHENTICATED_MODE
+
+// ---------------------------------------------------------------------------
 // GetSlotTable() after Start — exercises GetSlotTable() (hpp inline)
 // ---------------------------------------------------------------------------
 
@@ -836,6 +997,34 @@ TEST(ResumeStateCapacityTest, NothingToCheckWithoutDeepSleep) {
     EXPECT_TRUE(
         protocols::LoRaMeshProtocol::CheckResumeStateCapacity(no_store));
 }
+
+#if LORAMESHER_ENABLE_AUTHENTICATED_MODE
+/**
+ * A node in authenticated mode saves 39 bytes more, so a store that just
+ * holds the state of a network with the mode off is reported with it on.
+ * Lean: cost_snapshot_bytes.
+ */
+TEST(ResumeStateCapacityTest, AuthenticatedModeCountsItsState) {
+    const size_t plain_size =
+        storage::ResumeSnapshotCodec::WorstCaseSize(11, 512);
+    LoRaMeshProtocolConfig config = DeepSleepConfig(11, 512, plain_size);
+    EXPECT_TRUE(protocols::LoRaMeshProtocol::CheckResumeStateCapacity(config));
+
+    config.setNetworkKey(kLifecycleKey);
+    const Result result =
+        protocols::LoRaMeshProtocol::CheckResumeStateCapacity(config);
+    ASSERT_FALSE(result);
+    const std::string message = result.GetErrorMessage();
+    EXPECT_NE(message.find(std::to_string(plain_size + 39) + " bytes"),
+              std::string::npos)
+        << message;
+    EXPECT_NE(message.find("up to 10 nodes"), std::string::npos) << message;
+
+    LoRaMeshProtocolConfig larger = DeepSleepConfig(11, 512, plain_size + 39);
+    larger.setNetworkKey(kLifecycleKey);
+    EXPECT_TRUE(protocols::LoRaMeshProtocol::CheckResumeStateCapacity(larger));
+}
+#endif  // LORAMESHER_ENABLE_AUTHENTICATED_MODE
 
 TEST(ResumeStateCapacityTest, StoreRefusesABlobAboveItsCapacity) {
     storage::MemoryStateStore store(8);

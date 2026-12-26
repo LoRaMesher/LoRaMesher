@@ -28,6 +28,14 @@ jobs:
           )
         done
 
+    # The examples above build the library as it is by default, with the
+    # authenticated mode. This step builds it without the mode.
+    - name: Build ESP32 Example Without Authenticated Mode
+      run: |
+        cd examples/simple_example
+        PLATFORMIO_BUILD_FLAGS="-DLORAMESHER_ENABLE_AUTHENTICATED_MODE=0" \
+          pio run -e ttgo-lora32-v1
+
   build:
     runs-on: ubuntu-24.04
 
@@ -62,6 +70,11 @@ jobs:
         LLVM_PROFILE_FILE="$(pwd)/.pio/coverage/%e-%p.profraw" \
           pio test -e test_native_profile -v \
           --junit-output-path test-results.xml
+
+    # The library built without the authenticated mode
+    - name: Run Tests Without Authenticated Mode
+      run: |
+        pio test -e test_native_no_authenticated_mode -v
 
     - name: Test Results Summary
       if: always()

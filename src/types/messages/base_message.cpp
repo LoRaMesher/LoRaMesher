@@ -123,6 +123,31 @@ std::optional<BaseMessage> BaseMessage::CreateFromSerialized(
                   header->GetType(), *payload);
 }
 
+std::optional<BaseMessage> BaseMessage::CreateFromSerialized(
+    std::span<const uint8_t> data, bool accept_protected) {
+    constexpr size_t kTypeOffset = 4;
+    constexpr size_t kPayloadSizeOffset = 5;
+    if (!accept_protected || data.size() < BaseHeader::Size() ||
+        !message_type::IsProtectedType(data[kTypeOffset])) {
+        return CreateFromSerialized(data);
+    }
+
+    const uint8_t raw_type = data[kTypeOffset];
+    const size_t payload_size = data[kPayloadSizeOffset];
+    const auto plain_type =
+        static_cast<MessageType>(raw_type & ~message_type::kProtectedTypeBit);
+    if ((raw_type & message_type::kProtectedReservedBit) != 0 ||
+        data.size() != BaseHeader::Size() + payload_size ||
+        !message_type::IsValidType(plain_type)) {
+        return std::nullopt;
+    }
+
+    const auto dest = static_cast<AddressType>(data[0] | (data[1] << 8));
+    const auto src = static_cast<AddressType>(data[2] | (data[3] << 8));
+    return BaseMessage(dest, src, static_cast<MessageType>(raw_type),
+                       data.subspan(BaseHeader::Size(), payload_size));
+}
+
 std::optional<std::vector<uint8_t>> BaseMessage::Serialize() const {
     std::vector<uint8_t> serialized(GetTotalSize());
     utils::ByteSerializer serializer(serialized);

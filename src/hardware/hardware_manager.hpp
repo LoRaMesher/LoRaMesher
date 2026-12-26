@@ -109,6 +109,12 @@ class HardwareManager : public IHardwareManager {
      */
     uint32_t getTimeOnAir(uint8_t length) override;
 
+    uint32_t getFrameLatencyMs() override;
+
+    void SetAcceptProtectedFrames(bool accept) override;
+
+    radio::ProtectedFrameDrops GetProtectedFrameDrops() const override;
+
     /**
      * @brief Read the duty cycle ledger
      *
