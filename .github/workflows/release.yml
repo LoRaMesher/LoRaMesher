@@ -5,12 +5,20 @@ on:
     tags:
       - 'v*'
 
+# The workflow token can only read the repository. A job that needs more
+# asks for it in its own permissions block.
+permissions:
+  contents: read
+
 jobs:
   release:
     runs-on: ubuntu-24.04
+    # Creating the GitHub release writes to the repository
+    permissions:
+      contents: write
     
     steps:
-    - uses: actions/checkout@v7
+    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
     - name: Extract changelog section for tag
       run: |
@@ -30,7 +38,7 @@ jobs:
         cat RELEASE_NOTES.md
 
     - name: Create Release
-      uses: softprops/action-gh-release@v3
+      uses: softprops/action-gh-release@b8fc24e13ab96efed5a0dd7ec0e96411a26065e3 # v3.1.0
       with:
         body_path: ${{ github.workspace }}/RELEASE_NOTES.md
       env:

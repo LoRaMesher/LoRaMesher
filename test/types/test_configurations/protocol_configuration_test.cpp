@@ -1,6 +1,7 @@
 // test/types/test_configurations/protocol_configuration_test.cpp
 #include <gtest/gtest.h>
 
+#include "protocols/lora_mesh/services/slot_tx_budget.hpp"
 #include "types/configurations/protocol_configuration.hpp"
 
 namespace loramesher {
@@ -174,7 +175,8 @@ class CustomProtocolConfig : public BaseProtocolConfig {
 TEST_F(ProtocolConfigWrapperTest, DefaultIsLoRaMesh) {
     ProtocolConfig cfg;
     EXPECT_EQ(cfg.getProtocolType(), protocols::ProtocolType::kLoraMesh);
-    EXPECT_NO_THROW(cfg.getLoRaMeshConfig());
+    EXPECT_NE(cfg.tryGetLoRaMeshConfig(), nullptr);
+    EXPECT_EQ(&cfg.getLoRaMeshConfig(), cfg.tryGetLoRaMeshConfig());
 }
 
 TEST_F(ProtocolConfigWrapperTest, CreateDefaultIsValid) {
@@ -272,9 +274,9 @@ TEST_F(LoRaMeshConfigTest, ValidateMaxHopsZero) {
 }
 
 TEST_F(LoRaMeshConfigTest, ValidateMaxHopsTooLarge) {
-    config_.setMaxHops(17);
+    config_.setMaxHops(16);
     EXPECT_FALSE(config_.IsValid());
-    EXPECT_EQ(config_.Validate(), "Max hops too large (maximum 16)");
+    EXPECT_EQ(config_.Validate(), "Max hops too large (maximum 15)");
 }
 
 TEST_F(LoRaMeshConfigTest, ValidateGuardTimeTooShort) {
@@ -310,7 +312,7 @@ TEST_F(LoRaMeshConfigTest, ValidateBoundaryMaxHopsMin) {
 }
 
 TEST_F(LoRaMeshConfigTest, ValidateBoundaryMaxHopsMax) {
-    config_.setMaxHops(16);
+    config_.setMaxHops(15);
     EXPECT_TRUE(config_.IsValid());
     EXPECT_EQ(config_.Validate(), "");
 }
@@ -402,42 +404,42 @@ TEST_F(LoRaMeshConfigTest, ValidateSlotBandsLargerThanDefaultSuperframe) {
 }
 
 TEST_F(LoRaMeshConfigTest, ValidateBoundarySlotBandsFillSuperframe) {
-    // 3 * (16 + 1) sync and discovery slots, 68 control and 136 data slots
+    // 3 * (15 + 1) sync and discovery slots, 69 control and 138 data slots
     // fill a superframe of 255 slots
     SlotConfig slots = config_.getSlotConfig();
     slots.max_superframe_slots = 255;
     config_.setSlotConfig(slots);
-    config_.setMaxHops(16);
-    config_.setMaxNetworkNodes(68);
+    config_.setMaxHops(15);
+    config_.setMaxNetworkNodes(69);
     config_.setDefaultDataSlots(2);
-    config_.setMaxDataSlots(136);
+    config_.setMaxDataSlots(138);
     EXPECT_EQ(config_.Validate(), "");
 
-    config_.setMaxDataSlots(137);
-    config_.setMaxNetworkNodes(69);
+    config_.setMaxDataSlots(139);
+    config_.setMaxNetworkNodes(70);
     EXPECT_EQ(config_.Validate(),
               "Slot parameters need more slots than the largest superframe");
 }
 
 TEST_F(LoRaMeshConfigTest, ValidateBoundarySlotBandsFillDefaultSuperframe) {
-    // 3 * (16 + 1) sync and discovery slots, 206 control and 255 data slots
+    // 3 * (15 + 1) sync and discovery slots, 209 control and 255 data slots
     // fill the default superframe limit of 512 slots
-    config_.setMaxHops(16);
-    config_.setMaxNetworkNodes(206);
+    config_.setMaxHops(15);
+    config_.setMaxNetworkNodes(209);
     config_.setDefaultDataSlots(2);
     config_.setMaxDataSlots(255);
     EXPECT_EQ(config_.Validate(), "");
 
-    config_.setMaxNetworkNodes(207);
+    config_.setMaxNetworkNodes(210);
     EXPECT_EQ(config_.Validate(),
               "Slot parameters need more slots than the largest superframe");
 }
 
 TEST_F(LoRaMeshConfigTest, ValidateSlotBandsCountDiscoverySlotsPerHop) {
-    // 16 hops, 206 control and 255 data slots fill 512 slots with two
+    // 15 hops, 209 control and 255 data slots fill 512 slots with two
     // discovery slots per hop layer; a third one per layer does not fit
-    config_.setMaxHops(16);
-    config_.setMaxNetworkNodes(206);
+    config_.setMaxHops(15);
+    config_.setMaxNetworkNodes(209);
     config_.setDefaultDataSlots(2);
     config_.setMaxDataSlots(255);
     SlotConfig slots = config_.getSlotConfig();
@@ -552,7 +554,7 @@ TEST_F(ProtocolConfigWrapperTest, CopyConstructorOtherTypeKeepsTheType) {
 
     ProtocolConfig copy(original);
     EXPECT_EQ(copy.getProtocolType(), protocols::ProtocolType::kCustomProtocol);
-    EXPECT_THROW(copy.getLoRaMeshConfig(), std::bad_cast);
+    EXPECT_EQ(copy.tryGetLoRaMeshConfig(), nullptr);
 }
 
 TEST_F(ProtocolConfigWrapperTest, CopyAssignmentOtherTypeKeepsTheType) {
@@ -562,7 +564,7 @@ TEST_F(ProtocolConfigWrapperTest, CopyAssignmentOtherTypeKeepsTheType) {
     assigned = original;
     EXPECT_EQ(assigned.getProtocolType(),
               protocols::ProtocolType::kCustomProtocol);
-    EXPECT_THROW(assigned.getLoRaMeshConfig(), std::bad_cast);
+    EXPECT_EQ(assigned.tryGetLoRaMeshConfig(), nullptr);
 }
 
 TEST_F(ProtocolConfigWrapperTest, CopyConstructorLoRaMesh) {
@@ -636,9 +638,15 @@ TEST_F(ProtocolConfigWrapperTest, ConstructFromUniquePtrLoRaMesh) {
     EXPECT_EQ(cfg.getLoRaMeshConfig().getMaxHops(), 11u);
 }
 
-TEST_F(ProtocolConfigWrapperTest, GetLoRaMeshConfigThrowsForAnotherType) {
+TEST_F(ProtocolConfigWrapperTest, GetLoRaMeshConfigForAnotherType) {
     ProtocolConfig cfg(std::make_unique<CustomProtocolConfig>());
-    EXPECT_THROW(cfg.getLoRaMeshConfig(), std::bad_cast);
+    EXPECT_EQ(cfg.tryGetLoRaMeshConfig(), nullptr);
+
+    // The reference form gives a default LoRaMesh configuration
+    const LoRaMeshProtocolConfig defaults;
+    const LoRaMeshProtocolConfig& fallback = cfg.getLoRaMeshConfig();
+    EXPECT_EQ(fallback.getMaxHops(), defaults.getMaxHops());
+    EXPECT_EQ(fallback.getNodeAddress(), defaults.getNodeAddress());
 }
 
 TEST_F(ProtocolConfigWrapperTest, ValidateReturnsEmptyForDefault) {
@@ -695,6 +703,125 @@ TEST_F(LoRaMeshConfigTest, NetworkManagerNeverDeepSleeps) {
     EXPECT_NE(config.Validate(), "");
 }
 
+#if LORAMESHER_ENABLE_AUTHENTICATED_MODE
+/**
+ * @brief Rule B7 at the configuration. With a network key the guard time
+ * must be 50 ms or more, and the error says why. Without a key the shorter
+ * guard times stay valid. Lean: not modelled.
+ */
+TEST_F(LoRaMeshConfigTest, AuthenticatedModeNeedsAGuardTimeOfFiftyMs) {
+    const security::Key128 key = {0x01, 0x02, 0x03, 0x04};
+    EXPECT_EQ(security::kMinGuardTimeMs, 50u);
+    EXPECT_EQ(LoRaMeshProtocolConfig().getGuardTime(), 50u);
+
+    LoRaMeshProtocolConfig plain;
+    plain.setGuardTime(10);
+    EXPECT_EQ(plain.Validate(), "");
+
+    LoRaMeshProtocolConfig keyed;
+    keyed.setNetworkKey(key);
+    EXPECT_EQ(keyed.Validate(), "");
+    keyed.setGuardTime(49);
+    const std::string error = keyed.Validate();
+    EXPECT_NE(error.find("guard time of at least 50 ms"), std::string::npos)
+        << error;
+    EXPECT_NE(error.find("join again"), std::string::npos) << error;
+    keyed.setGuardTime(50);
+    EXPECT_EQ(keyed.Validate(), "");
+    // The key bytes may be gone, the node is still one of the mode
+    keyed.setGuardTime(49);
+    keyed.clearNetworkKey();
+    EXPECT_NE(keyed.Validate(), "");
+}
+
+/**
+ * @brief Without a build flag the latency of a frame is the one the radio
+ * gives for its modulation, taken off at the receiver. No fixed number is
+ * in force. Lean: not modelled.
+ */
+TEST_F(LoRaMeshConfigTest, LatencyComesFromTheRadioByDefault) {
+    EXPECT_EQ(protocols::lora_mesh::kTxStartLatencyCompMs, 0u);
+    EXPECT_FALSE(protocols::lora_mesh::kRxReportLatencyIsFixed);
+}
+
+/**
+ * @brief Rule B7 at the configuration. The timing budget of the
+ * authenticated mode lasts 500,000 / ppm slot times. A node that sleeps on a
+ * clock that uses the budget up in fewer than 16 of the largest superframes
+ * is refused, with the reason and the largest error that is accepted. The
+ * condition comes from the numbers: deep sleep, light sleep and a node that
+ * never sleeps follow the same rule.
+ */
+TEST_F(LoRaMeshConfigTest,
+       AuthenticatedModeNeedsASleepClockThatKeepsTheBudget) {
+    const security::Key128 key = {0x01, 0x02, 0x03, 0x04};
+    LoRaMeshProtocolConfig config;
+    config.setNetworkKey(key);
+    // 512 slots: 500,000 / (16 * 512) = 61 ppm against the manager, whose
+    // crystal takes 20 of them
+    ASSERT_EQ(config.getSlotConfig().max_superframe_slots, 512);
+    EXPECT_EQ(config.MaxSleepClockPpmForAuthenticatedMode(), 41u);
+    // A node that never sleeps runs on its crystal
+    EXPECT_EQ(config.Validate(), "");
+
+    // Deep sleep on the default sleep clock of 10,000 ppm
+    power::DeepSleepPolicy policy;
+    policy.enabled = true;
+    config.setDeepSleepPolicy(policy);
+    const std::string refused = config.Validate();
+    EXPECT_NE(refused.find("at most 41 ppm"), std::string::npos) << refused;
+    EXPECT_NE(refused.find("join again every few superframes"),
+              std::string::npos)
+        << refused;
+    // The text says what to set, and nothing about later versions
+    EXPECT_EQ(refused.find("planned"), std::string::npos) << refused;
+
+    // Both figures of the policy count: the calibrated one is used once
+    // the clock is calibrated
+    policy.clock_drift_ppm = 41;
+    config.setDeepSleepPolicy(policy);
+    EXPECT_NE(config.Validate(), "");
+    policy.calibrated_drift_ppm = 41;
+    config.setDeepSleepPolicy(policy);
+    EXPECT_EQ(config.Validate(), "");
+    policy.clock_drift_ppm = 42;
+    config.setDeepSleepPolicy(policy);
+    EXPECT_NE(config.Validate(), "");
+
+    // A smaller largest superframe leaves room for a worse clock
+    SlotConfig slots = config.getSlotConfig();
+    slots.max_superframe_slots = 64;
+    config.setSlotConfig(slots);
+    config.setMaxNetworkNodes(8);
+    config.setMaxHops(3);
+    EXPECT_EQ(config.MaxSleepClockPpmForAuthenticatedMode(), 468u);
+    policy.clock_drift_ppm = 468;
+    policy.calibrated_drift_ppm = 468;
+    config.setDeepSleepPolicy(policy);
+    EXPECT_EQ(config.Validate(), "");
+
+    // Light sleep is timed by the same clock
+    LoRaMeshProtocolConfig light;
+    light.setNetworkKey(key);
+    light.setPrepareSleepCallback(
+        [](const power::SleepContext&) { return power::SleepResult{true}; });
+    EXPECT_NE(light.Validate().find("at most 41 ppm"), std::string::npos)
+        << light.Validate();
+    power::DeepSleepPolicy crystal;
+    crystal.clock_drift_ppm = 20;
+    crystal.calibrated_drift_ppm = 20;
+    light.setDeepSleepPolicy(crystal);
+    EXPECT_EQ(light.Validate(), "");
+
+    // With the mode off the same policies are valid
+    LoRaMeshProtocolConfig plain;
+    power::DeepSleepPolicy plain_policy;
+    plain_policy.enabled = true;
+    plain.setDeepSleepPolicy(plain_policy);
+    EXPECT_EQ(plain.Validate(), "");
+}
+#endif  // LORAMESHER_ENABLE_AUTHENTICATED_MODE
+
 /**
  * @brief Two slot configurations that differ in any one member are not equal.
  *
@@ -702,6 +829,28 @@ TEST_F(LoRaMeshConfigTest, NetworkManagerNeverDeepSleeps) {
  * compiling when a member is added. The new member then gets its name here,
  * its line below and its comparison in SlotConfig::operator==.
  */
+TEST_F(LoRaMeshConfigTest, MessagePoolIsOnUnlessTurnedOff) {
+    LoRaMeshProtocolConfig config;
+    EXPECT_TRUE(config.getMessagePoolEnabled());
+    EXPECT_EQ(config.getMessagePoolBlocks(), 0u);
+
+    config.setMessagePoolEnabled(false);
+    EXPECT_FALSE(config.getMessagePoolEnabled());
+}
+
+TEST_F(LoRaMeshConfigTest, TransmitModeSetters) {
+    LoRaMeshProtocolConfig config;
+    // The radio decides unless a mode is forced
+    EXPECT_EQ(config.getTransmitMode(), TransmitMode::kAuto);
+
+    config.setInterruptDrivenTransmit(true);
+    EXPECT_EQ(config.getTransmitMode(), TransmitMode::kInterruptDriven);
+    config.setTransmitModeAuto();
+    EXPECT_EQ(config.getTransmitMode(), TransmitMode::kAuto);
+    config.setInterruptDrivenTransmit(false);
+    EXPECT_EQ(config.getTransmitMode(), TransmitMode::kBlocking);
+}
+
 TEST(SlotConfigTest, EqualityComparesEveryMember) {
     const SlotConfig base;
     SlotConfig probe;

@@ -76,7 +76,12 @@ TEST_F(RTOSMockDeepSleepTest, DeepSleepRecordsRequestAndParksTask) {
     // Powering the node off ends the park
     GetRTOS().DeleteTask(task_);
     task_ = nullptr;
+#if LORAMESHER_HAS_EXCEPTIONS
     EXPECT_FALSE(state.returned);
+#else
+    // Without exceptions DeepSleep() returns at that moment
+    EXPECT_TRUE(state.returned);
+#endif
 }
 
 TEST_F(RTOSMockDeepSleepTest, TickCountContinuesPerNode) {
@@ -142,7 +147,7 @@ TEST_F(RTOSMockDeepSleepTest, LightSleepWithAFastClockEndsEarlyAndGainsTime) {
             s->counted_ms = GetRTOS().LightSleep(10100);
             s->tick_after = GetRTOS().getTickCount();
             s->done = true;
-            while (true) {
+            while (!GetRTOS().ShouldStopOrPause()) {
                 GetRTOS().delay(1000);
             }
         },
@@ -184,7 +189,7 @@ TEST_F(RTOSMockDeepSleepTest, LightSleepWokenEarlyReturnsTheTimeSlept) {
             s->counted_ms = GetRTOS().LightSleep(10100);
             s->tick_after = GetRTOS().getTickCount();
             s->done = true;
-            while (true) {
+            while (!GetRTOS().ShouldStopOrPause()) {
                 GetRTOS().delay(1000);
             }
         },
@@ -220,7 +225,7 @@ TEST_F(RTOSMockDeepSleepTest, LightSleepShorterThanTheWakeUpEndsOnItsTimer) {
             s->asleep = true;
             s->counted_ms = GetRTOS().LightSleep(3000);
             s->done = true;
-            while (true) {
+            while (!GetRTOS().ShouldStopOrPause()) {
                 GetRTOS().delay(1000);
             }
         },
@@ -255,7 +260,7 @@ TEST_F(RTOSMockDeepSleepTest, ClockOfALightSleepingNodeStandsStill) {
             GetRTOS().LightSleep(9900);
             s->tick_after = GetRTOS().getTickCount();
             s->done = true;
-            while (true) {
+            while (!GetRTOS().ShouldStopOrPause()) {
                 GetRTOS().delay(1000);
             }
         },

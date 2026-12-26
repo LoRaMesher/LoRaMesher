@@ -17,7 +17,7 @@ values — after the Network Manager failed, both AUTO survivors ended in NETWOR
    after the 2-slot election window both called `CreateNetwork()`.
 3. **A split is permanent.** An NM ignores beacons from another NM of the same network id, and two
    NMs created at the same instant with the same superframe length send beacons in the same slot
-   forever (the phase lock described in `docs/todo_network_merge.md`).
+   forever: the mock clock has no drift, so the offset between them never changes.
 
 ## 2. Fix
 
@@ -37,8 +37,7 @@ unchanged.
 Two nodes whose backoffs end within the same slot still claim together. With precise expiry the
 backoffs keep their spread (address bonus up to 5 s plus 0–2.5 s jitter), and within one slot the
 claims also pick random discovery subslots. A split that does happen is still permanent until
-same-network NM conflicts are resolved — that needs the deterministic merge detection planned in
-`docs/todo_network_merge.md`.
+two managers of one network hear each other (`PROTOCOL_SPEC.md` §5.9).
 
 ## 4. Tests
 

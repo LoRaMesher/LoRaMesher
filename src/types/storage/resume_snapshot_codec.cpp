@@ -375,14 +375,15 @@ size_t ResumeSnapshotCodec::EncodedSize(const ResumeSnapshot& snapshot) {
         size += PendingReliableSize(pending);
     }
     size += snapshot.schedule.slots.size() * kSlotSize;
-    return size + 1 + 1 +
+    return size + 1 + 1 + snapshot.security.size() +
            snapshot.sequence_streams.size() * kSequenceStreamSize +
            snapshot.delivery_streams.size() * kDeliveryStreamSize +
            snapshot.seen_messages.size() * kSeenMessageSize;
 }
 
 size_t ResumeSnapshotCodec::WorstCaseSize(size_t network_nodes,
-                                          size_t superframe_slots) {
+                                          size_t superframe_slots,
+                                          bool authenticated) {
     const size_t routes = std::min(network_nodes, kMaxRoutes);
     const size_t streams = std::min(network_nodes, kMaxSequenceStreams);
     const size_t slots = std::min(superframe_slots, kMaxSlots);
@@ -393,7 +394,8 @@ size_t ResumeSnapshotCodec::WorstCaseSize(size_t network_nodes,
            routes * (kRouteSize + kLinkStatsSize + kPathRttSize) + 1 +
            streams * kSequenceStreamSize + 1 +
            kMaxDeliveryStreams * kDeliveryStreamSize + 1 +
-           kMaxSeenMessages * kSeenMessageSize + 1 + kCrcSize;
+           kMaxSeenMessages * kSeenMessageSize + 1 + kCrcSize +
+           (authenticated ? ResumeSnapshot::kSecurityStateSize : 0);
 }
 
 bool ResumeSnapshotCodec::HasMagic(std::span<const uint8_t> data) {
@@ -413,6 +415,12 @@ bool ResumeSnapshotCodec::IsValid(const ResumeSnapshot& snapshot) {
         snapshot.member.network_manager == network.node_address) {
         return false;
     }
+    // A member holds a control slot index of its own: index 0 is the
+    // Network Manager's and 0xFF means unassigned
+    if (snapshot.member.control_slot_index == 0 ||
+        snapshot.member.control_slot_index == 0xFF) {
+        return false;
+    }
     const ResumeTiming& timing = snapshot.timing;
     if (timing.total_slots == 0 || timing.slot_duration_ms == 0 ||
         static_cast<uint64_t>(timing.total_slots) * timing.slot_duration_ms !=
@@ -424,7 +432,19 @@ bool ResumeSnapshotCodec::IsValid(const ResumeSnapshot& snapshot) {
         return false;
     }
 
-    if (snapshot.schedule.slots.size() > kMaxSlots) {
+    // The slot table lies inside the superframe it was saved with
+    if (snapshot.schedule.slots.size() > kMaxSlots ||
+        snapshot.schedule.slots.size() > timing.total_slots) {
+        return false;
+    }
+    // The node goes on with the saved table until something changes its
+    // layout, so the table also fits the superframe size the node holds
+    // from its last sync beacon. A table that waits for its rebuild is laid
+    // out again first, and a node that holds no announced size takes it
+    // from its next sync beacon and rebuilds then.
+    if (!snapshot.schedule.rebuild_pending &&
+        snapshot.member.slots_per_superframe != 0 &&
+        snapshot.schedule.slots.size() > snapshot.member.slots_per_superframe) {
         return false;
     }
     // The slot table is saved in slot order
@@ -503,10 +523,16 @@ std::optional<std::vector<uint8_t>> ResumeSnapshotCodec::Encode(
         return std::nullopt;
     }
 
+    if (!snapshot.security.empty() &&
+        snapshot.security.size() != ResumeSnapshot::kSecurityStateSize) {
+        return std::nullopt;
+    }
+
     std::vector<uint8_t> blob(EncodedSize(snapshot));
     utils::ByteSerializer out(blob);
     out.WriteUint32(kMagic);
-    out.WriteUint8(kFormatVersion);
+    out.WriteUint8(snapshot.security.empty() ? kFormatVersion
+                                             : kFormatVersionAuthenticated);
     out.WriteUint8(static_cast<uint8_t>(network_blob->size()));
     out.WriteBytes(network_blob->data(), network_blob->size());
 
@@ -577,6 +603,9 @@ std::optional<std::vector<uint8_t>> ResumeSnapshotCodec::Encode(
     for (const auto& pending : snapshot.pending_reliable) {
         WritePendingReliable(out, pending);
     }
+    if (!snapshot.security.empty()) {
+        out.WriteBytes(snapshot.security.data(), snapshot.security.size());
+    }
 
     const size_t payload_size = out.getOffset();
     out.WriteUint32(SnapshotCodec::Crc32(
@@ -598,7 +627,11 @@ std::optional<ResumeSnapshot> ResumeSnapshotCodec::Decode(
     }
 
     FieldReader in(data.first(payload_size));
-    if (in.U32() != kMagic || in.U8() != kFormatVersion) {
+    if (in.U32() != kMagic) {
+        return std::nullopt;
+    }
+    const uint8_t version = in.U8();
+    if (version != kFormatVersion && version != kFormatVersionAuthenticated) {
         return std::nullopt;
     }
     const uint8_t network_size = in.U8();
@@ -726,6 +759,14 @@ std::optional<ResumeSnapshot> ResumeSnapshotCodec::Decode(
             return std::nullopt;
         }
         snapshot.pending_reliable.push_back(std::move(*pending));
+    }
+
+    if (version == kFormatVersionAuthenticated) {
+        const auto security = in.Bytes(ResumeSnapshot::kSecurityStateSize);
+        if (!in.ok()) {
+            return std::nullopt;
+        }
+        snapshot.security.assign(security.begin(), security.end());
     }
 
     // The blob must end exactly after the announced content

@@ -56,11 +56,13 @@ def extract_node_from_filename(filename: str) -> str | None:
 # Log line patterns (applied AFTER stripping ANSI codes)
 # ---------------------------------------------------------------------------
 
-# PKT_RX src=0x006C dst=0xFFFF type=0x32 size=110 rssi=-128 snr=-7
+# PKT_RX src=0x006C dst=0xFFFF type=0x32 size=110 rssi=-128.0 snr=-7.5
+# RSSI and SNR have one decimal, or none in captures of early versions.
 PKT_RX_RE = re.compile(
     r'\[(?:INFO|DEBUG)\]\s+\[(0x[0-9A-Fa-f]+)\]\s+'
     r'PKT_RX\s+src=(0x[0-9A-Fa-f]+)\s+dst=(0x[0-9A-Fa-f]+)\s+'
-    r'type=(0x[0-9A-Fa-f]+)\s+size=(\d+)\s+rssi=(-?\d+)\s+snr=(-?\d+)'
+    r'type=(0x[0-9A-Fa-f]+)\s+size=(\d+)\s+'
+    r'rssi=(-?\d+(?:\.\d+)?)\s+snr=(-?\d+(?:\.\d+)?)'
 )
 
 # PKT_TX dst=0xFFFF src=0x006C type=0x46 size=20
@@ -274,7 +276,7 @@ class LogParser:
                     self.pkt_rx.append((
                         node, ms, ts.isoformat(), src, dst,
                         msg_type_name(msg_type), msg_type, int(size),
-                        int(rssi), int(snr)
+                        float(rssi), float(snr)
                     ))
                     continue
 

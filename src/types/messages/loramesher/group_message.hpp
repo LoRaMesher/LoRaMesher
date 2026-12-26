@@ -12,6 +12,7 @@
 #include "types/messages/base_header.hpp"
 #include "types/messages/base_message.hpp"
 #include "utils/byte_operations.h"
+#include "utils/compat/span.hpp"
 #include "utils/logger.hpp"
 
 namespace loramesher {
@@ -45,6 +46,66 @@ class GroupMessage : public IConvertibleToBaseMessage {
 
     /// Flag bit requesting a per-recipient acknowledgement from each member.
     static constexpr uint8_t kFlagRequestAcks = 0x01;
+
+    /**
+     * @brief Fields of a group frame read in place from a BaseMessage
+     *
+     * The payload refers to the bytes of the message the view was parsed
+     * from and is valid while that message is.
+     */
+    struct View {
+        AddressType group = 0;
+        AddressType source = 0;
+        uint8_t ttl = 0;
+        uint8_t flags = 0;
+        uint8_t seq_num = 0;
+        std::span<const uint8_t> payload;
+
+        /// Whether the sender requested a per-recipient acknowledgement
+        bool RequestAcks() const { return (flags & kFlagRequestAcks) != 0; }
+    };
+
+    /**
+     * @brief Reads a group frame without copying its payload
+     *
+     * @param message A DATA_GROUP message to a group address
+     * @return std::optional<View> The fields, std::nullopt for another type,
+     *         a destination that is not a group, or a payload shorter than
+     *         the group fields
+     */
+    static std::optional<View> Parse(const BaseMessage& message);
+
+    /**
+     * @brief Builds the BaseMessage of a group frame without heap memory
+     *
+     * Gives the same message as Create() followed by ToBaseMessage().
+     *
+     * @param group Destination group address
+     * @param src Source address (original sender)
+     * @param ttl Time-to-live
+     * @param flags Group flags
+     * @param seq_num Per-source sequence number
+     * @param payload User payload
+     * @return std::optional<BaseMessage> The frame, std::nullopt for a
+     *         destination that is not a group or a payload that is too large
+     */
+    static std::optional<BaseMessage> Build(AddressType group, AddressType src,
+                                            uint8_t ttl, uint8_t flags,
+                                            uint8_t seq_num,
+                                            std::span<const uint8_t> payload);
+
+    /**
+     * @brief Builds the copy of a received group frame to relay
+     *
+     * Gives the same message as CreateForwarded() followed by
+     * ToBaseMessage(): the TTL one lower.
+     *
+     * @param received Received group frame
+     * @return std::optional<BaseMessage> The frame to send, std::nullopt for
+     *         a frame that is not a group frame or whose TTL is 1 or less
+     */
+    static std::optional<BaseMessage> BuildForwarded(
+        const BaseMessage& received);
 
     /**
      * @brief Creates a new group message
@@ -109,6 +170,11 @@ class GroupMessage : public IConvertibleToBaseMessage {
    private:
     GroupMessage(AddressType group, AddressType src, uint8_t ttl, uint8_t flags,
                  uint8_t seq_num, const std::vector<uint8_t>& payload);
+
+    /// Assembles the BaseMessage of a group frame from its fields
+    static BaseMessage Assemble(AddressType group, AddressType src, uint8_t ttl,
+                                uint8_t flags, uint8_t seq_num,
+                                std::span<const uint8_t> payload);
 
     AddressType group_;
     AddressType source_;

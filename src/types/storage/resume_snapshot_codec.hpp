@@ -78,6 +78,9 @@ class ResumeSnapshotCodec {
     /// Magic "LMR1" read as a little-endian 32-bit value
     static constexpr uint32_t kMagic = 0x31524D4C;
     static constexpr uint8_t kFormatVersion = 6;
+    /// Version of a snapshot that ends with the state of the authenticated
+    /// mode (ResumeSnapshot::kSecurityStateSize bytes before the CRC)
+    static constexpr uint8_t kFormatVersionAuthenticated = 7;
     static constexpr size_t kRouteSize = 22;
     static constexpr size_t kLinkStatsSize = 33;
     static constexpr size_t kPathRttSize = 8;
@@ -112,9 +115,12 @@ class ResumeSnapshotCodec {
      *
      * @param network_nodes Nodes the routing table can hold
      * @param superframe_slots Slots of the superframe the member follows
+     * @param authenticated The snapshot ends with the state of the
+     *        authenticated mode
      * @return Size in bytes
      */
-    static size_t WorstCaseSize(size_t network_nodes, size_t superframe_slots);
+    static size_t WorstCaseSize(size_t network_nodes, size_t superframe_slots,
+                                bool authenticated = false);
 
     /**
      * @brief Encode a snapshot

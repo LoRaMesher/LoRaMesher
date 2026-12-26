@@ -116,21 +116,23 @@ class ReadyToSendAfterJoinTests : public RoutingTestFixture {
 
     uint32_t SuperframeMs() { return GetSuperframeDuration(*net_[0]); }
 
-    /// Time the sync beacon slots take at the start of a superframe, for
-    /// the node that has most of them
+    /// Time the sync beacon band takes at the start of a superframe, for
+    /// the node whose layout has the longest one. The band is every slot
+    /// before the first control slot, the ones a node sleeps in included.
     uint32_t BeaconPhaseMs() {
-        uint32_t most_beacon_slots = 0;
+        uint32_t longest_band = 0;
         for (const TestNode* node : net_) {
-            uint32_t beacon_slots = 0;
+            uint32_t band_slots = 0;
             for (const auto& slot : node->protocol->GetSlotTable()) {
-                if (slot.type == SlotType::SYNC_BEACON_TX ||
-                    slot.type == SlotType::SYNC_BEACON_RX) {
-                    beacon_slots++;
+                if (slot.type == SlotType::CONTROL_RX ||
+                    slot.type == SlotType::CONTROL_TX) {
+                    break;
                 }
+                band_slots++;
             }
-            most_beacon_slots = std::max(most_beacon_slots, beacon_slots);
+            longest_band = std::max(longest_band, band_slots);
         }
-        return most_beacon_slots * net_[0]->protocol->GetSlotDuration();
+        return longest_band * net_[0]->protocol->GetSlotDuration();
     }
 
     bool RunUntil(uint32_t timeout_ms, std::function<bool()> condition) {
@@ -213,10 +215,14 @@ TEST_F(ReadyToSendAfterJoinTests, AcceptedMessagesAroundAJoinArrive) {
     std::vector<Flow> flows = {
         {kJoiner, 1}, {kJoiner, 2}, {1, kJoiner}, {2, kJoiner}};
     const uint32_t superframe = SuperframeMs();
-    const uint32_t beacon_phase = BeaconPhaseMs();
+    uint32_t beacon_phase = BeaconPhaseMs();
     ASSERT_GT(beacon_phase, 0u);
     uint32_t next_id = 1;
     for (uint32_t elapsed = 0; elapsed < 6 * superframe; elapsed += kStepMs) {
+        // The join makes the network one hop deeper and adds a beacon slot.
+        // The joiner rebuilds its table at the beacon of the node it
+        // follows, so the spread is the phase of the longest layout seen.
+        beacon_phase = std::max(beacon_phase, BeaconPhaseMs());
         for (Flow& flow : flows) {
             const bool ready =
                 static_cast<bool>(net_[flow.from]->protocol->IsReadyToSend(

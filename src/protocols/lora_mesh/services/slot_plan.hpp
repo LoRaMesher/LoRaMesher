@@ -4,6 +4,7 @@
  */
 #pragma once
 
+#include <cstddef>
 #include <cstdint>
 #include <functional>
 
@@ -46,7 +47,8 @@ struct SlotPlan {
     /// Superframe size the layout asks for
     SlotCount total_superframe_slots = 0;
     SlotCount sleep_slots = 0;
-    /// Slots of the slot table: never fewer than the announced superframe
+    /// Slots of the slot table: the announced superframe on a node that
+    /// follows one, never fewer than it on the creator
     SlotCount slot_count = 0;
     uint32_t tx_time_ms = 0;
     float actual_tx_duty_cycle = 0.0f;
@@ -59,7 +61,8 @@ struct SlotPlan {
  *
  * The creator of the network sizes the superframe from its duty cycle, the
  * sleep fraction and the churn margin. Every other node takes the announced
- * size. No result exceeds kMaxSuperframeSlots.
+ * size as it is, also when it is below its own min_superframe_slots. No
+ * result exceeds kMaxSuperframeSlots.
  *
  * @param input Layout parameters and network state
  * @return SlotPlan Band sizes and superframe length
@@ -80,6 +83,24 @@ uint32_t ComputeSlotDurationMs(uint32_t max_packet_toa_ms,
                                uint32_t guard_time_ms);
 
 /**
+ * @brief Largest packet size of a node in authenticated mode
+ *
+ * The slot follows from the largest packet. In authenticated mode it must
+ * hold the sync beacon with its network time and tag, and a routing table
+ * frame with one entry and its tag. A configured size that is too small for
+ * that is raised to the smallest one that is enough, up to @p size_cap.
+ *
+ * @param configured_size Configured max_packet_size
+ * @param size_cap Largest packet the radio settings allow
+ * @param guard_time_ms Guard time waited before every transmission (ms)
+ * @param time_on_air_ms Time on air of a frame of a given size (ms)
+ * @return The size to use, @p configured_size when it is enough
+ */
+uint8_t AuthenticatedMaxPacketSize(
+    uint8_t configured_size, uint8_t size_cap, uint32_t guard_time_ms,
+    const std::function<uint32_t(uint8_t)>& time_on_air_ms);
+
+/**
  * @brief Time on air the Network Manager plans for itself per superframe
  *
  * One sync beacon, one routing table frame with an entry for every other
@@ -89,11 +110,15 @@ uint32_t ComputeSlotDurationMs(uint32_t max_packet_toa_ms,
  * @param data_slots Data slots the manager owns
  * @param max_packet_size Largest packet (bytes)
  * @param time_on_air Time on air (ms) of a packet of the given size
+ * @param beacon_extra Bytes a sync beacon carries beyond the plain layout
+ * @param frame_overhead Bytes added to every frame (the routing table frame
+ *        grows by it, a largest packet already contains it)
  * @return uint32_t Planned time on air (ms)
  */
 uint32_t ComputeManagerTxTimeMs(
     uint8_t node_count, uint8_t data_slots, uint8_t max_packet_size,
-    const std::function<uint32_t(uint8_t)>& time_on_air);
+    const std::function<uint32_t(uint8_t)>& time_on_air,
+    size_t beacon_extra = 0, size_t frame_overhead = 0);
 
 }  // namespace lora_mesh
 }  // namespace protocols

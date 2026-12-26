@@ -15,6 +15,7 @@
 #include "types/messages/loramesher/routing_table_entry.hpp"
 #include "types/protocols/lora_mesh/network_node_route.hpp"
 #include "utils/compat/span.hpp"
+#include "utils/routing_log.hpp"
 
 namespace loramesher {
 namespace protocols {
@@ -165,6 +166,19 @@ class IRoutingTable {
     GetNodesCopy() const = 0;
 
     /**
+     * @brief Copy all network nodes into a vector the caller keeps
+     *
+     * A caller that passes the same vector every time pays for its memory
+     * once: the copy reuses the capacity the vector already has.
+     *
+     * @param out Receives the nodes, its previous content is replaced
+     */
+    virtual void CopyNodesInto(
+        std::vector<types::protocols::lora_mesh::NetworkNodeRoute>& out) const {
+        out = GetNodesCopy();
+    }
+
+    /**
      * @brief Get the number of nodes in the routing table
      * 
      * @return size_t Number of nodes
@@ -198,6 +212,50 @@ class IRoutingTable {
      */
     virtual std::vector<RoutingTableEntry> GetNextBroadcastSlice(
         AddressType exclude_address, size_t max_entries) = 0;
+
+    /**
+     * @brief GetNextBroadcastSlice() into a vector the caller keeps
+     *
+     * Gives the same entries and moves the cursor the same way. A caller
+     * that passes the same vector every time pays for its memory once.
+     *
+     * @param exclude_address Address to exclude (typically own address)
+     * @param max_entries Maximum entries to return in this slice
+     * @param out Receives the slice, its previous content is replaced
+     */
+    virtual void FillNextBroadcastSlice(AddressType exclude_address,
+                                        size_t max_entries,
+                                        std::vector<RoutingTableEntry>& out) {
+        out = GetNextBroadcastSlice(exclude_address, max_entries);
+    }
+
+    /**
+     * @brief Mark one node as the network manager and every other as not
+     *
+     * Has the effect of UpdateNode() on every node of the table with its
+     * own capabilities and data slots, the manager flag set for
+     * @p manager_address only, and @p current_time.
+     *
+     * @param manager_address Address of the network manager
+     * @param current_time Current time (ms)
+     */
+    virtual void SetNetworkManagerFlag(AddressType manager_address,
+                                       uint32_t current_time) {
+        for (const auto& node : GetNodesCopy()) {
+            UpdateNode(node.routing_entry.destination,
+                       node.routing_entry.destination == manager_address,
+                       node.GetAllocatedDataSlots(),
+                       node.routing_entry.capabilities, current_time);
+        }
+    }
+
+    /**
+     * @brief Allocate now the working memory the table uses later
+     *
+     * Called once when the node starts, so that the first use of a buffer
+     * of the table does not take memory from the heap while the node runs.
+     */
+    virtual void ReserveWorkingMemory() {}
 
     /**
      * @brief Calculate link quality for a specific node
@@ -253,6 +311,26 @@ class IRoutingTable {
      * @param enable Whether to include the extra fields
      */
     virtual void SetLogRoutingCapabilities(bool enable) { (void)enable; }
+
+    /**
+     * @brief Write the table to the log as RT_TABLE lines when one is due
+     *
+     * A dump is due when a destination was added or removed, or the next
+     * hop, hop count or active state of a route changed since the last dump,
+     * or when @p interval_ms passed since it. The first call always writes.
+     * Writing can take tens of milliseconds on a serial port, so the caller
+     * picks a moment when nothing is waiting to be transmitted. Default
+     * implementation is a no-op.
+     *
+     * @param now_ms Current time
+     * @param interval_ms Longest time between two dumps, 0 for changes only
+     * @return size_t Number of lines written
+     */
+    virtual size_t LogTableIfDue(uint32_t now_ms, uint32_t interval_ms) {
+        (void)now_ms;
+        (void)interval_ms;
+        return 0;
+    }
 
     /**
      * @brief Set the route update callback
@@ -320,6 +398,18 @@ class IRoutingTable {
      */
     virtual void Clear() = 0;
 
+    /**
+     * @brief Tell the table which network manager this node follows
+     *
+     * When the manager changes, the multi-hop routes whose next hop is the
+     * manager that is no longer followed become inactive at once, and the
+     * table may take another path to their destinations without the wait
+     * that otherwise applies to a longer path.
+     *
+     * @param manager Address of the manager now followed, 0 for none
+     */
+    virtual void FollowManager(AddressType manager) = 0;
+
     // Statistics and diagnostics
 
     /**
@@ -373,6 +463,10 @@ class IRoutingTable {
      * @param source_allocated_data_slots Number of allocated data slots for source node
      * @param remote_absent_threshold Consecutive sliced broadcasts that may
      *        omit our entry before the direct link is treated as unidirectional
+     * @param verdicts When not empty, receives what was done with each entry,
+     *        in the order of @p entries. An entry beyond its size is not
+     *        reported. Every verdict stays kNotEvaluated when the sender is
+     *        not an active direct neighbour.
      * @return bool True if any routes were updated
      */
     virtual bool ProcessRoutingTableMessage(
@@ -380,7 +474,8 @@ class IRoutingTable {
         uint32_t reception_timestamp, uint8_t local_link_quality,
         uint8_t max_hops, uint8_t source_capabilities = 0,
         uint8_t source_allocated_data_slots = 0, float rssi = 0.0f,
-        float snr = 0.0f, uint8_t remote_absent_threshold = 1) = 0;
+        float snr = 0.0f, uint8_t remote_absent_threshold = 1,
+        std::span<utils::RouteVerdict> verdicts = {}) = 0;
 };
 
 /**

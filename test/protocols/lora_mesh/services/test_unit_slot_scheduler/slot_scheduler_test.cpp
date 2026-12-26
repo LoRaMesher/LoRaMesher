@@ -448,6 +448,22 @@ TEST(SlotSchedulerAlignmentTest, DuplicateIndexPrefersMostRecentlySeen) {
     }
 }
 
+TEST(SlotSchedulerAlignmentTest, SharedIndexGoesToLastHeardAcrossTickWrap) {
+    // Two neighbours hold control index 1. One was heard 256 ms before the
+    // tick counter wrapped, the other 256 ms after it.
+    SchedulerRig b(kNodeB, 2, 1);
+    b.AddNode(kNm, 0, 1, /*is_manager=*/true);
+    b.AddNode(kNodeA, 1, 1).last_seen = 0xFFFFFF00u;
+    b.AddNode(0x1005, 1, 1).last_seen = 0x00000100u;
+
+    auto table = b.Build(kNm);
+    constexpr size_t d = SchedulerRig::kDataSlots;
+    for (size_t j = 0; j < d; j++) {
+        EXPECT_EQ(table[SchedulerRig::kDataStart + d + j].target_address,
+                  0x1005);
+    }
+}
+
 TEST(SlotSchedulerAlignmentTest, NodeHeardDirectlyKeepsItsRxSlotsWhenRerouted) {
     // A judged A unreachable directly (A may not hear B) and routes it through
     // others, but B still hears A: B must keep listening in A's data slots
@@ -499,6 +515,61 @@ TEST(SlotSchedulerAlignmentTest, IndexBeyondDataBudgetGetsNoDataSlots) {
     ASSERT_TRUE(b.scheduler->UpdateSlotTableIfDirty(ctx, true).IsSuccess());
     for (const auto& slot : b.scheduler->GetSlotTable()) {
         EXPECT_NE(slot.type, SlotType::TX);
+    }
+}
+
+/// Slots in which two tables both transmit data
+size_t SharedTxSlots(std::span<const SlotAllocation> first,
+                     std::span<const SlotAllocation> second) {
+    size_t shared = 0;
+    for (size_t i = 0; i < first.size() && i < second.size(); i++) {
+        if (first[i].type == SlotType::TX && second[i].type == SlotType::TX) {
+            shared++;
+        }
+    }
+    return shared;
+}
+
+std::vector<SlotAllocation> BuildWithCount(SchedulerRig& rig, uint8_t count,
+                                           DataBandOrder order) {
+    SlotScheduler::Context ctx = rig.Context(kNm);
+    ctx.beacon_node_count = count;
+    ctx.slots.data_band_order = order;
+    EXPECT_TRUE(rig.scheduler->UpdateSlotTableIfDirty(ctx, true).IsSuccess());
+    return rig.scheduler->GetSlotTable();
+}
+
+// The control band has one slot per announced node, so the data band of a
+// member that holds an older node count starts one slot earlier. Its data
+// slots then fall on slots of other nodes, in the ascending order and in
+// the interleaved order alike. The table alone cannot tell: the member
+// keeps its data slots unused while the count may be out of date (see
+// NetworkService::MayTransmitInDataSlots()).
+// Lean: risk_interleaved_stale_count_collision,
+// Slots.fragile_stale_count_data_collision
+TEST(SlotSchedulerAlignmentTest, StaleNodeCountSharesTxSlotsInBothOrders) {
+    for (DataBandOrder order :
+         {DataBandOrder::ASCENDING, DataBandOrder::INTERLEAVED}) {
+        SCOPED_TRACE(order == DataBandOrder::ASCENDING ? "ascending"
+                                                       : "interleaved");
+        size_t shared_with_stale = 0;
+        size_t shared_when_current = 0;
+        for (uint8_t other = 0; other < 4; other++) {
+            if (other == 2) {
+                continue;
+            }
+            SchedulerRig stale(0x1010, /*control_index=*/2, /*hops_to_nm=*/1);
+            SchedulerRig current(0x1010, /*control_index=*/2, /*hops_to_nm=*/1);
+            SchedulerRig peer(static_cast<AddressType>(0x1020 + other), other,
+                              /*hops_to_nm=*/1);
+            const auto peer_table = BuildWithCount(peer, 4, order);
+            shared_with_stale +=
+                SharedTxSlots(BuildWithCount(stale, 3, order), peer_table);
+            shared_when_current +=
+                SharedTxSlots(BuildWithCount(current, 4, order), peer_table);
+        }
+        EXPECT_EQ(shared_when_current, 0u);
+        EXPECT_GE(shared_with_stale, 1u);
     }
 }
 

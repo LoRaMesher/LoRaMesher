@@ -253,7 +253,10 @@ AddressType SlotScheduler::FindDataSlotOwner(
         }
         // Two neighbours can claim the same index while a freed index is
         // being reassigned; the most recently heard one is the current owner.
-        if (owner == 0 || node.last_seen > owner_last_seen) {
+        // Both were heard within the node timeout, so the signed tick
+        // difference orders them across a wrap of the counter.
+        if (owner == 0 ||
+            static_cast<int32_t>(node.last_seen - owner_last_seen) > 0) {
             owner = node.GetAddress();
             owner_last_seen = node.last_seen;
         }
@@ -366,8 +369,23 @@ void SlotScheduler::FillSlotTableLocked(
     }
 }
 
+void SlotScheduler::ReserveWorkingMemory() {
+    std::lock_guard<std::mutex> rebuild_lock(rebuild_mutex_);
+    if (host_.copy_routing_nodes) {
+        host_.copy_routing_nodes(rebuild_nodes_);
+    }
+}
+
 Result SlotScheduler::RebuildSlotTable(const Context& ctx) {
-    const std::vector<NetworkNodeRoute> nodes = host_.get_routing_nodes();
+    // One rebuild at a time owns the node copy. The host closures called
+    // below do not rebuild, so this lock is never taken twice by one task.
+    std::lock_guard<std::mutex> rebuild_lock(rebuild_mutex_);
+    if (host_.copy_routing_nodes) {
+        host_.copy_routing_nodes(rebuild_nodes_);
+    } else {
+        rebuild_nodes_ = host_.get_routing_nodes();
+    }
+    const std::vector<NetworkNodeRoute>& nodes = rebuild_nodes_;
     const uint8_t our_hop_distance = host_.get_hop_distance_to_nm();
     const SlotPlan plan = ComputeBandSizes(ctx, nodes);
     {
@@ -660,6 +678,32 @@ void SlotScheduler::ExpandSyncBeaconListening(const Context& ctx) {
         "Expanded sync beacon listening to all %d sync slots after %d "
         "missed beacons",
         limit, ctx.no_received_sync_beacon_count);
+}
+
+void SlotScheduler::ListenInEverySlot(const Context& ctx) {
+    const uint16_t sync_beacon_slots =
+        static_cast<uint16_t>(ctx.current_network_depth + 1);
+    std::lock_guard<std::mutex> lock(mutex_);
+    const uint16_t sync_limit = std::min(sync_beacon_slots, slot_count_);
+
+    uint16_t changed = 0;
+    for (uint16_t i = 0; i < slot_count_; i++) {
+        auto& slot = slot_table_[i];
+        if (slot.type == SlotAllocation::SlotType::SLEEP ||
+            (i < sync_limit &&
+             slot.type == SlotAllocation::SlotType::SYNC_BEACON_TX)) {
+            SetSlotTypeLocked(slot, SlotAllocation::SlotType::SYNC_BEACON_RX);
+            changed++;
+        }
+    }
+    if (changed > 0) {
+        ++silent_generation_;
+    }
+
+    LOG_WARNING(
+        "Listening for a sync beacon in %d more of %d slots after %d missed "
+        "beacons",
+        changed, slot_count_, ctx.no_received_sync_beacon_count);
 }
 
 void SlotScheduler::RestoreSyncBeaconTxSlot(const Context& ctx) {

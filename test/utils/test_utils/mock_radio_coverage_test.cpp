@@ -62,11 +62,9 @@ class MockRadioCoverageTest : public ::testing::Test {
         ON_CALL(mock, getBandwidth()).WillByDefault(Return(125.0f));
         ON_CALL(mock, getCodingRate()).WillByDefault(Return(5));
         ON_CALL(mock, getPower()).WillByDefault(Return(14));
-        ON_CALL(
-            mock,
-            setActionReceive(
-                ::testing::An<
-                    std::function<void(std::unique_ptr<radio::RadioEvent>)>>()))
+        ON_CALL(mock,
+                setActionReceive(
+                    ::testing::An<std::function<void(radio::RadioEventPtr)>>()))
             .WillByDefault(Return(Result::Success()));
         ON_CALL(mock, setState(_)).WillByDefault(Return(Result::Success()));
         ON_CALL(mock, getState()).WillByDefault(Return(RadioState::kIdle));
@@ -181,8 +179,8 @@ TEST_F(MockRadioCoverageTest, GetPower) {
 
 TEST_F(MockRadioCoverageTest, SetActionReceiveLambda) {
     bool fired = false;
-    std::function<void(std::unique_ptr<radio::RadioEvent>)> cb =
-        [&fired](std::unique_ptr<radio::RadioEvent>) {
+    std::function<void(radio::RadioEventPtr)> cb =
+        [&fired](radio::RadioEventPtr) {
             fired = true;
         };
     Result r = radio_.setActionReceive(std::move(cb));

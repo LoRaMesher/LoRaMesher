@@ -10,10 +10,24 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [3.0.0] - 2026-12-24
 
 ### BREAKING
-- **The sync beacon is 21 bytes (was 20).** `total_slots` is a 16-bit field.
-  Nodes on 2.0.0 and nodes on 3.0.0 cannot share a network: a 2.0.0 node does
-  not reject the new beacon, it misreads it. Update all nodes of a network
-  together.
+- **The sync beacon has a new type and a new layout.** It is type `0x41`
+  (was `0x46`), 21 bytes (was 20), and starts with a 3-bit wire version, 5
+  layout flags and an 8-bit hash of the shared slot configuration.
+  `total_slots` is a 16-bit field, the hop count and `max_hops` share one
+  byte and the propagation delay has 3 bytes. Nodes on 2.0.0 and nodes on
+  3.0.0 cannot share a network. A 2.0.0 node does not handle type `0x41` and
+  never sees a 3.0.0 network. A 3.0.0 node that hears a `0x46` beacon changes
+  no state, counts it and reports the network once through
+  `SetIncompatibleNetworkCallback()` with reason `kLegacyFormat`. Update all
+  nodes of a network together.
+- **`max_hops` is at most 15 (was 16).** The beacon carries it in 4 bits.
+  `Validate()` refuses 16.
+- **Nodes with another slot configuration do not join.** A node whose
+  `default_data_slots`, `max_data_slots`, `max_network_nodes`,
+  `discovery_slots_per_hop` or `min_superframe_slots` differ from the
+  manager's refuses the network before it transmits anything and reports it
+  with reason `kConfigHash`. In 2.0.0 such a node joined and the network
+  failed later.
 - **The reliable prefix is 6 bytes (was 5).** DATA_RELIABLE and acknowledged
   DATA_GROUP payloads carry a `stream_epoch` byte after `msg_seq` (#237). A
   node with the 5-byte prefix does not reject the new one, it reads the
@@ -21,7 +35,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   239 bytes (was 240), and 238 bytes (was 239) for an acknowledged group
   message.
 - Resume snapshots use format version 6 and warm-restart snapshots format
-  version 2. A snapshot saved by 2.0.0 is discarded: a member that slept
+  version 2. Both keep the data band order a member followed. A snapshot saved by 2.0.0 is discarded: a member that slept
   rejoins, and a node that restarts starts cold.
 - **The ping pong protocol is removed.** It was a point-to-point test
   protocol next to the mesh protocol. Removed names and what to use instead:
@@ -64,6 +78,41 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   superframes later. Code that sends right after joining, before the first
   routing update, now gets the error and has to retry: check
   `IsReadyToSend(destination)` first (#221).
+- **The library no longer throws.** It compiles with `-fno-exceptions`, the
+  default of ESP-IDF, and reports every error through a return value in
+  every build. What changes for code that relied on an exception:
+  - `LoraMesher::Builder::Build()` returns `nullptr` for an invalid
+    configuration and writes the reasons to the log as an error. It threw
+    `std::invalid_argument`. Test the pointer before use. The new
+    `Builder::Validate()` returns the reasons as a `Result`.
+  - The setters of `RadioConfig` (`setFrequency`, `setSpreadingFactor`,
+    `setBandwidth`, `setCodingRate`, `setPower`, `setCurrentLimit`,
+    `setTcxoVoltage`), of `PinConfig` (`setNss`, `setReset`, `setDio0`,
+    `setDio1`) and of `Config` (`setPinConfig`, `setRadioConfig`,
+    `setProtocolConfig`, `setSleepDuration`) store the value they are given.
+    They threw `std::invalid_argument` for a value out of range and kept the
+    old value. `IsValid()` and `Validate()` report the value, and `Build()`
+    refuses the configuration. The signatures are unchanged.
+  - The `RadioConfig` constructor stores its arguments. It threw for a value
+    out of range. `NetworkPresetConfig::Create()` with a spreading factor
+    above 12 returns a configuration whose `Validate()` names the error. It
+    threw.
+  - `RadioConfig::IsValid()` and `Validate()` also check the current limit
+    (0 for auto, or 45 to 240 mA) and the TCXO voltage (0.0 to 3.3 V), which
+    only the setters checked.
+  - `HardwareManager::Initialize()` returns `kInvalidParameter` for radio
+    settings out of range, and the time on air helpers of
+    `utils/lora_airtime.hpp` return 0 for a spreading factor outside 5 to 12,
+    so a value that a setter stored never reaches the radio or a shift.
+  - `ProtocolConfig::getLoRaMeshConfig()` returns a default LoRaMesh
+    configuration when the active configuration is of another protocol. It
+    threw `std::bad_cast`. The new `tryGetLoRaMeshConfig()` returns a pointer
+    that is null in that case.
+  - Radio operations a module does not offer return `kNotImplemented`, or
+    zero from a getter, and write an error line. They threw
+    `std::runtime_error`.
+  - `FileLogHandler` (host builds) leaves `IsOpen()` false when the file
+    cannot be opened. Its constructor threw `std::runtime_error`.
 
 These changes keep the frame formats and still need every node of a network
 on the same version to work as described:
@@ -197,8 +246,157 @@ Other changes:
   The printed text is the same, and counts are always printed in decimal.
 - The slot table dump (`SlotTable[...]`, DEBUG) is written as one log line
   per row (was one multi-line message).
+- **`CreateFromSerialized` of every message type checks the lengths.** It
+  returns `std::nullopt` for a byte vector longer than a frame (261 bytes),
+  for one whose base header announces more payload than the vector holds,
+  and for one whose announced payload is shorter than the fields of the
+  message type. Bytes after the announced payload are ignored, as
+  `BaseMessage::CreateFromSerialized` already did. These vectors used to be
+  accepted, with every trailing byte taken as payload.
+- **A node follows a superframe smaller than its own minimum.** A node that
+  hears a sync beacon with fewer `total_slots` than its own
+  `min_superframe_slots` lays out exactly the announced number of slots. Its
+  slot table used to keep its own minimum and held slots outside the
+  superframe.
+- **More sync beacons are discarded.** A beacon whose `hop_count` exceeds its
+  `max_hops`, whose `total_slots` cannot hold the sync band and the
+  control band it announces (`max_hops + 1 + node_count`), or whose manager
+  address is 0 or the broadcast address, is discarded as a whole. `ProcessReceivedMessage` returns `kInvalidParameter` for a discarded
+  beacon (it returned success) and no warning is logged.
+- **A join response must name the network asked.** A joining node drops a
+  response of any status whose network id differs from the network whose
+  beacon it answered, and keeps trying to join.
+- **An `ACCEPTED` join response needs a usable control slot index.** A
+  joining node drops a response whose index is 0, `0xFF`, at or above
+  `max_network_nodes`, or outside the slot table, and keeps trying to join.
+  Such a response used to make it a member that never transmits. Tests that
+  feed a hand-built `ACCEPTED` response must give it an index from 1 to
+  `max_network_nodes - 1`.
+- **A resume snapshot that does not fit the node gives a cold start.** A
+  snapshot with a control slot index of 0, `0xFF` or at or above
+  `max_network_nodes`, with more routes than `max_network_nodes`, or with
+  more slots than its superframe is rejected as a whole. The control slot and
+  slot table cases used to be applied, the route case gave a warm restart.
+  The slot table is compared with the saved superframe and with the
+  superframe size from the last sync beacon: a table longer than the second
+  stayed in use when a later beacon confirmed that size with another slot
+  duration.
+- `NetworkService::GetRangeCheckFailureCount()` counts the sync beacons, join
+  responses and resume snapshots refused by these checks.
+- `utils::ByteSerializer` no longer throws when a write does not fit. It
+  writes nothing, refuses every later write, and `HasOverflowed()` returns
+  true.
+- On ESP32 with PlatformIO the sources of the library are compiled with
+  `-fno-exceptions`, with nothing to set. The sketch and the other libraries
+  keep the flags of the project. An exception that leaves a callback of the
+  application ends the program. `-DLORAMESHER_KEEP_EXCEPTIONS` in
+  `build_flags` compiles the library with exceptions as before. Flash of the
+  simple example: 594,055 bytes (633,719 with exceptions) on
+  `espressif32@8.0.0`, 602,769 bytes (682,549) on `espressif32@6.5.0`.
+- `PKT_TX` and `PKT_RX` (INFO) keep their fields and gain `via`, `seq`,
+  `slot`, `sf`, `t` and `res` at the end. They are written by the mesh
+  protocol: `PKT_TX` after the radio call, `PKT_RX` after the frame is
+  processed, and neither uses floating-point formatting. The line format is
+  fixed in `docs/LOG_FORMAT.md`.
+- A node no longer moves from a path to a longer one of better link
+  quality unless the neighbour that offers it reaches the destination
+  directly. A node whose only way round a lost link is longer takes it 1.5
+  route timeouts after its route expired (it took it at once).
+- When the Network Manager a node follows changes, the multi-hop routes
+  whose next hop is the old manager become inactive at once (they stayed
+  until the route timeout). The node takes another path to these
+  destinations without the wait for a longer path.
+- An inactive route is no longer re-activated by a longer path advertised
+  by another neighbour, and the longer path of its own next hop no longer
+  replaces it. The hop count of a route to a node that left no longer
+  climbs to `max_hops` before the route is removed.
+- Routing table entries of nodes with a capability (gateways) take at most
+  half of a routing table frame, and at least one place. Before they took
+  every place but one, so with two gateways at SF10 (3 entries per frame)
+  the rest of the table rotated through a single place. With 15
+  destinations at SF10 a table is now advertised in 7 frames with two
+  gateways (was 13) and in 6 with three or four (was 12 and 11). Route
+  aging follows: with three gateways among 16 nodes at SF10 the route
+  timeout is 11.6 minutes (was 23) and a node is removed after 13.6
+  minutes (was 25). The price: with more gateways than places, the entry of
+  a gateway is repeated every second, third or fourth frame, so the flag of
+  a new gateway travels one hop in up to that many superframes. One frame
+  per hop was the rule before, two with three or four gateways at SF10.
+- `Received routing table update from 0x....` is a DEBUG line. `RT_RX` has
+  its content at INFO.
+- The serial log handler sends each line to the port with one write, where
+  it used up to eight. Text that another task prints with a single call no
+  longer lands inside a library line. Every line ends with CR LF, also in a
+  build with `LOGGER_DISABLE_COLORS`, which had no line end.
 
 ### Added
+- **Message pool, on by default.** The node takes
+  every received, queued and forwarded frame and every radio event from a
+  pool it allocates once at `Start()`.
+  `LoRaMeshProtocolConfig::setMessagePoolEnabled(false)` selects the former
+  path, one heap allocation per frame. That path is kept for this release
+  as a fallback and is planned to be removed in the next one. In a host
+  test of a five-node line with unicast, reliable and broadcast traffic the
+  library makes no heap allocation over ten superframes with the pool (21
+  per node and superframe without it). A frame that finds no free block is dropped and counted, the
+  node never waits and never takes a block from the heap in its place.
+  `setMessagePoolBlocks()` sets the number of blocks (default 56, enough for
+  full queues) and `LoRaMeshProtocol::GetMessagePoolStats()` reports use,
+  high-water mark and refused frames. A block is as large as the largest
+  packet the node allows (`max_packet_size` after the cap of the spreading
+  factor), so on ESP32 the pool takes about 16.2 KB at SF7 and SF8, 9.1 KB
+  at SF9 and 5.6 KB at SF10 to SF12 or with a 51 byte limit. Two full-size
+  blocks take the frames that are longer than the node's own limit
+  (`long_messages` in the stats). The frames on the air do not change. Not
+  measured on hardware yet.
+- `StoredMessage`: the form in which a node keeps a frame in a queue or in
+  a radio event. It holds the header, the payload and the pre-send callback
+  of a `BaseMessage`, with the payload in storage that follows the object
+  and is as long as the block it lives in. `MessagePtr` now owns a
+  `StoredMessage` (was a `BaseMessage`) and `RadioEvent::getMessage()`
+  returns a `const StoredMessage*`. It has the read accessors of
+  `BaseMessage` and converts to one (`ToBaseMessage()`), so code that reads
+  a queued or received frame compiles as before. Code that made a
+  `MessagePtr` with `std::make_unique<BaseMessage>(...)` calls
+  `NewHeapMessage(...)` in its place.
+- The node reserves its working memory at `Start()` (copies of the routing
+  table, the routing slice, the list of pending join requests), marks the
+  network manager in the routing table in place and looks for another next
+  hop without a copy of the table. In host tests with the message pool the
+  library makes no heap allocation while a network of five nodes forms,
+  while a sixth node joins and while it leaves.
+- **Interrupt-driven transmit, the default when the radio can do it.**
+  The protocol task hands a frame to the radio and goes on. The radio's
+  interrupt ends the transmission and returns the radio to receive or sleep.
+  The four supported radio modules (SX1276, SX1278, SX1262, SX1268) report
+  that they can, a radio without `StartSend()` keeps the blocking transmit
+  automatically. `LoRaMeshProtocolConfig::setInterruptDrivenTransmit(false)`
+  forces the blocking transmit, `(true)` forces the interrupt-driven one and
+  `setTransmitModeAuto()` is the default.
+  `LoRaMeshProtocol::IsTransmitInterruptDriven()` reports the mode in use.
+  A transmission with no interrupt is ended after its time on air plus
+  100 ms and counted. A frame is never cut short by the next slot: a frame
+  whose turn comes while another is in the air stays queued. The frames on
+  the air are the same bytes, and the `PKT_TX` log line keeps its text.
+  `LoRaMeshProtocol::GetInterruptTransmitStats()` reports started, completed,
+  timed out and deferred transmissions. New `IRadio` methods with defaults:
+  `SupportsStartSend()`, `StartSend()`, `IsSendDone()`, `FinishSend()`,
+  `setActionSent()`, `ClearActionSent()`, `GetTransmitRemainingMs()` and
+  `GetTransmitStats()`. Not measured on hardware yet.
+  See `PROTOCOL_SPEC.md` §5.7.9.
+- A frame of a TX or control slot starts one guard time after the slot
+  start with the blocking transmit too. The blocking transmit waited one
+  full guard time after its slot handler had run, so a handler that took
+  20 ms (a wake-up callback, for example) moved the frame 20 ms.
+- `RTOS::WaitForNotify()` on FreeRTOS converts its timeout from
+  milliseconds to ticks. It passed the value as ticks, which is the same
+  only with a 1 ms tick.
+- `DataMessage`, `BroadcastMessage` and `GroupMessage` have `Parse()`,
+  `Build()` and `BuildForwarded()`, which read and write a frame in a
+  `BaseMessage` without a heap allocation. `BaseMessage::SerializeInto()`
+  writes the frame into a caller's buffer.
+- `utils::FixedPool<T>`, a fixed-capacity pool with owning pointers that
+  return their block when they go out of scope.
 - `SlotConfig` holds every parameter that shapes the superframe in one place.
   `LoRaMeshProtocolConfig::getSlotConfig()` / `setSlotConfig()` read and
   replace it as a whole; the existing setters keep working. New parameters:
@@ -247,8 +445,140 @@ Other changes:
   where the default gives `0 0 1 1 2 2 3 3` (4 nodes, 2 slots each), so a
   packet towards the manager crosses several hops in one superframe. In the
   simulator the uplink over 4 hops takes 27.7 slots on average (was 143.7)
-  and the downlink 1 slot more. The order is not announced on the air: every
-  node of a network must use the same one. See `PROTOCOL_SPEC.md` §5.1.
+  and the downlink 1 slot more. The manager announces its order in layout
+  flag 0 of the sync beacon and every member lays its data band out in the
+  announced order, whatever it is configured with. See `PROTOCOL_SPEC.md`
+  §5.1.
+- `SetIncompatibleNetworkCallback()` and `GetIncompatibleBeaconCount()`: a
+  node reports once per network, and counts, the sync beacons it refuses
+  because of their type, size, wire version, layout flags or configuration
+  hash.
+- `GetDataBandOrderInUse()`: the order of the data band a node lays its slot
+  table out in.
+- Authenticated mode. A network key turns it on
+  (`Builder::withNetworkKey()` or `LoRaMeshProtocolConfig::setNetworkKey()`),
+  there is no second switch, and a node without a key behaves as before.
+  Every frame carries a 4-byte AES-CMAC tag made with a 16-byte network key
+  and bound to the network, the manager, the superframe and the slot. The
+  sync beacon carries a network time and an 8-byte tag and grows from 21 to
+  33 bytes. The largest
+  payload is 4 bytes smaller (`GetMaxDataPayloadSize()`). New:
+  `SetSecurityEventCallback()`, `GetSecurityStats()`, `GetSecurityMode()`,
+  `withSecurityStore()`, `withSecurityRecordRecovery()`. Its limits are
+  listed in the README.
+- Encryption in authenticated mode. With a network key every frame is
+  encrypted: sync beacons, data of every kind, routing, join, slot, claim
+  and acknowledgement frames. The type byte, the size byte and the tag stay
+  readable, and in a sync beacon the byte with the wire version and the
+  layout flags. Destination, source and everything else are encrypted with
+  AES-128 in counter mode. The keystream is made from the tag and from the
+  network, superframe and slot of the frame, under keys derived from the
+  network key with their own labels. No byte is added to a frame and there
+  is no setting. Every node with the key decrypts every frame, so the log
+  lines of a node keep the real addresses. An application that needs data
+  hidden between two nodes of a network encrypts its own payload.
+- `GetSecurityStats().join_other_answers`: join answers that did not verify
+  with the challenge of the node, which are answers to other nodes or
+  forged ones.
+- Log line `PKT_RX_REFUSED type=… size=… rssi=… snr=… reason=…` for a frame
+  that a node with a key did not open. The reason is a word: `plain`,
+  `malformed`, `not_for_node`, `check_cap`, `gate` or `bad_tag`.
+- Security event `kJoinAnswersNotVerified`: 64 join answers did not verify
+  while one challenge of the node was open.
+- Timing proof of the mode: the join answer on its last hop carries 6 more
+  bytes (25 bytes on the air) that say where in its slot the sponsor heard
+  the join request and how long ago. The joining node computes the
+  sponsor's schedule from them on its own clock, so recorded beacons and a
+  late answer do not move it.
+- Replay limit of the mode: a recorded frame is accepted at most
+  `guard time + 2 × drift` late, with drift 40 ppm of the time since the
+  node last proved its timing. A member renews that proof with one join
+  request and one answer after three quarters of 12,500 slot times and stays
+  in the network meanwhile. A beacon that would put the superframe later
+  than the limit is refused, and one that puts it earlier is always
+  followed. After two refused beacons in a row the node joins again
+  (`kBeaconsTooLate`). A member joins again after a change of manager.
+- `Validate()` refuses a network key on a node that sleeps unless its sleep
+  clock is good enough for the timing renewal: at most 41 ppm with the
+  default largest superframe (a 32 kHz crystal).
+- `Validate()` refuses a network key together with a guard time below
+  50 ms. The first beacon after a join looks late by about twice the
+  latency of a frame between the task and the radio and is followed only
+  within one guard time. The radio gives a lower bound of that latency
+  for its modulation (11 ms at SF10 and 125 kHz, where boards showed
+  17 ms) and the protocol takes it off the tick of every received frame.
+  `LORAMESHER_TX_START_LATENCY_COMP_MS` and
+  `LORAMESHER_RX_REPORT_LATENCY_COMP_MS` set fixed numbers for a board
+  that was measured.
+- Members whose timing renewal falls due in the same superframe no longer
+  repeat an unanswered request in the same slot every time: each waits
+  four to seven superframes, a number of its own each time.
+- Members that joined together no longer send the first request of a timing
+  renewal in the same discovery slot. From half of the budget on a member
+  asks in the superframe that is its turn, one in every 16, chosen by its
+  control slot index. Turns need a budget of about 64 superframes or more.
+  A member with a shorter budget, or one that deep-sleeps, asks at three
+  quarters of the budget as before.
+- The mode is new. It has run in host tests and for three hours on 16
+  boards with one radio and one modulation (SX1276, SF10, 125 kHz). It is
+  not yet recommended for field use.
+- A node in the mode that gets to its data or control slot later than the
+  guard time plus 100 ms keeps the frame for its next slot
+  (`tx_late_start`), because a receiver would refuse it.
+- A node that looks for a network and gets no answer from one network
+  while it hears another asks the other next. Up to 4 networks are paused
+  in this way.
+- With a network key the packet size is at least 33 bytes, the sync beacon
+  of the mode. `LONG_RANGE` uses 33 bytes at SF11 and SF12 (31 and 30
+  without a key) and its slot is longer for it.
+- A node that was given a network key never runs without tags: when the
+  mode cannot start, `Start()` returns the error. `Builder::Build()` logs
+  the reason and returns `nullptr` for a configuration of the mode that is
+  not valid. This holds for every protocol setting: a value out of range
+  (a duty cycle limit of 0, for one) no longer throws
+  `std::invalid_argument` from the builder or from
+  `Config::setProtocolConfig()`. `Build()` logs what `Validate()` says and
+  returns `nullptr`. Pin and radio settings no longer throw either, see
+  "The library no longer throws" under BREAKING.
+- The security record of the mode is written in sleep slots ahead of its
+  use where possible. A store without a record starts at a random boot
+  number, and a network that such a node creates at a random term.
+- `GetSecurityStats()` has counters for a first run on hardware, among them
+  `late_beacon_rejoins`, `timing_renewals_asked`, `rx_late_start`,
+  `tx_late_start`,
+  `deferred_writes`, `timing_drift_us` and `seal_task_stack_free`.
+- The code of authenticated mode is part of every build.
+  `LORAMESHER_ENABLE_AUTHENTICATED_MODE=0` leaves it out and saves about
+  37 kB of flash. In such a build `withNetworkKey()` and `setNetworkKey()`
+  do not compile, and the error names the flag.
+- Resume snapshots of a node in authenticated mode use format version 7
+  and are 39 bytes longer. Snapshots of a node with the mode off stay at
+  version 6.
+- `tools/lm_trace.py`: per-packet timeline, data flows and link table from
+  the log captures of several nodes.
+- `log_analyzer.html` reads the new packet fields and names the
+  `DATA_BROADCAST`, `DATA_RELIABLE` and `DATA_GROUP` frames.
+- `LoRaMeshProtocol::GetDataSlotsHeldBack()`: data TX slots a member left
+  unused because the layout was in motion and the beacon of the superframe
+  did not arrive.
+- `NetworkService::GetControlSlotRejoins()`: times a member joined again
+  because the announced control band ended before its control slot.
+- Routing log lines at INFO, on by default at that level: `RT_TX` and `RT_RX`
+  describe every routing frame sent or received. `RT_TX` lists every entry.
+  `RT_RX` lists the entries that changed the table or were refused, with what
+  the receiver did with each, and every entry at DEBUG. `RT_TABLE` is the
+  routing table, written
+  when its routes change and every 5 minutes. `NM_COUNTS` is written by the
+  manager when the counts of its sync beacon change. They are written after
+  the radio call and allocate nothing. `LORAMESHER_LOG_ROUTING=0` compiles
+  them out, `LoRaMeshProtocolConfig::setRoutingLog(false)` turns them off for
+  a node, and `setRoutingLogTableIntervalMs()` sets the dump interval. Format
+  and cost are in `docs/ROUTING_LOG.md`.
+- `PKT_TX` and `PKT_RX` end with `off` (milliseconds into the slot) and
+  `fid`, a 16-bit identifier computed from the frame bytes on air. The
+  sender and every receiver of one transmission write the same `fid`, so the
+  lines of several captures pair without comparing clocks. Nothing is added
+  to the frame.
 
 ### Fixed
 - A reliable message whose 8-bit sequence came round is no longer
@@ -277,6 +607,9 @@ Other changes:
   copy can still arrive. A sender that uses 256 numbers faster than that is
   not covered. The cache takes 256 bytes (was 128) and a resume snapshot up
   to 128 bytes more. No frame changes. See `PROTOCOL_SPEC.md` 3.2.6.
+- A DATA, DATA_BROADCAST, JOIN_REQUEST or JOIN_RESPONSE message parsed from a
+  byte vector with more payload than a frame can carry is refused. It used to
+  be accepted, and `ToBaseMessage()` then wrote past its buffer.
 - A sync beacon announcing a slot duration of 0 ms is discarded. It used to
   stop the node with a division by zero (#162).
 - A node no longer advertises the reception quality measured by a neighbour,
@@ -301,6 +634,11 @@ Other changes:
 - A manager answers only join requests addressed to it, a node that left the
   manager role no longer answers them, and a joiner accepts a join response
   only from the manager it is joining (#171).
+- A manager that hears a sponsored join request on its first hop leaves it
+  to the sponsor and answers the copy the sponsor sends on. It used to answer
+  the first copy in the discovery slot in which the sponsor was sending its
+  forward, so the sponsor missed the answer and the node did not join until
+  it chose the manager as sponsor.
 - A manager no longer admits a node for which no control slot index is left
   (#174).
 - A repeated join request, a re-join and a pending join are each counted once
@@ -353,8 +691,182 @@ Other changes:
 - A `NETWORK_MANAGER` role node no longer serves, as manager, the slot 0
   transition its discovery superframe had queued at `Start()`. Queued slot
   transitions of a superframe that was restarted are dropped (#189).
+- A member that missed the sync beacon of a layout change (a node joined,
+  the depth or the superframe length changed) kept the old layout and sent
+  its data in slots of other nodes, in both data band orders. While the
+  layout is in motion a member now uses its data slots only in a
+  superframe whose sync beacon it received. The layout is in motion from a
+  beacon that changes it, or from a join heard on air, until two beacons
+  have confirmed it. A member whose layout is settled sends data without
+  the beacon as before, so beacon loss in a network that does not change
+  costs no data slot.
+- Five places kept comparing an old tick count after 2^31 ms (24.86 days)
+  and read it the wrong way round:
+  - A member that relayed a join held sleep off again from 24.86 to 49.7
+    days after that join, when the joiner was no longer in its routing
+    table. The hold is now forgotten at the first superframe start after it
+    ends.
+  - A `NODE_ONLY` node ignored the beacons of a network it had paused
+    joining when that network came back more than 24.86 days later. The
+    pause is now forgotten once it is over.
+  - Of two neighbours with the same control slot index the one heard before
+    a wrap of the counter was taken as the last heard, and got the data RX
+    slots.
+  - The duty cycle ledger kept its old airtime, and
+    `GetTimeUntilAvailableMs()` did not count down, after more than 24.86
+    days without a transmission or a query.
+  - A superframe start announced right after a wrap for slot 1 or later was
+    adopted even when it lay more than one superframe ahead.
+- A sync beacon received at tick count 0 counts as received. The value 0
+  used to mean "no beacon yet".
+- Two members whose election claims left in the same subslot both became
+  manager of the network and stayed so: with the superframe phase of the
+  lost network each sent its beacon while the other sent its own. A node
+  that becomes manager through an election sends its first beacon and then
+  listens in the beacon slot in half of its next 32 superframes, in turns
+  given by its address bits. Two managers elected together hear each other
+  within 2 superframes per address bit up to the lowest bit in which they
+  differ, and the one with the higher address yields and joins the other.
+  During those 32
+  superframes the members of the new manager receive every second beacon
+  on average and never miss more than two in a row. A beacon that
+  announces another superframe layout is always sent.
+- **A member that came under another manager of its network kept its control
+  slot index.** After a split, two managers of one network id hand out the
+  same indices. When one of them yielded, its members followed the other
+  manager without joining it, so two nodes could send in the same control
+  and data slots for as long as both stayed in the network. A member that
+  hears its network under another manager now gives back its index, sends
+  no control or data frame, and joins that manager. It does not move to a
+  manager with a higher address while its own is still heard, because that
+  is the one that yields. The first join request waits up to
+  `ceil(node_count / 3)` superframes (8 at most) so the members of one
+  manager do not all ask in the same superframe. New log line at WARNING:
+  `Network 0x.... is now managed by 0x.... (was 0x....): giving back control
+  slot index N and joining it`. `NetworkService::GetManagerChanges()` counts
+  these events.
+- **A node that took a member as sponsor while the manager was in its range
+  could not join in that round.** The manager heard the request directly and
+  answered the sponsor in the same discovery slot in which the sponsor
+  relayed the request, so neither heard the other, and the joiner dropped
+  the answer it did hear because it was addressed to the sponsor. This
+  repeated until the join timeout of 13 superframes. Now a joiner that
+  hears the manager asks it directly, the manager answers only the relayed
+  copy of a sponsored request, and a joiner takes a join response whose
+  target is its own address whatever the destination.
+- The log line of the join start printed a timeout computed from the
+  discovery superframe. `Join timeout: N ms (13 superframes)` is printed
+  after the node has taken the superframe of the network.
+- A node named as sponsor that is not in the network logs
+  `Not relaying join request` and no longer logs that it acts as sponsor.
+- **The superframe changed size in a network whose topology did not
+  change.** The Network Manager announced the largest hop count of its
+  routing table as the depth at every superframe start, and the depth sets
+  the sync band and the superframe length. A route that climbed while a
+  node was out of reach, a route that moved between two hop counts and a
+  route that expired and came back each changed the layout for every
+  member, and a member that missed the beacon of the change sent in slots
+  of the old layout. The manager now counts a node that is farther away
+  after it stayed farther for one route timeout (4 to 32 superframes), does
+  not count the entry of a manager that is gone, and announces a shallower
+  depth after 8 superframes. A new node and a node that comes closer count
+  at once. In a 16-node host run with frame loss the superframe changed
+  size 0.6 times an hour (was 3.3).
+- **A join response could travel in a circle.** A join response is relayed
+  hop by hop along each node's own route to the sponsor and has no hop
+  limit. A relay whose route to the sponsor led back to the Network Manager
+  returned the answer, the manager relayed its own answer again, and the
+  frame was sent in every discovery slot, over the frames of other nodes.
+  A node now drops a join response that it sent itself
+  (`Not relaying own join response`), and relays the answer for one joiner
+  once per superframe.
+- **Routes to a node could form a ring.** A node chose between a direct
+  link and a longer path by a cost of hop count over link quality, and an
+  inactive route came back on the word of any neighbour. Around a node that
+  only one other node hears, over a poor link, the neighbours advertised
+  back the route they had learned from that one node, it took their path
+  as the better one, and frames for the far node went round the ring. The
+  hop count of the route moved between 1 and 5, and with it the depth of
+  the network and the superframe length. A node now takes a route from a
+  routing table message only if it is feasible (PROTOCOL_SPEC Section 4.2):
+  not longer than the shortest path the node has held, or measured by the
+  advertising neighbour itself, or longer, after the node has had no route
+  for 1.5 route timeouts. A node without a route that refuses an offered
+  one logs `No route to 0x....: N hops offered by 0x...., N held, waited N
+  of N s`, at most once a minute.
+- A member could stay joined without a slot to send in. The manager sized
+  the control band by the highest control slot index in its routing table.
+  When the routing entry of the member with the highest index timed out,
+  the band lost that slot, and the member kept its index and stayed silent.
+  The manager now holds the control slot index of a node whose routing entry
+  timed out for one more node timeout. The band keeps the slot, so a member
+  that is still there sends in it and is learned again, and no other node
+  gets the index meanwhile. The slot is freed at the end of the hold,
+  at the next superframe start.
+- A member whose control slot index is at or above the control slot count of
+  three sync beacons in a row gives the index back and joins again. It got
+  no slot and did nothing about it.
+- Routes timed out too early in a network with gateways whose routing table
+  does not fit one frame. Entries of nodes with a capability are sent in
+  every routing table frame, and the other entries rotate through the places
+  that are left. Route aging and the one-way link check counted a rotation
+  as if every place rotated. At SF10 (3 entries per frame) with 15
+  destinations the rotation was counted as 5 frames and really took 7 with
+  one gateway, 13 with two and 12 with three, so with two or three gateways
+  a route was repeated about once per route timeout and one lost frame made
+  it time out. The rotation is now counted as the frames are laid out. With
+  three gateways among 16 nodes at SF10 the route timeout is 23 minutes
+  (was 9.7) and a node is removed after 25 minutes (was 11.7).
+- A node could hold a route to the Network Manager through a neighbour that
+  had lost its own route, for as long as it heard a sync beacon from anyone.
+  Every forwarded sync beacon refreshed the route, whichever neighbour sent
+  it, so the route never timed out, the node never took the route another
+  neighbour offered, and the neighbour behind it was left without any route
+  to the manager. A forwarded beacon now refreshes the route only when the
+  next hop of that route sent it, from no farther away than the route says.
+  A beacon heard straight from the manager no longer refreshes a route that
+  goes through another node. In a ring of six that loses the link next to
+  the manager, the node behind the cut link now gets its route the long way
+  round after 23 to 27 superframes. Before it had none after 150.
+- A member without an active route to the Network Manager counted itself in
+  the wrong sync band layer. It took the hop count of its inactive route, or
+  1 when it had no entry of the manager, so it listened for the sync beacon
+  in the wrong slot and forwarded it in the slot of another layer. A member
+  that had just joined through a sponsor two hops out forwarded with the
+  first layer until it learned a route. A member that lost its route and
+  now hears the beacon from farther out heard it only through the widened
+  listening after two missed beacons. Such a member now takes the hop count
+  of the sync beacon it follows plus one.
+- **A member that joined and missed the next sync beacon stays in the
+  network.** Its own join can lengthen the superframe, and it learns the new
+  length only from a beacon. With the old length its sync slots drift away
+  from the beacon, so it went to fault recovery after five superframes and
+  joined again. It now listens in every slot it would sleep in from the
+  first missed beacon until a beacon arrives. Any other member does the same
+  after three missed beacons (`kListenEverywhereThreshold`), two superframes
+  before fault recovery. A member that widened its listening rebuilds its
+  slot table at the next beacon, so it sleeps again in its unused slots
+  (the sync slots it listened in stayed awake until another rebuild).
+
+### Removed
+- **The disabled network merge code.** `kNetworkMergeEnabled` was `false`
+  since 2.0.0, so the code behind it never ran: a manager that heard the
+  beacon of another network would have answered with an NM_CLAIM
+  (`HandleForeignBeacon()`). The flag, that function, the two merge tests and
+  two more tests that needed a merge are gone, and so are
+  `docs/network_merge_design.md`, `docs/todo_network_merge.md` and
+  `todos/nm_merge_role_priority_yield.md`. Behaviour on the air is unchanged:
+  two networks in range stay separate, as before. `PROTOCOL_SPEC.md` §6.1.3
+  says so and describes how to make one network out of two. The debug line
+  of a manager that hears another network now reads `Ignoring SYNC_BEACON of
+  network 0x.... (ours: 0x....): separate networks stay separate`.
 
 ### Performance
+- A running node allocates less from the heap also without the message
+  pool: 21 allocations per node and superframe in the host test of a
+  five-node line with traffic (was 35). A `Result` with one error code holds
+  it inline, the forwarding path builds the frame in place, and the routing
+  table copies, routing slices and the delivery buffer reuse their memory.
 - The handler of a slot transition reads the entry of the current slot from
   its position in the slot table. It used to walk the whole table at every
   slot.

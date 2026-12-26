@@ -10,11 +10,26 @@ summary, see [CHANGELOG.md](CHANGELOG.md).
 
 ## 2.0.0 → 3.0.0
 
-> **Network upgrade is all-or-nothing.** The sync beacon grows from 20 to 21
-> bytes (`total_slots` is a 16-bit field). A 2.0.0 node does not reject the
-> new beacon, it misreads it, so 2.0.0 and 3.0.0 nodes cannot share a network.
-> Flash every node in one window.
+> **Network upgrade is all-or-nothing.** The sync beacon has a new type
+> (`0x41`, was `0x46`) and a new layout of 21 bytes with a wire version, layout
+> flags and a hash of the slot configuration. A 2.0.0 node does not handle the
+> new type, so it never sees a 3.0.0 network. A 3.0.0 node refuses the old
+> beacon and reports the network with reason `kLegacyFormat`. 2.0.0 and 3.0.0
+> nodes cannot share a network. Flash every node in one window.
+>
+> The same holds for the network key. A node with a key and a node without
+> one do not read each other's frames, and neither do two nodes with
+> different keys. Give the key to every node of a network in the same window.
 
+- `max_hops` is at most 15 (was 16). `Validate()` refuses 16.
+- Every node of a network must use the same `default_data_slots`,
+  `max_data_slots`, `max_network_nodes`, `discovery_slots_per_hop` and
+  `min_superframe_slots`. A node with another value refuses the network and
+  reports it through `SetIncompatibleNetworkCallback()` with reason
+  `kConfigHash`. Set the callback while you update a network: it names the
+  network a node does not join and why.
+- The data band order (`setDataBandOrder()`) is taken from the manager. A
+  member needs no setting.
 - Application code that uses `LoraMesher` and `LoRaMeshProtocolConfig` keeps
   compiling. Code that fills `INetworkService::NetworkConfig` directly sets
   the slot limits through its `slots` member (`cfg.slots.max_network_nodes`).
@@ -61,8 +76,84 @@ summary, see [CHANGELOG.md](CHANGELOG.md).
 - An application `IStateStore` can override `Capacity()` to report its size.
   With deep sleep enabled, `Configure` then warns when the configured limits
   allow a saved state that does not fit. The default reports no limit.
+- The library no longer throws. `Builder::Build()` returns `nullptr` for an
+  invalid configuration (it threw `std::invalid_argument`), so test the
+  pointer: `if (!mesher) { /* the log names the reason */ }`.
+  `Builder::Validate()` returns the reason as a `Result` without building.
+  Remove `try` and `catch` blocks around configuration setters: a setter
+  stores the value, and `IsValid()`, `Validate()` or `Build()` report a value
+  out of range. A setter used to keep the old value when it refused the new
+  one, so code that probed a value with a setter now has to call `IsValid()`
+  after it. `ProtocolConfig::getLoRaMeshConfig()` no longer throws
+  `std::bad_cast`, use `tryGetLoRaMeshConfig()` to test the type. On ESP32
+  the library sources are compiled with `-fno-exceptions`, so an exception
+  that leaves one of your callbacks ends the program. Catch it inside the
+  callback, or add `-DLORAMESHER_KEEP_EXCEPTIONS` to `build_flags`. See the
+  README section "Building without C++ exceptions".
 - The upgrade window also covers the reliable prefix: a 2.0.0 node misreads
   a 3.0.0 reliable message, as it misreads the beacon.
+
+### Authenticated mode
+
+Authenticated mode is new and changes nothing for a node without a network
+key. It has run in host tests and on 16 boards with one radio and one
+modulation, and is not yet recommended for field use. To try it:
+
+- Call `withNetworkKey()` with the same 16-byte key on every node of the
+  network, and flash them in one window. A node with a key and a node
+  without one ignore each other, so a network cannot be moved node by node.
+- On a platform other than ESP32, pass a store for the 20-byte record of the
+  mode with `withSecurityStore()`.
+- The largest payload is 4 bytes smaller. Read it with
+  `GetMaxDataPayloadSize()`. The sync beacon is 33 bytes (21 without a
+  key), and a `max_packet_size` below 33 is raised to 33.
+- Check the result of `Build()` and of `Start()`. With a key, a
+  configuration that is not valid gives `nullptr` from `Build()`, and a
+  mode that cannot start gives an error from `Start()`. The node does not
+  fall back to frames without tags. A protocol setting out of range no
+  longer throws `std::invalid_argument` from the builder, with or without
+  a key: `Build()` logs the reason and returns `nullptr`. Code that caught
+  the exception has to test the pointer.
+- Do not erase the NVS of a node and keep its key. The record of the terms
+  and join challenges it used is lost with the erase. Install a new key on
+  all nodes after an erase, and use one key per network.
+- A node that sleeps needs a sleep clock of at most 41 ppm (a 32 kHz
+  crystal) with the default largest superframe. `Validate()` says so
+  otherwise.
+- Keep the guard time at the default of 50 ms or above. `Validate()`
+  refuses a network key with a shorter one, because the timing of the mode
+  has to absorb the latency of the radio.
+- Every member joins again after a change of network manager, and a member
+  whose beacons arrive later than its timing limit twice in a row joins
+  again too. Watch `GetSecurityStats().late_beacon_rejoins` and
+  `timing_rejoins` during your first runs on hardware.
+- The code of the mode adds about 37 kB of flash to every build. A product
+  that will never use a key can leave it out with
+  `-DLORAMESHER_ENABLE_AUTHENTICATED_MODE=0`.
+- With a key every frame is encrypted as well as tagged. There is no
+  setting for it and no extra byte on the air. A build of this branch from
+  before the encryption (frames with a tag and readable content, type
+  bytes 0x91, 0xC1 and so on) and a build with it (0x99, 0xC9) do not work
+  together, also with the same key: each refuses the frames of the other
+  by their type byte and counts them in `rx_malformed`, no node of one
+  sees the beacons of the other, and they form two networks on one
+  channel. Flash every node of a network in one window. The key and the
+  stored record stay as they are.
+- A tool that reads frames off the air sees only the type byte, the size
+  byte and the tag. The README says how to decode a frame with the key.
+  `PKT_TX` and `PKT_RX` lines in the log of a node keep the real
+  addresses. Their type byte has bits 7 and 3 set (0x99 for `DATA`). A
+  frame that is refused before it is decrypted is logged as
+  `PKT_RX_REFUSED` with its type, its size and a word for the reason. A
+  node with a key writes `PKT_RX` only for frames it opened, so a tool
+  that counts these lines counts fewer frames than without a key.
+- A join answer that does not verify with the challenge of the node that
+  waits for one is counted in `join_other_answers` and no longer in
+  `rx_auth_failed`, because its destination is encrypted.
+- The mode does not hide data from a node that holds the key, does not
+  stop such a node, and does not help against jamming or traffic analysis.
+  An application that needs data hidden between two nodes encrypts its own
+  payload. The README lists the limits.
 
 See [CHANGELOG.md](CHANGELOG.md) for the full list of changes.
 
@@ -123,16 +214,16 @@ auto table = mesher->GetSlotTable();        // OK: owns the snapshot
 
 ### Network Manager merge
 
-1.x merged two independently formed networks when they came into range. In
-2.0.0 cross-network merge is disabled: a node that already belongs to a network
-ignores another network's beacons. Configure one node as `NETWORK_MANAGER` and
-every other node as `NODE_ONLY` (see *Deployment Tips* in the README) so a
-deployment forms a single network.
+1.x merged two independently formed networks when they came into range. From
+2.0.0 on two networks stay separate: a node that already belongs to a network
+ignores another network's beacons. 3.0.0 removes the unused merge code.
+Configure one node as `NETWORK_MANAGER` and every other node as `NODE_ONLY`
+(see *Deployment Tips* in the README) so a deployment forms a single network.
+`PROTOCOL_SPEC.md` §6.1.3 says how to make one network out of two.
 
-Do not use `NodeRole::AUTO` until network merge is implemented. It remains the
-default for compatibility, but losing the Network Manager can split an `AUTO`
-mesh into networks that never merge again; `Start()` logs a warning when the
-role is `AUTO`.
+Do not use `NodeRole::AUTO`. It remains the default for compatibility, but
+losing the Network Manager can split an `AUTO` mesh into networks that stay
+separate. `Start()` logs a warning when the role is `AUTO`.
 
 ### Restarting with `Stop()` / `Start()`
 
@@ -248,6 +339,10 @@ void setupLoraMesher() {
         .withRadioConfig(radio)
         .withLoRaMeshProtocol(protocol)
         .Build();
+    if (!mesher) {
+        Serial.printf("LoraMesher was not built: configuration refused\n");
+        return;
+    }
 
     if (Result r = mesher->Start(); !r) {
         Serial.printf("Start failed: %s\n", r.GetErrorMessage().c_str());

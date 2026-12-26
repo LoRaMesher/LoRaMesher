@@ -220,6 +220,19 @@ TEST_F(SuperframeTickWrapTest, SynchronizeWithAdoptsAFutureStartNearTheWrap) {
     EXPECT_EQ(service_->GetSlotStartTime(0), now);
 }
 
+TEST_F(SuperframeTickWrapTest,
+       SynchronizeWithRefusesAFarFutureStartRightAfterTheWrap) {
+    // 2 s before the wrap a start 2.5 superframes ahead is announced for
+    // slot 7. Its tick value, 500, is lower than the 700 ms that slot 7 lies
+    // into a superframe.
+    const uint32_t now = BeforeWrap(2000);
+    MoveClockTo(now);
+
+    ASSERT_TRUE(service_->SynchronizeWith(500, 7));
+    EXPECT_EQ(service_->GetSlotStartTime(0), now)
+        << "a start further ahead than one superframe was adopted";
+}
+
 }  // namespace test
 }  // namespace lora_mesh
 }  // namespace protocols

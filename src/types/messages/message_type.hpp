@@ -48,13 +48,16 @@ enum class MessageType : uint8_t {
     ROUTE_TABLE = 0x32,  ///< 0011 0010: Routing table update
 
     // System messages (0x4x)
-    SYNC = 0x41,             ///< 0100 0001: Synchronization packet
+    SYNC = 0x41,             ///< 0100 0001: Multi-hop sync beacon
+    SYNC_BEACON = SYNC,      ///< Sync beacon with version, flags and hash
     JOIN_REQUEST = 0x42,     ///< 0100 0010: Request to join network
     JOIN_RESPONSE = 0x43,    ///< 0100 0011: Response to join request
     SLOT_REQUEST = 0x44,     ///< 0100 0100: Request for slot allocation
     SLOT_ALLOCATION = 0x45,  ///< 0100 0101: Slot allocation response
-    SYNC_BEACON = 0x46,      ///< 0100 0110: Multi-hop sync beacon
-    NM_CLAIM = 0x47,         ///< 0100 0111: Network Manager election claim
+    /// 0100 0110: Sync beacon of release 2.0.0. Never sent. A node that
+    /// receives it reports the network as incompatible.
+    SYNC_BEACON_LEGACY = 0x46,
+    NM_CLAIM = 0x47,  ///< 0100 0111: Network Manager election claim
 };
 
 /**
@@ -131,6 +134,19 @@ inline bool IsSystemMessage(MessageType type) {
 inline MessageType CreateType(MessageType main_type, MessageType subtype) {
     return static_cast<MessageType>((static_cast<uint8_t>(main_type) & 0xF0) |
                                     (static_cast<uint8_t>(subtype) & 0x0F));
+}
+
+/// Bit of the type byte that marks a frame with an authentication tag
+constexpr uint8_t kProtectedTypeBit = 0x80;
+/// Bit of a protected type byte that says the frame is encrypted. It is
+/// bit 3 of the subtype, so a type with a subtype of 8 to 15 cannot have a
+/// protected form: its plain type could not be told from the encrypted
+/// form of the type 8 below it.
+constexpr uint8_t kEncryptedTypeBit = 0x08;
+
+/// Whether a type byte belongs to a frame with an authentication tag
+constexpr bool IsProtectedType(uint8_t raw_type) {
+    return (raw_type & kProtectedTypeBit) != 0;
 }
 
 /**

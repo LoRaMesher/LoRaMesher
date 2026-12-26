@@ -22,7 +22,7 @@ A C++20 mesh networking library for LoRa nodes, built on a TDMA-based distance-v
 
 You can join LoRaMesher's and LoRaChat's developers and users on **[Discord](https://discord.gg/c45FbC6qg8)**.
 
-> **Upgrading?** 3.0.0 changes the sync beacon and 2.0.0 changes the wire format (flash every node together) and 1.0.0 was a full rewrite of 0.0.x — see [MIGRATION.md](MIGRATION.md) for the upgrade paths. Per-version changes live in [CHANGELOG.md](CHANGELOG.md); the wire protocol is documented in [PROTOCOL_SPEC.md](PROTOCOL_SPEC.md).
+> **Upgrading?** A whole network upgrades together. A 2.x node cannot read the frames of 3.0.0 and a 3.0.0 node refuses the beacon of 2.x, so flash every node in one window. A network with a key and a node without that key do not read each other either. 2.0.0 changed the wire format too, and 1.0.0 was a full rewrite of 0.0.x. See [MIGRATION.md](MIGRATION.md) for the upgrade paths. Per-version changes live in [CHANGELOG.md](CHANGELOG.md); the wire protocol is documented in [PROTOCOL_SPEC.md](PROTOCOL_SPEC.md).
 
 ---
 
@@ -41,6 +41,7 @@ You can join LoRaMesher's and LoRaChat's developers and users on **[Discord](htt
   - [Diagnostics & Advanced](#diagnostics--advanced)
   - [Deployment Tips](#deployment-tips)
 - [Configuration](#configuration)
+  - [Building without C++ exceptions](#building-without-c-exceptions)
   - [Network presets](#network-presets)
 - [Testing & Analysis](#testing--analysis)
   - [PlatformIO (recommended)](#platformio-recommended)
@@ -50,6 +51,7 @@ You can join LoRaMesher's and LoRaChat's developers and users on **[Discord](htt
   - [Coverage](#profiling--code-coverage-llvm)
   - [XRay Profiling](#function-profiling-llvm-xray)
   - [Static Analysis](#static-analysis-clang-tidy)
+  - [CI Gates](#ci-gates)
   - [Network Stress Test](#network-stress-test)
 - [Contributing](#contributing)
 - [Protocol Design](#protocol-design)
@@ -70,6 +72,7 @@ You can join LoRaMesher's and LoRaChat's developers and users on **[Discord](htt
 - **Multi-module support** — SX1262, SX1268, SX1276, SX1278, SX1280 via RadioLib
 - **Desktop simulation** — full native test environment with hardware mocks, no hardware required
 - **Broadcast messaging** — TTL-based flooding with per-node de-duplication
+- **Authenticated mode** (on when you set a network key) — a 4-byte authentication tag on every frame and every frame encrypted, made with a network key. Every node with the key reads everything: see [its limits](#authenticated-mode)
 - **Memory-safe** — tested under ASAN, UBSAN, and TSAN; no heap allocations per packet on ESP32
 - **LLVM coverage** — instrumented test environment with `llvm-cov` HTML/text reports
 
@@ -140,6 +143,11 @@ std::unique_ptr<LoraMesher> mesher = LoraMesher::Builder()
     .withRadioConfig(radio)
     .withLoRaMeshProtocol(protocol)
     .Build();
+if (!mesher) {
+    // Invalid configuration: the log names each value out of range,
+    // and Builder::Validate() returns the same text as a Result
+    return;
+}
 
 Result r = mesher->Start();
 if (!r) {
@@ -147,7 +155,7 @@ if (!r) {
 }
 ```
 
-`Start()` is `[[nodiscard]] Result`; always check it. `Stop()` parks the library's tasks, puts the radio to sleep and discards the network state, queued messages and pending reliable deliveries. Calling `Start()` again restarts the node, which then rediscovers and rejoins a network from scratch — unless `SaveState()` stored a snapshot before `Stop()`, which `Start()` restores (see [Restarts](#restarts-ota-updates-and-deep-sleep)). Both calls are idempotent.
+`Build()` returns `nullptr` for an invalid configuration and `Start()` is `[[nodiscard]] Result`; always check both. The library does not throw. `Stop()` parks the library's tasks, puts the radio to sleep and discards the network state, queued messages and pending reliable deliveries. Calling `Start()` again restarts the node, which then rediscovers and rejoins a network from scratch — unless `SaveState()` stored a snapshot before `Stop()`, which `Start()` restores (see [Restarts](#restarts-ota-updates-and-deep-sleep)). Both calls are idempotent.
 
 **Common board presets:**
 
@@ -351,6 +359,7 @@ auto mesher = LoraMesher::Builder()
     // (flash) also survives a firmware update and power loss
     .withStateStore(std::make_shared<storage::NvsStateStore>())
     .Build();
+if (!mesher) return;  // a setting was refused, see the log
 mesher->Start();  // restores and erases the snapshot, if any
 
 // Before an OTA reboot or deep sleep:
@@ -392,6 +401,7 @@ auto mesher = LoraMesher::Builder()
     .withStateStore(std::make_shared<storage::RtcStateStore>())
     .withDeepSleep()  // or withDeepSleep(policy) to tune it
     .Build();
+if (!mesher) return;  // a setting was refused, see the log
 mesher->Start();  // after a deep sleep: resumes the membership
 ```
 
@@ -536,6 +546,7 @@ auto mesher = LoraMesher::Builder()
     .withLoRaMeshProtocol(mesh_config)
     .withDutyCycleLimit(0.10f)            // window stays one hour
     .Build();
+if (!mesher) return;  // a setting was refused, see the log
 ```
 
 What it does and does not do:
@@ -547,13 +558,79 @@ What it does and does not do:
 
 See `PROTOCOL_SPEC.md` §9.5.
 
+**Message pool (no heap use while the node runs)**
+
+The node allocates the storage for every received, queued and forwarded frame once, at `Start()`, and takes nothing from the heap for frames while it runs. This message pool is on by default.
+
+```cpp
+LoRaMeshProtocolConfig mesh_config;
+// Optional: back to one heap allocation per frame, as before the pool.
+// This path is kept for one release and is planned to be removed.
+// mesh_config.setMessagePoolEnabled(false);
+// Optional: number of message blocks. 0 (default) sizes the pool so that
+// the receive queue and the transmit queues can all be full at once (56).
+// mesh_config.setMessagePoolBlocks(32);
+
+// Later, from the application:
+MessagePoolStats pool = mesher->GetLoRaMeshProtocol()->GetMessagePoolStats();
+// pool.messages.capacity         blocks in the pool
+// pool.messages.in_use           blocks in use now
+// pool.messages.high_water_mark  most blocks in use at once since start
+// pool.messages.exhausted_count  frames refused because no block was free
+// pool.long_messages.*            the same for the two full-size blocks that
+//                                take frames above the node's packet limit
+// pool.events.*                  the same for radio events
+// pool.storage_bytes             bytes the pool took from the heap at start
+```
+
+What it does and does not do:
+- The frames on the air are the same with and without the pool.
+- A block holds one frame of the largest packet the node allows: `max_packet_size`, after the cap of the spreading factor. On ESP32 that is about 16.2 KB for the default 56 blocks at SF7 and SF8 (242 byte packets), 9.1 KB at SF9 (115 bytes) and 5.6 KB at SF10 to SF12 or with `setMaxPacketSize(51)`. The `Message pool: ...` line at INFO level gives the size at start.
+- A frame longer than the node's own packet limit (received from a node that allows more, for example) does not fit a message block. It takes one of two full-size blocks, which are part of the sizes above. When both are in use such a frame is dropped and counted in `long_messages.exhausted_count`. Nodes of one network should use the same `max_packet_size`.
+- When no block is free the frame is dropped and counted in `exhausted_count`. `Send()` then returns `kMemoryError`. The node never waits for a block and never takes one from the heap in its place.
+- A `high_water_mark` well under `capacity` after a long run means `setMessagePoolBlocks()` can be lowered.
+- The node also reserves its working memory at `Start()`: the copies of the routing table it works on, the routing slice it sends and the list of join requests. In host tests with the pool the library then takes nothing from the heap while a network forms, while a node joins, while a node leaves and under traffic.
+- With a network key the node copies each frame into a heap buffer to encrypt it and to decrypt it. The frame itself still comes from the pool. The host tests that count allocations run without a key.
+- Still on the heap after `Start()`: what a call of the application asks for (`GetRoutingTable()` and the other getters that return a copy, a new callback), a change of configuration, `Stop()` and a new `Start()`, and the application's own code.
+
+**Interrupt-driven transmit**
+
+The protocol task hands a frame to the radio and goes on. The radio's interrupt at the end of the frame returns the radio to receive or sleep. Before, the task waited inside the radio call until the frame had left: 453 ms for a 20-byte frame at SF10, for example.
+
+This is the default when the radio can do it. The four supported radio modules can (SX1276, SX1278, SX1262, SX1268: the interrupt line that reports a received frame also reports a sent one). A radio that cannot, such as a custom `IRadio` without `StartSend()`, keeps the blocking transmit without any setting.
+
+```cpp
+LoRaMeshProtocolConfig mesh_config;
+// Optional: force one mode whatever the radio reports
+// mesh_config.setInterruptDrivenTransmit(false);  // always wait in the radio call
+// mesh_config.setInterruptDrivenTransmit(true);   // always interrupt driven
+// mesh_config.setTransmitModeAuto();              // the default
+
+// Later, from the application:
+bool interrupt_driven = mesher->GetLoRaMeshProtocol()->IsTransmitInterruptDriven();
+auto tx = mesher->GetLoRaMeshProtocol()->GetInterruptTransmitStats();
+// tx.started    frames handed to the radio
+// tx.completed  frames the radio reported as sent
+// tx.timed_out  frames ended by the timeout: no interrupt came
+// tx.deferred   transmit turns passed because a frame was still in the air
+```
+
+What it does and does not do:
+- The frames on the air are the same bytes. In the host tests they also leave at the same times.
+- The frame starts one guard time after the slot start, counted from the slot start. The blocking transmit waits one guard time counted from the moment the slot handler reaches the wait, so its start is later by the time the handler took.
+- If the radio raises no interrupt within the time on air plus 100 ms, the transmission is ended, counted in `timed_out`, and the radio goes back to receive or sleep.
+- A frame is never cut short. Receive or sleep asked for while a frame is in the air is applied when it has left, and a frame whose turn comes meanwhile stays queued for the node's next slot (in a slot with subslots, only when the frame in the air ends at the subslot start or later). The MCU does not enter light or deep sleep while a frame is in the air.
+- The `PKT_TX` log line has the same text. It is written right after the frame starts (the blocking transmit writes it just before).
+- The frame is not loaded into the radio ahead of the slot. See `PROTOCOL_SPEC.md` §5.7.9.
+- Not measured on hardware yet.
+
 ---
 
 ### Deployment Tips
 
 #### Use one `NETWORK_MANAGER` and `NODE_ONLY` everywhere else
 
-> **Warning — do not deploy `NodeRole::AUTO` until network merge is implemented.** With `AUTO`, losing the Network Manager starts an election, and an election (or two nodes that both time out discovery) can split the mesh into separate networks. Cross-network merge is disabled (`kNetworkMergeEnabled = false`, see `PROTOCOL_SPEC.md` §10.6.9 and `docs/todo_network_merge.md`), so those networks never merge again. `AUTO` stays the default only for compatibility, and `Start()` logs a warning when it is in effect.
+> **Warning: do not deploy `NodeRole::AUTO`.** With `AUTO`, losing the Network Manager starts an election, and an election (or two nodes that both time out discovery) can split the mesh into separate networks. Two networks in range stay separate (see `PROTOCOL_SPEC.md` §6.1.3 for how to join them). `AUTO` stays the default only for compatibility, and `Start()` logs a warning when it is in effect.
 
 Configure exactly one node as `NETWORK_MANAGER` and every other node as `NODE_ONLY`. The NM creates the network at boot and emits `SYNC_BEACON` immediately, so peers join in seconds instead of waiting ~30 s (`DEFAULT_DISCOVERY_TIMEOUT_MS`, with up to ±5 s of jitter) of discovery. A `NODE_ONLY` node never creates a network: if the NM is lost, it keeps rediscovering until the NM is back.
 
@@ -567,13 +644,14 @@ auto mesher = LoraMesher::Builder()
     .withRadioConfig(radio)
     .withLoRaMeshProtocol(protocol)
     .Build();
+if (!mesher) return;  // a setting was refused, see the log
 ```
 
 Avoid configuring two NMs in the same area — their networks stay separate for the same reason.
 
 #### Network depth
 
-A network is at most `max_hops` hops deep, 5 by default and 16 at most. The Network Manager refuses the join of a node that is further away, so that node does not become a member. For a deeper network call `protocol.setMaxHops(n)` with the same value on every node. Each extra hop adds slots to every superframe and lengthens the timeouts that scale with the depth.
+A network is at most `max_hops` hops deep, 5 by default and 15 at most. The Network Manager refuses the join of a node that is further away, so that node does not become a member. For a deeper network call `protocol.setMaxHops(n)` with the same value on every node. Each extra hop adds slots to every superframe and lengthens the timeouts that scale with the depth.
 
 **Approximate time from boot to a fully joined node** (at SF7 / BW 125 kHz with the default 10-slot, 10 s discovery-phase superframes):
 
@@ -596,6 +674,8 @@ build_flags =
     -DLORAMESHER_LOG_LEVEL=1
     ; Stack high-water-mark line of each library task, at any log level
     ; -DLORAMESHER_LOG_STACK_MONITOR=1
+    ; Leave out the routing log lines (RT_TX, RT_RX, RT_TABLE, NM_COUNTS)
+    ; -DLORAMESHER_LOG_ROUTING=0
     ; Enable extra internal debug logs (task monitoring, state transitions)
     ; -DDEBUG
     ; Disable ANSI color codes in log output (useful when saving to flash)
@@ -608,16 +688,76 @@ In the Arduino IDE with the ESP32 core, put the same flags in a `build_opt.h` fi
 
 The library logs WARNING and ERROR lines by default. Lines below `LORAMESHER_LOG_LEVEL` are not compiled in, so the default build carries no INFO or DEBUG text and spends no time on it. The examples set `-DLORAMESHER_LOG_LEVEL=1` in their `platformio.ini` to show INFO lines such as `PKT_RX` and `PKT_TX`. Use level 0 when you capture logs for analysis: the route (`RTENTRY`) and slot table (`SlotTable`) dumps are DEBUG lines.
 
+**Packet lines of a node with a network key.** The frames of such a node are encrypted on the air, so its `PKT_TX` and `PKT_RX` lines are written by the protocol from the decrypted fields. They have the same form as without a key and differ in three ways:
+
+- The type is the type byte on the air, with bits 7 and 3 set: `type=0x99` for `DATA` (0x11), `type=0xC9` for the sync beacon (0x41).
+- `PKT_RX` is written only for a frame the node opened, when the protocol handles it. A frame that is dropped earlier, for example because the receive queue was full, has no line. A tool that counts `PKT_RX` lines per node counts fewer frames than without a key.
+- A frame the node did not open has the line `PKT_RX_REFUSED type=0x.. size=.. rssi=.. snr=.. reason=..`. Its addresses are not known, because they are encrypted. A plain frame heard by a node with a key has both its `PKT_RX` line from the radio and a `PKT_RX_REFUSED` line.
+
+| `reason` | Meaning |
+|---|---|
+| `plain` | A frame without a tag |
+| `malformed` | A wrong length, an unknown type, or the layout of other firmware |
+| `not_for_node` | The last hop of a join answer that this node did not ask for, or that does not verify with its challenge. The honest answer to another node shows this way, and so does a forged one. |
+| `check_cap` | The slot had used its tag checks |
+| `gate` | Refused by time, slot, lock or mark before the tag check, or a frame that verified and whose content the mode refuses (another configuration, a timing proof that does not hold) |
+| `bad_tag` | The tag did not verify |
+
 | Flag | Default | Effect |
 |---|---|---|
 | `LORAMESHER_LOG_LEVEL` | `2` (WARNING) | Lowest level compiled in: 0 DEBUG, 1 INFO, 2 WARNING, 3 ERROR, 4 none |
 | `LORAMESHER_LOG_STACK_MONITOR` | `1` at level 0 or 1, else `0` | `1` keeps the periodic `STACK[task] total=.. free=..` line at any log level, `0` removes it |
+| `LORAMESHER_LOG_ROUTING` | `1` at level 0 or 1, else `0` | `0` leaves out the routing log lines `RT_TX`, `RT_RX`, `RT_TABLE` and `NM_COUNTS` |
 
 `LORAMESHER_LOG_STACK_MONITOR=1` is the switch for field diagnosis of stack use in a WARNING build: the line reports the stack high-water mark of each library task on ESP32 and is written at INFO level.
+
+At INFO level a node also writes what its routing frames carry and what its routing table holds: `RT_TX` lists every entry of a routing frame sent, `RT_RX` lists the entries of a frame received that changed the table or were refused, with what the node did with each one (every entry at DEBUG), `RT_TABLE` is the routing table, written when its routes change and every 5 minutes, and `NM_COUNTS` is written by the manager when the slot counts it announces change. These lines are on by default at INFO, can be longer than other log lines, and are turned off for a node with `config.setRoutingLog(false)`. Their format and cost are in [docs/ROUTING_LOG.md](docs/ROUTING_LOG.md).
+
+```
+[INFO] [0x1000] RT_TX n=2 p=1/1 to=FFFF nm=1000 v=3 ci=0 caps=00 ds=2 e=1001:1:1001:64:0:1:00,1002:2:1001:64:0:2:00
+[INFO] [0x1002] RT_RX n=2 p=1/1 from=1001 nm=1000 v=2 ci=1 caps=00 ds=2 rq=0 res=ok e=1000:1:1000:189:189:0:00:U
+[INFO] [0x1001] RT_TABLE n=2 p=1/1 why=change e=1000:1:1000:A:189:0:00:0,1002:1:1002:A:128:2:00:2
+```
+
+The library sends each log line to the serial port with one write. An application that prints from its own tasks keeps its lines whole the same way: one `Serial.printf("...\n")` or one `Serial.write()` per line with the line end inside it, or a call to `LOG_INFO()`. A line built from several `Serial.print()` calls can be cut by a line of another task.
 
 At run time `loramesher::LOG.SetLogLevel(loramesher::LogLevel::kError)` raises the level further. It cannot bring back lines that were not compiled in. A line below the run-time level returns before its text is formatted.
 
 A log line holds up to 127 characters. Every `LOG_*` call is checked by the compiler as a `printf` format, so a mismatch between a format and its arguments is a build warning.
+
+Every frame sent and every frame received has one INFO line, `PKT_TX` or `PKT_RX`, with the frame type, source, destination, next hop, sequence number, size, slot, superframe, node clock, RSSI and SNR on reception, the result, the offset in the slot and a frame identifier that is the same on the sender and on every node that heard the frame:
+
+```
+[INFO] [0x1000] PKT_TX dst=0x1002 src=0x1000 type=0x11 size=13 via=0x1001 seq=247 slot=6 sf=4 t=1033050 res=ok off=50 fid=F488
+[INFO] [0x1001] PKT_RX src=0x1000 dst=0x1002 type=0x11 size=13 rssi=-100.0 snr=0.0 via=0x1001 seq=247 slot=6 sf=4 t=1033097 res=ok off=98 fid=F488
+```
+
+The format of these and of the other lines the analysis tools read is fixed in [docs/LOG_FORMAT.md](docs/LOG_FORMAT.md). `python tools/lm_trace.py node1.log node2.log` turns the captures of several nodes into one per-packet timeline (see [tools/README.md](tools/README.md)), and `log_analyzer.html` shows them over time.
+
+### Building without C++ exceptions
+
+The library contains no `throw`, `try` or `catch` of its own, with one guarded exception: the logger shields itself from a log handler of the application that throws, and that block is compiled only when exceptions are enabled. Every error is a return value: a `Result`, an empty `std::optional` or a null pointer. So the library compiles with `-fno-exceptions`, which is the default of ESP-IDF (`CONFIG_COMPILER_CXX_EXCEPTIONS` off), and with `-fno-rtti`, which the Arduino core for ESP32 already uses.
+
+On ESP32 with PlatformIO the library compiles its own sources with `-fno-exceptions`. Nothing has to be set. Your sketch and the other libraries keep the flags of the project, so your own code can still use exceptions. The flag removes the unwind tables of the library code, about 40 kB of flash with `espressif32@8.0.0` and about 79 kB with `espressif32@6.5.0` in the simple example. To compile the library with exceptions, add this to the project:
+
+```ini
+build_flags = -DLORAMESHER_KEEP_EXCEPTIONS
+```
+
+Arduino and PlatformIO enable exceptions for the rest of the project by default. To turn them off there too:
+
+```ini
+build_flags = -fno-exceptions
+```
+
+The Arduino framework still passes `-fexceptions` before it, and the compiler follows the flag that comes last.
+
+The repository builds all three ways: `pio run -e esp32` compiles the library as a project gets it, `pio run -e esp32_exceptions` with exceptions in the library, `pio run -e esp32_no_exceptions` compiles the library, `examples/simple_example` and the Arduino core without exceptions, and `LM_ENV=test_native_no_exceptions scripts/lmtest.sh full` runs the host suites built without them (the library, the test doubles, the tests and GoogleTest).
+
+What does not change with the flag: the protocol, the frames and the public API. What you must know:
+
+- The standard library can still fail where the library uses it, mainly when memory runs out. With the message pool, which is on by default, the frames come from storage taken at `Start()`. The library still allocates after `Start()` in a few places: one buffer per frame in a network with a key, the copies that getters return, and a few `std::function` closures. With the pool turned off it allocates for every frame. With exceptions disabled a failed allocation ends in `abort()` and a restart. With exceptions enabled it is a `std::bad_alloc` that nothing in the library catches, which ends the same way. Keep free heap for the configured network size, and see [Restarts](#restarts-ota-updates-and-deep-sleep) for what a node keeps across a restart.
+- A callback of the application that throws must catch its own exceptions. An exception that leaves a callback ends the program, because the library code it would pass through has no unwind tables. This includes a log handler: the logger catches what a handler throws only in a build with `LORAMESHER_KEEP_EXCEPTIONS`.
 
 ### Network presets
 
@@ -640,6 +780,7 @@ auto mesher = LoraMesher::Builder()
     .withRadioConfig(config.radio)
     .withLoRaMeshProtocol(config.protocol)
     .Build();
+if (!mesher) return;  // a setting was refused, see the log
 ```
 
 All nodes of a network must use the same preset and the same spreading factor. `config.radio` and `config.protocol` are ordinary configurations, so any value can still be changed before `Build()`.
@@ -670,6 +811,169 @@ The figures are for 10 nodes, 3 hops deep, coding rate 4/5, and come from the co
 
 See `examples/preset_example`.
 
+### Networks a node does not join
+
+The sync beacon carries a wire version, layout flags and a hash of the slot configuration that all nodes must share. A node checks them before it transmits anything, and reports a network it does not join:
+
+```cpp
+mesher->SetIncompatibleNetworkCallback(
+    [](const wire::IncompatibleNetwork& network) {
+        // network.reason: kLegacyFormat, kSize, kWireVersion,
+        //                 kLayoutFlags or kConfigHash
+        // network.network_id, network.network_manager, network.seen, network.expected
+    });
+```
+
+- A node whose `default_data_slots`, `max_data_slots`, `max_network_nodes`, `discovery_slots_per_hop` or `min_superframe_slots` differ from the manager's refuses the network with reason `kConfigHash`.
+- A network of release 2.0.0 is reported with reason `kLegacyFormat`. Nodes of 2.0.0 and 3.0.0 do not join each other.
+- Each network is reported once. Every refused beacon is counted (`GetIncompatibleBeaconCount()`).
+- The data band order is no reason to refuse: the manager announces its `data_band_order` and every member uses the announced order, whatever it is configured with (`GetDataBandOrderInUse()`).
+- `max_hops` is limited to 15.
+- The hash catches configuration mistakes. It is not a protection against a sender that wants to deceive.
+
+The layout is in [PROTOCOL_SPEC.md](PROTOCOL_SPEC.md), Section 3.2.4.
+
+### Authenticated mode
+
+**Authenticated mode.** LoRaMesher adds an authentication tag to every frame (4 bytes, and 8 bytes on the sync beacon) and encrypts every frame when you give it a 16-byte network key, the same on every node. Nodes without the key cannot join, cannot inject frames that are accepted and cannot read what the network sends: payloads, addresses, routes and the fields of beacons and join frames are encrypted. A node that heard the beacon of the current superframe refuses a recorded frame in every later slot. The key is the only switch: a node with a key runs in the mode, a node without one runs as before. The encryption has no switch of its own and adds no byte to a frame.
+
+**What is encrypted.** Everything in every frame type but four things: the type byte, the size byte, the tag, and in a sync beacon the byte with the wire version and the layout flags. A node needs the first three before it can use the key, and the fourth to refuse another layout. Every node that holds the key decrypts every frame, so the logs of a node (`PKT_TX`, `PKT_RX`, routes, joins) read as they do without a key, with the real addresses. A frame that a node does not open is logged as `PKT_RX_REFUSED` with its type, its size and the reason (see [Logging](#logging)).
+
+**The two limits of the encryption.** It is one key for the whole network. Every node with the key, and anyone who extracts the key from one board, reads every frame, and a relay decrypts what it forwards. An application that needs its data hidden from other nodes of the network has to encrypt its payload itself. And a listener still sees the type and the length of every frame and when it is sent.
+
+> **Status: new, not yet recommended for field use.** The mode has run in host tests and for three hours on 16 boards with one radio and one modulation (SX1276, SF10, 125 kHz). The latency of a real radio between the task and the air enters its timing, and other radios and modulations have not been measured yet. Try it on your bench, keep the guard time at the default of 50 ms or above (a lower one is refused with a key), and watch the counters named below. The list of board measurements that are still open is in the pull request that added the mode.
+
+```cpp
+const security::Key128 network_key = {/* 16 bytes, the same on every node */};
+
+auto mesher = LoraMesher::Builder()
+                  .withRadioConfig(radio_config)
+                  .withLoRaMeshProtocol(mesh_config)
+                  .withNetworkKey(network_key)   // turns the mode on
+                  .Build();
+if (!mesher) {
+    // A setting was refused, for example a key with no store or a guard
+    // time below the minimum of the mode. The log line names it.
+    return;
+}
+
+mesher->SetSecurityEventCallback(
+    [](security::SecurityEvent event, uint32_t value) {
+        // kAuthFailuresNotice, kAuthFailuresWarning, kKeyChangeRecommended,
+        // kTermSpaceExhausted, kTermsConsumedFast, kPlainNetworkOnChannel,
+        // kProtectedNetworkOnChannel, kTimeJumpNeedsRejoin,
+        // kSnapshotSecurityMismatch, kSecurityRecordReplaced,
+        // kTimingBudgetRenewal, kBeaconsTooLate, kJoinChallengesExhausted,
+        // kJoinAnswersNotVerified
+        //
+        // Runs in the protocol task while a frame is handled: set a flag
+        // or post to a queue here and do the work in your own task.
+    });
+
+security::SecurityStats stats = mesher->GetSecurityStats();
+size_t max_payload = mesher->GetMaxDataPayloadSize();   // 4 bytes less than with the mode off
+```
+
+**Options.** The mode has one switch and four options. Each is there for a reason:
+
+| Option | Why it exists |
+|--------|---------------|
+| `withNetworkKey()` | The switch. With a key the mode is on, without one it is off. |
+| `withSecurityStore()` | The mode keeps a 20-byte record in flash. On ESP32 the library uses NVS by itself. Another platform has to bring its own store. |
+| `withSecurityRecordRecovery()` | A damaged record stops the node by default, because the terms it used are not known. Only the owner of the device can decide that it may go on as a member. |
+| `SetSecurityEventCallback()` | Reports what the application should act on: many failed checks, a key that should be changed, a plain network on the channel. Set it before `Start()` and keep the callback short. |
+| `LORAMESHER_ENABLE_AUTHENTICATED_MODE=0` | Leaves the code of the mode out of the build. It saves about 37 kB of flash on a product that will never use a key. |
+
+**If the mode cannot start.** A node that was given a key never runs without tags. When the mode cannot start (no store on a platform other than ESP32, a record that cannot be decoded, a failed write of the record), `Start()` returns the error and the node sends nothing. `Build()` returns `nullptr` and logs the reason when the configuration of the mode is not valid. It does not throw for it.
+
+**Building without the mode.** The code of the mode is part of every build. A node without a key makes no tag and checks none. It only looks at one bit of the frame type to drop tagged frames. To leave it out, set `LORAMESHER_ENABLE_AUTHENTICATED_MODE=0` for the whole build:
+
+- PlatformIO: add the flag to `platformio.ini`.
+
+  ```ini
+  build_flags =
+      -DLORAMESHER_ENABLE_AUTHENTICATED_MODE=0
+  ```
+
+- Arduino IDE (ESP32 core): create a file named `build_opt.h` next to your sketch with this one line.
+
+  ```
+  -DLORAMESHER_ENABLE_AUTHENTICATED_MODE=0
+  ```
+
+- ESP-IDF or CMake: add `LORAMESHER_ENABLE_AUTHENTICATED_MODE=0` to the compile definitions of the project.
+
+In a build with the flag at 0, `withNetworkKey()` and `setNetworkKey()` do not compile, and the error names the flag. So a node never runs without tags in place of the mode you asked for. `security::MemorySecurityStore` and `security::NvsSecurityStore` exist only in a build with the mode. A node built without the mode drops tagged frames at the radio.
+
+**Decoding a captured frame with the key.** A capture tool is not part of the library. Someone with the key can write one from Section 3.4.2.1 of [PROTOCOL_SPEC.md](PROTOCOL_SPEC.md):
+
+1. Derive `K_tag`, `K_seed` and `K_enc` from the network key: AES-CMAC of the key over the 4 letters `LMT1`, `LMV1` and `LME1`, each followed by a zero byte.
+2. Take the tag from the end of the frame: 8 bytes when the type byte is 0xC9 (sync beacon), 4 bytes otherwise.
+3. Build the 13-byte context. For a sync beacon it is the byte 0x02 and 12 zero bytes. For every other frame it is the domain (0x01, or 0x03 for a join answer of 25 bytes), the network id, the manager address, the network time and the slot number, all little-endian, and two zero bytes.
+4. `seed = AES-CMAC(K_seed, context ‖ type byte ‖ size byte ‖ tag)`, with byte 15 set to 0.
+5. Decrypt with AES-128 in counter mode under `K_enc`, with the seed as the first counter block: first bytes 0 to 3 of the frame, then the bytes from offset 6 (offset 7 in a sync beacon) up to the tag.
+6. Check the tag: the first 4 (or 8) bytes of `AES-CMAC(K_tag, full context ‖ decrypted frame without its tag)`. For a sync beacon the full context has the network id, the manager and the network time that step 5 gave. For a join answer of 25 bytes the 4 bytes of the challenge of the request follow the frame in the CMAC.
+
+A sync beacon decodes with the key alone and gives the network id, the manager and the network time. The slot number of another frame is the time since the start of that beacon divided by the slot duration. A wrong guess shows as a tag that does not match.
+
+**What this mode does not do.**
+
+- It does not hide data from the nodes of the network. Every node with the key reads every frame. Encrypt in your application if the content is private between two nodes.
+- It does not hide that there is traffic, or its shape. A listener without the key sees the type of every frame, its length, when it is sent and how strong the signal is. It cannot read addresses or the network id. From what it sees it can work out:
+  - the slot pattern, the superframe length and about how many nodes send,
+  - which transmitter is which: a node has the same data slot and control slot in every superframe, so a place in the superframe names a node although its address is hidden,
+  - how many routes a node has, from the length of its routing frames, and so how the network grows and shrinks,
+  - when a node joins or renews its timing, and over how many hops: join frames have their own types, and the answer is 19 bytes on each relay hop and 25 bytes on the last one,
+  - that the manager was lost, when a manager claim is on the air,
+  - which traffic is unicast, broadcast, reliable or group traffic, and which frames are acknowledgements,
+  - the route of a frame of an unusual length, by following that length from slot to slot,
+  - the wire version and the layout flags of the network, the data band order among them, from the one clear byte of a sync beacon.
+
+  An application that needs to hide the size of its data pads its payload to a fixed length.
+- Every sync beacon sent under one key, in every network that uses that key, takes its keystream from its 8-byte tag alone. Two beacons with the same tag share a keystream, and a listener then learns the XOR of the two beacons. One network of 50 nodes sends about 23 million beacons a year, and the chance of one such pair is about 1.5 in 100,000 per year. It reaches even odds at about 5.1 billion beacons under one key, which 200 such networks send in about a year. Use one key per network, not one key per product.
+- Two frames sent in the same slot of the same superframe with the same type and length can get the same keystream when their 4-byte tags are equal, a chance of 1 in 4.3 billion per such pair. A listener then learns the XOR of the two frames, and nothing about the key.
+- The serial log of a node shows the decrypted addresses and fields. Whoever reads the log of a board reads what the air hides.
+- Every node that holds the key can forge any frame of any other node, including beacons, election claims and the timing it reports in a join answer. A node with the key that misbehaves is not detected. One key protects the whole network. Whoever extracts it from one device has it for all.
+- One device cannot be removed. To exclude a device, install a new key on all the others. There is no key change over the air.
+- The tag has 4 bytes on every frame but the sync beacon. One forged frame is accepted with a chance of 1 in 4.3 billion per attempt and is good for one slot. A node checks at most 2 tags per data slot, so an attacker who transmits without pause gets 691,200 tries per day on one node with 250 ms slots. That is a chance of 1.6 in 10,000 per day and about 5.7 % per year (2.9 % with 500 ms slots, 1.5 % with 1 s slots). Such an attack fills the channel. Each node counts failed checks and reports at 1,024, at 65,536 and at 1,048,576. At the last report you should change the key. A node only counts what it hears itself.
+- The tag of the sync beacon has 8 bytes, because a forged beacon would work on every node and at any time. The chance per attempt is 1 in 18 billion billion. At 691,200 tries per day that is about 1 in 73 billion per year.
+- One beacon with a valid tag and a network time far ahead empties the network: the members leave to join again and the manager yields. It can be sent again for as long as the key is in use. Such a beacon can come from a node that holds the key, from another network that uses the same key and happens to have the same 16-bit network id, or from recordings of a manager whose flash was erased. Use one key per network and change the key after an erase.
+- Jamming and traffic analysis (when a transmitter sends and how much) are outside the protection.
+- A recorded or forged join answer for a node that waits for one is not told from the answer to another node, whose address is encrypted. It is ignored and counted in `join_other_answers`, not in `rx_auth_failed`, so the events for many failed checks do not see it. After 64 such answers under one open challenge the node raises `kJoinAnswersNotVerified` once. That is normal while many nodes join at the same time and a sign of forged answers otherwise.
+- A relay that repeats a frame inside its own slot is not prevented. In a data slot the repeat must start within twice the guard time plus 100 ms plus B after the slot start (256 ms with the default guard time). A node can take such a frame as heard directly and learn a neighbour that it does not have. A node that gets to its own slot later than the guard time plus 100 ms sends nothing in that slot and keeps the frame for its next one (`tx_late_start`).
+- A recorded frame is accepted only in the slot of its stamp as the receiver counts it, so the replay limit is how late the receiver's schedule can be made. That limit is **B = guard time + 2 × drift**. A node measures its timing when it joins: the join answer says where in its slot the sponsor heard the request and how long ago, and a recorded frame cannot fake that. Drift is 40 ppm of the time since that measurement. With the default guard time of 50 ms B is 56 ms after a join, and the node measures again before B passes the guard time plus one slot. Inside that limit, whoever keeps the true beacons away from a node can feed it recorded ones a little later each time.
+- In a network of several hops each node measures against its neighbour towards the manager, so in the worst case the limit grows with the hop count. This is tested for one hop and argued for more.
+- The latency of a frame between the tick its sender takes and the tick of the receive event enters the timing measurement. On 16 SX1276 boards at SF10 and 125 kHz it was 17 ms more than the time on air. With nothing taken off, a join puts a node earlier than its sponsor by that latency and the next beacon looks late by about twice that. The beacon is followed only within one guard time, so a link with more than 25 ms of latency at the default guard time would join again after each join. `Validate()` refuses a network key with a guard time below 50 ms for this reason. The radio gives a lower bound of its latency for its modulation (5 ms plus most of one symbol: 5 ms at SF7, 11 ms at SF10, 32 ms at SF12, all at 125 kHz), and the protocol takes it off every receive tick. The bound stays below the measured value on purpose: a frame that is taken for faster than it was makes a join answer look as if it arrived before it was sent, and such an answer is refused (`timing_proof_refused`). Only the one modulation has been measured. Each join and each renewal logs `Timing proof: schedule was N ms late`, and N is twice the latency that was left. A build that measured its board can set fixed numbers with `LORAMESHER_TX_START_LATENCY_COMP_MS` and `LORAMESHER_RX_REPORT_LATENCY_COMP_MS`. Check `late_beacon_rejoins` and `timing_proof_refused` on your hardware.
+- A node that powers up waits two superframes after joining before it exchanges data.
+- The key lives in the flash of the device. Protecting the flash is the job of the platform (flash encryption, secure boot).
+
+**Mixed networks.** A node with a key and a node without one ignore each other: neither joins the other's network and neither accepts a frame of the other. A node with a key that hears only a plain network creates its own network next to it. Each side reports the other once (`kPlainNetworkOnChannel`, `kProtectedNetworkOnChannel`). To move a network to the mode, install the key on every node.
+
+Firmware built before the encryption was added (frames with a tag and readable content) does not work with this firmware, also with the same key. Each refuses the frames of the other by their type byte and counts them in `rx_malformed`, and the two form separate networks. Flash all nodes of a network in one window.
+
+Things to know before you turn it on:
+
+- Install the same key on every node of a network. The key is the switch: a node with a key runs in the mode, a node without one runs with the mode off. There is no second setting.
+- Use each key once. A node that gets an earlier key again has no record of the terms it used under that key, so frames that were recorded under it can carry valid times again. A node that has used up its join challenges (`kJoinChallengesExhausted`, more than 8 million starts away) stays out under a new key as well, until its store is erased.
+- **Erasing the flash counts as a reason for a new key.** A node whose NVS was erased (NVS erase, full flash erase, a replaced board with the same settings) starts like a new node. Its join challenges start at a random number and a network it creates starts at a random term, so a recording of its first life is not simply valid again. The terms it used before are lost all the same, and old beacons of a manager can then be ahead in time. Install a new key on all nodes after an erase.
+- The mode uses the sync beacon with 4 more bytes of network time and an 8-byte tag: 33 bytes on the air where the plain beacon has 21. At 125 kHz that is 71.9 ms at SF7 (56.6 ms plain) and 452.6 ms at SF10 (370.7 ms plain). Of 5 subslots the sync slot keeps 3 at SF7 and 2 at SF9, where the plain beacon keeps 4 and 3.
+- The mode keeps a 20-byte record in flash: on ESP32 in NVS, namespace `loramesher`, key `sec_record`. A manager writes it when it starts a network and once per 4,096 superframes. A member writes it before its first join after a boot or a resume. Every node writes it once per 1,024 failed checks. The node does these writes in a sleep slot ahead of the need where it can, so that a flash write does not sit in a slot in which it sends or listens. The first join after a boot, a new network and a won election still write at once. On other platforms pass your own store with `withSecurityStore()`. A layout without sleep slots never writes the count of failed checks, so a restart loses what was counted since the start.
+- If the stored record cannot be decoded, the node does not start and `Start()` returns `kSecurityRecordCorrupt`. Nothing is written. With `withSecurityRecordRecovery()` the node replaces the record by one that has no term left and reports `kSecurityRecordReplaced`. It then works as a member and does not become network manager, because the terms it used before are not known. Its join challenges start from a random number. A new network key gives it a fresh record and the manager role back.
+- After two missed beacons a member is silent until it hears a beacon again. A change of network manager takes one superframe more per hop than with the mode off, and every member then joins the new manager again, because only a join answer measures the timing of another manager.
+- The manager's data band order and superframe layout win, as with the mode off. A member that misses beacons around a change of the superframe length may join again.
+- Two managers of one network settle by network time first: the one that is behind yields after two beacons of the other. At the same network time the higher address yields, as with the mode off. A beacon that is more than one superframe behind the manager's own time, such as a recorded one, makes no manager yield.
+- The slot must hold the 33-byte sync beacon of the mode. A smaller `max_packet_size` is raised to 33 by the library, which says so in the log. `Estimate()` of a preset counts the tag: the largest payload is 4 bytes smaller, and a reliable message carries 6 bytes less than that. One preset changes by itself: `LONG_RANGE` has a 31-byte packet at SF11 and a 30-byte packet at SF12. With a key the library uses 33 bytes there, which makes the slot longer by the airtime of those bytes. `Estimate()` shows the size and the slot in use.
+- The check of the state store at `Configure` counts the 39 bytes that the mode adds to a resume snapshot.
+- **Timing renewal.** A node measures its timing when it joins, and its clock drifts from then on. Between half and three quarters of 12,500 slot times (26 to 39 minutes with 250 ms slots, 1.6 to 2.3 hours with 900 ms slots) a member sends one join request with a new challenge and gets one answer of 25 bytes from a node nearer to the manager. Members that joined together use up their budgets together. So from half of the time on each member sends its first request in the superframe that is its turn: one superframe in every 16, chosen by its control slot index, so up to 16 members never share one. Turns are used when the budget is long enough for a full round of them between the two marks, which is about 64 superframes or more per budget. A member with a shorter budget (a sleep clock) and a member that deep-sleeps ask at three quarters of the time, at once, and can still meet there. A member that got no answer asks again after four to seven superframes, a number of its own each time. It stays in the network meanwhile and keeps its slots and routes. The member asks the node whose beacon it follows, and only a node nearer to the manager answers. In the host test a relay renewed several times under traffic and no message was lost, and a member that deep-sleeps every superframe renewed as well. `GetSecurityStats().timing_renewals_asked` counts the requests and `timing_renewals` the answers that were taken. If no answer comes before the limit, the node reports `kTimingBudgetRenewal` and joins again (`timing_rejoins`).
+- **Late beacons.** A beacon that would put the schedule later than the limit is refused (`beacon_late`). Copies of one beacon count once. After late beacons of two superframes in a row the node reports `kBeaconsTooLate` and joins again (`late_beacon_rejoins`). It claims no network meanwhile. The two need not be heard a superframe apart: a member that missed two beacons and then hears recordings of both joins again too.
+- **On your first boards, watch these counters** of `GetSecurityStats()`: `late_beacon_rejoins`, `timing_renewals_asked` against `timing_renewals`, `timing_proof_refused`, `rx_auth_failed`, `rx_check_cap`, `rx_late_start`, `tx_late_start`, `join_no_challenge`, `join_other_answers`, `rx_malformed`, `timing_drift_us` and `seal_task_stack_free` (the lowest free stack of the protocol task).
+- **Sleep needs a good clock.** A sleeping node's clock drifts much faster. `Validate()` refuses a network key together with deep sleep or a prepare-sleep callback unless the sleep clock of the deep sleep policy (`clock_drift_ppm` and `calibrated_drift_ppm`) is at most 41 ppm with the default largest superframe of 512 slots. A 32 kHz crystal meets that. The internal RC oscillator does not: it would have to renew every 3 superframes. A sleep clock that is worse than the figure you declare makes the node join again after its sleeps.
+- Deep sleep without rejoining works with such a clock. A snapshot saved with the mode off is not resumed with the mode on, and the other way round: the node joins again. If a snapshot that the node did not sleep with cannot be erased from the state store, the node stays silent and tries the erase again at every superframe.
+- A member that deep-sleeps does not sponsor new nodes and answers no timing renewal. Between a resume and the next beacon it accepts only beacons, and the discovery slots lie in that gap. A node joins and renews through the manager or through a member that stays awake, so a node whose only neighbours towards the manager deep-sleep cannot use the mode.
+- A join answer on its last hop is 25 bytes in this mode (15 without a key), and a join request 20 bytes (16).
+
+The frame format and the rules are in [PROTOCOL_SPEC.md](PROTOCOL_SPEC.md), Section 3.4.
+
 ### Spreading factor and `max_packet_size`
 
 LoRaMesher selects a default `max_packet_size` from the active spreading factor and bandwidth so that time-on-air — and therefore TDMA slot duration — stays within practical bounds at high SF.
@@ -696,6 +1000,7 @@ auto mesher = LoraMesher::Builder()
     .withRadioConfig(radio)
     .withLoRaMeshProtocol(protocol)
     .Build();
+if (!mesher) return;  // a setting was refused, see the log
 ```
 
 If you don't call `setMaxPacketSize()`, the SF-derived default is applied at protocol configuration time.
@@ -903,6 +1208,20 @@ Checks enabled: `clang-analyzer-*`, `bugprone-*`, `cppcoreguidelines-owning-memo
 
 ---
 
+### CI Gates
+
+The workflow `.github/workflows/hardening.yml` runs three jobs on every pull request. Each one is a script you can run locally after `pio pkg install -e test_native_profile`, which downloads RadioLib and GoogleTest:
+
+| Job | Command | Fails the pull request |
+|-----|---------|------------------------|
+| Warnings as errors | `bash scripts/check_warnings.sh` | yes: g++ compiles `src/` with `-Werror` for the warning classes that have no finding (`-Wall -Wextra -Wpedantic -Wshadow -Wformat=2 -Wnull-dereference -Wcast-align -Wduplicated-cond -Wlogical-op`) |
+| clang-tidy | `bash scripts/run_clang_tidy.sh --report-only` | no: the narrow check list of `scripts/clang-tidy-ci.yaml` is reported in the job summary |
+| Robustness replay | `bash test/fuzz/build.sh /tmp/lm-fuzz && bash test/fuzz/replay.sh /tmp/lm-fuzz` | yes, when a stored input outside `test/fuzz/known-failing.txt` makes a harness stop |
+
+The robustness harnesses and the rules for the stored inputs are described in [test/fuzz/README.md](test/fuzz/README.md).
+
+---
+
 ### Network Stress Test
 
 `test/protocols/lora_mesh/services/test_network_stress/` runs a simulated multi-hop mesh under mixed traffic and reports delivery, latency, queue depth and TDMA schedule alignment.
@@ -948,7 +1267,7 @@ One optional behaviour is off by default and can be measured with `test/protocol
 
 | Switch | Setter on `LoRaMeshProtocolConfig` | Scope |
 |--------|------------------------------------|-------|
-| Interleaved order of the data band | `setDataBandOrder(DataBandOrder::INTERLEAVED)` | Network-wide: every node must use the same order |
+| Interleaved order of the data band | `setDataBandOrder(DataBandOrder::INTERLEAVED)` | Network-wide: set it on the manager, the members follow the order its beacon announces |
 
 See `PROTOCOL_SPEC.md` §5.1 for what it does. The suite runs every scenario (lines of 3 to 8 nodes, a tree, two rings, every start slot of the superframe, control indices out of hop order, a join under traffic, missed beacons, an incomplete routing table, a route change, 10 % and 30 % frame loss) once per order and per seed, and asserts correctness only.
 
@@ -1007,6 +1326,10 @@ Run the full tests before pushing, they take several minutes but should pass bef
 ```bash
 pio test -e test_native -v"
 ```
+
+### Reporting a Security Problem
+
+Do not open a public issue. [SECURITY.md](SECURITY.md) explains how to report it in private.
 
 ### Conventions
 

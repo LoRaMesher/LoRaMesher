@@ -81,6 +81,10 @@ class DistanceVectorRoutingTable : public IRoutingTable {
     std::vector<types::protocols::lora_mesh::NetworkNodeRoute> GetNodesCopy()
         const override;
 
+    void CopyNodesInto(
+        std::vector<types::protocols::lora_mesh::NetworkNodeRoute>& out)
+        const override;
+
     size_t GetSize() const override;
 
     std::vector<RoutingTableEntry> GetRoutingEntries(
@@ -88,6 +92,14 @@ class DistanceVectorRoutingTable : public IRoutingTable {
 
     std::vector<RoutingTableEntry> GetNextBroadcastSlice(
         AddressType exclude_address, size_t max_entries) override;
+
+    void FillNextBroadcastSlice(AddressType exclude_address, size_t max_entries,
+                                std::vector<RoutingTableEntry>& out) override;
+
+    void ReserveWorkingMemory() override;
+
+    void SetNetworkManagerFlag(AddressType manager_address,
+                               uint32_t current_time) override;
 
     uint8_t GetLinkQuality(AddressType node_address) const override;
 
@@ -100,6 +112,7 @@ class DistanceVectorRoutingTable : public IRoutingTable {
     // Configuration and callbacks
 
     void SetLogRoutingCapabilities(bool enable) override;
+    size_t LogTableIfDue(uint32_t now_ms, uint32_t interval_ms) override;
 
     /**
      * @brief Whether RTENTRY log lines currently include capability/slot fields.
@@ -156,6 +169,8 @@ class DistanceVectorRoutingTable : public IRoutingTable {
 
     void Clear() override;
 
+    void FollowManager(AddressType manager) override;
+
     // Statistics and diagnostics
 
     std::string GetStatistics() const override;
@@ -173,7 +188,8 @@ class DistanceVectorRoutingTable : public IRoutingTable {
         uint32_t reception_timestamp, uint8_t local_link_quality,
         uint8_t max_hops, uint8_t source_capabilities = 0,
         uint8_t source_allocated_data_slots = 0, float rssi = 0.0f,
-        float snr = 0.0f, uint8_t remote_absent_threshold = 1) override;
+        float snr = 0.0f, uint8_t remote_absent_threshold = 1,
+        std::span<utils::RouteVerdict> verdicts = {}) override;
 
    private:
     using NodeRoute = types::protocols::lora_mesh::NetworkNodeRoute;
@@ -194,6 +210,22 @@ class DistanceVectorRoutingTable : public IRoutingTable {
         uint32_t timestamp;            ///< Time the advertisement arrived
         /// Whether it arrived as an entry of a routing table message
         bool from_routing_message;
+        /// Whether the advertising neighbour names the destination itself as
+        /// its next hop, one hop away
+        bool first_hand = false;
+    };
+
+    /**
+     * @brief Smallest hop count this node has held for one destination
+     *
+     * See IsFeasible(). Kept while the node holds an active route to the
+     * destination and for a hold time after it lost the last one.
+     */
+    struct FeasibleDistance {
+        AddressType address;
+        uint8_t hops;
+        bool routeless;            ///< No active route at the last cleanup
+        uint32_t routeless_since;  ///< First cleanup without an active route
     };
 
     /**
@@ -392,12 +424,22 @@ class DistanceVectorRoutingTable : public IRoutingTable {
      * @param source_link_quality Quality of the link to the sender
      * @param max_hops Longest accepted path through the sender
      * @param reception_timestamp Time the message arrived
+     * @param verdict Receives what was done with the entry
      * @return bool True if the table changed
      */
     bool ApplyAdvertisedEntry(const RoutingTableEntry& entry,
                               AddressType source_address,
                               uint8_t source_link_quality, uint8_t max_hops,
-                              uint32_t reception_timestamp);
+                              uint32_t reception_timestamp,
+                              utils::RouteVerdict& verdict);
+
+    /**
+     * @brief Value that changes when the set of routes changes
+     *
+     * Covers the destination, next hop, hop count and active state of every
+     * node. Link quality and ages are left out. Caller holds table_mutex_.
+     */
+    uint32_t RouteSignatureLocked() const;
 
     /**
      * @brief Store an advertised destination that is not yet in the table
@@ -440,17 +482,88 @@ class DistanceVectorRoutingTable : public IRoutingTable {
     /**
      * @brief Count a longer advertisement for an inactive route
      *
-     * Once reactivation_threshold_ advertisements are counted the route is
-     * re-activated: as stored while its next hop is alive, otherwise through
-     * the advertising neighbour. In a routing message the longer path of the
-     * route's own next hop also replaces the stored one.
+     * An entry of a routing message counts only if it is feasible, and
+     * after reactivation_threshold_ of them the route goes through the
+     * advertising neighbour. For a route given by the join path the route is
+     * re-activated as stored while its next hop is alive, otherwise through
+     * the advertising neighbour.
      *
      * @param node Stored inactive route of the advertised destination
      * @param advertisement The advertised route
+     * @param feasible Result of IsFeasible() for this advertisement
      * @return bool True if the route was re-activated
      */
     bool CountAdvertisementForInactiveRoute(
-        NodeRoute& node, const RouteAdvertisement& advertisement);
+        NodeRoute& node, const RouteAdvertisement& advertisement,
+        bool feasible);
+
+    /// Answer of IsFeasible()
+    enum class Feasibility : uint8_t {
+        kNo,         ///< The neighbour's path may run through this node
+        kYes,        ///< Not longer than a path this node has held
+        kAfterHold,  ///< Longer, and this node had no route for the hold time
+    };
+
+    /**
+     * @brief Whether this node may route to a destination through the
+     *        advertising neighbour
+     *
+     * The next hops of all nodes towards one destination form no ring as
+     * long as every node only moves to a neighbour that is closer to the
+     * destination than the node itself has been. So an entry of a routing
+     * message is feasible when the hop count through the neighbour is not
+     * above the smallest hop count this node holds for the destination,
+     * when the neighbour reaches the destination directly, or when it comes
+     * from the next hop of an active route with a path that is not longer.
+     *
+     * A longer path is feasible once this node has had no active route to
+     * the destination for the hold time (see ReleaseFeasibleDistances()):
+     * no node has this node as its next hop by then, so the smallest hop
+     * count can start again from the path taken. A destination this node
+     * holds no hop count for is feasible through any neighbour. Routes
+     * given by the join path and by sync beacons are not judged here.
+     *
+     * A change of manager ends the routes through the manager that is no
+     * longer followed, together with their hop counts (see
+     * FollowManager()).
+     *
+     * @param node Stored route of the destination, nullptr if there is none
+     * @param advertisement The advertised route
+     * @return Feasibility kNo if the route must not be taken
+     */
+    Feasibility IsFeasible(const NodeRoute* node,
+                           const RouteAdvertisement& advertisement) const;
+
+    /**
+     * @brief Log that a node without a route refused an offered one
+     *
+     * At most one line per kRefusalLogPeriodMs, whatever the destination.
+     */
+    void LogRefusedRoute(const RouteAdvertisement& advertisement,
+                         const FeasibleDistance& held) const;
+
+    /**
+     * @brief Set the held hop count to that of a longer path taken after
+     *        the hold time
+     */
+    void RaiseHeldHops(AddressType destination, uint8_t hop_count);
+
+    /**
+     * @brief Note the hop count of a route this node now holds
+     */
+    void NoteHeldHops(AddressType destination, uint8_t hop_count);
+
+    /**
+     * @brief Forget the smallest hop count of destinations lost long enough
+     *
+     * A node that loses its route stops advertising it. A route with this
+     * node as next hop is kept fresh only by that advertisement, so it
+     * expires one route timeout later. The hold time is one and a half
+     * route timeouts, counted from the first cleanup without an active
+     * route. After it the smallest hop count is forgotten.
+     */
+    void ReleaseFeasibleDistances(uint32_t current_time,
+                                  uint32_t route_timeout_ms);
 
     /**
      * @brief Replace the stored route by the advertised one
@@ -547,9 +660,27 @@ class DistanceVectorRoutingTable : public IRoutingTable {
         nodes_;                           ///< Routing table
     size_t max_nodes_;                    ///< Maximum number of nodes
     uint8_t max_hops_ = kDefaultMaxHops;  ///< Longest accepted route
+    /// Most destinations with a remembered smallest hop count
+    static constexpr size_t kMaxFeasibleDistances = 128;
+    std::vector<FeasibleDistance> feasible_;
+    /// One and a half times the route timeout of the last cleanup
+    uint32_t hold_level_ms_ = 0;
+    /// Shortest time between two lines of LogRefusedRoute()
+    static constexpr uint32_t kRefusalLogPeriodMs = 60000;
+    mutable uint32_t last_refusal_log_ms_ = 0;
+    mutable bool refusal_logged_ = false;
+    /// Manager this node follows, 0 before the first one
+    AddressType followed_manager_ = 0;
     RouteUpdateCallback route_callback_;  ///< Route update callback
     /// When true, RTENTRY log lines include capabilities and data-slot fields.
     bool log_capabilities_ = false;
+
+    /// RouteSignatureLocked() of the table at its last RT_TABLE dump
+    uint32_t table_log_signature_ = 0;
+    /// Time of the last RT_TABLE dump
+    uint32_t table_log_time_ms_ = 0;
+    /// Whether an RT_TABLE dump was written since the table was created
+    bool table_logged_ = false;
 
     // Statistics
     mutable uint32_t lookup_count_;       ///< Number of route lookups
@@ -571,6 +702,13 @@ class DistanceVectorRoutingTable : public IRoutingTable {
     BroadcastCursor broadcast_cursor_;
     /// Where the slice after the last one built starts
     BroadcastCursor pending_broadcast_cursor_;
+    /// Capability-bearing entries of the slice being built. Kept between
+    /// calls so that building a slice reuses its memory. Requires
+    /// table_mutex_.
+    std::vector<RoutingTableEntry> slice_priority_scratch_;
+    /// Entries without capabilities of the slice being built. Requires
+    /// table_mutex_.
+    std::vector<RoutingTableEntry> slice_normal_scratch_;
 
     /// Fixed-capacity memory of last-known capabilities for the closest
     /// capability-bearing nodes. Survives route aging so a re-learned node

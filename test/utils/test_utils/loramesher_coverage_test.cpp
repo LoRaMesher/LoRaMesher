@@ -714,8 +714,11 @@ TEST_F(ByteOperationsTest, SerializerOverflowUint8) {
     ser.WriteUint8(0x01);  // ok
     ser.WriteUint8(0x02);  // ok — fills buffer
 
-    // Next write must throw
-    EXPECT_THROW(ser.WriteUint8(0x03), std::runtime_error);
+    // The next write is refused and the buffer keeps its content
+    ser.WriteUint8(0x03);
+    EXPECT_TRUE(ser.HasOverflowed());
+    EXPECT_EQ(buf[0], 0x01);
+    EXPECT_EQ(buf[1], 0x02);
 }
 
 /**
@@ -726,7 +729,9 @@ TEST_F(ByteOperationsTest, SerializerOverflowUint16) {
     utils::ByteSerializer ser(buf.data(), buf.size());
 
     // A uint16 needs 2 bytes but buffer is only 1
-    EXPECT_THROW(ser.WriteUint16(0x1234), std::runtime_error);
+    ser.WriteUint16(0x1234);
+    EXPECT_TRUE(ser.HasOverflowed());
+    EXPECT_EQ(buf[0], 0x00);
 }
 
 /**
@@ -737,7 +742,9 @@ TEST_F(ByteOperationsTest, SerializerOverflowUint32) {
     utils::ByteSerializer ser(buf.data(), buf.size());
 
     // A uint32 needs 4 bytes but buffer is only 3
-    EXPECT_THROW(ser.WriteUint32(0xDEADBEEF), std::runtime_error);
+    ser.WriteUint32(0xDEADBEEF);
+    EXPECT_TRUE(ser.HasOverflowed());
+    EXPECT_EQ(buf, (std::array<uint8_t, 3>{}));
 }
 
 /**
@@ -748,8 +755,10 @@ TEST_F(ByteOperationsTest, SerializerOverflowWriteBytes) {
     utils::ByteSerializer ser(buf.data(), buf.size());
 
     const uint8_t src_data[] = {0x01, 0x02, 0x03};
-    // 3 bytes into a 2-byte buffer — must throw
-    EXPECT_THROW(ser.WriteBytes(src_data, 3), std::runtime_error);
+    // 3 bytes into a 2-byte buffer: refused as a whole
+    ser.WriteBytes(src_data, 3);
+    EXPECT_TRUE(ser.HasOverflowed());
+    EXPECT_EQ(buf, (std::array<uint8_t, 2>{}));
 }
 
 /**
@@ -791,7 +800,7 @@ TEST_F(RadioEventTest, ConstructorWithMessageAndTake) {
         BaseMessage::Create(0x1111, 0x2222, MessageType::DATA, payload1);
     ASSERT_TRUE(opt_msg.has_value());
 
-    auto msg_ptr = std::make_unique<BaseMessage>(*opt_msg);
+    auto msg_ptr = NewHeapMessage(*opt_msg);
 
     radio::RadioEvent ev(radio::RadioEventType::kReceived, std::move(msg_ptr));
     EXPECT_EQ(ev.getType(), radio::RadioEventType::kReceived);
@@ -830,7 +839,7 @@ TEST_F(RadioEventTest, MoveConstructor) {
     ASSERT_TRUE(opt_msg.has_value());
 
     radio::RadioEvent ev1(radio::RadioEventType::kRxError,
-                          std::make_unique<BaseMessage>(*opt_msg));
+                          NewHeapMessage(*opt_msg));
     ev1.setRssi(-60);
     ev1.setSnr(10);
     ev1.setTimestamp(999u);
@@ -902,8 +911,7 @@ TEST_F(RadioEventTest, FactoryFunctions) {
         auto opt_msg =
             BaseMessage::Create(0x0001, 0x0002, MessageType::DATA, {});
         ASSERT_TRUE(opt_msg.has_value());
-        auto ev = radio::CreateReceivedEvent(
-            std::make_unique<BaseMessage>(*opt_msg), -90, 5);
+        auto ev = radio::CreateReceivedEvent(NewHeapMessage(*opt_msg), -90, 5);
         ASSERT_NE(ev, nullptr);
         EXPECT_EQ(ev->getType(), radio::RadioEventType::kReceived);
         EXPECT_EQ(ev->getRssi(), -90);
@@ -916,8 +924,7 @@ TEST_F(RadioEventTest, FactoryFunctions) {
         auto opt_msg =
             BaseMessage::Create(0x0003, 0x0004, MessageType::DATA, {});
         ASSERT_TRUE(opt_msg.has_value());
-        auto ev = radio::CreateTransmittedEvent(
-            std::make_unique<BaseMessage>(*opt_msg));
+        auto ev = radio::CreateTransmittedEvent(NewHeapMessage(*opt_msg));
         ASSERT_NE(ev, nullptr);
         EXPECT_EQ(ev->getType(), radio::RadioEventType::kTransmitted);
         EXPECT_TRUE(ev->HasMessage());
@@ -1378,23 +1385,24 @@ TEST_F(BuilderCoverageTest, WithDutyCycleLimit) {
 }
 
 /**
- * @brief A limit or window out of range makes Build() throw
+ * @brief A limit or window out of range makes Build() return no instance
  */
-TEST_F(BuilderCoverageTest, WithDutyCycleLimitOutOfRangeThrows) {
-    EXPECT_THROW(LoraMesher::Builder()
-                     .withRadioConfig(radio_config_)
-                     .withPinConfig(pin_config_)
-                     .withLoRaMeshProtocol()
-                     .withDutyCycleLimit(0.0f)
-                     .Build(),
-                 std::invalid_argument);
-    EXPECT_THROW(LoraMesher::Builder()
-                     .withRadioConfig(radio_config_)
-                     .withPinConfig(pin_config_)
-                     .withLoRaMeshProtocol()
-                     .withDutyCycleLimit(0.01f, 500)
-                     .Build(),
-                 std::invalid_argument);
+TEST_F(BuilderCoverageTest, WithDutyCycleLimitOutOfRangeGivesNoInstance) {
+    EXPECT_EQ(LoraMesher::Builder()
+                  .withRadioConfig(radio_config_)
+                  .withPinConfig(pin_config_)
+                  .withLoRaMeshProtocol()
+                  .withDutyCycleLimit(0.0f)
+                  .Build(),
+              nullptr);
+    LoraMesher::Builder window_too_short;
+    window_too_short.withRadioConfig(radio_config_)
+        .withPinConfig(pin_config_)
+        .withLoRaMeshProtocol()
+        .withDutyCycleLimit(0.01f, 500);
+    EXPECT_NE(window_too_short.Validate().GetErrorMessage().find("Duty cycle"),
+              std::string::npos);
+    EXPECT_EQ(window_too_short.Build(), nullptr);
 }
 
 /**
@@ -1447,23 +1455,19 @@ TEST_F(BuilderCoverageTest, WithWakeUpCallback) {
 }
 
 /**
- * @brief Build() with all-negative PinConfig pins throws std::invalid_argument
- * (covers lines 482-486 in loramesher.hpp — the IsValid() check).
+ * @brief Build() with all-negative PinConfig pins returns no instance
  */
 TEST_F(BuilderCoverageTest, BuildWithInvalidConfig) {
     // PinConfig(-1, -1, -1, -1) has all pins negative → IsValid() = false →
-    // Config::IsValid() = false → Build() throws std::invalid_argument
+    // Config::IsValid() = false → Build() returns nullptr
     PinConfig invalid_pins(-1, -1, -1, -1);
 
-    EXPECT_THROW(
-        {
-            auto r = LoraMesher::Builder()
-                         .withRadioConfig(radio_config_)
-                         .withPinConfig(invalid_pins)
-                         .withLoRaMeshProtocol()
-                         .Build();
-        },
-        std::invalid_argument);
+    auto r = LoraMesher::Builder()
+                 .withRadioConfig(radio_config_)
+                 .withPinConfig(invalid_pins)
+                 .withLoRaMeshProtocol()
+                 .Build();
+    EXPECT_EQ(r, nullptr);
 }
 
 // ---------------------------------------------------------------------------
@@ -1825,7 +1829,7 @@ TEST_F(LoraMesherCoverageTest, HardwareManagerSetLocalAddressDoesNotCrash) {
     ASSERT_TRUE(hw_manager.Initialize().IsSuccess());
 
     // SetLocalAddress with radio initialized
-    EXPECT_NO_THROW(hw_manager.SetLocalAddress(0x1234));
+    hw_manager.SetLocalAddress(0x1234);
 }
 
 /**

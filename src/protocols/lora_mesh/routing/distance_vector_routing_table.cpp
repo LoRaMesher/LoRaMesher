@@ -8,6 +8,8 @@
 #include <numeric>
 #include <string>
 
+#include "protocols/lora_mesh/routing/broadcast_slice_layout.hpp"
+
 namespace loramesher {
 namespace protocols {
 namespace lora_mesh {
@@ -84,7 +86,8 @@ bool DistanceVectorRoutingTable::UpdateRoute(
         allocated_data_slots,
         capabilities,
         current_time,
-        /*from_routing_message=*/false};
+        /*from_routing_message=*/false,
+        /*first_hand=*/false};
 
     auto node_it = GetNode(destination);
     if (node_it != nodes_.end()) {
@@ -93,6 +96,7 @@ bool DistanceVectorRoutingTable::UpdateRoute(
         node_it->last_seen = current_time;
         return route_changed;
     }
+    NoteHeldHops(destination, hop_count);
 
     // Add new node
     if (!MakeRoomForNode()) {
@@ -121,11 +125,27 @@ bool DistanceVectorRoutingTable::ApplyAdvertisementToKnownRoute(
     NodeRoute& node, const RouteAdvertisement& advertisement) {
     bool changed = false;
 
-    const bool replaces = AdvertisementReplacesRoute(node, advertisement);
+    const Feasibility feasibility = IsFeasible(&node, advertisement);
+    const bool feasible = feasibility != Feasibility::kNo;
+    const bool replaces =
+        feasible && AdvertisementReplacesRoute(node, advertisement);
     if (!node.is_active && !replaces) {
-        changed = CountAdvertisementForInactiveRoute(node, advertisement);
+        changed =
+            CountAdvertisementForInactiveRoute(node, advertisement, feasible);
     } else if (replaces) {
         changed = ReplaceRoute(node, advertisement);
+    }
+    if (node.is_active) {
+        const bool took_longer_path =
+            feasibility == Feasibility::kAfterHold && changed &&
+            node.next_hop == advertisement.via &&
+            node.routing_entry.hop_count == advertisement.hop_count;
+        if (took_longer_path) {
+            RaiseHeldHops(advertisement.destination, advertisement.hop_count);
+        } else {
+            NoteHeldHops(advertisement.destination,
+                         node.routing_entry.hop_count);
+        }
     }
 
     // Capability propagation: update even when route cost hasn't
@@ -154,31 +174,35 @@ bool DistanceVectorRoutingTable::AdvertisementReplacesRoute(
 }
 
 bool DistanceVectorRoutingTable::CountAdvertisementForInactiveRoute(
-    NodeRoute& node, const RouteAdvertisement& advertisement) {
+    NodeRoute& node, const RouteAdvertisement& advertisement, bool feasible) {
+    // An inactive route stays inactive on the word of a neighbour whose own
+    // path may run through this node
+    if (!feasible) {
+        return false;
+    }
+
     // Hysteresis: require multiple consecutive receptions before re-activation
     node.link_stats.recovery_counter++;
     if (node.link_stats.recovery_counter < reactivation_threshold_) {
         return false;
     }
 
-    // Check if the old next_hop is still active. If not, accept the new
-    // (worse-hops) route since the old one is broken. In a routing message
-    // the next hop itself is the authority on its own path, so its longer
-    // path replaces the stored one.
+    // A feasible entry of a routing message replaces the stored path. For a
+    // route given by the join path, check if the old next_hop is still
+    // active. If not, accept the new (worse-hops) route since the old one
+    // is broken.
     auto old_hop_it = GetNode(node.next_hop);
     bool old_hop_alive = old_hop_it != nodes_.end() && old_hop_it->is_active;
     const bool from_next_hop = advertisement.via == node.next_hop;
-    const bool adopt_advertised_path = advertisement.from_routing_message
-                                           ? !old_hop_alive || from_next_hop
-                                           : !old_hop_alive && !from_next_hop;
+    const bool adopt_advertised_path = advertisement.from_routing_message ||
+                                       (!old_hop_alive && !from_next_hop);
     if (adopt_advertised_path) {
         if (advertisement.from_routing_message) {
             LOG_DEBUG(
-                "Demote 0x%04X hop=%d via 0x%04X -> hop=%d via "
-                "0x%04X (old hop %s)",
+                "Demote 0x%04X hop=%d via 0x%04X -> hop=%d via 0x%04X "
+                "(feasible)",
                 advertisement.destination, node.routing_entry.hop_count,
-                node.next_hop, advertisement.hop_count, advertisement.via,
-                old_hop_alive ? "alive" : "dead");
+                node.next_hop, advertisement.hop_count, advertisement.via);
         }
         node.UpdateRouteInfo(advertisement.via, advertisement.hop_count,
                              advertisement.link_quality,
@@ -192,6 +216,146 @@ bool DistanceVectorRoutingTable::CountAdvertisementForInactiveRoute(
                       node.routing_entry.hop_count);
     LogRouteEntry(node);
     return true;
+}
+
+void DistanceVectorRoutingTable::FollowManager(AddressType manager) {
+    std::lock_guard<std::mutex> lock(table_mutex_);
+    if (manager == followed_manager_) {
+        return;
+    }
+    const AddressType previous = followed_manager_;
+    followed_manager_ = manager;
+    if (previous == 0 || previous == node_address_) {
+        return;
+    }
+
+    // The manager this node stopped following is no next hop any more. The
+    // routes through it end here, and so does what this node advertised of
+    // them.
+    for (auto& node : nodes_) {
+        if (node.next_hop != previous || node.routing_entry.hop_count <= 1) {
+            continue;
+        }
+        const AddressType destination = node.routing_entry.destination;
+        feasible_.erase(
+            std::remove_if(feasible_.begin(), feasible_.end(),
+                           [destination](const FeasibleDistance& held) {
+                               return held.address == destination;
+                           }),
+            feasible_.end());
+        if (node.is_active) {
+            node.is_active = false;
+            node.link_stats.recovery_counter = 0;
+            NotifyRouteUpdate(false, destination, 0, 0);
+            LogRouteEntry(node);
+        }
+    }
+}
+
+DistanceVectorRoutingTable::Feasibility DistanceVectorRoutingTable::IsFeasible(
+    const NodeRoute* node, const RouteAdvertisement& advertisement) const {
+    if (!advertisement.from_routing_message || advertisement.first_hand) {
+        return Feasibility::kYes;
+    }
+    if (node != nullptr && node->is_active &&
+        node->next_hop == advertisement.via &&
+        advertisement.hop_count <= node->routing_entry.hop_count) {
+        return Feasibility::kYes;
+    }
+    for (const auto& held : feasible_) {
+        if (held.address != advertisement.destination) {
+            continue;
+        }
+        if (advertisement.hop_count <= held.hops) {
+            return Feasibility::kYes;
+        }
+        // A longer path may run through a node whose next hop is this
+        // node. Such a route is kept fresh by what this node advertises
+        // and nothing else, so it has expired once this node has had no
+        // route, and advertised none, for the hold time.
+        const bool waited =
+            held.routeless && hold_level_ms_ != 0 &&
+            advertisement.timestamp - held.routeless_since >= hold_level_ms_;
+        if (waited) {
+            return Feasibility::kAfterHold;
+        }
+        if (node == nullptr || !node->is_active) {
+            LogRefusedRoute(advertisement, held);
+        }
+        return Feasibility::kNo;
+    }
+    return Feasibility::kYes;
+}
+
+void DistanceVectorRoutingTable::LogRefusedRoute(
+    const RouteAdvertisement& advertisement,
+    const FeasibleDistance& held) const {
+    if (refusal_logged_ &&
+        advertisement.timestamp - last_refusal_log_ms_ < kRefusalLogPeriodMs) {
+        return;
+    }
+    refusal_logged_ = true;
+    last_refusal_log_ms_ = advertisement.timestamp;
+    const uint32_t waited_ms =
+        held.routeless ? advertisement.timestamp - held.routeless_since : 0;
+    LOG_INFO(
+        "No route to 0x%04X: %u hops offered by 0x%04X, %u held, waited "
+        "%" PRIu32 " of %" PRIu32 " s",
+        advertisement.destination, advertisement.hop_count, advertisement.via,
+        held.hops, waited_ms / 1000, hold_level_ms_ / 1000);
+}
+
+void DistanceVectorRoutingTable::RaiseHeldHops(AddressType destination,
+                                               uint8_t hop_count) {
+    for (auto& held : feasible_) {
+        if (held.address == destination) {
+            held.hops = hop_count;
+            held.routeless = false;
+            return;
+        }
+    }
+}
+
+void DistanceVectorRoutingTable::NoteHeldHops(AddressType destination,
+                                              uint8_t hop_count) {
+    for (auto& held : feasible_) {
+        if (held.address == destination) {
+            held.hops = std::min(held.hops, hop_count);
+            held.routeless = false;
+            return;
+        }
+    }
+    if (feasible_.size() >= kMaxFeasibleDistances) {
+        // Make room, with a destination that has no route if there is one
+        auto victim = std::find_if(
+            feasible_.begin(), feasible_.end(),
+            [](const FeasibleDistance& held) { return held.routeless; });
+        feasible_.erase(victim != feasible_.end() ? victim : feasible_.begin());
+    }
+    feasible_.push_back({destination, hop_count, false, 0});
+}
+
+void DistanceVectorRoutingTable::ReleaseFeasibleDistances(
+    uint32_t current_time, uint32_t route_timeout_ms) {
+    const uint32_t level_ms = route_timeout_ms + route_timeout_ms / 2;
+    hold_level_ms_ = level_ms;
+    feasible_.erase(
+        std::remove_if(feasible_.begin(), feasible_.end(),
+                       [this, current_time, level_ms](FeasibleDistance& held) {
+                           auto node_it = GetNode(held.address);
+                           if (node_it != nodes_.end() && node_it->is_active) {
+                               held.routeless = false;
+                               return false;
+                           }
+                           if (!held.routeless) {
+                               held.routeless = true;
+                               held.routeless_since = current_time;
+                               return false;
+                           }
+                           return current_time - held.routeless_since >=
+                                  level_ms;
+                       }),
+        feasible_.end());
 }
 
 bool DistanceVectorRoutingTable::ReplaceRoute(
@@ -291,6 +455,8 @@ bool DistanceVectorRoutingTable::AddNode(
 
         nodes_.push_back(node);
         nodes_.back().link_stats.ewma_alpha = ewma_alpha_fixed_;
+        NoteHeldHops(node.routing_entry.destination,
+                     node.routing_entry.hop_count);
         LOG_INFO("Added new node 0x%04X to routing table",
                  node.routing_entry.destination);
         return true;
@@ -338,6 +504,7 @@ bool DistanceVectorRoutingTable::UpdateNode(AddressType node_address,
         new_node.is_active = true;
 
         nodes_.push_back(new_node);
+        NoteHeldHops(node_address, 1);
         LOG_INFO("Added new node 0x%04X to routing table", node_address);
         return true;
     }
@@ -429,7 +596,9 @@ size_t DistanceVectorRoutingTable::RemoveInactiveNodes(
         last_cleanup_time_ = current_time;
     }
 
-    return initial_size - nodes_.size();
+    const size_t removed = initial_size - nodes_.size();
+    ReleaseFeasibleDistances(current_time, route_timeout_ms);
+    return removed;
 }
 
 bool DistanceVectorRoutingTable::IsNodePresent(AddressType address) const {
@@ -460,6 +629,15 @@ DistanceVectorRoutingTable::GetNodesCopy() const {
     return nodes_;
 }
 
+void DistanceVectorRoutingTable::CopyNodesInto(
+    std::vector<types::protocols::lora_mesh::NetworkNodeRoute>& out) const {
+    std::lock_guard<std::mutex> lock(table_mutex_);
+    // Room for a full table from the first copy on, so that a later copy of
+    // a larger table reuses it
+    out.reserve(nodes_.capacity());
+    out.assign(nodes_.begin(), nodes_.end());
+}
+
 size_t DistanceVectorRoutingTable::GetSize() const {
     std::lock_guard<std::mutex> lock(table_mutex_);
     return nodes_.size();
@@ -488,18 +666,30 @@ std::vector<RoutingTableEntry> DistanceVectorRoutingTable::GetRoutingEntries(
 std::vector<RoutingTableEntry>
 DistanceVectorRoutingTable::GetNextBroadcastSlice(AddressType exclude_address,
                                                   size_t max_entries) {
+    std::vector<RoutingTableEntry> slice;
+    FillNextBroadcastSlice(exclude_address, max_entries, slice);
+    return slice;
+}
+
+void DistanceVectorRoutingTable::FillNextBroadcastSlice(
+    AddressType exclude_address, size_t max_entries,
+    std::vector<RoutingTableEntry>& slice) {
 
     std::lock_guard<std::mutex> lock(table_mutex_);
 
+    slice.clear();
+
     // Partition advertisable routes into capability-bearing ("priority") and
-    // normal sets, preserving table order. Priority entries are included in
-    // every broadcast so capability information reaches far nodes without
-    // waiting for a full rotation; normal entries rotate through the remaining
+    // normal sets, preserving table order. Priority entries take up to half
+    // of every broadcast, so capability information travels ahead of the
+    // rest of the table; normal entries rotate through the remaining
     // per-slice budget.
-    std::vector<RoutingTableEntry> priority;
-    std::vector<RoutingTableEntry> normal;
-    priority.reserve(nodes_.size());
-    normal.reserve(nodes_.size());
+    std::vector<RoutingTableEntry>& priority = slice_priority_scratch_;
+    std::vector<RoutingTableEntry>& normal = slice_normal_scratch_;
+    priority.clear();
+    normal.clear();
+    priority.reserve(nodes_.capacity());
+    normal.reserve(nodes_.capacity());
     for (const auto& node : nodes_) {
         if (!node.is_active ||
             node.routing_entry.destination == exclude_address ||
@@ -516,7 +706,7 @@ DistanceVectorRoutingTable::GetNextBroadcastSlice(AddressType exclude_address,
     if ((priority.empty() && normal.empty()) || max_entries == 0) {
         broadcast_cursor_ = {};
         pending_broadcast_cursor_ = {};
-        return {};
+        return;
     }
     BroadcastCursor cursor = broadcast_cursor_;
 
@@ -527,15 +717,11 @@ DistanceVectorRoutingTable::GetNextBroadcastSlice(AddressType exclude_address,
         priority.clear();
     }
 
-    // Reserve at least one slot for the normal rotation whenever normal routes
-    // exist, so priority entries can never starve it.
-    size_t priority_budget = priority.size();
-    if (!normal.empty()) {
-        priority_budget = std::min<size_t>(priority_budget, max_entries - 1);
-    }
-    priority_budget = std::min(priority_budget, max_entries);
+    // Priority entries share the slice with the normal rotation, see
+    // CapabilityPlacesPerSlice().
+    const size_t priority_budget =
+        CapabilityPlacesPerSlice(priority.size(), normal.size(), max_entries);
 
-    std::vector<RoutingTableEntry> slice;
     slice.reserve(max_entries);
 
     // Emit priority entries, rotating only when they exceed the per-slice budget.
@@ -569,7 +755,6 @@ DistanceVectorRoutingTable::GetNextBroadcastSlice(AddressType exclude_address,
     }
 
     pending_broadcast_cursor_ = cursor;
-    return slice;
 }
 
 uint8_t DistanceVectorRoutingTable::GetLinkQuality(
@@ -630,6 +815,29 @@ void DistanceVectorRoutingTable::SetRouteUpdateCallback(
 void DistanceVectorRoutingTable::SetMaxHops(uint8_t max_hops) {
     std::lock_guard<std::mutex> lock(table_mutex_);
     max_hops_ = max_hops;
+}
+
+void DistanceVectorRoutingTable::SetNetworkManagerFlag(
+    AddressType manager_address, uint32_t current_time) {
+    std::lock_guard<std::mutex> lock(table_mutex_);
+    for (auto& node : nodes_) {
+        const AddressType address = node.routing_entry.destination;
+        if (address == node_address_) {
+            continue;
+        }
+        node.UpdateNodeInfo(address == manager_address,
+                            node.routing_entry.capabilities,
+                            node.GetAllocatedDataSlots(), current_time);
+        LOG_DEBUG("Updated node 0x%04X in routing table (caps=0x%02X)", address,
+                  node.routing_entry.capabilities);
+    }
+}
+
+void DistanceVectorRoutingTable::ReserveWorkingMemory() {
+    std::lock_guard<std::mutex> lock(table_mutex_);
+    slice_priority_scratch_.reserve(nodes_.capacity());
+    slice_normal_scratch_.reserve(nodes_.capacity());
+    feasible_.reserve(kMaxFeasibleDistances);
 }
 
 void DistanceVectorRoutingTable::SetMaxNodes(size_t max_nodes) {
@@ -694,6 +902,7 @@ void DistanceVectorRoutingTable::Clear() {
     }
 
     nodes_.clear();
+    feasible_.clear();
     remembered_capabilities_.fill(RememberedCapability{});
     lookup_count_ = 0;
     update_count_ = 0;
@@ -868,9 +1077,13 @@ bool DistanceVectorRoutingTable::ProcessRoutingTableMessage(
     AddressType source_address, std::span<const RoutingTableEntry> entries,
     uint32_t reception_timestamp, uint8_t local_link_quality, uint8_t max_hops,
     uint8_t source_capabilities, uint8_t source_allocated_data_slots,
-    float rssi, float snr, uint8_t remote_absent_threshold) {
+    float rssi, float snr, uint8_t remote_absent_threshold,
+    std::span<utils::RouteVerdict> verdicts) {
     std::lock_guard<std::mutex> lock(table_mutex_);
     update_count_++;
+
+    std::fill(verdicts.begin(), verdicts.end(),
+              utils::RouteVerdict::kNotEvaluated);
 
     const SourceReport report{source_address,
                               reception_timestamp,
@@ -904,6 +1117,9 @@ bool DistanceVectorRoutingTable::ProcessRoutingTableMessage(
     if (CapRouteQualityThroughNeighbor(source_address, source_link_quality)) {
         routing_changed = true;
     }
+    if (source_node != nullptr && IsDirectRoute(*source_node)) {
+        NoteHeldHops(source_address, 1);
+    }
 
     // Advertised routes are usable only through a source that is an active
     // direct neighbour.
@@ -916,10 +1132,15 @@ bool DistanceVectorRoutingTable::ProcessRoutingTableMessage(
     }
 
     // Process each routing entry from the message
-    for (const auto& entry : entries) {
-        if (ApplyAdvertisedEntry(entry, source_address, source_link_quality,
-                                 max_hops, reception_timestamp)) {
+    for (size_t i = 0; i < entries.size(); ++i) {
+        utils::RouteVerdict verdict = utils::RouteVerdict::kNotEvaluated;
+        if (ApplyAdvertisedEntry(entries[i], source_address,
+                                 source_link_quality, max_hops,
+                                 reception_timestamp, verdict)) {
             routing_changed = true;
+        }
+        if (i < verdicts.size()) {
+            verdicts[i] = verdict;
         }
     }
 
@@ -1114,10 +1335,12 @@ bool DistanceVectorRoutingTable::CapRouteQualityThroughNeighbor(
 
 bool DistanceVectorRoutingTable::ApplyAdvertisedEntry(
     const RoutingTableEntry& entry, AddressType source_address,
-    uint8_t source_link_quality, uint8_t max_hops,
-    uint32_t reception_timestamp) {
+    uint8_t source_link_quality, uint8_t max_hops, uint32_t reception_timestamp,
+    utils::RouteVerdict& verdict) {
     // Skip entries for ourselves or invalid addresses
     if (entry.destination == node_address_ || entry.destination == 0) {
+        verdict = entry.destination == 0 ? utils::RouteVerdict::kInvalid
+                                         : utils::RouteVerdict::kSelf;
         return false;
     }
 
@@ -1126,10 +1349,12 @@ bool DistanceVectorRoutingTable::ApplyAdvertisedEntry(
     // us → source → us → ... The wire format carries next_hop
     // so we can detect this deterministically.
     if (entry.next_hop == node_address_) {
+        verdict = utils::RouteVerdict::kSplitHorizon;
         return false;
     }
 
     if (entry.hop_count >= 255) {
+        verdict = utils::RouteVerdict::kInvalid;
         return false;
     }
 
@@ -1142,17 +1367,36 @@ bool DistanceVectorRoutingTable::ApplyAdvertisedEntry(
         entry.allocated_data_slots,
         entry.capabilities,
         reception_timestamp,
-        /*from_routing_message=*/true};
+        /*from_routing_message=*/true,
+        /*first_hand=*/entry.hop_count == 1 &&
+            entry.next_hop == entry.destination};
 
     // Don't consider routes that exceed max hops
     if (advertisement.hop_count > max_hops) {
+        verdict = utils::RouteVerdict::kHopLimit;
         return false;
     }
 
     // Check if this node already exists
     auto node_it = GetNode(advertisement.destination);
     if (node_it == nodes_.end()) {
-        return AddAdvertisedNode(entry, advertisement);
+        const Feasibility feasibility = IsFeasible(nullptr, advertisement);
+        if (feasibility == Feasibility::kNo) {
+            // The node waits before it takes a path longer than it held
+            verdict = utils::RouteVerdict::kWaiting;
+            return false;
+        }
+        if (!AddAdvertisedNode(entry, advertisement)) {
+            verdict = utils::RouteVerdict::kTableFull;
+            return false;
+        }
+        if (feasibility == Feasibility::kAfterHold) {
+            RaiseHeldHops(advertisement.destination, advertisement.hop_count);
+        } else {
+            NoteHeldHops(advertisement.destination, advertisement.hop_count);
+        }
+        verdict = utils::RouteVerdict::kAdded;
+        return true;
     }
 
     const bool changed =
@@ -1163,11 +1407,21 @@ bool DistanceVectorRoutingTable::ApplyAdvertisedEntry(
     // other neighbour may repeat a route learned through that same next hop,
     // and a longer path from the next hop is not the path this route stands
     // for.
+    bool refreshed = false;
     if (node_it->next_hop == advertisement.via &&
         advertisement.hop_count <= node_it->routing_entry.hop_count) {
         node_it->UpdateLastSeen(advertisement.timestamp);
+        refreshed = true;
     }
 
+    if (changed) {
+        verdict = utils::RouteVerdict::kUpdated;
+    } else if (!node_it->is_active) {
+        verdict = utils::RouteVerdict::kWaiting;
+    } else {
+        verdict = refreshed ? utils::RouteVerdict::kRefreshed
+                            : utils::RouteVerdict::kKept;
+    }
     return changed;
 }
 
@@ -1399,6 +1653,84 @@ void DistanceVectorRoutingTable::FormatRouteEntry(
             node.routing_entry.hop_count, node.routing_entry.link_quality,
             node.is_active ? 1 : 0, node.is_network_manager ? 1 : 0);
     }
+}
+
+uint32_t DistanceVectorRoutingTable::RouteSignatureLocked() const {
+    // FNV-1a over the fields a dump is triggered by
+    uint32_t hash = 2166136261u;
+    auto mix = [&hash](uint32_t value) {
+        for (int i = 0; i < 4; ++i) {
+            hash ^= (value >> (8 * i)) & 0xFFu;
+            hash *= 16777619u;
+        }
+    };
+    for (const auto& node : nodes_) {
+        mix((static_cast<uint32_t>(node.routing_entry.destination) << 16) |
+            node.next_hop);
+        mix((static_cast<uint32_t>(node.routing_entry.hop_count) << 8) |
+            (node.is_active ? 1u : 0u));
+    }
+    return hash;
+}
+
+size_t DistanceVectorRoutingTable::LogTableIfDue(uint32_t now_ms,
+                                                 uint32_t interval_ms) {
+    if (!utils::RoutingLogCompiledAndVisible()) {
+        return 0;
+    }
+
+    size_t total = 0;
+    bool periodic = false;
+    {
+        std::lock_guard<std::mutex> lock(table_mutex_);
+        const uint32_t signature = RouteSignatureLocked();
+        const bool changed =
+            !table_logged_ || signature != table_log_signature_;
+        periodic = !changed && interval_ms > 0 &&
+                   (now_ms - table_log_time_ms_) >= interval_ms;
+        if (!changed && !periodic) {
+            return 0;
+        }
+        table_log_signature_ = signature;
+        table_log_time_ms_ = now_ms;
+        table_logged_ = true;
+        total = nodes_.size();
+    }
+
+    // The rows of each line are copied under the lock and written without
+    // it, so a slow log output does not hold the table.
+    const size_t parts = utils::RoutingLogParts(total);
+    size_t written = 0;
+    for (size_t part = 0; part < parts; ++part) {
+        utils::RoutingTableLogRow rows[utils::kRoutingLogEntriesPerLine];
+        size_t row_count = 0;
+        {
+            std::lock_guard<std::mutex> lock(table_mutex_);
+            const size_t first = part * utils::kRoutingLogEntriesPerLine;
+            const size_t last =
+                std::min({nodes_.size(), total,
+                          first + utils::kRoutingLogEntriesPerLine});
+            for (size_t i = first; i < last; ++i) {
+                const NodeRoute& node = nodes_[i];
+                utils::RoutingTableLogRow& row = rows[row_count++];
+                row.destination = node.routing_entry.destination;
+                row.next_hop = node.next_hop;
+                row.hop_count = node.routing_entry.hop_count;
+                row.active = node.is_active;
+                row.link_quality = node.routing_entry.link_quality;
+                row.control_slot_index = node.control_slot_index;
+                row.capabilities = node.routing_entry.capabilities;
+                row.age_s = (now_ms - node.last_seen) / 1000u;
+            }
+        }
+        char line[utils::kRoutingLogLineSize];
+        if (utils::FormatRoutingTableLine(rows, row_count, total, part,
+                                          periodic, line, sizeof(line)) > 0) {
+            LOG.LogRaw(LogLevel::kInfo, line);
+            ++written;
+        }
+    }
+    return written;
 }
 
 void DistanceVectorRoutingTable::LogRouteEntry(

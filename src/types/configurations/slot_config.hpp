@@ -8,6 +8,8 @@
 #include <cstddef>
 #include <cstdint>
 
+#include "types/messages/wire_version.hpp"
+
 /// Largest superframe, in slots, a node can schedule. Sizes the slot table and
 /// the saved schedule, so it is fixed at build time (`-DLORAMESHER_MAX_SLOTS`).
 #ifndef LORAMESHER_MAX_SLOTS
@@ -92,6 +94,30 @@ struct SlotConfig {
         result.min_superframe_slots = std::clamp<SlotCount>(
             min_superframe_slots, 1, result.max_superframe_slots);
         return result;
+    }
+
+    /**
+     * @brief Hash of the parameters every node of a network must share
+     *
+     * CRC-8 over default_data_slots, max_data_slots, max_network_nodes,
+     * discovery_slots_per_hop and min_superframe_slots (little-endian), in
+     * that order. The versioned sync beacon carries it so that a node with
+     * another configuration does not join. The value that means "not checked"
+     * is never returned.
+     *
+     * @return uint8_t Hash between 1 and 255
+     */
+    constexpr uint8_t ConfigHash() const {
+        const uint8_t bytes[] = {
+            default_data_slots,
+            max_data_slots,
+            max_network_nodes,
+            discovery_slots_per_hop,
+            static_cast<uint8_t>(min_superframe_slots & 0xFF),
+            static_cast<uint8_t>(min_superframe_slots >> 8),
+        };
+        const uint8_t crc = wire::Crc8(bytes);
+        return crc == wire::kConfigHashUnchecked ? uint8_t{0xFF} : crc;
     }
 
     /**

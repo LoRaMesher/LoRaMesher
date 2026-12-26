@@ -6,6 +6,7 @@
 #pragma once
 
 #include "types/messages/base_header.hpp"
+#include "types/messages/wire_version.hpp"
 
 namespace loramesher {
 
@@ -15,6 +16,10 @@ namespace loramesher {
  * Extends BaseHeader with multi-hop synchronization fields including timing,
  * forwarding information, and network topology data for collision-free
  * sync beacon propagation across mesh networks.
+ *
+ * The payload starts with a version and flags byte and a hash of the shared
+ * slot configuration. The hop count and the hop limit share one byte and the
+ * propagation delay has 3 bytes.
  */
 class SyncBeaconHeader : public BaseHeader {
    public:
@@ -74,6 +79,49 @@ class SyncBeaconHeader : public BaseHeader {
     uint8_t GetMaxHops() const { return max_hops_; }
 
     uint8_t GetNodeCount() const { return node_count_; }
+
+    /// Version and layout flags byte
+    uint8_t GetVerFlags() const { return ver_flags_; }
+
+    /// Wire version
+    uint8_t GetWireVersion() const { return wire::GetWireVersion(ver_flags_); }
+
+    /// Layout flags
+    uint8_t GetLayoutFlags() const { return wire::GetLayoutFlags(ver_flags_); }
+
+    /// Hash of the shared slot configuration
+    uint8_t GetConfigHash() const { return config_hash_; }
+
+    /**
+     * @brief Sets the two leading bytes of the payload
+     *
+     * A header that was not given them carries this firmware's wire version,
+     * no layout flag and the hash value that is not checked.
+     *
+     * @param ver_flags Wire version in bits 7 to 5, layout flags in bits 4 to 0
+     * @param config_hash Hash of the shared configuration
+     */
+    void SetVersioned(uint8_t ver_flags, uint8_t config_hash);
+
+    /**
+     * @brief Whether the beacon carries a network time (authenticated mode)
+     */
+    bool HasNetTime() const { return has_net_time_; }
+
+    /**
+     * @brief Network time carried by the beacon, 0 without one
+     */
+    uint32_t GetNetTime() const { return net_time_; }
+
+    /**
+     * @brief Adds the network time of the authenticated mode to a versioned
+     * beacon
+     *
+     * Sets the PROTECTED layout flag. The 4 bytes follow the node count.
+     *
+     * @param net_time term << 12 | superframe number
+     */
+    void SetNetTime(uint32_t net_time);
 
     // Calculated/derived field getters
     uint32_t GetSuperframeDuration() const {
@@ -176,15 +224,30 @@ class SyncBeaconHeader : public BaseHeader {
 
     /// Byte offset of propagation_delay_ms within the serialized payload
     static constexpr size_t kPropagationDelayPayloadOffset =
+        sizeof(uint8_t) +      // ver_flags
+        sizeof(uint8_t) +      // config_hash
         sizeof(uint16_t) +     // network_id
         sizeof(uint16_t) +     // total_slots
         sizeof(uint16_t) +     // slot_duration_ms
         sizeof(AddressType) +  // network_manager
-        sizeof(uint8_t);       // hop_count
-    // = 9
+        sizeof(uint8_t);       // hops
 
-    static_assert(kPropagationDelayPayloadOffset == 9,
+    /// Size of propagation_delay_ms on the wire, in bytes
+    static constexpr size_t kPropagationDelaySize = 3;
+
+    static_assert(kPropagationDelayPayloadOffset == 11,
                   "Offset must match serialization order in Serialize()");
+
+    /**
+     * @brief Reads the sync beacon fields of a payload
+     *
+     * @param base Base header the payload belongs to
+     * @param deserializer Deserializer positioned at the first payload byte
+     * @return std::optional<SyncBeaconHeader> Header if the type is a sync
+     *         beacon type and every field could be read
+     */
+    static std::optional<SyncBeaconHeader> DeserializeFields(
+        const BaseHeader& base, utils::ByteDeserializer& deserializer);
 
     /**
      * @brief Gets the total size of this header type
@@ -192,7 +255,8 @@ class SyncBeaconHeader : public BaseHeader {
      * @return size_t Size of the header in bytes (base + sync beacon fields)
      */
     size_t GetSize() const override {
-        return BaseHeader::Size() + SyncBeaconFieldsSize();
+        return BaseHeader::Size() + SyncBeaconFieldsSize() +
+               (has_net_time_ ? wire::kBeaconNetTimeSize : 0);
     }
 
    private:
@@ -211,6 +275,13 @@ class SyncBeaconHeader : public BaseHeader {
     // Network topology field
     uint8_t node_count_ =
         1;  ///< Active nodes in network (authoritative from NM)
+
+    /// Wire version and layout flags
+    uint8_t ver_flags_ = wire::MakeVerFlags(wire::kWireVersion, 0);
+    /// Hash of the shared configuration
+    uint8_t config_hash_ = wire::kConfigHashUnchecked;
+    bool has_net_time_ = false;  ///< Serialize the network time
+    uint32_t net_time_ = 0;      ///< Network time, authenticated mode only
 };
 
 }  // namespace loramesher

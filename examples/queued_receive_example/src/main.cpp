@@ -142,6 +142,21 @@ void ConfigureAndStart() {
                  .withPinConfig(pinConfig)
                  .withLoRaMeshProtocol(mesh_config)
                  .Build();
+    if (!mesher) {
+        // Build() gives no instance when a setting was refused. The log
+        // line of the library names the setting.
+        Serial.printf("LoraMesher was not built: configuration refused\n");
+        return;
+    }
+
+    // An invalid configuration gives no instance. Build() wrote the reason
+    // to the log.
+    if (!mesher) {
+        Serial.printf("Invalid LoraMesher configuration\n");
+        while (true) {
+            delay(1000);
+        }
+    }
 
     // Step 4: Register data callback — only enqueues, never processes
     //

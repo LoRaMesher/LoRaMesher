@@ -25,6 +25,7 @@
 #include "types/error_codes/result.hpp"
 #include "types/messages/base_header.hpp"
 #include "types/messages/loramesher/sync_beacon_message.hpp"
+#include "utils/routing_log.hpp"
 
 namespace loramesher {
 namespace protocols {
@@ -50,6 +51,10 @@ class SyncBeaconService {
         uint16_t guard_time_ms = 0;           ///< config_.guard_time_ms
         uint16_t slot_count = 0;              ///< total slots in the superframe
         uint8_t allocated_control_slots = 0;  ///< advertised node count
+        uint8_t layout_flags = 0;   ///< layout flags the manager announces
+        uint8_t config_hash = 0;    ///< hash of the shared configuration
+        bool has_net_time = false;  ///< beacons carry a network time
+        uint32_t net_time = 0;      ///< network time of the manager
     };
 
     /// Coordinator callbacks. Kept to genuine collaborator operations.
@@ -73,6 +78,22 @@ class SyncBeaconService {
     bool ShouldForwardSyncBeacon(const SyncBeaconMessage& beacon,
                                  const Context& ctx) const;
 
+    /**
+     * @brief Take the change of announced counts that is waiting to be logged
+     *
+     * SendSyncBeacon() notes a change when the beacon it queues announces
+     * other counts than the one before. The note is kept until this call so
+     * that the log line can be written after the beacon is handed to the
+     * radio.
+     *
+     * @param previous Receives the counts of the beacon before
+     * @param current Receives the counts of the beacon queued last
+     * @param first Receives true when no beacon was queued before
+     * @return bool True when a change was waiting
+     */
+    bool TakeAnnouncedCountsChange(utils::ManagerCounts& previous,
+                                   utils::ManagerCounts& current, bool& first);
+
    private:
     /// Attach a pre-send callback that stamps propagation_delay just before TX.
     void SetSyncBeaconPreSendCallback(BaseMessage& base_msg);
@@ -80,6 +101,17 @@ class SyncBeaconService {
     std::shared_ptr<ISuperframeService> superframe_service_;
     std::shared_ptr<IMessageQueueService> message_queue_service_;
     Host host_;
+
+    /// Counts of the original beacon queued last
+    utils::ManagerCounts announced_counts_;
+    /// Counts announced before announced_counts_, for the pending log line
+    utils::ManagerCounts previous_counts_;
+    /// Whether an original beacon was queued since this service was created
+    bool has_announced_ = false;
+    /// Whether the pending change is the first beacon
+    bool pending_change_is_first_ = false;
+    /// Whether a change of counts waits for TakeAnnouncedCountsChange()
+    bool counts_change_pending_ = false;
 };
 
 }  // namespace lora_mesh

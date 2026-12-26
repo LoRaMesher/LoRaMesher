@@ -27,6 +27,9 @@ class FileLogHandler : public LogHandler {
      * @param filename The path to the log file
      * @param append Whether to append to existing file (true) or overwrite (false)
      * @param add_timestamps Whether to add timestamps to each log entry
+     *
+     * When the file cannot be opened the handler writes nothing and IsOpen()
+     * returns false.
      */
     explicit FileLogHandler(const std::string& filename, bool append = true,
                             bool add_timestamps = true)
@@ -36,7 +39,7 @@ class FileLogHandler : public LogHandler {
         file_stream_.open(filename_, mode);
 
         if (!file_stream_.is_open()) {
-            throw std::runtime_error("Failed to open log file: " + filename_);
+            return;
         }
 
         // Write header if starting new file

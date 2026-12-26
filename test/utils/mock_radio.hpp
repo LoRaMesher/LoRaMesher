@@ -50,11 +50,21 @@ class MockRadio : public IRadio {
 
     // Event Handling
     MOCK_METHOD(Result, setActionReceive, (void (*callback)(void)), (override));
-    MOCK_METHOD(Result, setActionReceive,
-                (std::function<void(std::unique_ptr<RadioEvent>)>), (override));
+    MOCK_METHOD(Result, setActionReceive, (std::function<void(RadioEventPtr)>),
+                (override));
     MOCK_METHOD(Result, setState, (RadioState state), (override));
     MOCK_METHOD(RadioState, getState, (), (override));
     MOCK_METHOD(Result, ClearActionReceive, (), (override));
+
+    // Transmission that returns while the frame is in the air
+    // clang-format off
+    MOCK_METHOD(Result, StartSend, (const uint8_t* data, size_t len), (override));
+    // clang-format on
+    MOCK_METHOD(bool, SupportsStartSend, (), (override));
+    MOCK_METHOD(bool, IsSendDone, (), (override));
+    MOCK_METHOD(Result, FinishSend, (), (override));
+    MOCK_METHOD(Result, setActionSent, (void (*callback)(void)), (override));
+    MOCK_METHOD(Result, ClearActionSent, (), (override));
 
     // Test-specific methods for RadioLibRadio instance awareness
     /**

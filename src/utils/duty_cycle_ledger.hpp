@@ -196,10 +196,17 @@ class DutyCycleLedger {
         started_ = false;
     }
 
-    /// Time since the bucket in progress began, 0 for an older reading
+    /**
+     * @brief Time since the bucket in progress began, 0 for an older reading
+     *
+     * A reading up to one window before the bucket began is an older
+     * reading. Any other distance on the wrapping counter is time that
+     * passed, so a ledger left alone for more than 2^31 ms still advances.
+     */
     uint32_t ElapsedLocked(uint32_t now_ms) const {
-        const int32_t elapsed = static_cast<int32_t>(now_ms - head_start_ms_);
-        return elapsed > 0 ? static_cast<uint32_t>(elapsed) : 0;
+        const uint32_t elapsed = now_ms - head_start_ms_;
+        const uint32_t behind = head_start_ms_ - now_ms;
+        return behind <= window_ms_ ? 0 : elapsed;
     }
 
     /// Move the bucket in progress to the one that contains @p now_ms

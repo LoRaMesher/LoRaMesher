@@ -4,6 +4,7 @@
  */
 
 #include "slot_plan.hpp"
+#include "protocols/lora_mesh/services/slot_tx_budget.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -56,8 +57,10 @@ SlotPlan ComputeSlotPlan(const SlotPlanInput& input) {
         static_cast<SlotCount>(plan.sync_beacon_slots + plan.control_slots +
                                plan.discovery_slots + plan.total_data_slots);
 
+    // A node follows the superframe size the Network Manager announced. Its
+    // own smallest size applies until it has heard one, and to the creator
     plan.total_superframe_slots =
-        std::max<SlotCount>(input.announced_slots, floor_slots);
+        input.announced_slots != 0 ? input.announced_slots : floor_slots;
 
     if (input.network_creator) {
         plan.tx_time_ms = input.nm_tx_time_ms;
@@ -132,15 +135,36 @@ uint32_t ComputeSlotDurationMs(uint32_t max_packet_toa_ms,
     return ((raw + kRoundMs - 1) / kRoundMs) * kRoundMs;
 }
 
+uint8_t AuthenticatedMaxPacketSize(
+    uint8_t configured_size, uint8_t size_cap, uint32_t guard_time_ms,
+    const std::function<uint32_t(uint8_t)>& time_on_air_ms) {
+    // Sync beacon with its network time and tag, and a routing table frame
+    // with one entry and its tag
+    static constexpr uint8_t kBeaconSize = 33;
+    static constexpr uint8_t kRoutingFrameSize = 27;
+    uint8_t size = configured_size;
+    while (size < size_cap &&
+           (size < kBeaconSize ||
+            !FitsInSlot(
+                kTxStartLatencyBudgetMs, guard_time_ms,
+                time_on_air_ms(kRoutingFrameSize),
+                ComputeSlotDurationMs(time_on_air_ms(size), guard_time_ms)))) {
+        ++size;
+    }
+    return size;
+}
+
 uint32_t ComputeManagerTxTimeMs(
     uint8_t node_count, uint8_t data_slots, uint8_t max_packet_size,
-    const std::function<uint32_t(uint8_t)>& time_on_air) {
+    const std::function<uint32_t(uint8_t)>& time_on_air, size_t beacon_extra,
+    size_t frame_overhead) {
     const uint8_t sync_size = static_cast<uint8_t>(
-        BaseHeader::Size() + SyncBeaconHeader::SyncBeaconFieldsSize());
+        BaseHeader::Size() + SyncBeaconHeader::SyncBeaconFieldsSize() +
+        beacon_extra);
     const uint8_t rt_entries = (node_count > 0) ? node_count - 1 : 0;
     const uint8_t rt_size = static_cast<uint8_t>(std::min(
         BaseHeader::Size() + RoutingTableHeader::RoutingTableFieldsSize() +
-            rt_entries * RoutingTableEntry::Size(),
+            rt_entries * RoutingTableEntry::Size() + frame_overhead,
         static_cast<size_t>(255)));
     return time_on_air(sync_size) + time_on_air(rt_size) +
            data_slots * time_on_air(max_packet_size);

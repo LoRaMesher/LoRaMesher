@@ -37,7 +37,7 @@ All within `Begin` / config helpers — genuine RadioLib API differences:
 - A few comment/typo differences (noise).
 
 Everything else — construction, `Send`, `StartReceive`, the ~12 "not supported" stub methods
-that throw `std::runtime_error`, RSSI/SNR/state accessors — is identical.
+that return `kNotImplemented`, RSSI/SNR/state accessors — is identical.
 
 ## Target design: one template base + family customization points
 

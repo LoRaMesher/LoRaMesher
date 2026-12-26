@@ -74,6 +74,13 @@ std::optional<SyncBeaconMessage> SyncBeaconMessage::CreateFromSerialized(
         return std::nullopt;
     }
 
+    if (!BaseMessage::AnnouncedPayloadSize(
+            data, SyncBeaconHeader::SyncBeaconFieldsSize())) {
+        LOG_ERROR("Invalid length for sync beacon message: %zu bytes",
+                  data.size());
+        return std::nullopt;
+    }
+
     utils::ByteDeserializer deserializer(data);
 
     // Deserialize the header
@@ -90,35 +97,39 @@ std::optional<SyncBeaconMessage> SyncBeaconMessage::CreateFromBaseMessage(
     const BaseMessage& msg) {
     auto payload = msg.GetPayload();
 
-    if (payload.size() < SyncBeaconHeader::SyncBeaconFieldsSize()) {
-        LOG_ERROR("Payload too small for sync beacon fields: %zu < %zu",
-                  payload.size(), SyncBeaconHeader::SyncBeaconFieldsSize());
+    // The layout has one exact size. A beacon of the authenticated mode
+    // sets the PROTECTED layout flag, in the first payload byte, and
+    // carries a network time after the node count. The receiver decides
+    // which of the two it takes.
+    size_t expected = SyncBeaconHeader::SyncBeaconFieldsSize();
+    if (payload.size() == expected + wire::kBeaconNetTimeSize &&
+        (wire::GetLayoutFlags(payload[0]) & wire::kLayoutFlagProtected) != 0) {
+        expected += wire::kBeaconNetTimeSize;
+    }
+    if (msg.GetType() != MessageType::SYNC_BEACON ||
+        payload.size() != expected) {
+        LOG_ERROR("Sync beacon payload of %zu bytes, expected %zu",
+                  payload.size(), expected);
         return std::nullopt;
     }
 
     utils::ByteDeserializer deserializer(payload);
-
-    auto network_id = deserializer.ReadUint16();
-    auto total_slots = deserializer.ReadUint16();
-    auto slot_duration_ms = deserializer.ReadUint16();
-    auto network_manager = deserializer.ReadUint16();
-    auto hop_count = deserializer.ReadUint8();
-    auto propagation_delay_ms = deserializer.ReadUint32();
-    auto max_hops = deserializer.ReadUint8();
-    auto node_count = deserializer.ReadUint8();
-
-    if (!network_id || !total_slots || !slot_duration_ms || !network_manager ||
-        !hop_count || !propagation_delay_ms || !max_hops || !node_count) {
+    auto header =
+        SyncBeaconHeader::DeserializeFields(msg.GetHeader(), deserializer);
+    if (!header) {
         LOG_ERROR("Failed to read sync beacon fields from payload");
         return std::nullopt;
     }
 
-    SyncBeaconHeader header(msg.GetDestination(), msg.GetSource(), *network_id,
-                            *total_slots, *slot_duration_ms, *network_manager,
-                            *hop_count, *propagation_delay_ms, *max_hops,
-                            *node_count);
+    return SyncBeaconMessage(*header);
+}
 
-    return SyncBeaconMessage(header);
+void SyncBeaconMessage::SetVersioned(uint8_t ver_flags, uint8_t config_hash) {
+    header_.SetVersioned(ver_flags, config_hash);
+}
+
+void SyncBeaconMessage::SetNetTime(uint32_t net_time) {
+    header_.SetNetTime(net_time);
 }
 
 // Core synchronization field getters (optimized)
@@ -203,18 +214,22 @@ bool SyncBeaconMessage::IsOriginalBeacon() const {
 
 BaseMessage SyncBeaconMessage::ToBaseMessage() const {
     // Calculate total message size for sync beacon
-    size_t total_message_size =
-        header_.SyncBeaconFieldsSize() + BaseHeader::Size();
+    size_t total_message_size = header_.GetSize();
 
-    std::array<uint8_t, 256> payload_buf{};
-    utils::ByteSerializer serializer(payload_buf.data(), total_message_size);
+    // Room for the beacon with its network time
+    std::array<uint8_t, BaseHeader::Size() +
+                            SyncBeaconHeader::SyncBeaconFieldsSize() +
+                            wire::kBeaconNetTimeSize>
+        payload_buf{};
+    utils::ByteSerializer serializer(payload_buf.data(), payload_buf.size());
 
     // Serialize the sync beacon header-specific fields
     Result result = header_.Serialize(serializer);
-    if (!result.IsSuccess()) {
+    if (!result.IsSuccess() || serializer.HasOverflowed() ||
+        serializer.getOffset() != total_message_size) {
         LOG_ERROR("Failed to serialize sync beacon header");
         return BaseMessage(header_.GetDestination(), header_.GetSource(),
-                           MessageType::SYNC_BEACON, {});
+                           header_.GetType(), {});
     }
 
     // Create the base message from the serialized bytes (includes full header)
@@ -223,10 +238,10 @@ BaseMessage SyncBeaconMessage::ToBaseMessage() const {
     if (!base_message.has_value()) {
         LOG_ERROR("Failed to create base message from sync beacon message");
         return BaseMessage(header_.GetDestination(), header_.GetSource(),
-                           MessageType::SYNC_BEACON, {});
+                           header_.GetType(), {});
     }
 
-    return base_message.value();
+    return *base_message;
 }
 
 std::optional<std::vector<uint8_t>> SyncBeaconMessage::Serialize() const {

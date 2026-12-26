@@ -1,0 +1,8 @@
+# Saved inputs that still make a harness stop.
+#
+# replay.sh runs each of them and reports "still fails" or "NOW PASSES". A
+# line here never changes the result of the CI job. When a change makes an
+# input pass, remove its line and leave the file in saved-inputs/: from then
+# on the input must pass.
+#
+# Format: <harness>/<file>  # what the harness reports

@@ -39,14 +39,14 @@ class ReliableMessagingConcurrencyTest : public ::testing::Test {
         };
         host.enqueue =
             [this](types::protocols::lora_mesh::SlotAllocation::SlotType,
-                   std::unique_ptr<BaseMessage>) {
+                   MessagePtr) {
                 enqueued_.fetch_add(1, std::memory_order_relaxed);
                 return Result::Success();
             };
         host.find_next_hop = [](AddressType dest) {
             return dest;
         };
-        host.forward_data_message = [](const DataMessage&) {
+        host.forward_data_frame = [](const BaseMessage&) {
             return Result::Success();
         };
         host.deliver_to_app = [](AddressType, uint8_t, AddressType, uint8_t,

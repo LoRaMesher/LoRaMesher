@@ -147,6 +147,60 @@ TEST(LoRaAirtimeTest, ProtocolSpecAirTimeTable) {
     }
 }
 
+/**
+ * @brief The latency taken off a receive tick grows with the symbol time
+ * and never passes what a board shows. The published report latency of the
+ * SX127x at 125 kHz is the reference for the part of the demodulator, and
+ * 17 ms was measured for a whole frame at SF10 on SX1276 boards. Lean: not
+ * modelled.
+ */
+TEST(LoRaAirtimeTest, FrameLatencyIsALowerBoundForEveryModulation) {
+    // Microseconds from the last symbol to the receive interrupt, SF7..SF12
+    static constexpr uint32_t kPublishedUs[] = {0,    1648,  3265,
+                                                7049, 13641, 31189};
+    for (uint8_t sf = 7; sf <= 12; ++sf) {
+        const uint32_t bound_us = DemodulatorReportLatencyUs(sf, 125.0f);
+        const uint32_t published_us = kPublishedUs[sf - 7];
+        // At most 0.1 ms above (SF7, where the reference is 0) and 3.4 ms
+        // below
+        EXPECT_LE(bound_us, published_us + 100u) << static_cast<int>(sf);
+        EXPECT_GE(bound_us + 3400u, published_us) << static_cast<int>(sf);
+        // The same symbol time gives the same latency at another bandwidth
+        EXPECT_EQ(DemodulatorReportLatencyUs(sf, 250.0f),
+                  sf > 7 ? DemodulatorReportLatencyUs(sf - 1, 125.0f)
+                         : DemodulatorReportLatencyUs(6, 125.0f));
+    }
+    EXPECT_EQ(DemodulatorReportLatencyUs(10, 0.0f), 0u);
+
+    // The whole frame: the value for the measured modulation, below the
+    // 17 ms it showed by less than half the 25 ms a join allows
+    EXPECT_EQ(FrameLatencyMs(10, 125.0f), 11u);
+    EXPECT_EQ(FrameLatencyMs(7, 125.0f), 5u);
+    EXPECT_EQ(FrameLatencyMs(12, 125.0f), 32u);
+}
+
+/**
+ * @brief Settings out of range give no airtime. A radio configuration stores
+ * its values as given, so a spreading factor of 200 or a bandwidth of 0 can
+ * reach these functions before the configuration is validated.
+ */
+TEST(LoRaAirtimeTest, SettingsOutOfRangeGiveZero) {
+    for (const uint8_t sf : {uint8_t{0}, uint8_t{4}, uint8_t{13}, uint8_t{32},
+                             uint8_t{200}, uint8_t{255}}) {
+        EXPECT_FALSE(ShouldEnableLdro(sf, 125.0f)) << int(sf);
+        EXPECT_EQ(CalculateTimeOnAirMs(sf, 125.0f, 5, 50, 8, true, true, false),
+                  0u)
+            << int(sf);
+        EXPECT_EQ(CalculateTimeOnAirUs(sf, 125.0f, 5, 50, 8, true, true, false),
+                  0u)
+            << int(sf);
+    }
+    EXPECT_EQ(CalculateTimeOnAirMs(7, 0.0f, 5, 50, 8, true, true, false), 0u);
+    EXPECT_GT(CalculateTimeOnAirMs(5, 125.0f, 5, 50, 8, true, true, false), 0u);
+    EXPECT_GT(CalculateTimeOnAirMs(12, 125.0f, 5, 50, 8, true, true, false),
+              0u);
+}
+
 }  // namespace
 }  // namespace airtime
 }  // namespace loramesher

@@ -8,6 +8,11 @@
 #include <cstdint>
 #include <memory>
 #include <string>
+#include "security/build_options.hpp"
+#include "security/network_key.hpp"
+#include "security/security_events.hpp"
+#include "security/security_store.hpp"
+#include "security/timing_bound.hpp"
 #include "types/configurations/radio_configuration.hpp"
 #include "types/configurations/slot_config.hpp"
 #include "types/messages/base_message.hpp"
@@ -24,6 +29,10 @@ namespace loramesher {
  * This class provides common configuration parameters that apply to all protocol types,
  * while allowing protocol-specific configurations to extend it.
  */
+namespace protocols {
+class LoRaMeshProtocol;
+}  // namespace protocols
+
 class BaseProtocolConfig {
    public:
     /**
@@ -83,9 +92,9 @@ class BaseProtocolConfig {
  *
  * Controls how a node behaves during network discovery and formation.
  *
- * @warning Do not deploy AUTO until cross-network merge is implemented
- * (kNetworkMergeEnabled is false): losing the Network Manager starts an
- * election that can split the mesh into networks that never merge again.
+ * @warning Do not deploy AUTO: losing the Network Manager starts an
+ * election that can split the mesh into networks, and separate networks
+ * stay separate.
  * Configure one node as NETWORK_MANAGER and the others as NODE_ONLY. AUTO
  * remains the default for compatibility, and Start() logs a warning for it.
  */
@@ -96,6 +105,20 @@ enum class NodeRole : uint8_t {
 };
 
 /**
+ * @brief How the protocol task transmits a frame
+ */
+enum class TransmitMode : uint8_t {
+    /// Start the transmission and wait in the radio driver until the frame
+    /// has left
+    kBlocking = 0,
+    /// Start the transmission and go on. The interrupt of the radio reports
+    /// the end of the frame.
+    kInterruptDriven,
+    /// Interrupt driven when the radio can do it, blocking when it cannot
+    kAuto
+};
+
+/**
  * @brief Configuration for the LoRaMesh protocol
  *
  * Contains specific parameters needed for the LoRaMesh routing protocol.
@@ -103,8 +126,8 @@ enum class NodeRole : uint8_t {
 class LoRaMeshProtocolConfig : public BaseProtocolConfig {
    public:
     /// Largest hop count the protocol supports; also bounds the network depth
-    /// a sync beacon may announce.
-    static constexpr uint8_t kMaxHopsLimit = 16;
+    /// a sync beacon may announce. The beacon carries the value in 4 bits.
+    static constexpr uint8_t kMaxHopsLimit = wire::kMaxPackedHops;
 
     /// Network depth a node accepts unless configured otherwise: a route, and
     /// a join, more than this many hops from the network manager is refused
@@ -113,6 +136,17 @@ class LoRaMeshProtocolConfig : public BaseProtocolConfig {
     /// Smallest max_packet_size: a routing table frame with one entry, the
     /// largest frame a node must be able to send
     static constexpr uint8_t kMinPacketSize = 23;
+
+    /// Bytes the authenticated mode adds to every frame but the sync beacon
+    static constexpr uint8_t kAuthenticationTagSize = wire::kFrameTagSize;
+
+    /// Smallest max_packet_size in use in authenticated mode: the sync
+    /// beacon with its network time and its 8-byte tag. The protocol raises
+    /// a smaller size to this one.
+    static constexpr uint8_t kMinAuthenticatedPacketSize = 33;
+
+    /// The protocol is the only reader of the network key
+    friend class protocols::LoRaMeshProtocol;
 
     /**
      * @brief Constructor with LoRaMesh-specific parameters
@@ -434,6 +468,119 @@ class LoRaMeshProtocolConfig : public BaseProtocolConfig {
         log_routing_capabilities_ = enable;
     }
 
+    /**
+     * @brief Whether the node takes its messages from a fixed pool
+     *
+     * @return bool True if the message pool is used
+     */
+    bool getMessagePoolEnabled() const { return message_pool_enabled_; }
+
+    /**
+     * @brief Take messages and radio events from a pool allocated at start
+     *
+     * On by default: the node allocates the storage for every received,
+     * queued and forwarded frame once, when it starts, and a frame that
+     * finds no free block is dropped and counted, see
+     * LoRaMeshProtocol::GetMessagePoolStats(). With false every frame is
+     * allocated from the heap and freed, as before the pool existed. The
+     * heap path is kept for one release and is planned to be removed. Read
+     * when the protocol starts for the first time.
+     *
+     * @param enable True to use the message pool, false for the heap
+     */
+    void setMessagePoolEnabled(bool enable) { message_pool_enabled_ = enable; }
+
+    /**
+     * @brief Number of messages the message pool holds
+     *
+     * @return uint16_t Configured number of blocks, 0 when the protocol
+     *         derives it from the queue sizes
+     */
+    uint16_t getMessagePoolBlocks() const { return message_pool_blocks_; }
+
+    /**
+     * @brief Set the number of messages the message pool holds
+     *
+     * With 0, the default, the pool holds as many messages as the receive
+     * queue and the transmit queues can hold together, so it cannot run
+     * out. A smaller pool uses less memory and may drop frames under load.
+     *
+     * @param blocks Number of message blocks, 0 to derive it
+     */
+    void setMessagePoolBlocks(uint16_t blocks) {
+        message_pool_blocks_ = blocks;
+    }
+
+    /**
+     * @brief How the protocol task transmits
+     *
+     * @return TransmitMode kAuto by default, kBlocking or kInterruptDriven
+     *         when forced
+     */
+    TransmitMode getTransmitMode() const { return transmit_mode_; }
+
+    /**
+     * @brief Force the transmit to be interrupt driven, or to block
+     *
+     * True: the protocol task starts a transmission and goes on, and the
+     * interrupt of the radio reports the end of the frame as a radio event.
+     * A transmission whose interrupt does not come is ended by a timeout.
+     * The frame starts one guard time after the slot start, measured from
+     * the slot start. A radio that cannot do it fails every transmission.
+     *
+     * False: the protocol task starts a transmission and waits in the radio
+     * driver until the frame has left.
+     *
+     * The bytes on the air are the same in both modes. See
+     * setTransmitModeAuto() for the choice by the radio.
+     *
+     * @param enable True for the interrupt-driven transmit, false for the
+     *        blocking one
+     */
+    void setInterruptDrivenTransmit(bool enable) {
+        transmit_mode_ =
+            enable ? TransmitMode::kInterruptDriven : TransmitMode::kBlocking;
+    }
+
+    /**
+     * @brief Let the radio decide how the protocol task transmits
+     *
+     * The default. Interrupt driven when the radio reports that it can end a
+     * transmission by interrupt (a radio module with its interrupt line
+     * connected), blocking when it cannot. The choice is made when the
+     * protocol starts, see LoRaMeshProtocol::IsTransmitInterruptDriven().
+     */
+    void setTransmitModeAuto() { transmit_mode_ = TransmitMode::kAuto; }
+
+    /**
+     * @brief Whether the node writes the routing log lines
+     *
+     * On by default. The lines are RT_TX and RT_RX (every routing frame
+     * sent and received, with its entries), RT_TABLE (the routing table, on
+     * a change and on an interval) and NM_COUNTS (a change of the counts a
+     * manager announces). They are INFO lines, described in
+     * docs/ROUTING_LOG.md, and are compiled in when LORAMESHER_LOG_ROUTING
+     * is 1.
+     */
+    bool getRoutingLog() const { return routing_log_; }
+
+    /** @brief Enable/disable the routing log lines. */
+    void setRoutingLog(bool enable) { routing_log_ = enable; }
+
+    /** @brief Longest time between two RT_TABLE dumps, in ms. */
+    uint32_t getRoutingLogTableIntervalMs() const {
+        return routing_log_table_interval_ms_;
+    }
+
+    /**
+     * @brief Set the longest time between two RT_TABLE dumps
+     *
+     * @param interval_ms Interval in ms, 0 to dump on changes only
+     */
+    void setRoutingLogTableIntervalMs(uint32_t interval_ms) {
+        routing_log_table_interval_ms_ = interval_ms;
+    }
+
     /** @brief Get the churn margin (absolute extra slots, default 2) */
     uint8_t getChurnMarginSlots() const {
         return slot_config_.churn_margin_slots;
@@ -485,8 +632,8 @@ class LoRaMeshProtocolConfig : public BaseProtocolConfig {
     /**
      * @brief Set the node role for network formation
      *
-     * Use NETWORK_MANAGER on exactly one node and NODE_ONLY on the others;
-     * AUTO is unsafe while cross-network merge is disabled (see NodeRole).
+     * Use NETWORK_MANAGER on exactly one node and NODE_ONLY on the others.
+     * AUTO can split the mesh into networks that stay separate (see NodeRole).
      *
      * @param role Node role (AUTO, NETWORK_MANAGER, or NODE_ONLY)
      */
@@ -585,6 +732,92 @@ class LoRaMeshProtocolConfig : public BaseProtocolConfig {
         return deep_sleep_policy_;
     }
 
+#if LORAMESHER_ENABLE_AUTHENTICATED_MODE
+    /**
+     * @brief Installs the 16-byte network key and turns the authenticated
+     * mode on
+     *
+     * A node with a key runs in authenticated mode: every frame carries a
+     * tag made with the key (4 bytes, 8 on a sync beacon), and payloads stay
+     * readable. The same
+     * key goes on every node of the network, out of band. There is no
+     * default key. The function exists only in a build with
+     * LORAMESHER_ENABLE_AUTHENTICATED_MODE=1.
+     */
+    void setNetworkKey(const security::Key128& key) {
+        network_key_.Set(key);
+        authenticated_ = true;
+    }
+#else
+    /// A build without the authenticated mode takes no network key
+    template <typename Key = security::Key128>
+    void setNetworkKey(const Key& /*key*/) {
+        static_assert(sizeof(Key) == 0,
+                      "setNetworkKey() needs a build with "
+                      "-DLORAMESHER_ENABLE_AUTHENTICATED_MODE=1");
+    }
+#endif
+
+    /**
+     * @brief Whether a network key was installed and not yet consumed
+     */
+    bool hasNetworkKey() const { return network_key_.Has(); }
+
+    /**
+     * @brief Erases the bytes of the network key from this configuration
+     * object
+     *
+     * The configuration stays one of a node in authenticated mode. A
+     * protocol built from it without the key does not start: a node that
+     * was given a key never runs without the mode.
+     */
+    void clearNetworkKey() { network_key_.Clear(); }
+
+    /**
+     * @brief Frame protection of the node: kAuthenticated once a network
+     * key was installed, kDisabled otherwise
+     */
+    security::SecurityMode getSecurityMode() const {
+        return authenticated_ ? security::SecurityMode::kAuthenticated
+                              : security::SecurityMode::kDisabled;
+    }
+
+    /**
+     * @brief Sets where the authenticated mode keeps its record across
+     * power loss (terms, boot number, count of failed checks)
+     *
+     * On ESP32 the protocol uses non-volatile storage (NVS) when no store
+     * is set. A native build must set one.
+     */
+    void setSecurityStore(std::shared_ptr<security::ISecurityStore> store) {
+        security_store_ = std::move(store);
+    }
+
+    /**
+     * @brief Store of the authenticated mode, nullptr when none was set
+     */
+    std::shared_ptr<security::ISecurityStore> getSecurityStore() const {
+        return security_store_;
+    }
+
+    /**
+     * @brief Chooses what a node does with a stored security record that
+     * cannot be decoded
+     *
+     * Off (default): the node does not start and reports
+     * kSecurityRecordCorrupt. On: the record is replaced by one that has no
+     * term left, the node reports kSecurityRecordReplaced, works as a member
+     * and does not take the manager role under this network key.
+     */
+    void setSecurityRecordRecovery(bool enabled) {
+        security_record_recovery_ = enabled;
+    }
+
+    /**
+     * @brief Whether a security record that cannot be decoded is replaced
+     */
+    bool getSecurityRecordRecovery() const { return security_record_recovery_; }
+
     /**
      * @brief Get the subslot config for sync beacon slots
      *
@@ -656,7 +889,7 @@ class LoRaMeshProtocolConfig : public BaseProtocolConfig {
             return "Max hops must be at least 1";
         }
         if (max_hops_ > kMaxHopsLimit) {
-            return "Max hops too large (maximum 16)";
+            return "Max hops too large (maximum 15)";
         }
         if (guard_time_ms_ < 10) {
             return "Guard time too short (minimum 10ms)";
@@ -674,10 +907,68 @@ class LoRaMeshProtocolConfig : public BaseProtocolConfig {
         if (!slot_error.empty()) {
             return slot_error;
         }
-        return ValidateDeepSleepPolicy();
+        const std::string sleep_error = ValidateDeepSleepPolicy();
+        if (!sleep_error.empty()) {
+            return sleep_error;
+        }
+        if (authenticated_ && guard_time_ms_ < security::kMinGuardTimeMs) {
+            return "Authenticated mode needs a guard time of at least " +
+                   std::to_string(security::kMinGuardTimeMs) +
+                   " ms: the first beacon after a join looks late by about "
+                   "twice the latency of a frame between the task and the "
+                   "radio, and with a shorter guard time the node would "
+                   "refuse it and join again";
+        }
+        return authenticated_ ? ValidateSleepClockForAuthenticatedMode() : "";
+    }
+
+    /**
+     * @brief Largest sleep clock error the authenticated mode accepts for a
+     * node that sleeps, parts per million
+     *
+     * The timing budget of the mode lasts 500,000 / ppm slot times, with
+     * the error counted against the manager's crystal (20 ppm more than
+     * the sleep clock). A clock that uses it up in fewer than 16 of the
+     * largest superframes would make the node join again all the time.
+     */
+    uint32_t MaxSleepClockPpmForAuthenticatedMode() const {
+        const uint32_t superframe_limit = std::min<uint32_t>(
+            slot_config_.max_superframe_slots, kMaxSuperframeSlots);
+        const uint32_t against_manager =
+            500000u / (security::kMinSuperframesPerRenewal *
+                       std::max<uint32_t>(superframe_limit, 1));
+        // The manager's crystal takes its share
+        const uint32_t manager_share = security::kAwakeClockTolerancePpm / 2;
+        return against_manager > manager_share ? against_manager - manager_share
+                                               : 0;
     }
 
    private:
+    std::string ValidateSleepClockForAuthenticatedMode() const {
+        // A node sleeps when it deep-sleeps by policy or when the
+        // application lets it light-sleep
+        if (!deep_sleep_policy_.enabled && !prepare_sleep_callback_) {
+            return "";
+        }
+        const uint32_t superframe_limit = std::min<uint32_t>(
+            slot_config_.max_superframe_slots, kMaxSuperframeSlots);
+        // The accounting uses the calibrated figure once the clock is
+        // calibrated and the other one before
+        const uint32_t sleep_ppm =
+            std::max(deep_sleep_policy_.clock_drift_ppm,
+                     deep_sleep_policy_.calibrated_drift_ppm);
+        if (security::SuperframesPerRenewal(
+                security::SleepClockErrorPpm(sleep_ppm), superframe_limit) >=
+            security::kMinSuperframesPerRenewal) {
+            return "";
+        }
+        return "Authenticated mode and sleep need a sleep clock of at most " +
+               std::to_string(MaxSleepClockPpmForAuthenticatedMode()) +
+               " ppm (clock_drift_ppm and calibrated_drift_ppm of the deep "
+               "sleep policy): with a larger error the node would "
+               "join again every few superframes to prove its timing";
+    }
+
     std::string ValidateSlotParameters() const {
         const uint32_t nodes = getMaxNetworkNodes();
         const uint32_t node_data_slots = getDefaultDataSlots();
@@ -744,6 +1035,16 @@ class LoRaMeshProtocolConfig : public BaseProtocolConfig {
         20;  ///< Guard time before slot boundary for MCU wake-up
     /// When true, RTENTRY log lines include capability/data-slot fields.
     bool log_routing_capabilities_ = false;
+    /// Messages and radio events come from a pool allocated at start
+    bool message_pool_enabled_ = true;
+    /// Message blocks of the pool, 0 to derive the number
+    uint16_t message_pool_blocks_ = 0;
+    /// How the protocol task transmits
+    TransmitMode transmit_mode_ = TransmitMode::kAuto;
+    /// When true, the RT_TX, RT_RX, RT_TABLE and NM_COUNTS lines are written.
+    bool routing_log_ = true;
+    /// Longest time between two RT_TABLE dumps, 0 for changes only.
+    uint32_t routing_log_table_interval_ms_ = 300000;
     float link_quality_ewma_alpha_ =
         0.30f;  ///< EWMA smoothing factor for link quality
     uint8_t consecutive_missed_for_inactivation_ =
@@ -758,6 +1059,14 @@ class LoRaMeshProtocolConfig : public BaseProtocolConfig {
     std::shared_ptr<storage::IStateStore> state_store_;
     /// When a member deep-sleeps (disabled by default)
     power::DeepSleepPolicy deep_sleep_policy_;
+    /// Network key until the protocol consumes it
+    security::NetworkKeySlot network_key_;
+    /// A network key was installed: the node runs in authenticated mode
+    bool authenticated_ = false;
+    /// Non-volatile record of the authenticated mode
+    std::shared_ptr<security::ISecurityStore> security_store_;
+    /// Replace a security record that cannot be decoded
+    bool security_record_recovery_ = false;
 
     /// Subslot config for sync beacon TX slots (ADDRESS_HASH by default).
     /// A deterministic per-superframe hash of the address reshuffles same-hop
@@ -893,16 +1202,34 @@ class ProtocolConfig {
     }
 
     /**
+     * @brief Get the active protocol configuration as LoRaMesh config, when
+     *        it is one
+     *
+     * @return const LoRaMeshProtocolConfig* The LoRaMesh config, or nullptr
+     *         when the active configuration is of another protocol
+     */
+    const LoRaMeshProtocolConfig* tryGetLoRaMeshConfig() const {
+        if (protocol_type_ != protocols::ProtocolType::kLoraMesh) {
+            return nullptr;
+        }
+        return static_cast<const LoRaMeshProtocolConfig*>(config_.get());
+    }
+
+    /**
      * @brief Get the active protocol configuration as LoRaMesh config
-     * 
+     *
+     * When the active configuration is of another protocol the reference is
+     * to a default LoRaMesh configuration. tryGetLoRaMeshConfig() tells the
+     * two cases apart.
+     *
      * @return const LoRaMeshProtocolConfig& Reference to the LoRaMesh config
-     * @throws std::bad_cast if current config is not LoRaMesh
      */
     const LoRaMeshProtocolConfig& getLoRaMeshConfig() const {
-        if (protocol_type_ != protocols::ProtocolType::kLoraMesh) {
-            throw std::bad_cast();
+        if (const LoRaMeshProtocolConfig* config = tryGetLoRaMeshConfig()) {
+            return *config;
         }
-        return static_cast<const LoRaMeshProtocolConfig&>(*config_);
+        static const LoRaMeshProtocolConfig kDefaultConfig;
+        return kDefaultConfig;
     }
 
     /**

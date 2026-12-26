@@ -1,6 +1,7 @@
 // src/hardware/hardware_manager.hpp
 #pragma once
 
+#include <array>
 #include <memory>
 
 #include "config/system_config.hpp"
@@ -9,6 +10,7 @@
 #include "types/configurations/radio_configuration.hpp"
 #include "types/error_codes/result.hpp"
 #include "types/hardware/i_hardware_manager.hpp"
+#include "types/radio/message_pool.hpp"
 #include "types/radio/radio.hpp"
 #include "types/radio/radio_event.hpp"
 #include "utils/duty_cycle_ledger.hpp"
@@ -109,6 +111,12 @@ class HardwareManager : public IHardwareManager {
      */
     uint32_t getTimeOnAir(uint8_t length) override;
 
+    uint32_t getFrameLatencyMs() override;
+
+    void SetAcceptProtectedFrames(bool accept) override;
+
+    radio::ProtectedFrameDrops GetProtectedFrameDrops() const override;
+
     /**
      * @brief Read the duty cycle ledger
      *
@@ -198,6 +206,28 @@ class HardwareManager : public IHardwareManager {
      */
     void SetLocalAddress(AddressType address) override;
 
+    void SetMessagePool(std::shared_ptr<MessagePool> pool) override;
+
+    void SetInterruptDrivenTransmit(bool enabled) override {
+        interrupt_driven_transmit_ = enabled;
+    }
+
+    bool SupportsInterruptDrivenTransmit() override {
+        return radio_ && radio_->SupportsStartSend();
+    }
+
+    bool IsTransmitting() override {
+        return radio_ && radio_->IsTransmitting();
+    }
+
+    uint32_t GetTransmitRemainingMs() override {
+        return radio_ ? radio_->GetTransmitRemainingMs() : 0;
+    }
+
+    radio::TransmitStats GetTransmitStats() const override {
+        return radio_ ? radio_->GetTransmitStats() : radio::TransmitStats{};
+    }
+
     /**
      * @brief Update the radio configuration
      * 
@@ -236,6 +266,15 @@ class HardwareManager : public IHardwareManager {
      */
     Result ValidateConfiguration() const;
 
+    /**
+     * @brief Starts the transmission of a message and returns while it is
+     *        in the air
+     *
+     * @param message Message to send
+     * @return Result Success if the transmission started
+     */
+    Result StartMessage(const BaseMessage& message);
+
     // Hardware components
     std::unique_ptr<hal::IHal> hal_;  ///< Pointer to HAL interface
     std::unique_ptr<radio::IRadio>
@@ -253,6 +292,15 @@ class HardwareManager : public IHardwareManager {
 
     // Callback
     EventCallback event_callback_ = nullptr;  ///< Callback for radio events
+
+    /// Pool of the node, nullptr while messages and events use the heap
+    std::shared_ptr<MessagePool> message_pool_;
+    /// True when SendMessage() returns while the frame is in the air
+    bool interrupt_driven_transmit_ = false;
+
+    /// Serialized frame handed to the radio
+    std::array<uint8_t, BaseHeader::Size() + BaseMessage::kMaxPayloadSize>
+        tx_buffer_{};
 
     /// Time on air of the frames this node sent, in a sliding window
     utils::DutyCycleLedger duty_cycle_ledger_;

@@ -84,6 +84,23 @@ class INetworkService {
 
         /// When true, RTENTRY log lines include capability/data-slot fields.
         bool log_routing_capabilities = false;
+
+        /// Bytes the authenticated mode adds to every frame on air: 0 with
+        /// the mode off, 4 with it on. max_packet_size counts them.
+        uint8_t frame_overhead = 0;
+
+        /// Error bound of the sleep clock before and after its calibration,
+        /// parts per million. The authenticated mode counts it as honest
+        /// drift of a node that sleeps.
+        uint32_t sleep_clock_ppm = 10000;
+        uint32_t sleep_clock_calibrated_ppm = 3000;
+
+        /// When true, the node writes the RT_TX, RT_RX, RT_TABLE and
+        /// NM_COUNTS log lines (INFO).
+        bool routing_log = true;
+
+        /// Longest time between two RT_TABLE dumps, 0 for changes only.
+        uint32_t routing_log_table_interval_ms = 300000;
     };
 
     // Node management methods
@@ -367,8 +384,8 @@ class INetworkService {
      *  - Promotion to NETWORK_MANAGER while in DISCOVERY / FAULT_RECOVERY /
      *    NM_ELECTION / INITIALIZING: call CreateNetwork().
      *  - Promotion to NETWORK_MANAGER while in NORMAL_OPERATION: broadcast
-     *    NM_CLAIM with updated priority so the incumbent yields via the
-     *    standard merge path.
+     *    NM_CLAIM with updated priority so the incumbent yields to the
+     *    claim.
      *  - Demotion from NETWORK_MANAGER: surrender and enter DISCOVERY,
      *    reusing surrendered_in_election_; the rest of the network runs an
      *    election to pick a new NM.
