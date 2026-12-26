@@ -70,7 +70,7 @@ You can join LoRaMesher's and LoRaChat's developers and users on **[Discord](htt
 - **Multi-module support** — SX1262, SX1268, SX1276, SX1278, SX1280 via RadioLib
 - **Desktop simulation** — full native test environment with hardware mocks, no hardware required
 - **Broadcast messaging** — TTL-based flooding with per-node de-duplication
-- **Authenticated mode** (on when you set a network key) — a 4-byte authentication tag on every frame, made with a network key. It does not encrypt: see [its limits](#authenticated-mode)
+- **Authenticated mode** (on when you set a network key) — a 4-byte authentication tag on every frame and every frame encrypted, made with a network key. Every node with the key reads everything: see [its limits](#authenticated-mode)
 - **Memory-safe** — tested under ASAN, UBSAN, and TSAN; no heap allocations per packet on ESP32
 - **LLVM coverage** — instrumented test environment with `llvm-cov` HTML/text reports
 
@@ -617,6 +617,21 @@ In the Arduino IDE with the ESP32 core, put the same flags in a `build_opt.h` fi
 
 The library logs WARNING and ERROR lines by default. Lines below `LORAMESHER_LOG_LEVEL` are not compiled in, so the default build carries no INFO or DEBUG text and spends no time on it. The examples set `-DLORAMESHER_LOG_LEVEL=1` in their `platformio.ini` to show INFO lines such as `PKT_RX` and `PKT_TX`. Use level 0 when you capture logs for analysis: the route (`RTENTRY`) and slot table (`SlotTable`) dumps are DEBUG lines.
 
+**Packet lines of a node with a network key.** The frames of such a node are encrypted on the air, so its `PKT_TX` and `PKT_RX` lines are written by the protocol from the decrypted fields. They have the same form as without a key and differ in three ways:
+
+- The type is the type byte on the air, with bits 7 and 3 set: `type=0x99` for `DATA` (0x11), `type=0xC9` for the sync beacon (0x41).
+- `PKT_RX` is written only for a frame the node opened, when the protocol handles it. A frame that is dropped earlier, for example because the receive queue was full, has no line. A tool that counts `PKT_RX` lines per node counts fewer frames than without a key.
+- A frame the node did not open has the line `PKT_RX_REFUSED type=0x.. size=.. rssi=.. snr=.. reason=..`. Its addresses are not known, because they are encrypted. A plain frame heard by a node with a key has both its `PKT_RX` line from the radio and a `PKT_RX_REFUSED` line.
+
+| `reason` | Meaning |
+|---|---|
+| `plain` | A frame without a tag |
+| `malformed` | A wrong length, an unknown type, or the layout of other firmware |
+| `not_for_node` | The last hop of a join answer that this node did not ask for, or that does not verify with its challenge. The honest answer to another node shows this way, and so does a forged one. |
+| `check_cap` | The slot had used its tag checks |
+| `gate` | Refused by time, slot, lock or mark before the tag check, or a frame that verified and whose content the mode refuses (another configuration, a timing proof that does not hold) |
+| `bad_tag` | The tag did not verify |
+
 | Flag | Default | Effect |
 |---|---|---|
 | `LORAMESHER_LOG_LEVEL` | `2` (WARNING) | Lowest level compiled in: 0 DEBUG, 1 INFO, 2 WARNING, 3 ERROR, 4 none |
@@ -704,7 +719,11 @@ The layout is in [PROTOCOL_SPEC.md](PROTOCOL_SPEC.md), Section 3.2.4.
 
 ### Authenticated mode
 
-**Authenticated mode.** LoRaMesher adds an authentication tag to every frame (4 bytes, and 8 bytes on the sync beacon) when you give it a 16-byte network key, the same on every node. Nodes without the key cannot join and cannot inject frames that are accepted. A node that heard the beacon of the current superframe refuses a recorded frame in every later slot. The key is the only switch: a node with a key runs in the mode, a node without one runs as before.
+**Authenticated mode.** LoRaMesher adds an authentication tag to every frame (4 bytes, and 8 bytes on the sync beacon) and encrypts every frame when you give it a 16-byte network key, the same on every node. Nodes without the key cannot join, cannot inject frames that are accepted and cannot read what the network sends: payloads, addresses, routes and the fields of beacons and join frames are encrypted. A node that heard the beacon of the current superframe refuses a recorded frame in every later slot. The key is the only switch: a node with a key runs in the mode, a node without one runs as before. The encryption has no switch of its own and adds no byte to a frame.
+
+**What is encrypted.** Everything in every frame type but four things: the type byte, the size byte, the tag, and in a sync beacon the byte with the wire version and the layout flags. A node needs the first three before it can use the key, and the fourth to refuse another layout. Every node that holds the key decrypts every frame, so the logs of a node (`PKT_TX`, `PKT_RX`, routes, joins) read as they do without a key, with the real addresses. A frame that a node does not open is logged as `PKT_RX_REFUSED` with its type, its size and the reason (see [Logging](#logging)).
+
+**The two limits of the encryption.** It is one key for the whole network. Every node with the key, and anyone who extracts the key from one board, reads every frame, and a relay decrypts what it forwards. An application that needs its data hidden from other nodes of the network has to encrypt its payload itself. And a listener still sees the type and the length of every frame and when it is sent.
 
 > **Status: new, not yet recommended for field use.** The mode has run in host tests and for three hours on 16 boards with one radio and one modulation (SX1276, SF10, 125 kHz). The latency of a real radio between the task and the air enters its timing, and other radios and modulations have not been measured yet. Try it on your bench, keep the guard time at the default of 50 ms or above (a lower one is refused with a key), and watch the counters named below. The list of board measurements that are still open is in the pull request that added the mode.
 
@@ -728,7 +747,8 @@ mesher->SetSecurityEventCallback(
         // kTermSpaceExhausted, kTermsConsumedFast, kPlainNetworkOnChannel,
         // kProtectedNetworkOnChannel, kTimeJumpNeedsRejoin,
         // kSnapshotSecurityMismatch, kSecurityRecordReplaced,
-        // kTimingBudgetRenewal, kBeaconsTooLate, kJoinChallengesExhausted
+        // kTimingBudgetRenewal, kBeaconsTooLate, kJoinChallengesExhausted,
+        // kJoinAnswersNotVerified
         //
         // Runs in the protocol task while a frame is handled: set a flag
         // or post to a queue here and do the work in your own task.
@@ -746,7 +766,7 @@ size_t max_payload = mesher->GetMaxDataPayloadSize();   // 4 bytes less than wit
 | `withSecurityStore()` | The mode keeps a 20-byte record in flash. On ESP32 the library uses NVS by itself. Another platform has to bring its own store. |
 | `withSecurityRecordRecovery()` | A damaged record stops the node by default, because the terms it used are not known. Only the owner of the device can decide that it may go on as a member. |
 | `SetSecurityEventCallback()` | Reports what the application should act on: many failed checks, a key that should be changed, a plain network on the channel. Set it before `Start()` and keep the callback short. |
-| `LORAMESHER_ENABLE_AUTHENTICATED_MODE=0` | Leaves the code of the mode out of the build. It saves about 34 kB of flash on a product that will never use a key. |
+| `LORAMESHER_ENABLE_AUTHENTICATED_MODE=0` | Leaves the code of the mode out of the build. It saves about 37 kB of flash on a product that will never use a key. |
 
 **If the mode cannot start.** A node that was given a key never runs without tags. When the mode cannot start (no store on a platform other than ESP32, a record that cannot be decoded, a failed write of the record), `Start()` returns the error and the node sends nothing. `Build()` returns `nullptr` and logs the reason when the configuration of the mode is not valid. It does not throw for it.
 
@@ -769,16 +789,41 @@ size_t max_payload = mesher->GetMaxDataPayloadSize();   // 4 bytes less than wit
 
 In a build with the flag at 0, `withNetworkKey()` and `setNetworkKey()` do not compile, and the error names the flag. So a node never runs without tags in place of the mode you asked for. `security::MemorySecurityStore` and `security::NvsSecurityStore` exist only in a build with the mode. A node built without the mode drops tagged frames at the radio.
 
+**Decoding a captured frame with the key.** A capture tool is not part of the library. Someone with the key can write one from Section 3.4.2.1 of [PROTOCOL_SPEC.md](PROTOCOL_SPEC.md):
+
+1. Derive `K_tag`, `K_seed` and `K_enc` from the network key: AES-CMAC of the key over the 4 letters `LMT1`, `LMV1` and `LME1`, each followed by a zero byte.
+2. Take the tag from the end of the frame: 8 bytes when the type byte is 0xC9 (sync beacon), 4 bytes otherwise.
+3. Build the 13-byte context. For a sync beacon it is the byte 0x02 and 12 zero bytes. For every other frame it is the domain (0x01, or 0x03 for a join answer of 25 bytes), the network id, the manager address, the network time and the slot number, all little-endian, and two zero bytes.
+4. `seed = AES-CMAC(K_seed, context ‖ type byte ‖ size byte ‖ tag)`, with byte 15 set to 0.
+5. Decrypt with AES-128 in counter mode under `K_enc`, with the seed as the first counter block: first bytes 0 to 3 of the frame, then the bytes from offset 6 (offset 7 in a sync beacon) up to the tag.
+6. Check the tag: the first 4 (or 8) bytes of `AES-CMAC(K_tag, full context ‖ decrypted frame without its tag)`. For a sync beacon the full context has the network id, the manager and the network time that step 5 gave. For a join answer of 25 bytes the 4 bytes of the challenge of the request follow the frame in the CMAC.
+
+A sync beacon decodes with the key alone and gives the network id, the manager and the network time. The slot number of another frame is the time since the start of that beacon divided by the slot duration. A wrong guess shows as a tag that does not match.
+
 **What this mode does not do.**
 
-- It does not encrypt. Anyone with a LoRa receiver can read every payload and every header. Encrypt in your application if the content is private.
+- It does not hide data from the nodes of the network. Every node with the key reads every frame. Encrypt in your application if the content is private between two nodes.
+- It does not hide that there is traffic, or its shape. A listener without the key sees the type of every frame, its length, when it is sent and how strong the signal is. It cannot read addresses or the network id. From what it sees it can work out:
+  - the slot pattern, the superframe length and about how many nodes send,
+  - which transmitter is which: a node has the same data slot and control slot in every superframe, so a place in the superframe names a node although its address is hidden,
+  - how many routes a node has, from the length of its routing frames, and so how the network grows and shrinks,
+  - when a node joins or renews its timing, and over how many hops: join frames have their own types, and the answer is 19 bytes on each relay hop and 25 bytes on the last one,
+  - that the manager was lost, when a manager claim is on the air,
+  - which traffic is unicast, broadcast, reliable or group traffic, and which frames are acknowledgements,
+  - the route of a frame of an unusual length, by following that length from slot to slot,
+  - the wire version and the layout flags of the network, the data band order among them, from the one clear byte of a sync beacon.
+
+  An application that needs to hide the size of its data pads its payload to a fixed length.
+- Every sync beacon sent under one key, in every network that uses that key, takes its keystream from its 8-byte tag alone. Two beacons with the same tag share a keystream, and a listener then learns the XOR of the two beacons. One network of 50 nodes sends about 23 million beacons a year, and the chance of one such pair is about 1.5 in 100,000 per year. It reaches even odds at about 5.1 billion beacons under one key, which 200 such networks send in about a year. Use one key per network, not one key per product.
+- Two frames sent in the same slot of the same superframe with the same type and length can get the same keystream when their 4-byte tags are equal, a chance of 1 in 4.3 billion per such pair. A listener then learns the XOR of the two frames, and nothing about the key.
+- The serial log of a node shows the decrypted addresses and fields. Whoever reads the log of a board reads what the air hides.
 - Every node that holds the key can forge any frame of any other node, including beacons, election claims and the timing it reports in a join answer. A node with the key that misbehaves is not detected. One key protects the whole network. Whoever extracts it from one device has it for all.
 - One device cannot be removed. To exclude a device, install a new key on all the others. There is no key change over the air.
 - The tag has 4 bytes on every frame but the sync beacon. One forged frame is accepted with a chance of 1 in 4.3 billion per attempt and is good for one slot. A node checks at most 2 tags per data slot, so an attacker who transmits without pause gets 691,200 tries per day on one node with 250 ms slots. That is a chance of 1.6 in 10,000 per day and about 5.7 % per year (2.9 % with 500 ms slots, 1.5 % with 1 s slots). Such an attack fills the channel. Each node counts failed checks and reports at 1,024, at 65,536 and at 1,048,576. At the last report you should change the key. A node only counts what it hears itself.
 - The tag of the sync beacon has 8 bytes, because a forged beacon would work on every node and at any time. The chance per attempt is 1 in 18 billion billion. At 691,200 tries per day that is about 1 in 73 billion per year.
 - One beacon with a valid tag and a network time far ahead empties the network: the members leave to join again and the manager yields. It can be sent again for as long as the key is in use. Such a beacon can come from a node that holds the key, from another network that uses the same key and happens to have the same 16-bit network id, or from recordings of a manager whose flash was erased. Use one key per network and change the key after an erase.
-- The boot number of a joining node is sent in clear. A listener learns how often a node has started.
-- Jamming and traffic analysis (who sends, when, how much) are outside the protection.
+- Jamming and traffic analysis (when a transmitter sends and how much) are outside the protection.
+- A recorded or forged join answer for a node that waits for one is not told from the answer to another node, whose address is encrypted. It is ignored and counted in `join_other_answers`, not in `rx_auth_failed`, so the events for many failed checks do not see it. After 64 such answers under one open challenge the node raises `kJoinAnswersNotVerified` once. That is normal while many nodes join at the same time and a sign of forged answers otherwise.
 - A relay that repeats a frame inside its own slot is not prevented. In a data slot the repeat must start within twice the guard time plus 100 ms plus B after the slot start (256 ms with the default guard time). A node can take such a frame as heard directly and learn a neighbour that it does not have. A node that gets to its own slot later than the guard time plus 100 ms sends nothing in that slot and keeps the frame for its next one (`tx_late_start`).
 - A recorded frame is accepted only in the slot of its stamp as the receiver counts it, so the replay limit is how late the receiver's schedule can be made. That limit is **B = guard time + 2 × drift**. A node measures its timing when it joins: the join answer says where in its slot the sponsor heard the request and how long ago, and a recorded frame cannot fake that. Drift is 40 ppm of the time since that measurement. With the default guard time of 50 ms B is 56 ms after a join, and the node measures again before B passes the guard time plus one slot. Inside that limit, whoever keeps the true beacons away from a node can feed it recorded ones a little later each time.
 - In a network of several hops each node measures against its neighbour towards the manager, so in the worst case the limit grows with the hop count. This is tested for one hop and argued for more.
@@ -787,6 +832,8 @@ In a build with the flag at 0, `withNetworkKey()` and `setNetworkKey()` do not c
 - The key lives in the flash of the device. Protecting the flash is the job of the platform (flash encryption, secure boot).
 
 **Mixed networks.** A node with a key and a node without one ignore each other: neither joins the other's network and neither accepts a frame of the other. A node with a key that hears only a plain network creates its own network next to it. Each side reports the other once (`kPlainNetworkOnChannel`, `kProtectedNetworkOnChannel`). To move a network to the mode, install the key on every node.
+
+Firmware built before the encryption was added (frames with a tag and readable content) does not work with this firmware, also with the same key. Each refuses the frames of the other by their type byte and counts them in `rx_malformed`, and the two form separate networks. Flash all nodes of a network in one window.
 
 Things to know before you turn it on:
 
@@ -803,7 +850,7 @@ Things to know before you turn it on:
 - The check of the state store at `Configure` counts the 39 bytes that the mode adds to a resume snapshot.
 - **Timing renewal.** A node measures its timing when it joins, and its clock drifts from then on. After three quarters of 12,500 slot times (39 minutes with 250 ms slots, 2.3 hours with 900 ms slots) a member sends one join request with a new challenge and gets one answer of 25 bytes from a node nearer to the manager. Members that joined together fall due together, so their first requests can meet on the air. A member that got no answer asks again after four to seven superframes, a number of its own each time. It stays in the network meanwhile and keeps its slots and routes. The member asks the node whose beacon it follows, and only a node nearer to the manager answers. In the host test a relay renewed several times under traffic and no message was lost, and a member that deep-sleeps every superframe renewed as well. `GetSecurityStats().timing_renewals_asked` counts the requests and `timing_renewals` the answers that were taken. If no answer comes before the limit, the node reports `kTimingBudgetRenewal` and joins again (`timing_rejoins`).
 - **Late beacons.** A beacon that would put the schedule later than the limit is refused (`beacon_late`). Copies of one beacon count once. After late beacons of two superframes in a row the node reports `kBeaconsTooLate` and joins again (`late_beacon_rejoins`). It claims no network meanwhile. The two need not be heard a superframe apart: a member that missed two beacons and then hears recordings of both joins again too.
-- **On your first boards, watch these counters** of `GetSecurityStats()`: `late_beacon_rejoins`, `timing_renewals_asked` against `timing_renewals`, `timing_proof_refused`, `rx_auth_failed`, `rx_check_cap`, `rx_late_start`, `tx_late_start`, `join_no_challenge`, `timing_drift_us` and `seal_task_stack_free` (the lowest free stack of the protocol task).
+- **On your first boards, watch these counters** of `GetSecurityStats()`: `late_beacon_rejoins`, `timing_renewals_asked` against `timing_renewals`, `timing_proof_refused`, `rx_auth_failed`, `rx_check_cap`, `rx_late_start`, `tx_late_start`, `join_no_challenge`, `join_other_answers`, `rx_malformed`, `timing_drift_us` and `seal_task_stack_free` (the lowest free stack of the protocol task).
 - **Sleep needs a good clock.** A sleeping node's clock drifts much faster. `Validate()` refuses a network key together with deep sleep or a prepare-sleep callback unless the sleep clock of the deep sleep policy (`clock_drift_ppm` and `calibrated_drift_ppm`) is at most 41 ppm with the default largest superframe of 512 slots. A 32 kHz crystal meets that. The internal RC oscillator does not: it would have to renew every 3 superframes. A sleep clock that is worse than the figure you declare makes the node join again after its sleeps.
 - Deep sleep without rejoining works with such a clock. A snapshot saved with the mode off is not resumed with the mode on, and the other way round: the node joins again. If a snapshot that the node did not sleep with cannot be erased from the state store, the node stays silent and tries the erase again at every superframe.
 - A member that deep-sleeps does not sponsor new nodes and answers no timing renewal. Between a resume and the next beacon it accepts only beacons, and the discovery slots lie in that gap. A node joins and renews through the manager or through a member that stays awake, so a node whose only neighbours towards the manager deep-sleep cannot use the mode.

@@ -135,8 +135,9 @@ std::optional<BaseMessage> BaseMessage::CreateFromSerialized(
     const uint8_t raw_type = data[kTypeOffset];
     const size_t payload_size = data[kPayloadSizeOffset];
     const auto plain_type =
-        static_cast<MessageType>(raw_type & ~message_type::kProtectedTypeBit);
-    if ((raw_type & message_type::kProtectedReservedBit) != 0 ||
+        static_cast<MessageType>(raw_type & ~(message_type::kProtectedTypeBit |
+                                              message_type::kEncryptedTypeBit));
+    if ((raw_type & message_type::kEncryptedTypeBit) == 0 ||
         data.size() != BaseHeader::Size() + payload_size ||
         !message_type::IsValidType(plain_type)) {
         return std::nullopt;

@@ -138,8 +138,11 @@ inline MessageType CreateType(MessageType main_type, MessageType subtype) {
 
 /// Bit of the type byte that marks a frame with an authentication tag
 constexpr uint8_t kProtectedTypeBit = 0x80;
-/// Bit of a protected type byte that is always sent as 0
-constexpr uint8_t kProtectedReservedBit = 0x08;
+/// Bit of a protected type byte that says the frame is encrypted. It is
+/// bit 3 of the subtype, so a type with a subtype of 8 to 15 cannot have a
+/// protected form: its plain type could not be told from the encrypted
+/// form of the type 8 below it.
+constexpr uint8_t kEncryptedTypeBit = 0x08;
 
 /// Whether a type byte belongs to a frame with an authentication tag
 constexpr bool IsProtectedType(uint8_t raw_type) {

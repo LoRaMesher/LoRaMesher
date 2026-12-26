@@ -397,13 +397,13 @@ TEST_P(DeepSleepTest, SleepClockWorseThanDeclaredJoinsAgainInTheMode) {
     ASSERT_FALSE(HasFatalFailure());
     TestNode& manager = *nodes.front();
     ASSERT_TRUE(WaitForResumes(nodes, 2)) << DescribeNetwork(nodes);
-    const size_t requests_before = CountMemberFrames(nodes, 0xC2);
+    const size_t requests_before = CountMemberFrames(nodes, 0xCA);
     const auto answers = [&]() {
         size_t count = 0;
         for (const auto& frame :
              virtual_network_.GetSentMessages(manager.address)) {
             // The final answer carries the timing proof: 25 bytes
-            if (frame.size() == 25 && frame[4] == 0xC3) {
+            if (frame.size() == 25 && frame[4] == 0xCB) {
                 ++count;
             }
         }
@@ -415,7 +415,7 @@ TEST_P(DeepSleepTest, SleepClockWorseThanDeclaredJoinsAgainInTheMode) {
     sleep_clock_error_ms_ = 300;
     AdvanceTime(superframe_ms_ * 8);
     sleep_clock_error_ms_ = 0;
-    EXPECT_GT(CountMemberFrames(nodes, 0xC2), requests_before);
+    EXPECT_GT(CountMemberFrames(nodes, 0xCA), requests_before);
     EXPECT_GT(answers(), answers_before);
 
     // The sleep clock calibration needs some sleeps to forget the bad ones
@@ -452,7 +452,7 @@ TEST_P(DeepSleepTest, SleepingMemberRenewsItsTimingProof) {
     const uint32_t total_slots =
         manager.protocol->GetSuperframeServiceForTest()->GetTotalSlots();
     member_awake_clock_ppm_ = 500000u / (4 * total_slots);
-    const size_t requests_before = CountMemberFrames(nodes, 0xC2);
+    const size_t requests_before = CountMemberFrames(nodes, 0xCA);
     std::map<AddressType, size_t> resumes_before;
     for (auto* node : nodes) {
         resumes_before[node->address] = CountOf(resumed_boots_, node->address);
@@ -461,7 +461,7 @@ TEST_P(DeepSleepTest, SleepingMemberRenewsItsTimingProof) {
     EXPECT_TRUE(StaysHealthy(nodes, manager.address, superframe_ms_ * 60,
                              formed_network_id_))
         << DescribeNetwork(nodes);
-    const size_t requests = CountMemberFrames(nodes, 0xC2) - requests_before;
+    const size_t requests = CountMemberFrames(nodes, 0xCA) - requests_before;
     std::cout << "[ RENEWAL  ] sleeping members sent " << requests
               << " join requests in 60 superframes" << std::endl;
     // Each member renewed, and more than once

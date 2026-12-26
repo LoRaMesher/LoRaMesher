@@ -54,6 +54,19 @@ void SecureZero(std::span<uint8_t> buffer);
 void Cmac(IAes128Block& cipher, std::span<const std::span<const uint8_t>> parts,
           AesBlock& mac);
 
+/**
+ * @brief First CMAC subkey of a keyed block cipher (K1 of RFC 4493)
+ *
+ * It depends on the key alone, so a caller that computes many MACs under
+ * one key computes it once.
+ */
+void CmacSubkey(IAes128Block& cipher, AesBlock& subkey);
+
+/// CMAC as Cmac(), with the first subkey of the cipher given by the caller
+void CmacWithSubkey(IAes128Block& cipher, const AesBlock& first_subkey,
+                    std::span<const std::span<const uint8_t>> parts,
+                    AesBlock& mac);
+
 /// CMAC of a message in one piece
 void Cmac(IAes128Block& cipher, std::span<const uint8_t> message,
           AesBlock& mac);

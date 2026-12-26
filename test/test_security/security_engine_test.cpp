@@ -9,6 +9,7 @@
 #include <gtest/gtest.h>
 
 #include <algorithm>
+#include <functional>
 #include <memory>
 #include <optional>
 #include <set>
@@ -92,7 +93,8 @@ std::vector<uint8_t> PlainBeacon(uint16_t source, uint16_t manager,
                                  uint32_t net_time = 0,
                                  uint16_t network_id = kNetworkId) {
     std::vector<uint8_t> frame = Header(0xFFFF, source, 0x41, 19);
-    frame.push_back(0x26);  // wire version 1, PROTECTED, BEACON_TAG8
+    // Wire version 1, PROTECTED, BEACON_TAG8, ENCRYPTED
+    frame.push_back(0x2E);
     frame.push_back(kConfigHash);
     Put16(frame, network_id);
     Put16(frame, kSlots);
@@ -151,7 +153,82 @@ std::vector<uint8_t> PlainJoinResponse(uint16_t destination, uint16_t source,
     return frame;
 }
 
-uint32_t BeaconNetTime(const std::vector<uint8_t>& frame) {
+/// A tagger with the key of the vectors, for the frames a test reads or
+/// makes itself as a holder of the key
+const FrameTagger& TestTagger() {
+    static const FrameTagger* const tagger = [] {
+        auto* made = new FrameTagger();
+        EXPECT_TRUE(made->SetNetworkKey(test::kVectorNetworkKey));
+        return made;
+    }();
+    return *tagger;
+}
+
+/// Context of a frame of the test network
+TagContext FrameContext(uint32_t net_time, uint16_t slot,
+                        TagDomain domain = TagDomain::kOrdinary) {
+    TagContext context;
+    context.domain = domain;
+    context.network_id = kNetworkId;
+    context.owner = kManager;
+    context.net_time = net_time;
+    context.slot = slot;
+    return context;
+}
+
+/// A sealed frame with its tag and nothing encrypted
+std::vector<uint8_t> ClearFrame(std::vector<uint8_t> sealed,
+                                const TagContext& context) {
+    EXPECT_TRUE(TestTagger().Crypt(context, sealed));
+    return sealed;
+}
+
+/// The frame a holder of the key makes from a sealed one after @p change
+std::vector<uint8_t> RemadeFrame(
+    const std::vector<uint8_t>& sealed, const TagContext& context,
+    const std::function<void(std::vector<uint8_t>&)>& change,
+    std::span<const uint8_t> extra = {}) {
+    std::vector<uint8_t> frame = ClearFrame(sealed, context);
+    EXPECT_TRUE(StripTag(frame));
+    change(frame);
+    EXPECT_TRUE(TestTagger().Seal(context, frame, extra));
+    EXPECT_TRUE(TestTagger().Crypt(context, frame));
+    return frame;
+}
+
+/// A beacon with nothing encrypted. A plain beacon is returned as it is.
+std::vector<uint8_t> ClearBeacon(std::vector<uint8_t> frame) {
+    if (frame.size() > 4 && (frame[4] & 0x80) != 0) {
+        TagContext context;
+        context.domain = TagDomain::kBeacon;
+        EXPECT_TRUE(TestTagger().Crypt(context, frame, kBeaconTagSize));
+    }
+    return frame;
+}
+
+/// The beacon a holder of the key makes from a sealed one after @p change
+std::vector<uint8_t> RemadeBeacon(
+    const std::vector<uint8_t>& sealed,
+    const std::function<void(std::vector<uint8_t>&)>& change) {
+    std::vector<uint8_t> frame = ClearBeacon(sealed);
+    EXPECT_TRUE(StripTag(frame, kBeaconTagSize));
+    change(frame);
+    TagContext context;
+    context.domain = TagDomain::kBeacon;
+    context.network_id = static_cast<uint16_t>(frame[8] | (frame[9] << 8));
+    context.owner = static_cast<uint16_t>(frame[14] | (frame[15] << 8));
+    context.net_time = static_cast<uint32_t>(frame[21]) |
+                       (static_cast<uint32_t>(frame[22]) << 8) |
+                       (static_cast<uint32_t>(frame[23]) << 16) |
+                       (static_cast<uint32_t>(frame[24]) << 24);
+    EXPECT_TRUE(TestTagger().Seal(context, frame, {}, kBeaconTagSize));
+    EXPECT_TRUE(TestTagger().Crypt(context, frame, kBeaconTagSize));
+    return frame;
+}
+
+/// Network time of a beacon, sealed or plain
+uint32_t BeaconNetTime(const std::vector<uint8_t>& beacon) {
+    const std::vector<uint8_t> frame = ClearBeacon(beacon);
     return static_cast<uint32_t>(frame[21]) |
            (static_cast<uint32_t>(frame[22]) << 8) |
            (static_cast<uint32_t>(frame[23]) << 16) |
@@ -215,10 +292,23 @@ OpenStatus Receive(TestNode& node, const std::vector<uint8_t>& frame,
     node.engine->StartSlot();
     const OpenStatus status = node.engine->Open(
         copy, At(index, slot, offset) + kAirtimeMs, kAirtimeMs, kCap);
-    if (status == OpenStatus::kAccepted && plain_out) {
+    if (plain_out) {
+        // The buffer as the engine left it, also for a frame it refused
         *plain_out = copy;
     }
     return status;
+}
+
+/// Expects that a refused frame holds no decrypted byte: all zero but the
+/// type, the size and the tag
+void ExpectWiped(const std::vector<uint8_t>& left, size_t frame_size,
+                 size_t tag_size = kTagSize) {
+    ASSERT_EQ(left.size(), frame_size);
+    for (size_t i = 0; i + tag_size < left.size(); ++i) {
+        if (i != 4 && i != 5) {
+            EXPECT_EQ(left[i], 0u) << "byte " << i;
+        }
+    }
 }
 
 /// The manager's beacon of superframe @p index, sealed
@@ -348,7 +438,7 @@ TEST_F(SecurityEngineTest, ManagerStartsItsFirstTermFromFlash) {
     const std::vector<uint8_t> beacon = NextSuperframe(0);
     // 25 bytes and the tag of 8
     ASSERT_EQ(beacon.size(), 33u);
-    EXPECT_EQ(beacon[4], 0xC1);
+    EXPECT_EQ(beacon[4], 0xC9);
     EXPECT_EQ(beacon[5], 27);
     EXPECT_EQ(BeaconNetTime(beacon), MakeNetTime(1, 0));
 }
@@ -509,10 +599,13 @@ TEST_F(SecurityEngineTest, RecordedJoinAnswerIsRefused) {
     ASSERT_EQ(HearBeacon(node_a_, beacon, 5).verdict, BeaconVerdict::kFollow);
     challenge = node_a_.engine->NewJoinChallenge();
     ASSERT_TRUE(challenge.has_value());
-    EXPECT_EQ(Receive(node_a_, recorded.frame, 5, 4), OpenStatus::kAuthFailed);
+    // It does not verify with the new challenge. Its destination is
+    // encrypted, so the node cannot tell it from the answer to another
+    // node and counts it with those.
+    EXPECT_EQ(Receive(node_a_, recorded.frame, 5, 4), OpenStatus::kIgnored);
     EXPECT_FALSE(node_a_.engine->gate().joined());
     EXPECT_TRUE(node_a_.engine->HasPendingChallenge());
-    EXPECT_EQ(node_a_.engine->GetStats().rx_auth_failed, 1u);
+    EXPECT_EQ(node_a_.engine->GetStats().join_other_answers, 1u);
 
     // Without a pending challenge it is ignored without a tag check
     node_b_.Boot();
@@ -528,9 +621,12 @@ TEST_F(SecurityEngineTest, AnswerForAnotherNodesChallengeIsRefused) {
     ASSERT_EQ(HearBeacon(node_b_, beacon, 0).verdict, BeaconVerdict::kFollow);
     const std::optional<uint32_t> challenge_a =
         node_a_.engine->NewJoinChallenge();
+    // Node B is at its second challenge, so the two differ
+    ASSERT_TRUE(node_b_.engine->NewJoinChallenge().has_value());
     const std::optional<uint32_t> challenge_b =
         node_b_.engine->NewJoinChallenge();
     ASSERT_TRUE(challenge_a && challenge_b);
+    ASSERT_NE(*challenge_a, *challenge_b);
 
     // Only node B's request reaches the manager
     Sent request = Send(
@@ -540,20 +636,75 @@ TEST_F(SecurityEngineTest, AnswerForAnotherNodesChallengeIsRefused) {
     Sent answer = Send(manager_, PlainJoinResponse(kNodeB, kManager, 0), 0, 4);
     ASSERT_EQ(answer.status, SealStatus::kSealed);
 
-    // Node A is not its destination: ignored, no tag check (rule R2.2)
-    const uint32_t calls = FrameTagger::TotalCmacCalls();
-    EXPECT_EQ(Receive(node_a_, answer.frame, 0, 4), OpenStatus::kIgnored);
-    EXPECT_EQ(FrameTagger::TotalCmacCalls(), calls);
+    // Node A waits for an answer of its own. The destination of this one
+    // is encrypted and its tag was made with node B's challenge: it does
+    // not verify, is ignored and is no failed check (rule R2.2).
+    std::vector<uint8_t> left;
+    EXPECT_EQ(Receive(node_a_, answer.frame, 0, 4, 10, &left),
+              OpenStatus::kIgnored);
+    // Nothing of the decrypted answer is left in the buffer
+    ExpectWiped(left, answer.frame.size());
+    EXPECT_EQ(node_a_.engine->GetStats().join_other_answers, 1u);
+    EXPECT_EQ(node_a_.engine->GetStats().rx_auth_failed, 0u);
+    EXPECT_EQ(node_a_.engine->GetStats().fail_count, 0u);
 
-    // Readdressed to node A it fails the tag
-    std::vector<uint8_t> readdressed = answer.frame;
-    readdressed[0] = static_cast<uint8_t>(kNodeA & 0xFF);
-    readdressed[1] = static_cast<uint8_t>(kNodeA >> 8);
-    EXPECT_EQ(Receive(node_a_, readdressed, 0, 4), OpenStatus::kAuthFailed);
+    // A holder of the key that readdresses it to node A does no better
+    const auto challenge_bytes = EncodeChallenge(*challenge_b);
+    const std::vector<uint8_t> readdressed = RemadeFrame(
+        answer.frame,
+        FrameContext(MakeNetTime(1, 0), 4, TagDomain::kFinalJoinResponse),
+        [](std::vector<uint8_t>& frame) {
+            frame[0] = static_cast<uint8_t>(kNodeA & 0xFF);
+            frame[1] = static_cast<uint8_t>(kNodeA >> 8);
+        },
+        challenge_bytes);
+    EXPECT_EQ(Receive(node_a_, readdressed, 0, 4), OpenStatus::kIgnored);
+    EXPECT_EQ(node_a_.engine->GetStats().join_other_answers, 2u);
     EXPECT_FALSE(node_a_.engine->gate().joined());
+
+    // A node that waits for no answer does not decrypt one
+    const uint32_t calls = FrameTagger::TotalCmacCalls();
+    EXPECT_EQ(Receive(manager_, answer.frame, 0, 4), OpenStatus::kIgnored);
+    EXPECT_EQ(FrameTagger::TotalCmacCalls(), calls);
 
     // Node B accepts it
     EXPECT_EQ(Receive(node_b_, answer.frame, 0, 4), OpenStatus::kAccepted);
+}
+
+// Rule E3: a final answer that verifies with the challenge of this node and
+// names another destination is refused after the tag. Lean: not modelled.
+TEST_F(SecurityEngineTest, AnswerWithThisChallengeForAnotherAddressIsRefused) {
+    const std::vector<uint8_t> beacon = NextSuperframe(0);
+    ASSERT_EQ(HearBeacon(node_a_, beacon, 0).verdict, BeaconVerdict::kFollow);
+    const std::optional<uint32_t> challenge =
+        node_a_.engine->NewJoinChallenge();
+    ASSERT_TRUE(challenge.has_value());
+    Sent request =
+        Send(node_a_,
+             PlainJoinRequest(kManager, kNodeA, kManager, 0, *challenge), 0, 3);
+    ASSERT_EQ(Receive(manager_, request.frame, 0, 3), OpenStatus::kAccepted);
+    Sent answer = Send(manager_, PlainJoinResponse(kNodeA, kManager, 0), 0, 4);
+    ASSERT_EQ(answer.status, SealStatus::kSealed);
+
+    // A holder of the key seals the same answer for node B with the
+    // challenge of node A
+    const auto challenge_bytes = EncodeChallenge(*challenge);
+    const std::vector<uint8_t> for_b = RemadeFrame(
+        answer.frame,
+        FrameContext(MakeNetTime(1, 0), 4, TagDomain::kFinalJoinResponse),
+        [](std::vector<uint8_t>& frame) {
+            frame[0] = static_cast<uint8_t>(kNodeB & 0xFF);
+            frame[1] = static_cast<uint8_t>(kNodeB >> 8);
+        },
+        challenge_bytes);
+    std::vector<uint8_t> left;
+    EXPECT_EQ(Receive(node_a_, for_b, 0, 4, 10, &left), OpenStatus::kMalformed);
+    ExpectWiped(left, for_b.size());
+    EXPECT_FALSE(node_a_.engine->gate().joined());
+    EXPECT_EQ(node_a_.engine->GetStats().join_other_answers, 0u);
+
+    // The true answer is still taken
+    EXPECT_EQ(Receive(node_a_, answer.frame, 0, 4), OpenStatus::kAccepted);
 }
 
 // --- Frames -----------------------------------------------------------------
@@ -565,7 +716,7 @@ TEST_F(SecurityEngineTest, FramePassesInItsSlot) {
     Sent sent = Send(node_a_, plain, 2, 7);
     ASSERT_EQ(sent.status, SealStatus::kSealed);
     EXPECT_EQ(sent.frame.size(), plain.size() + kTagSize);
-    EXPECT_EQ(sent.frame[4], 0x91);
+    EXPECT_EQ(sent.frame[4], 0x99);
     EXPECT_EQ(node_a_.engine->gate().seal_mark(),
               (Stamp{MakeNetTime(1, 2), 7}));
 
@@ -707,7 +858,7 @@ TEST_F(SecurityEngineTest, EveryFrameTypeIsTaggedOrNotSent) {
         plain[4] = type;
         Sent sent = Send(node_a_, plain, index, 7);
         ASSERT_EQ(sent.status, SealStatus::kSealed);
-        EXPECT_EQ(sent.frame[4], type | 0x80);
+        EXPECT_EQ(sent.frame[4], type | 0x88);
         EXPECT_EQ(sent.frame.size(), plain.size() + kTagSize);
         // One bit of the tag, of the payload or of the header fails
         for (const size_t at : {sent.frame.size() - 1, size_t{8}, size_t{2}}) {
@@ -728,7 +879,7 @@ TEST_F(SecurityEngineTest, EveryFrameTypeIsTaggedOrNotSent) {
         Send(node_a_, PlainBeacon(kNodeA, kManager, MakeNetTime(1, index)),
              index, 2);
     ASSERT_EQ(beacon.status, SealStatus::kSealed);
-    EXPECT_EQ(beacon.frame[4], 0xC1);
+    EXPECT_EQ(beacon.frame[4], 0xC9);
     EXPECT_EQ(beacon.frame.size(), 33u);
 
     // Join request and both join answers
@@ -742,7 +893,7 @@ TEST_F(SecurityEngineTest, EveryFrameTypeIsTaggedOrNotSent) {
         Send(joiner, PlainJoinRequest(kManager, kNodeC, kNodeA, 0, *challenge),
              index, 5);
     ASSERT_EQ(request.status, SealStatus::kSealed);
-    EXPECT_EQ(request.frame[4], 0xC2);
+    EXPECT_EQ(request.frame[4], 0xCA);
     EXPECT_EQ(request.frame.size(), 20u);
     std::vector<uint8_t> forged_request = request.frame;
     forged_request[10] ^= 0x01;
@@ -752,26 +903,29 @@ TEST_F(SecurityEngineTest, EveryFrameTypeIsTaggedOrNotSent) {
     Sent relayed =
         Send(manager_, PlainJoinResponse(kNodeA, kManager, kNodeC), index, 8);
     ASSERT_EQ(relayed.status, SealStatus::kSealed);
-    EXPECT_EQ(relayed.frame[4], 0xC3);
+    EXPECT_EQ(relayed.frame[4], 0xCB);
     EXPECT_EQ(relayed.frame.size(), 19u);
     Sent answer =
         Send(node_a_, PlainJoinResponse(kNodeC, kManager, 0), index, 9);
     ASSERT_EQ(answer.status, SealStatus::kSealed);
-    EXPECT_EQ(answer.frame[4], 0xC3);
+    EXPECT_EQ(answer.frame[4], 0xCB);
     EXPECT_EQ(answer.frame.size(), 25u);
     // Every byte of the answer is under the tag, the timing proof included
     for (size_t at = 0; at < answer.frame.size(); ++at) {
         std::vector<uint8_t> forged = answer.frame;
         forged[at] ^= 0x01;
         const OpenStatus status = Receive(joiner, forged, index, 9);
-        if (at == 0 || at == 1 || at == 4 || at == 5 || at == 12 || at == 13) {
-            // Destination, type, size and target select the handling: the
-            // frame is another kind of frame, and is not accepted as one
+        if (at == 4 || at == 5) {
+            // Type and size select the handling: the frame is another kind
+            // of frame, and is not accepted as one
             EXPECT_NE(status, OpenStatus::kAccepted) << at;
         } else {
-            EXPECT_EQ(status, OpenStatus::kAuthFailed) << at;
+            // It no longer verifies with the joiner's challenge
+            EXPECT_EQ(status, OpenStatus::kIgnored) << at;
         }
     }
+    EXPECT_EQ(joiner.engine->GetStats().join_other_answers,
+              answer.frame.size() - 2);
     EXPECT_FALSE(joiner.engine->gate().joined());
     EXPECT_EQ(Receive(joiner, answer.frame, index, 9), OpenStatus::kAccepted);
 
@@ -785,7 +939,7 @@ TEST_F(SecurityEngineTest, EveryFrameTypeIsTaggedOrNotSent) {
         const SealStatus status =
             node_a_.engine->Seal(frame, At(index, 7), kAirtimeMs);
         if (status == SealStatus::kSealed) {
-            EXPECT_NE(frame[4] & 0x80, 0) << type;
+            EXPECT_EQ(frame[4] & 0x88, 0x88) << type;
             EXPECT_EQ(frame.size(), plain.size() + kTagSize) << type;
             // One frame per slot: the next type gets the next superframe
             next();
@@ -833,14 +987,15 @@ TEST_F(SecurityEngineTest, FramesOverTheCheckCapCostNoAes) {
                                         kAirtimeMs, kCap),
                   OpenStatus::kAuthFailed);
     }
-    EXPECT_EQ(FrameTagger::TotalCmacCalls(), before + kCap);
+    // Each check is one computation for the keystream and one for the tag
+    EXPECT_EQ(FrameTagger::TotalCmacCalls(), before + 2 * kCap);
 
     // Frame number subslots + 2 is dropped without a check, even a good one
     std::vector<uint8_t> good = sent.frame;
     EXPECT_EQ(
         manager_.engine->Open(good, At(2, 7) + kAirtimeMs, kAirtimeMs, kCap),
         OpenStatus::kCheckCap);
-    EXPECT_EQ(FrameTagger::TotalCmacCalls(), before + kCap);
+    EXPECT_EQ(FrameTagger::TotalCmacCalls(), before + 2 * kCap);
     EXPECT_EQ(manager_.engine->GetStats().rx_check_cap, 1u);
 
     // Beacons count against the same cap
@@ -940,26 +1095,41 @@ TEST_F(SecurityEngineTest, BeaconChecksComeBeforeTheTag) {
     other_version[6] = 0x42;
     EXPECT_EQ(Receive(node_a_, other_version, 0, 0), OpenStatus::kGateRefused);
 
-    // PROTECTED flag missing, and the flag of the 8-byte tag missing
+    // PROTECTED flag missing, the flag of the 8-byte tag missing, and the
+    // ENCRYPTED flag missing: the beacon of firmware that only authenticates
+    ASSERT_EQ(beacon[6], 0x2E);
     std::vector<uint8_t> not_protected = beacon;
-    not_protected[6] = 0x24;
+    not_protected[6] = 0x2C;
     EXPECT_EQ(Receive(node_a_, not_protected, 0, 0), OpenStatus::kGateRefused);
     std::vector<uint8_t> no_tag8 = beacon;
-    no_tag8[6] = 0x22;
+    no_tag8[6] = 0x2A;
     EXPECT_EQ(Receive(node_a_, no_tag8, 0, 0), OpenStatus::kGateRefused);
-
-    // Another shared configuration
-    std::vector<uint8_t> other_hash = beacon;
-    other_hash[7] ^= 0x01;
-    EXPECT_EQ(Receive(node_a_, other_hash, 0, 0), OpenStatus::kGateRefused);
+    std::vector<uint8_t> not_encrypted = beacon;
+    not_encrypted[6] = 0x26;
+    EXPECT_EQ(Receive(node_a_, not_encrypted, 0, 0), OpenStatus::kGateRefused);
 
     EXPECT_EQ(FrameTagger::TotalCmacCalls(), calls);
 
-    // The tag is checked last and a failure is counted (rule F1)
+    // The tag is checked next and a failure is counted (rule F1). A flip
+    // in the encrypted configuration hash is such a failure.
     std::vector<uint8_t> forged = beacon;
     forged[21] ^= 0x01;
     EXPECT_EQ(Receive(node_a_, forged, 0, 0), OpenStatus::kAuthFailed);
     EXPECT_EQ(node_a_.engine->GetStats().fail_count, 1u);
+    std::vector<uint8_t> flipped_hash = beacon;
+    flipped_hash[7] ^= 0x01;
+    EXPECT_EQ(Receive(node_a_, flipped_hash, 0, 0), OpenStatus::kAuthFailed);
+    EXPECT_EQ(node_a_.engine->GetStats().fail_count, 2u);
+
+    // Another shared configuration under the same key is read after the
+    // tag, since the hash is encrypted, and is no failed check
+    const std::vector<uint8_t> other_hash = RemadeBeacon(
+        beacon, [](std::vector<uint8_t>& frame) { frame[7] ^= 0x01; });
+    std::vector<uint8_t> left;
+    EXPECT_EQ(Receive(node_a_, other_hash, 0, 0, 10, &left),
+              OpenStatus::kGateRefused);
+    ExpectWiped(left, other_hash.size(), kBeaconTagSize);
+    EXPECT_EQ(node_a_.engine->GetStats().fail_count, 2u);
     EXPECT_EQ(Receive(node_a_, beacon, 0, 0), OpenStatus::kAccepted);
 }
 
@@ -1464,7 +1634,10 @@ TEST_F(SecurityEngineTest, JoinAnswerProvesTheSchedule) {
     Sent answer = Send(manager_, PlainJoinResponse(kNodeA, kManager, 0), 0, 5);
     ASSERT_EQ(answer.status, SealStatus::kSealed);
     // The echo: offset 45 ms, age 165 ms, distance 0
-    const TimingEcho echo = DecodeTimingEcho(&answer.frame[15]);
+    const std::vector<uint8_t> clear_answer = ClearFrame(
+        answer.frame,
+        FrameContext(MakeNetTime(1, 0), 5, TagDomain::kFinalJoinResponse));
+    const TimingEcho echo = DecodeTimingEcho(&clear_answer[15]);
     EXPECT_EQ(echo.rx_offset_ms, 45u);
     EXPECT_EQ(echo.age_ms, 2 * kSlotMs - 35u);
     EXPECT_EQ(echo.distance, 0u);
@@ -1595,10 +1768,15 @@ TEST_F(SecurityEngineTest, AnswerOlderThanTheWaitIsRefused) {
     g_base_ms -= 500;
     ASSERT_EQ(HearBeacon(node_a_, beacon1, 1).verdict, BeaconVerdict::kFollow);
     const uint32_t calls = FrameTagger::TotalCmacCalls();
-    EXPECT_EQ(Receive(node_a_, answer.frame, 1, 4), OpenStatus::kGateRefused);
+    std::vector<uint8_t> left;
+    EXPECT_EQ(Receive(node_a_, answer.frame, 1, 4, 10, &left),
+              OpenStatus::kGateRefused);
     g_base_ms += 500;
+    // The answer verified and is refused: nothing decrypted is left
+    ExpectWiped(left, answer.frame.size());
     // The tag was checked and is good: the timing is what does not fit
-    EXPECT_EQ(FrameTagger::TotalCmacCalls(), calls + 1);
+    // One computation for the keystream and one for the tag
+    EXPECT_EQ(FrameTagger::TotalCmacCalls(), calls + 2);
     EXPECT_EQ(node_a_.engine->GetStats().rx_auth_failed, 0u);
     EXPECT_EQ(node_a_.engine->GetStats().timing_proof_refused, 1u);
     EXPECT_FALSE(node_a_.engine->gate().joined());
@@ -1606,9 +1784,11 @@ TEST_F(SecurityEngineTest, AnswerOlderThanTheWaitIsRefused) {
 }
 
 // Rule B8 on the air. The last hop of a join answer has the timing proof
-// and every other hop has none. A frame with the other length is refused
-// before the tag check, so an answer without a proof never joins a node.
-TEST_F(SecurityEngineTest, JoinAnswerWithTheWrongShapeIsRefusedBeforeTheTag) {
+// and every other hop has none. The length says which of the two a frame
+// is, before the tag check. Its fields are encrypted and are compared with
+// its length after the tag check, so an answer without a proof never joins
+// a node, also when a holder of the key made it.
+TEST_F(SecurityEngineTest, JoinAnswerWithTheWrongShapeIsRefused) {
     FormNetwork();
     TestNode joiner(kNodeC);
     joiner.Boot();
@@ -1628,27 +1808,59 @@ TEST_F(SecurityEngineTest, JoinAnswerWithTheWrongShapeIsRefusedBeforeTheTag) {
         Send(manager_, PlainJoinResponse(kNodeA, kManager, kNodeC), 3, 8);
     ASSERT_EQ(relayed.status, SealStatus::kSealed);
     ASSERT_EQ(relayed.frame.size(), 19u);
-    // Addressed to the joiner as it is, it would be a final answer without
-    // a proof
-    std::vector<uint8_t> without_proof = relayed.frame;
-    without_proof[0] = static_cast<uint8_t>(kNodeC & 0xFF);
-    without_proof[1] = static_cast<uint8_t>(kNodeC >> 8);
-    const uint32_t calls = FrameTagger::TotalCmacCalls();
-    EXPECT_EQ(Receive(joiner, without_proof, 3, 8), OpenStatus::kMalformed);
-    EXPECT_EQ(FrameTagger::TotalCmacCalls(), calls);
+    // As it is, the joiner takes it for an answer on its way to a sponsor.
+    // The joiner is no member yet and refuses it.
+    EXPECT_NE(Receive(joiner, relayed.frame, 3, 8), OpenStatus::kAccepted);
+    // Made again by a holder of the key with the joiner as its destination
+    // it is a final answer without a proof. A member refuses it after the
+    // tag check, since its fields do not fit its length.
+    const std::vector<uint8_t> without_proof =
+        RemadeFrame(relayed.frame, FrameContext(MakeNetTime(1, 3), 8),
+                    [](std::vector<uint8_t>& frame) {
+                        frame[0] = static_cast<uint8_t>(kNodeC & 0xFF);
+                        frame[1] = static_cast<uint8_t>(kNodeC >> 8);
+                    });
+    ASSERT_EQ(without_proof.size(), 19u);
+    const uint32_t malformed = node_a_.engine->GetStats().rx_malformed;
+    std::vector<uint8_t> left;
+    EXPECT_EQ(Receive(node_a_, without_proof, 3, 8, 10, &left),
+              OpenStatus::kMalformed);
+    ExpectWiped(left, without_proof.size());
+    EXPECT_EQ(node_a_.engine->GetStats().rx_malformed, malformed + 1);
+    EXPECT_NE(Receive(joiner, without_proof, 3, 8), OpenStatus::kAccepted);
+    EXPECT_FALSE(joiner.engine->gate().joined());
 
-    // The final answer: 25 bytes. Addressed to another node it would be a
-    // relayed answer with a proof.
+    // The final answer: 25 bytes
     Sent answer =
         Send(node_a_, PlainJoinResponse(kNodeC, kManager, kNodeC), 3, 9);
     ASSERT_EQ(answer.status, SealStatus::kSealed);
     ASSERT_EQ(answer.frame.size(), 25u);
-    std::vector<uint8_t> readdressed = answer.frame;
-    readdressed[0] = static_cast<uint8_t>(kNodeB & 0xFF);
-    readdressed[1] = static_cast<uint8_t>(kNodeB >> 8);
+    // A node that waits for no answer does not decrypt it
     const uint32_t calls_sealed = FrameTagger::TotalCmacCalls();
-    EXPECT_EQ(Receive(node_b_, readdressed, 3, 9), OpenStatus::kMalformed);
+    EXPECT_EQ(Receive(node_b_, answer.frame, 3, 9), OpenStatus::kIgnored);
     EXPECT_EQ(FrameTagger::TotalCmacCalls(), calls_sealed);
+    // Made again by a holder of the key with the joiner's challenge and
+    // another destination, or with a target that is not the joiner, it is
+    // no final answer for the joiner: refused after the tag check
+    const auto challenge_bytes = EncodeChallenge(*challenge);
+    const TagContext final_context =
+        FrameContext(MakeNetTime(1, 3), 9, TagDomain::kFinalJoinResponse);
+    const std::vector<uint8_t> readdressed = RemadeFrame(
+        answer.frame, final_context,
+        [](std::vector<uint8_t>& frame) {
+            frame[0] = static_cast<uint8_t>(kNodeB & 0xFF);
+            frame[1] = static_cast<uint8_t>(kNodeB >> 8);
+        },
+        challenge_bytes);
+    EXPECT_EQ(Receive(joiner, readdressed, 3, 9), OpenStatus::kMalformed);
+    const std::vector<uint8_t> retargeted = RemadeFrame(
+        answer.frame, final_context,
+        [](std::vector<uint8_t>& frame) {
+            frame[12] = static_cast<uint8_t>(kNodeB & 0xFF);
+            frame[13] = static_cast<uint8_t>(kNodeB >> 8);
+        },
+        challenge_bytes);
+    EXPECT_EQ(Receive(joiner, retargeted, 3, 9), OpenStatus::kMalformed);
     EXPECT_FALSE(joiner.engine->gate().joined());
     EXPECT_EQ(Receive(joiner, answer.frame, 3, 9), OpenStatus::kAccepted);
     EXPECT_TRUE(joiner.engine->gate().joined());
@@ -1697,7 +1909,11 @@ TEST_F(SecurityEngineTest, RenewalAnswerFromANodeThatIsNotNearerIsRefused) {
                            index, static_cast<uint16_t>(slot + 1));
         EXPECT_EQ(answer.status, SealStatus::kSealed);
         if (distance_out && answer.frame.size() == 25) {
-            *distance_out = DecodeTimingEcho(&answer.frame[15]).distance;
+            const std::vector<uint8_t> clear_answer = ClearFrame(
+                answer.frame, FrameContext(MakeNetTime(1, index),
+                                           static_cast<uint16_t>(slot + 1),
+                                           TagDomain::kFinalJoinResponse));
+            *distance_out = DecodeTimingEcho(&clear_answer[15]).distance;
         }
         return Receive(node_a_, answer.frame, index,
                        static_cast<uint16_t>(slot + 1));
@@ -1752,7 +1968,10 @@ TEST_F(SecurityEngineTest, AnswerToTheRequestBeforeIsIgnoredWithoutAFailure) {
              PlainJoinRequest(kManager, kNodeA, kManager, 0, *challenge), 3, 7)
             .status,
         SealStatus::kSealed);
-    EXPECT_EQ(Receive(node_a_, answer.frame, 3, 9), OpenStatus::kIgnored);
+    std::vector<uint8_t> left;
+    EXPECT_EQ(Receive(node_a_, answer.frame, 3, 9, 10, &left),
+              OpenStatus::kIgnored);
+    ExpectWiped(left, answer.frame.size());
     EXPECT_EQ(node_a_.engine->GetStats().join_stale, 1u);
     EXPECT_EQ(node_a_.engine->GetStats().rx_auth_failed, 0u);
     EXPECT_EQ(node_a_.engine->fail_count(), 0u);
@@ -3611,7 +3830,8 @@ TEST_F(SecurityEngineTest, BlankStoreWithAUsedKeyRefusesARecordedJoin) {
         Send(again, PlainJoinRequest(kManager, kNodeA, kManager, 0, *second),
              100, 3);
     ASSERT_EQ(request2.status, SealStatus::kSealed);
-    EXPECT_EQ(Receive(again, answer.frame, 100, 4), OpenStatus::kAuthFailed);
+    EXPECT_EQ(Receive(again, answer.frame, 100, 4), OpenStatus::kIgnored);
+    EXPECT_EQ(again.engine->GetStats().join_other_answers, 1u);
     EXPECT_FALSE(again.engine->gate().joined());
 }
 
@@ -3809,18 +4029,31 @@ class FailingBackend final : public ICryptoBackend {
     CryptoStatus CmacParts(const Aes128Key& key,
                            std::span<const std::span<const uint8_t>> parts,
                            std::span<uint8_t> mac) const override {
-        if (fail) {
+        if (fail || cmacs_left == 0) {
             return CryptoStatus::kBackendError;
+        }
+        if (cmacs_left > 0) {
+            --cmacs_left;
         }
         return real_.CmacParts(key, parts, mac);
     }
 
     CryptoStatus EncryptBlock(const Aes128Key& key, const AesBlock& input,
                               AesBlock& output) const override {
+        if (blocks_left == 0) {
+            return CryptoStatus::kBackendError;
+        }
+        if (blocks_left > 0) {
+            --blocks_left;
+        }
         return real_.EncryptBlock(key, input, output);
     }
 
     mutable bool fail = false;
+    /// CMAC computations that still work, -1 for all
+    mutable int cmacs_left = -1;
+    /// Keystream blocks that still work, -1 for all
+    mutable int blocks_left = -1;
 
    private:
     PortableCryptoBackend real_;
@@ -3997,6 +4230,538 @@ TEST_F(SecurityEngineTest, BootNumberIsWrittenAheadOfTheChallenge) {
 // Section 5.2: the state a deep sleep keeps is 31 bytes
 TEST(SecurityEngineKeys, SnapshotIsThirtyNineBytes) {
     EXPECT_EQ(SecurityEngine::kSnapshotSize, 39u);
+}
+
+// --- Encryption --------------------------------------------------------------
+
+/// Bytes of a sealed frame that are encrypted and equal the plain frame
+size_t ReadableBytes(const std::vector<uint8_t>& sealed,
+                     const std::vector<uint8_t>& plain, size_t first_body) {
+    size_t same = 0;
+    for (size_t i = 0; i < plain.size(); ++i) {
+        const bool encrypted = i < 4 || i >= first_body;
+        if (encrypted && sealed[i] == plain[i]) {
+            ++same;
+        }
+    }
+    return same;
+}
+
+// Every frame type leaves the engine encrypted: the destination, the source
+// and the bytes after the size are not those of the plain frame, and the
+// receiver gets the plain frame back. Lean: not modelled.
+TEST_F(SecurityEngineTest, EveryFrameTypeLeavesEncrypted) {
+    FormOldNetwork();
+    uint32_t index = 21;
+    // DATA, DATA_BROADCAST, DATA_RELIABLE, DATA_GROUP, ACK, ROUTE_TABLE,
+    // SLOT_REQUEST, SLOT_ALLOCATION and NM_CLAIM, each with a body of 24
+    // bytes that a listener would recognise
+    size_t readable = 0;
+    size_t encrypted = 0;
+    for (const uint8_t type :
+         {0x11, 0x12, 0x13, 0x14, 0x21, 0x32, 0x44, 0x45, 0x47}) {
+        SCOPED_TRACE(type);
+        ++index;
+        const std::vector<uint8_t> beacon = NextSuperframe(index);
+        ASSERT_EQ(HearBeacon(node_a_, beacon, index).verdict,
+                  BeaconVerdict::kFollow);
+        std::vector<uint8_t> plain = Header(0xFFFF, kNodeA, type, 24);
+        for (uint8_t i = 0; i < 24; ++i) {
+            plain.push_back(static_cast<uint8_t>(0xA0 + i));
+        }
+        Sent sent = Send(node_a_, plain, index, 7);
+        ASSERT_EQ(sent.status, SealStatus::kSealed);
+        ASSERT_EQ(sent.frame.size(), plain.size() + kTagSize);
+        EXPECT_EQ(sent.frame[4], type | 0x88);
+        EXPECT_EQ(sent.frame[5], 24 + kTagSize);
+        readable += ReadableBytes(sent.frame, plain, 6);
+        encrypted += plain.size() - 2;
+        // No run of 4 body bytes is on the air
+        for (size_t at = 6; at + 4 <= plain.size(); ++at) {
+            EXPECT_EQ(std::search(sent.frame.begin(), sent.frame.end(),
+                                  plain.begin() + at, plain.begin() + at + 4),
+                      sent.frame.end())
+                << "body bytes from " << at;
+        }
+        std::vector<uint8_t> opened;
+        ASSERT_EQ(Receive(manager_, sent.frame, index, 7, 10, &opened),
+                  OpenStatus::kAccepted);
+        EXPECT_EQ(opened, plain);
+    }
+    // A keystream byte is 0 once in 256 times: of 252 bytes about one
+    EXPECT_LE(readable, 6u);
+    EXPECT_EQ(encrypted, 9u * 28u);
+
+    // The beacon: everything but type, size and the version byte
+    ++index;
+    ASSERT_TRUE(manager_.engine->ManagerSuperframeStart(
+        Sched(index), SuperframeStart(index)));
+    std::vector<uint8_t> beacon_plain = PlainBeacon(kManager, kManager);
+    Sent beacon = Send(manager_, beacon_plain, index, 0);
+    ASSERT_EQ(beacon.status, SealStatus::kSealed);
+    beacon_plain[21] = static_cast<uint8_t>(MakeNetTime(1, index));
+    beacon_plain[22] = static_cast<uint8_t>(MakeNetTime(1, index) >> 8);
+    EXPECT_EQ(beacon.frame[6], beacon_plain[6]);
+    EXPECT_LE(ReadableBytes(beacon.frame, beacon_plain, 7), 2u);
+    // Network id and manager address are not on the air
+    EXPECT_FALSE(beacon.frame[8] == beacon_plain[8] &&
+                 beacon.frame[9] == beacon_plain[9]);
+    EXPECT_FALSE(beacon.frame[14] == beacon_plain[14] &&
+                 beacon.frame[15] == beacon_plain[15]);
+
+    // The join request and both forms of the join answer
+    TestNode joiner(kNodeC);
+    joiner.Boot();
+    ASSERT_EQ(HearBeacon(joiner, beacon.frame, index).verdict,
+              BeaconVerdict::kFollow);
+    const std::optional<uint32_t> challenge = joiner.engine->NewJoinChallenge();
+    ASSERT_TRUE(challenge.has_value());
+    const std::vector<uint8_t> request_plain =
+        PlainJoinRequest(kManager, kNodeC, kManager, 0, *challenge);
+    Sent request = Send(joiner, request_plain, index, 3);
+    ASSERT_EQ(request.status, SealStatus::kSealed);
+    EXPECT_LE(ReadableBytes(request.frame, request_plain, 6), 1u);
+    // The challenge, with the boot number of the joiner, is not readable
+    EXPECT_FALSE(std::equal(request_plain.end() - 4, request_plain.end(),
+                            request.frame.end() - 8));
+    ASSERT_EQ(Receive(manager_, request.frame, index, 3),
+              OpenStatus::kAccepted);
+    const std::vector<uint8_t> answer_plain =
+        PlainJoinResponse(kNodeC, kManager, 0);
+    Sent answer = Send(manager_, answer_plain, index, 4);
+    ASSERT_EQ(answer.status, SealStatus::kSealed);
+    EXPECT_LE(ReadableBytes(answer.frame, answer_plain, 6), 1u);
+    std::vector<uint8_t> opened;
+    ASSERT_EQ(Receive(joiner, answer.frame, index, 4, 10, &opened),
+              OpenStatus::kAccepted);
+    EXPECT_EQ(opened, answer_plain);
+}
+
+// A relay does not pass ciphertext on. It opens the frame in the slot it
+// heard it in and seals the plain frame again in its own slot, so each hop
+// has its own bytes on the air and the last node reads the first one's
+// frame. Lean: not modelled.
+TEST_F(SecurityEngineTest, EachHopHasItsOwnCiphertext) {
+    FormNetwork();
+    const std::vector<uint8_t> plain = PlainData(kManager, kNodeB, 0x51);
+    Sent first = Send(node_b_, plain, 2, 7);
+    ASSERT_EQ(first.status, SealStatus::kSealed);
+    std::vector<uint8_t> at_relay;
+    ASSERT_EQ(Receive(node_a_, first.frame, 2, 7, 10, &at_relay),
+              OpenStatus::kAccepted);
+    ASSERT_EQ(at_relay, plain);
+    Sent second = Send(node_a_, at_relay, 2, 8);
+    ASSERT_EQ(second.status, SealStatus::kSealed);
+    ASSERT_EQ(second.frame.size(), first.frame.size());
+    size_t same = 0;
+    for (size_t i = 0; i < first.frame.size(); ++i) {
+        if (i != 4 && i != 5 && first.frame[i] == second.frame[i]) {
+            ++same;
+        }
+    }
+    EXPECT_LE(same, 1u);
+    // The frame of the first hop does not pass on the second hop
+    EXPECT_EQ(Receive(manager_, first.frame, 2, 8), OpenStatus::kAuthFailed);
+    std::vector<uint8_t> at_manager;
+    ASSERT_EQ(Receive(manager_, second.frame, 2, 8, 10, &at_manager),
+              OpenStatus::kAccepted);
+    EXPECT_EQ(at_manager, plain);
+}
+
+// Two nodes that send different frames in one slot of one superframe use
+// two keystreams, although their contexts are the same: the XOR of the two
+// frames on the air is not the XOR of the two plain frames. Lean: not
+// modelled.
+TEST_F(SecurityEngineTest, TwoSendersInOneSlotUseTwoKeystreams) {
+    FormNetwork();
+    const std::vector<uint8_t> plain_a = PlainData(0xFFFF, kNodeA, 0x10);
+    const std::vector<uint8_t> plain_b = PlainData(0xFFFF, kNodeB, 0x20);
+    Sent from_a = Send(node_a_, plain_a, 2, 9, 2);
+    Sent from_b = Send(node_b_, plain_b, 2, 9, 50);
+    ASSERT_EQ(from_a.status, SealStatus::kSealed);
+    ASSERT_EQ(from_b.status, SealStatus::kSealed);
+    ASSERT_EQ(from_a.frame.size(), from_b.frame.size());
+    size_t same = 0;
+    size_t compared = 0;
+    for (size_t i = 0; i < plain_a.size(); ++i) {
+        if (i == 4 || i == 5) {
+            continue;
+        }
+        ++compared;
+        if ((from_a.frame[i] ^ from_b.frame[i]) == (plain_a[i] ^ plain_b[i])) {
+            ++same;
+        }
+    }
+    EXPECT_GT(compared, 10u);
+    EXPECT_LE(same, 1u);
+    EXPECT_EQ(Receive(manager_, from_a.frame, 2, 9, 2), OpenStatus::kAccepted);
+    EXPECT_EQ(Receive(manager_, from_b.frame, 2, 9, 50), OpenStatus::kAccepted);
+}
+
+// The same payload in two slots and in two superframes gives other bytes
+// on the air each time. Lean: not modelled.
+TEST_F(SecurityEngineTest, SamePayloadInTwoSlotsGivesOtherCiphertext) {
+    FormNetwork();
+    const std::vector<uint8_t> plain = PlainData(kManager, kNodeA, 0x33);
+    Sent first = Send(node_a_, plain, 2, 7);
+    Sent second = Send(node_a_, plain, 2, 8);
+    const std::vector<uint8_t> beacon = NextSuperframe(3);
+    ASSERT_EQ(HearBeacon(node_a_, beacon, 3).verdict, BeaconVerdict::kFollow);
+    Sent third = Send(node_a_, plain, 3, 7);
+    ASSERT_EQ(first.status, SealStatus::kSealed);
+    ASSERT_EQ(second.status, SealStatus::kSealed);
+    ASSERT_EQ(third.status, SealStatus::kSealed);
+    const auto same_bytes = [](const std::vector<uint8_t>& a,
+                               const std::vector<uint8_t>& b) {
+        size_t same = 0;
+        for (size_t i = 0; i < a.size(); ++i) {
+            if (i != 4 && i != 5 && a[i] == b[i]) {
+                ++same;
+            }
+        }
+        return same;
+    };
+    EXPECT_LE(same_bytes(first.frame, second.frame), 1u);
+    EXPECT_LE(same_bytes(first.frame, third.frame), 1u);
+    EXPECT_LE(same_bytes(second.frame, third.frame), 1u);
+}
+
+// A flip of any bit of a frame on the air is refused, and what the failed
+// frame decrypted to is not left in the buffer. Lean: not modelled.
+TEST_F(SecurityEngineTest, FlippedBitIsRefusedAndNothingDecryptedIsLeft) {
+    FormNetwork();
+    const std::vector<uint8_t> plain = PlainData(kManager, kNodeA, 0x44);
+    Sent sent = Send(node_a_, plain, 2, 7);
+    ASSERT_EQ(sent.status, SealStatus::kSealed);
+    for (size_t bit = 0; bit < sent.frame.size() * 8; ++bit) {
+        std::vector<uint8_t> flipped = sent.frame;
+        flipped[bit / 8] ^= static_cast<uint8_t>(1u << (bit % 8));
+        manager_.engine->StartSlot();
+        const OpenStatus status = manager_.engine->Open(
+            flipped, At(2, 7) + kAirtimeMs, kAirtimeMs, kCap);
+        ASSERT_NE(status, OpenStatus::kAccepted) << "bit " << bit;
+        if (status != OpenStatus::kAuthFailed) {
+            // Type or size: refused before any key operation
+            EXPECT_TRUE(bit / 8 == 4 || bit / 8 == 5) << "bit " << bit;
+            continue;
+        }
+        ASSERT_EQ(flipped.size(), sent.frame.size());
+        // Destination, source and body are zero, in no case the plain bytes
+        for (size_t i = 0; i < flipped.size() - kTagSize; ++i) {
+            if (i != 4 && i != 5) {
+                ASSERT_EQ(flipped[i], 0) << "bit " << bit << " byte " << i;
+            }
+        }
+    }
+    // A beacon that fails leaves nothing either
+    std::vector<uint8_t> beacon = NextSuperframe(3);
+    beacon[20] ^= 0x10;
+    node_a_.engine->StartSlot();
+    ASSERT_EQ(
+        node_a_.engine->Open(beacon, At(3, 0) + kAirtimeMs, kAirtimeMs, kCap),
+        OpenStatus::kAuthFailed);
+    for (size_t i = 7; i < beacon.size() - kBeaconTagSize; ++i) {
+        ASSERT_EQ(beacon[i], 0) << "byte " << i;
+    }
+    // The frame itself still passes
+    EXPECT_EQ(Receive(manager_, sent.frame, 2, 7), OpenStatus::kAccepted);
+}
+
+// A frame with a tag and without the encryption bit, as firmware that only
+// tags sends it, is refused by its type byte without a key operation, also
+// when its tag is the right one for its bytes. Lean: not modelled.
+TEST_F(SecurityEngineTest, TagOnlyLayoutIsRefusedByItsTypeByte) {
+    FormNetwork();
+    const std::vector<uint8_t> plain = PlainData(kManager, kNodeA, 0x55);
+    // The frame with the tag bit only and a tag over exactly these bytes
+    std::vector<uint8_t> tag_only = plain;
+    tag_only[4] |= 0x80;
+    tag_only[5] = static_cast<uint8_t>(tag_only[5] + kTagSize);
+    std::array<uint8_t, kTagSize> tag{};
+    ASSERT_TRUE(TestTagger().ComputeTag(FrameContext(MakeNetTime(1, 2), 7),
+                                        tag_only, {}, tag));
+    tag_only.insert(tag_only.end(), tag.begin(), tag.end());
+    const uint32_t calls = FrameTagger::TotalCmacCalls();
+    const uint32_t malformed = manager_.engine->GetStats().rx_malformed;
+    EXPECT_EQ(Receive(manager_, tag_only, 2, 7), OpenStatus::kMalformed);
+    EXPECT_EQ(FrameTagger::TotalCmacCalls(), calls);
+    EXPECT_EQ(manager_.engine->GetStats().rx_malformed, malformed + 1);
+
+    // A sealed frame whose encryption bit is cleared on the air
+    Sent sent = Send(node_a_, plain, 2, 7);
+    ASSERT_EQ(sent.status, SealStatus::kSealed);
+    std::vector<uint8_t> cleared = sent.frame;
+    cleared[4] = static_cast<uint8_t>(cleared[4] & ~0x08);
+    const uint32_t calls_sealed = FrameTagger::TotalCmacCalls();
+    EXPECT_EQ(Receive(manager_, cleared, 2, 7), OpenStatus::kMalformed);
+    EXPECT_EQ(FrameTagger::TotalCmacCalls(), calls_sealed);
+    // A plain frame with the encryption bit set is a plain frame of no type
+    std::vector<uint8_t> odd = plain;
+    odd[4] |= 0x08;
+    EXPECT_EQ(Receive(manager_, odd, 2, 7), OpenStatus::kPlain);
+    EXPECT_EQ(Send(node_a_, odd, 2, 8).status, SealStatus::kDropped);
+}
+
+// A frame that cannot be encrypted is not sent with its tag and a readable
+// body: the call fails and gives the bytes back as they came. Lean: not
+// modelled.
+TEST_F(SecurityEngineTest, FrameThatCannotBeEncryptedIsNotSent) {
+    auto backend = std::make_shared<FailingBackend>();
+    TestNode sender(kManager);
+    sender.engine =
+        std::make_unique<SecurityEngine>(kManager, sender.store, backend);
+    ASSERT_TRUE(sender.engine->Init(test::kVectorNetworkKey));
+    sender.engine->SetConfigHash(kConfigHash);
+    ASSERT_TRUE(
+        sender.engine->StartTerm(kNetworkId, Sched(0), SuperframeStart(0)));
+
+    // The beacon: the tag is made, the seed of the keystream is not
+    const std::vector<uint8_t> beacon_plain = PlainBeacon(kManager, kManager);
+    backend->cmacs_left = 1;
+    Sent beacon = Send(sender, beacon_plain, 0, 0);
+    EXPECT_EQ(beacon.status, SealStatus::kRefused);
+    ASSERT_EQ(beacon.frame.size(), beacon_plain.size());
+    EXPECT_EQ(beacon.frame[4], 0x41);
+    EXPECT_EQ(beacon.frame[5], beacon_plain[5]);
+    // The seed is made, the second block of the keystream is not
+    backend->cmacs_left = -1;
+    backend->blocks_left = 1;
+    Sent beacon2 = Send(sender, beacon_plain, 0, 0, 12);
+    EXPECT_EQ(beacon2.status, SealStatus::kRefused);
+    ASSERT_EQ(beacon2.frame.size(), beacon_plain.size());
+    EXPECT_EQ(beacon2.frame[4], 0x41);
+    EXPECT_TRUE(std::equal(beacon_plain.begin(), beacon_plain.begin() + 21,
+                           beacon2.frame.begin()));
+    backend->blocks_left = -1;
+    Sent beacon3 = Send(sender, beacon_plain, 0, 0, 14);
+    ASSERT_EQ(beacon3.status, SealStatus::kSealed);
+
+    // A data frame, with the seed failing and with the keystream failing
+    const std::vector<uint8_t> plain = PlainData(kNodeA, kManager, 0x66);
+    backend->cmacs_left = 1;
+    Sent no_seed = Send(sender, plain, 0, 7);
+    EXPECT_EQ(no_seed.status, SealStatus::kRefused);
+    EXPECT_EQ(no_seed.frame, plain);
+    backend->cmacs_left = -1;
+    backend->blocks_left = 0;
+    Sent no_stream = Send(sender, plain, 0, 8);
+    EXPECT_EQ(no_stream.status, SealStatus::kRefused);
+    EXPECT_EQ(no_stream.frame, plain);
+    backend->blocks_left = -1;
+    Sent sent = Send(sender, plain, 0, 9);
+    ASSERT_EQ(sent.status, SealStatus::kSealed);
+    EXPECT_NE(std::vector<uint8_t>(sent.frame.begin(), sent.frame.begin() + 4),
+              std::vector<uint8_t>(plain.begin(), plain.begin() + 4));
+
+    // On the way in a frame that cannot be decrypted is not accepted
+    backend->blocks_left = 0;
+    std::vector<uint8_t> own = sent.frame;
+    TestNode receiver(kNodeA);
+    receiver.engine =
+        std::make_unique<SecurityEngine>(kNodeA, receiver.store, backend);
+    backend->blocks_left = -1;
+    ASSERT_TRUE(receiver.engine->Init(test::kVectorNetworkKey));
+    receiver.engine->SetConfigHash(kConfigHash);
+    backend->blocks_left = 0;
+    EXPECT_EQ(Receive(receiver, beacon3.frame, 0, 0, 14),
+              OpenStatus::kAuthFailed);
+    backend->blocks_left = -1;
+    EXPECT_EQ(Receive(receiver, beacon3.frame, 0, 0, 14),
+              OpenStatus::kAccepted);
+}
+
+// A node that has no schedule reads a beacon with the key alone, and a node
+// with another key reads nothing of it. Lean: not modelled.
+TEST_F(SecurityEngineTest, BeaconIsReadWithTheKeyAlone) {
+    const std::vector<uint8_t> beacon = NextSuperframe(0);
+    TestNode fresh(kNodeC);
+    fresh.Boot();
+    std::vector<uint8_t> opened;
+    ASSERT_EQ(Receive(fresh, beacon, 0, 0, 10, &opened), OpenStatus::kAccepted);
+    EXPECT_EQ(opened, PlainBeacon(kManager, kManager, MakeNetTime(1, 0)));
+
+    Key128 other_key = test::kVectorNetworkKey;
+    other_key[5] ^= 0x01;
+    TestNode stranger(kNodeC);
+    stranger.Boot(other_key);
+    std::vector<uint8_t> copy = beacon;
+    stranger.engine->StartSlot();
+    EXPECT_EQ(
+        stranger.engine->Open(copy, At(0, 0) + kAirtimeMs, kAirtimeMs, kCap),
+        OpenStatus::kAuthFailed);
+    for (size_t i = 7; i < copy.size() - kBeaconTagSize; ++i) {
+        ASSERT_EQ(copy[i], 0) << "byte " << i;
+    }
+}
+
+// Rules E3 and R3: last hops of join answers use the checks of their slot.
+// A node with an open challenge decrypts each one it hears, so the cap is
+// what bounds that work. Lean: not modelled.
+TEST_F(SecurityEngineTest, JoinAnswersOverTheCheckCapAreNotDecrypted) {
+    const std::vector<uint8_t> beacon = NextSuperframe(0);
+    ASSERT_EQ(HearBeacon(node_a_, beacon, 0).verdict, BeaconVerdict::kFollow);
+    const std::optional<uint32_t> challenge =
+        node_a_.engine->NewJoinChallenge();
+    ASSERT_TRUE(challenge.has_value());
+    Sent request =
+        Send(node_a_,
+             PlainJoinRequest(kManager, kNodeA, kManager, 0, *challenge), 0, 3);
+    ASSERT_EQ(Receive(manager_, request.frame, 0, 3), OpenStatus::kAccepted);
+    Sent answer = Send(manager_, PlainJoinResponse(kNodeA, kManager, 0), 0, 4);
+    ASSERT_EQ(answer.status, SealStatus::kSealed);
+    ASSERT_EQ(answer.frame.size(), 25u);
+
+    // In one slot: as many frames of the shape of a last hop as the slot
+    // has checks, then the true answer
+    node_a_.engine->StartSlot();
+    for (uint8_t i = 0; i < kCap; ++i) {
+        std::vector<uint8_t> forged(25, static_cast<uint8_t>(0x40 + i));
+        forged[4] = answer.frame[4];
+        forged[5] = answer.frame[5];
+        ASSERT_EQ(node_a_.engine->Open(forged, At(0, 4) + kAirtimeMs,
+                                       kAirtimeMs, kCap),
+                  OpenStatus::kIgnored);
+    }
+    const uint32_t calls = FrameTagger::TotalCmacCalls();
+    std::vector<uint8_t> copy = answer.frame;
+    EXPECT_EQ(
+        node_a_.engine->Open(copy, At(0, 4) + kAirtimeMs, kAirtimeMs, kCap),
+        OpenStatus::kCheckCap);
+    EXPECT_EQ(FrameTagger::TotalCmacCalls(), calls);
+    EXPECT_EQ(copy, answer.frame);
+    EXPECT_FALSE(node_a_.engine->gate().joined());
+    const SecurityStats stats = node_a_.engine->GetStats();
+    EXPECT_EQ(stats.rx_check_cap, 1u);
+    EXPECT_EQ(stats.rx_auth_failed, 0u);
+    EXPECT_EQ(stats.join_other_answers, kCap);
+
+    // The answer is taken in a slot that has checks left
+    EXPECT_EQ(Receive(node_a_, answer.frame, 0, 4), OpenStatus::kAccepted);
+}
+
+// Rule E3: join answers that do not verify are no failed checks. After 64
+// of them under one open challenge the node says so once, and counts from
+// zero under the next challenge. Lean: not modelled.
+TEST_F(SecurityEngineTest, ManyUnverifiedJoinAnswersAreReportedOnce) {
+    const std::vector<uint8_t> beacon = NextSuperframe(0);
+    ASSERT_EQ(HearBeacon(node_a_, beacon, 0).verdict, BeaconVerdict::kFollow);
+    ASSERT_TRUE(node_a_.engine->NewJoinChallenge().has_value());
+    const auto offer = [&](uint32_t count) {
+        for (uint32_t i = 0; i < count; ++i) {
+            std::vector<uint8_t> forged(25, static_cast<uint8_t>(i * 7 + 1));
+            forged[4] = 0xCB;
+            forged[5] = 19;
+            forged[24] = static_cast<uint8_t>(i >> 8);
+            ASSERT_EQ(Receive(node_a_, forged, 0, 4), OpenStatus::kIgnored);
+        }
+    };
+    offer(kJoinAnswersNotVerifiedNotice - 1);
+    EXPECT_EQ(node_a_.CountEvents(SecurityEvent::kJoinAnswersNotVerified), 0u);
+    offer(1);
+    ASSERT_EQ(node_a_.CountEvents(SecurityEvent::kJoinAnswersNotVerified), 1u);
+    EXPECT_EQ(node_a_.events.back().second, kJoinAnswersNotVerifiedNotice);
+    offer(300);
+    EXPECT_EQ(node_a_.CountEvents(SecurityEvent::kJoinAnswersNotVerified), 1u);
+    const SecurityStats stats = node_a_.engine->GetStats();
+    EXPECT_EQ(stats.join_other_answers, 300u + kJoinAnswersNotVerifiedNotice);
+    EXPECT_EQ(stats.rx_auth_failed, 0u);
+    EXPECT_EQ(stats.fail_count, 0u);
+
+    // Under a new challenge the count starts again
+    ASSERT_TRUE(node_a_.engine->NewJoinChallenge().has_value());
+    offer(kJoinAnswersNotVerifiedNotice - 1);
+    EXPECT_EQ(node_a_.CountEvents(SecurityEvent::kJoinAnswersNotVerified), 1u);
+    offer(1);
+    EXPECT_EQ(node_a_.CountEvents(SecurityEvent::kJoinAnswersNotVerified), 2u);
+}
+
+// A plain type with bit 3 set has no protected form: sealing it would give
+// the type byte of another type. Lean: not modelled.
+TEST_F(SecurityEngineTest, PlainTypeWithBitThreeIsNotSealed) {
+    FormNetwork();
+    for (const uint8_t type : {0x19, 0x1A, 0x28, 0x3A, 0x49, 0x4F}) {
+        std::vector<uint8_t> frame = PlainData(kManager, kNodeA);
+        frame[4] = type;
+        const std::vector<uint8_t> before = frame;
+        node_a_.engine->StartSlot();
+        EXPECT_EQ(node_a_.engine->Seal(frame, At(5, 7), kAirtimeMs),
+                  SealStatus::kDropped)
+            << "type " << static_cast<int>(type);
+        EXPECT_EQ(frame, before);
+    }
+}
+
+// Rule B5: one beacon per network time and owner, for the manager the node
+// follows and for four other managers whose beacons it holds.
+// Lean: Rules.risk_two_marks_three_owners_forward_twice (the trace),
+// Rules.safe_forward_one_mark_per_owner.
+TEST_F(SecurityEngineTest, HeldBeaconsOfSeveralManagersAreForwardedOnce) {
+    FormOldNetwork();
+    const uint32_t time = MakeNetTime(2, 0);
+    const uint16_t manager_2 = kNodeB;
+    const uint16_t manager_3 = kNodeC;
+    const auto forward = [&](uint16_t owner, uint32_t net_time, uint16_t slot) {
+        return Send(node_a_, PlainBeacon(kNodeA, owner, net_time), 21, slot)
+            .status;
+    };
+    // The node follows manager 1. A beacon of manager 2 at time T is
+    // forwarded, then one of manager 3.
+    EXPECT_EQ(forward(manager_2, time, 1), SealStatus::kSealed);
+    EXPECT_EQ(forward(manager_3, time + 7, 2), SealStatus::kSealed);
+    // The beacon of manager 2 at time T again is not sent
+    EXPECT_EQ(forward(manager_2, time, 3), SealStatus::kDropped);
+    EXPECT_EQ(forward(manager_3, time + 7, 4), SealStatus::kDropped);
+
+    // Four other managers have a mark each
+    const uint16_t manager_4 = 0x0B04;
+    const uint16_t manager_5 = 0x0B05;
+    EXPECT_EQ(forward(manager_4, time, 5), SealStatus::kSealed);
+    EXPECT_EQ(forward(manager_5, time, 6), SealStatus::kSealed);
+    for (const uint16_t owner : {manager_2, manager_4, manager_5}) {
+        EXPECT_EQ(forward(owner, time, 7), SealStatus::kDropped)
+            << "owner " << owner;
+        EXPECT_EQ(forward(owner, time + 1, 8), SealStatus::kSealed)
+            << "owner " << owner;
+        EXPECT_EQ(forward(owner, time + 1, 9), SealStatus::kDropped)
+            << "owner " << owner;
+    }
+
+    // The mark of the followed manager stays when more managers come by
+    // than the table holds
+    const std::vector<uint8_t> beacon = NextSuperframe(22);
+    ASSERT_EQ(HearBeacon(node_a_, beacon, 22).verdict, BeaconVerdict::kFollow);
+    const uint32_t own_time = MakeNetTime(1, 22);
+    ASSERT_EQ(
+        Send(node_a_, PlainBeacon(kNodeA, kManager, own_time), 22, 1).status,
+        SealStatus::kSealed);
+    for (uint16_t i = 0; i < 12; ++i) {
+        EXPECT_EQ(
+            Send(node_a_,
+                 PlainBeacon(kNodeA, static_cast<uint16_t>(0x0C00 + i), time),
+                 22, static_cast<uint16_t>(2 + i))
+                .status,
+            SealStatus::kSealed);
+    }
+    EXPECT_EQ(node_a_.engine->beacon_fwd_high(), own_time);
+    EXPECT_EQ(
+        Send(node_a_, PlainBeacon(kNodeA, kManager, own_time), 22, 20).status,
+        SealStatus::kDropped);
+}
+
+// Rule B5 at network time 0. No manager opens that time, since a term is 1
+// or above, and the mark does not rest on that: it says by a flag that a
+// beacon was sent. Lean: Rules.risk_forward_mark_time_zero.
+TEST_F(SecurityEngineTest, BeaconOfNetworkTimeZeroIsForwardedOnce) {
+    FormOldNetwork();
+    const uint16_t other = 0x0B07;
+    EXPECT_EQ(Send(node_a_, PlainBeacon(kNodeA, other, 0), 21, 1).status,
+              SealStatus::kSealed);
+    EXPECT_EQ(Send(node_a_, PlainBeacon(kNodeA, other, 0), 21, 2).status,
+              SealStatus::kDropped);
+    EXPECT_EQ(Send(node_a_, PlainBeacon(kNodeA, other, 1), 21, 3).status,
+              SealStatus::kSealed);
+    // A manager starts at term 1 or above
+    EXPECT_GE(TermOf(manager_.engine->ClockAt(SuperframeStart(21))), 1u);
 }
 
 }  // namespace
