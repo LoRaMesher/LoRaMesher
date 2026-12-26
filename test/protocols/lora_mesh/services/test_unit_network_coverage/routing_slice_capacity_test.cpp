@@ -177,26 +177,35 @@ TEST_P(RoutingSliceCapacityTest, FrameCarriesWhatItsSlotHasRoomFor) {
     const uint32_t route_timeout_ms = std::max<uint32_t>(
         service_->GetConfig().route_timeout_ms,
         kRouteAgingRotations * static_cast<uint32_t>(rotation) * superframe_ms);
-    // The frame of a node that starts as late as the budget allows
+    // Bytes for entries: full ones, and refresh entries in what is left
+    const size_t entry_bytes = service_->ComputeBroadcastEntryBytes();
+    const size_t largest_frame = FrameSize(0) + entry_bytes;
+    const uint32_t largest_toa =
+        hardware_->getTimeOnAir(static_cast<uint8_t>(largest_frame));
+    // The largest frame of a node that starts as late as the budget allows
     const uint32_t latest_end_ms =
-        kTxStartLatencyBudgetMs + guard_ms_ + FrameToa(capacity);
+        kTxStartLatencyBudgetMs + guard_ms_ + largest_toa;
     printf(
         "[SLICE] case=%s packet=%u slot_ms=%u superframe_ms=%u "
-        "by_packet_size=%zu entries=%zu frame_bytes=%zu toa_ms=%u "
+        "by_packet_size=%zu entries=%zu entry_bytes=%zu refresh_only=%zu "
+        "one_full_plus_refresh=%zu largest_frame_bytes=%zu toa_ms=%u "
         "latest_end_ms=%u free_ms=%u rotation_superframes=%zu "
         "route_timeout_s=%u node_removal_s=%u\n",
         GetParam().name, packet_size_, slot_ms_, superframe_ms, by_packet_size,
-        capacity, FrameSize(capacity), FrameToa(capacity), latest_end_ms,
-        slot_ms_ - latest_end_ms, rotation, route_timeout_ms / 1000,
-        (route_timeout_ms + 120000) / 1000);
+        capacity, entry_bytes, entry_bytes / RoutingRefreshEntry::Size(),
+        (entry_bytes - RoutingTableEntry::Size()) / RoutingRefreshEntry::Size(),
+        largest_frame, largest_toa, latest_end_ms, slot_ms_ - latest_end_ms,
+        rotation, route_timeout_ms / 1000, (route_timeout_ms + 120000) / 1000);
     fflush(stdout);
 
     EXPECT_EQ(capacity, GetParam().expected);
+    EXPECT_EQ(capacity, entry_bytes / RoutingTableEntry::Size());
     // The frame ends before the slot does, with the receiver's margin left
     EXPECT_LE(latest_end_ms + kRxProcessingMarginMs, slot_ms_);
     // A frame at the size limit of the packet takes no more of the slot
     // than the largest data packet, which the slot is sized for
-    EXPECT_LE(FrameToa(capacity), hardware_->getTimeOnAir(packet_size_));
+    EXPECT_LE(largest_toa, hardware_->getTimeOnAir(packet_size_));
+    EXPECT_LE(largest_frame, packet_size_);
 }
 
 INSTANTIATE_TEST_SUITE_P(
@@ -204,23 +213,23 @@ INSTANTIATE_TEST_SUITE_P(
     ::testing::Values(
         SliceCase{"testbed_sf10_cr7", TestbedConfig(), 43, 3, 3},
         SliceCase{"BALANCED",
-                  NetworkPresetConfig::Create(NetworkPreset::BALANCED), 0, 7,
-                  5},
+                  NetworkPresetConfig::Create(NetworkPreset::BALANCED), 0, 6,
+                  4},
         SliceCase{"BATTERY_SENSOR",
                   NetworkPresetConfig::Create(NetworkPreset::BATTERY_SENSOR), 0,
-                  4, 4},
+                  3, 3},
         SliceCase{"LOW_LATENCY",
-                  NetworkPresetConfig::Create(NetworkPreset::LOW_LATENCY), 0, 4,
-                  4},
+                  NetworkPresetConfig::Create(NetworkPreset::LOW_LATENCY), 0, 3,
+                  3},
         SliceCase{"HIGH_THROUGHPUT",
                   NetworkPresetConfig::Create(NetworkPreset::HIGH_THROUGHPUT),
-                  0, 22, 22},
+                  0, 20, 20},
         SliceCase{"LONG_RANGE",
                   NetworkPresetConfig::Create(NetworkPreset::LONG_RANGE), 0, 1,
                   1},
         SliceCase{"LARGE_NETWORK",
                   NetworkPresetConfig::Create(NetworkPreset::LARGE_NETWORK), 0,
-                  9, 8}),
+                  8, 7}),
     [](const ::testing::TestParamInfo<SliceCase>& info) {
         return std::string(info.param.name);
     });

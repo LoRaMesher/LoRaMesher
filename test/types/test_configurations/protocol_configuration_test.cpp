@@ -355,11 +355,11 @@ TEST_F(LoRaMeshConfigTest, ValidateMaxDataSlotsBelowOneNode) {
 }
 
 TEST_F(LoRaMeshConfigTest, ValidateMaxPacketSizeTooSmall) {
-    for (uint8_t size : {uint8_t{0}, uint8_t{22}}) {
+    for (uint8_t size : {uint8_t{0}, uint8_t{23}}) {
         config_.setMaxPacketSize(size);
         EXPECT_FALSE(config_.IsValid()) << static_cast<int>(size);
         EXPECT_EQ(config_.Validate(),
-                  "Max packet size too small (minimum 23 bytes)")
+                  "Max packet size too small (minimum 24 bytes)")
             << static_cast<int>(size);
     }
 }
@@ -368,7 +368,7 @@ TEST_F(LoRaMeshConfigTest, ValidateBoundarySlotParametersMin) {
     config_.setDefaultDataSlots(1);
     config_.setMaxDataSlots(1);
     config_.setMaxNetworkNodes(2);
-    config_.setMaxPacketSize(23);
+    config_.setMaxPacketSize(24);
     EXPECT_TRUE(config_.IsValid());
     EXPECT_EQ(config_.Validate(), "");
 }

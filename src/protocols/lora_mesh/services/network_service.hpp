@@ -700,6 +700,17 @@ class NetworkService : public INetworkService {
     size_t ComputeBroadcastSliceCapacity() const;
 
     /**
+     * @brief Bytes of a routing frame that can hold entries
+     *
+     * What max_packet_size leaves after the headers and the tag, cut down
+     * to what fits the slot's airtime when the transmission starts up to
+     * kTxStartLatencyBudgetMs into the slot (at least one full entry).
+     *
+     * @return size_t Bytes for entries (0 if the headers exceed the packet)
+     */
+    size_t ComputeBroadcastEntryBytes() const;
+
+    /**
      * @brief Number of sliced broadcasts a peer needs to cycle its whole
      *        table once
      *

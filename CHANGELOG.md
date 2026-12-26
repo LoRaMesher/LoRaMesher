@@ -19,6 +19,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   slot keeps 2 of 5 subslots for the 24-byte beacon (3 for the 21-byte
   one). The airtime at SF10 and SF12 is the same as before without a key.
 
+- **The routing table frame has a new layout.** A full entry is 11 bytes
+  (was 10): its last byte is the sequence of the destination, the
+  `table_version` that node last sent. After the full entries a frame
+  carries refresh entries of 4 bytes (destination, sequence, hop count)
+  for destinations whose other fields the receiver already holds. The
+  header keeps its 13 bytes. A frame holds at most 22 full entries (was
+  24), and `max_packet_size` is at least 24 bytes (was 23). At SF10 with
+  51 byte packets a frame carries 3 full entries, or 1 full and 6 refresh
+  entries, or 9 refresh entries (was 3 entries). A route is refreshed
+  only by news: an entry whose sequence moved, with one repeat allowed.
+  An inactive route comes back only on a newer sequence. Routes around a
+  node that left stop feeding each other and time out together.
+  `IRoutingTable::ProcessRoutingTableMessage()` takes the refresh
+  entries and the sender's sequence, and `GetNextBroadcastFrame()` builds
+  the mix of a frame.
+
 ### Added
 - Two halves of one network heal. A network that splits elects a second
   manager in the half that lost the first one. When the halves hear each
@@ -125,9 +141,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `LORAMESHER_ENABLE_AUTHENTICATED_MODE=0` leaves it out and saves about
   37 kB of flash. In such a build `withNetworkKey()` and `setNetworkKey()`
   do not compile, and the error names the flag.
-- Resume snapshots of a node in authenticated mode use format version 7
-  and are 39 bytes longer. Snapshots of a node with the mode off stay at
-  version 6.
+- Resume snapshots of a node in authenticated mode use format version 9
+  and are 39 bytes longer. Snapshots of a node with the mode off use
+  version 8. Both hold the sequence of every route (one byte more per
+  route), so a node that sleeps every superframe keeps passing on the
+  news it heard. A node reads no snapshot of an earlier version.
 - `NetworkService::GetControlSlotRejoins()`: times a member joined again
   because the announced control band ended before its control slot.
 

@@ -959,7 +959,7 @@ LoRaMeshProtocolConfig DeepSleepConfig(uint8_t nodes, SlotCount max_slots,
 }  // namespace
 
 TEST(ResumeStateCapacityTest, FullNetworkThatDoesNotFitIsReported) {
-    // 50 nodes and 512 slots: 747 + 5 * 512 + 66 * 50 bytes
+    // 50 nodes and 512 slots: 747 + 5 * 512 + 67 * 50 bytes
     const LoRaMeshProtocolConfig config = DeepSleepConfig(50, 512, 4096);
 
     const Result result =
@@ -968,7 +968,7 @@ TEST(ResumeStateCapacityTest, FullNetworkThatDoesNotFitIsReported) {
     ASSERT_FALSE(result);
     EXPECT_EQ(result.getErrorCode(), LoraMesherErrorCode::kBufferOverflow);
     const std::string message = result.GetErrorMessage();
-    EXPECT_NE(message.find("6607 bytes"), std::string::npos) << message;
+    EXPECT_NE(message.find("6657 bytes"), std::string::npos) << message;
     EXPECT_NE(message.find("holds 4096"), std::string::npos) << message;
     EXPECT_NE(message.find("up to 11 nodes"), std::string::npos) << message;
 }
@@ -979,6 +979,8 @@ TEST(ResumeStateCapacityTest, NetworkThatFitsIsAccepted) {
     EXPECT_FALSE(protocols::LoRaMeshProtocol::CheckResumeStateCapacity(
         DeepSleepConfig(12, 512, 4096)));
     EXPECT_TRUE(protocols::LoRaMeshProtocol::CheckResumeStateCapacity(
+        DeepSleepConfig(38, 150, 4096)));
+    EXPECT_FALSE(protocols::LoRaMeshProtocol::CheckResumeStateCapacity(
         DeepSleepConfig(39, 150, 4096)));
 }
 

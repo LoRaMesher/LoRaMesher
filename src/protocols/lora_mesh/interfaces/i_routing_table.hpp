@@ -199,6 +199,40 @@ class IRoutingTable {
     virtual std::vector<RoutingTableEntry> GetNextBroadcastSlice(
         AddressType exclude_address, size_t max_entries) = 0;
 
+    /// Entries of one routing frame
+    struct BroadcastFrame {
+        std::vector<RoutingTableEntry> entries;    ///< Full entries
+        std::vector<RoutingRefreshEntry> refresh;  ///< Refresh entries
+    };
+
+    /**
+     * @brief Get the entries of the next routing frame
+     *
+     * Takes the destinations GetNextBroadcastSlice() would return. A
+     * destination whose full entry was sent before and has not changed
+     * since goes as a refresh entry, at most kRefreshEntriesPerFullEntry
+     * times in a row. The bytes this saves carry the destinations that
+     * follow in the rotation. The rotation and the record of what was sent
+     * move on only when NotifyLocalRoutingBroadcast() reports the frame
+     * sent.
+     *
+     * @param exclude_address Address to exclude (typically own address)
+     * @param max_entries Full entries that fit in the frame
+     * @param entry_bytes Bytes of the frame that can hold entries
+     * @return BroadcastFrame Full and refresh entries of the frame
+     */
+    virtual BroadcastFrame GetNextBroadcastFrame(AddressType exclude_address,
+                                                 size_t max_entries,
+                                                 size_t entry_bytes) = 0;
+
+    /// Refresh entries a destination is sent as between two full entries
+    static constexpr uint8_t kRefreshEntriesPerFullEntry = 3;
+
+    /// Sequence of the sender of a routing table message when the message
+    /// was built without one: its entries then refresh routes whatever
+    /// their sequence
+    static constexpr int kNoSourceSequence = -1;
+
     /**
      * @brief Calculate link quality for a specific node
      * 
@@ -385,6 +419,9 @@ class IRoutingTable {
      * @param source_allocated_data_slots Number of allocated data slots for source node
      * @param remote_absent_threshold Consecutive sliced broadcasts that may
      *        omit our entry before the direct link is treated as unidirectional
+     * @param refresh Refresh entries of the message
+     * @param source_sequence Table version of the message, which is the
+     *        sequence of its sender, or kNoSourceSequence
      * @return bool True if any routes were updated
      */
     virtual bool ProcessRoutingTableMessage(
@@ -392,7 +429,9 @@ class IRoutingTable {
         uint32_t reception_timestamp, uint8_t local_link_quality,
         uint8_t max_hops, uint8_t source_capabilities = 0,
         uint8_t source_allocated_data_slots = 0, float rssi = 0.0f,
-        float snr = 0.0f, uint8_t remote_absent_threshold = 1) = 0;
+        float snr = 0.0f, uint8_t remote_absent_threshold = 1,
+        std::span<const RoutingRefreshEntry> refresh = {},
+        int source_sequence = kNoSourceSequence) = 0;
 };
 
 /**

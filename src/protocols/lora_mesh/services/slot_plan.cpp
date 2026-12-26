@@ -147,7 +147,7 @@ uint8_t AuthenticatedMaxPacketSize(
     // Sync beacon with its network time and tag, and a routing table frame
     // with one entry and its tag
     static constexpr uint8_t kBeaconSize = 36;
-    static constexpr uint8_t kRoutingFrameSize = 27;
+    static constexpr uint8_t kRoutingFrameSize = 28;
     uint8_t size = configured_size;
     while (size < size_cap &&
            (size < kBeaconSize ||
@@ -167,10 +167,12 @@ uint32_t ComputeManagerTxTimeMs(
     const uint8_t sync_size = static_cast<uint8_t>(
         BaseHeader::Size() + SyncBeaconHeader::SyncBeaconFieldsSize() +
         beacon_extra);
+    // Bytes the plan books in the routing table frame for every other node
+    static constexpr size_t kPlannedBytesPerNode = 10;
     const uint8_t rt_entries = (node_count > 0) ? node_count - 1 : 0;
     const uint8_t rt_size = static_cast<uint8_t>(std::min(
         BaseHeader::Size() + RoutingTableHeader::RoutingTableFieldsSize() +
-            rt_entries * RoutingTableEntry::Size() + frame_overhead,
+            rt_entries * kPlannedBytesPerNode + frame_overhead,
         static_cast<size_t>(255)));
     return time_on_air(sync_size) + time_on_air(rt_size) +
            data_slots * time_on_air(max_packet_size);

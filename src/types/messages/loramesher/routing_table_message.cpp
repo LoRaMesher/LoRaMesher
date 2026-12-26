@@ -12,12 +12,66 @@ namespace loramesher {
 
 RoutingTableMessage::RoutingTableMessage(
     const RoutingTableHeader& header,
-    std::span<const RoutingTableEntry> entries)
+    std::span<const RoutingTableEntry> entries,
+    std::span<const RoutingRefreshEntry> refresh)
     : header_(header),
       entry_count_(static_cast<uint8_t>(
-          std::min(entries.size(), static_cast<size_t>(kMaxRoutingEntries)))) {
+          std::min(entries.size(), static_cast<size_t>(kMaxRoutingEntries)))),
+      refresh_count_(static_cast<uint8_t>(
+          std::min(refresh.size(), static_cast<size_t>(kMaxRefreshEntries)))) {
     std::copy(entries.begin(), entries.begin() + entry_count_,
               entries_.begin());
+    std::copy(refresh.begin(), refresh.begin() + refresh_count_,
+              refresh_.begin());
+}
+
+bool RoutingTableMessage::ReadEntries(
+    utils::ByteDeserializer& deserializer, uint8_t entry_count,
+    size_t bytes_after_header,
+    std::array<RoutingTableEntry, kMaxRoutingEntries>& entries,
+    std::array<RoutingRefreshEntry, kMaxRefreshEntries>& refresh,
+    uint8_t& refresh_count) {
+    if (entry_count > kMaxRoutingEntries) {
+        LOG_ERROR("Entry count %d exceeds maximum %d", entry_count,
+                  kMaxRoutingEntries);
+        return false;
+    }
+    const size_t full_bytes = entry_count * RoutingTableEntry::Size();
+    if (bytes_after_header < full_bytes) {
+        LOG_ERROR(
+            "Truncated routing table: %zu bytes of entries but need %zu for "
+            "%d entries",
+            bytes_after_header, full_bytes, entry_count);
+        return false;
+    }
+    // What follows the full entries is refresh entries, whole ones
+    const size_t refresh_bytes = bytes_after_header - full_bytes;
+    if (refresh_bytes % RoutingRefreshEntry::Size() != 0 ||
+        refresh_bytes / RoutingRefreshEntry::Size() > kMaxRefreshEntries) {
+        LOG_ERROR(
+            "Routing table ends with %zu bytes that are no refresh entries",
+            refresh_bytes);
+        return false;
+    }
+    for (uint8_t i = 0; i < entry_count; i++) {
+        auto entry = RoutingTableEntry::Deserialize(deserializer);
+        if (!entry) {
+            LOG_ERROR("Failed to deserialize network node route %d", i);
+            return false;
+        }
+        entries[i] = *entry;
+    }
+    refresh_count =
+        static_cast<uint8_t>(refresh_bytes / RoutingRefreshEntry::Size());
+    for (uint8_t i = 0; i < refresh_count; i++) {
+        auto entry = RoutingRefreshEntry::Deserialize(deserializer);
+        if (!entry) {
+            LOG_ERROR("Failed to deserialize refresh entry %d", i);
+            return false;
+        }
+        refresh[i] = *entry;
+    }
+    return true;
 }
 
 std::optional<RoutingTableMessage> RoutingTableMessage::CreateFromBaseMessage(
@@ -52,46 +106,33 @@ std::optional<RoutingTableMessage> RoutingTableMessage::CreateFromBaseMessage(
     }
 
     uint8_t entry_count = *entry_count_opt;
-    if (entry_count > kMaxRoutingEntries) {
-        LOG_ERROR("Entry count %d exceeds maximum %d", entry_count,
-                  kMaxRoutingEntries);
-        return std::nullopt;
-    }
-
-    size_t required_payload = RoutingTableHeader::RoutingTableFieldsSize() +
-                              entry_count * RoutingTableEntry::Size();
-    if (payload.size() < required_payload) {
-        LOG_ERROR(
-            "Truncated routing table: %zu payload bytes but need %zu for %d "
-            "entries",
-            payload.size(), required_payload, entry_count);
-        return std::nullopt;
-    }
-
     std::array<RoutingTableEntry, kMaxRoutingEntries> entries{};
-    for (uint8_t i = 0; i < entry_count; i++) {
-        auto entry = RoutingTableEntry::Deserialize(deserializer);
-        if (!entry) {
-            LOG_ERROR("Failed to deserialize network node route %d", i);
-            return std::nullopt;
-        }
-        entries[i] = *entry;
+    std::array<RoutingRefreshEntry, kMaxRefreshEntries> refresh{};
+    uint8_t refresh_count = 0;
+    if (!ReadEntries(
+            deserializer, entry_count,
+            payload.size() - RoutingTableHeader::RoutingTableFieldsSize(),
+            entries, refresh, refresh_count)) {
+        return std::nullopt;
     }
 
-    RoutingTableHeader header(
-        message.GetDestination(), message.GetSource(), *network_manager,
-        *table_version, entry_count, *source_capabilities,
-        *source_allocated_data_slots, *source_control_slot_index);
+    RoutingTableHeader header(message.GetDestination(), message.GetSource(),
+                              *network_manager, *table_version, entry_count,
+                              *source_capabilities,
+                              *source_allocated_data_slots,
+                              *source_control_slot_index, refresh_count);
 
-    return RoutingTableMessage(header, std::span<const RoutingTableEntry>(
-                                           entries.data(), entry_count));
+    return RoutingTableMessage(
+        header, std::span<const RoutingTableEntry>(entries.data(), entry_count),
+        std::span<const RoutingRefreshEntry>(refresh.data(), refresh_count));
 }
 
 std::optional<RoutingTableMessage> RoutingTableMessage::Create(
     AddressType dest, AddressType src, AddressType network_manager_addr,
     uint8_t table_version, const std::vector<RoutingTableEntry>& entries,
     uint8_t source_capabilities, uint8_t source_allocated_data_slots,
-    uint8_t source_control_slot_index) {
+    uint8_t source_control_slot_index,
+    const std::vector<RoutingRefreshEntry>& refresh) {
 
     // Check if the number of entries fits
     if (entries.size() > kMaxRoutingEntries) {
@@ -99,12 +140,22 @@ std::optional<RoutingTableMessage> RoutingTableMessage::Create(
                   entries.size(), kMaxRoutingEntries);
         return std::nullopt;
     }
+    if (refresh.size() > kMaxRefreshEntries ||
+        RoutingTableHeader::RoutingTableFieldsSize() +
+                entries.size() * RoutingTableEntry::Size() +
+                refresh.size() * RoutingRefreshEntry::Size() >
+            BaseMessage::kMaxPayloadSize) {
+        LOG_ERROR("Routing table entries do not fit one message: %zu and %zu",
+                  entries.size(), refresh.size());
+        return std::nullopt;
+    }
 
     // Create the header with the correct number of entries
     RoutingTableHeader header(dest, src, network_manager_addr, table_version,
                               static_cast<uint8_t>(entries.size()),
                               source_capabilities, source_allocated_data_slots,
-                              source_control_slot_index);
+                              source_control_slot_index,
+                              static_cast<uint8_t>(refresh.size()));
 
     LOG_DEBUG(
         "Created routing table message "
@@ -115,7 +166,7 @@ std::optional<RoutingTableMessage> RoutingTableMessage::Create(
         static_cast<int>(entries.size()), source_capabilities,
         source_allocated_data_slots, source_control_slot_index);
 
-    return RoutingTableMessage(header, entries);
+    return RoutingTableMessage(header, entries, refresh);
 }
 
 std::optional<RoutingTableMessage> RoutingTableMessage::CreateFromSerialized(
@@ -143,35 +194,18 @@ std::optional<RoutingTableMessage> RoutingTableMessage::CreateFromSerialized(
 
     // Read the entries based on the count in the header
     uint8_t entry_count = header->GetEntryCount();
-    if (entry_count > kMaxRoutingEntries) {
-        LOG_ERROR("Entry count %d exceeds maximum %d", entry_count,
-                  kMaxRoutingEntries);
-        return std::nullopt;
-    }
-
-    size_t required_size =
-        kMinHeaderSize + entry_count * RoutingTableEntry::Size();
-    if (data.size() < required_size) {
-        LOG_ERROR(
-            "Truncated routing table: %zu bytes but need %zu for %d entries",
-            data.size(), required_size, entry_count);
-        return std::nullopt;
-    }
-
     std::array<RoutingTableEntry, kMaxRoutingEntries> entries{};
-
-    // Deserialize each network node route entry
-    for (uint8_t i = 0; i < entry_count; i++) {
-        auto entry = RoutingTableEntry::Deserialize(deserializer);
-        if (!entry) {
-            LOG_ERROR("Failed to deserialize network node route %d", i);
-            return std::nullopt;
-        }
-        entries[i] = *entry;
+    std::array<RoutingRefreshEntry, kMaxRefreshEntries> refresh{};
+    uint8_t refresh_count = 0;
+    if (!ReadEntries(deserializer, entry_count, data.size() - kMinHeaderSize,
+                     entries, refresh, refresh_count)) {
+        return std::nullopt;
     }
 
-    return RoutingTableMessage(*header, std::span<const RoutingTableEntry>(
-                                            entries.data(), entry_count));
+    return RoutingTableMessage(
+        *header,
+        std::span<const RoutingTableEntry>(entries.data(), entry_count),
+        std::span<const RoutingRefreshEntry>(refresh.data(), refresh_count));
 }
 
 AddressType RoutingTableMessage::GetNetworkManager() const {
@@ -184,6 +218,25 @@ uint8_t RoutingTableMessage::GetTableVersion() const {
 
 std::span<const RoutingTableEntry> RoutingTableMessage::GetEntries() const {
     return {entries_.data(), entry_count_};
+}
+
+std::span<const RoutingRefreshEntry> RoutingTableMessage::GetRefreshEntries()
+    const {
+    return {refresh_.data(), refresh_count_};
+}
+
+bool RoutingTableMessage::Lists(AddressType node_address) const {
+    for (uint8_t i = 0; i < entry_count_; ++i) {
+        if (entries_[i].destination == node_address) {
+            return true;
+        }
+    }
+    for (uint8_t i = 0; i < refresh_count_; ++i) {
+        if (refresh_[i].destination == node_address) {
+            return true;
+        }
+    }
+    return false;
 }
 
 AddressType RoutingTableMessage::GetSource() const {
@@ -231,14 +284,14 @@ size_t RoutingTableMessage::GetTotalPayloadSize() const {
     // Base size: routing table fields + entries
     size_t size = header_.RoutingTableFieldsSize();
     size += RoutingTableEntry::Size() * entry_count_;
+    size += RoutingRefreshEntry::Size() * refresh_count_;
 
     return size;
 }
 
 BaseMessage RoutingTableMessage::ToBaseMessage() const {
     // Calculate payload size (only routing table fields + entries, no BaseHeader)
-    size_t payload_size = RoutingTableHeader::RoutingTableFieldsSize();
-    payload_size += entry_count_ * RoutingTableEntry::Size();
+    const size_t payload_size = GetTotalPayloadSize();
 
     if (payload_size > BaseMessage::kMaxPayloadSize) {
         LOG_ERROR("Routing table message payload too large: %zu > %zu",
@@ -261,6 +314,9 @@ BaseMessage RoutingTableMessage::ToBaseMessage() const {
     // Serialize all network node routes
     for (uint8_t i = 0; i < entry_count_; ++i) {
         entries_[i].Serialize(serializer);
+    }
+    for (uint8_t i = 0; i < refresh_count_; ++i) {
+        refresh_[i].Serialize(serializer);
     }
 
     // Create the base message with the correct type and our payload
@@ -296,6 +352,9 @@ std::optional<std::vector<uint8_t>> RoutingTableMessage::Serialize() const {
             LOG_ERROR("Failed to serialize network node route");
             return std::nullopt;
         }
+    }
+    for (uint8_t i = 0; i < refresh_count_; ++i) {
+        refresh_[i].Serialize(serializer);
     }
 
     return serialized;

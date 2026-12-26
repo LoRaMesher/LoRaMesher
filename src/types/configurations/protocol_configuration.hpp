@@ -121,7 +121,7 @@ class LoRaMeshProtocolConfig : public BaseProtocolConfig {
 
     /// Smallest max_packet_size: a routing table frame with one entry, the
     /// largest frame a node must be able to send
-    static constexpr uint8_t kMinPacketSize = 23;
+    static constexpr uint8_t kMinPacketSize = 24;
 
     /// Bytes the authenticated mode adds to every frame but the sync beacon
     static constexpr uint8_t kAuthenticationTagSize = wire::kFrameTagSize;
@@ -774,7 +774,7 @@ class LoRaMeshProtocolConfig : public BaseProtocolConfig {
             return "Wake-up guard time too long (maximum 500ms)";
         }
         if (max_packet_size_ < kMinPacketSize) {
-            return "Max packet size too small (minimum 23 bytes)";
+            return "Max packet size too small (minimum 24 bytes)";
         }
         const std::string slot_error = ValidateSlotParameters();
         if (!slot_error.empty()) {

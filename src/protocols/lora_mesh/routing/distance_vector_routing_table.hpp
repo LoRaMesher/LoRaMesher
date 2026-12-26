@@ -89,6 +89,10 @@ class DistanceVectorRoutingTable : public IRoutingTable {
     std::vector<RoutingTableEntry> GetNextBroadcastSlice(
         AddressType exclude_address, size_t max_entries) override;
 
+    BroadcastFrame GetNextBroadcastFrame(AddressType exclude_address,
+                                         size_t max_entries,
+                                         size_t entry_bytes) override;
+
     uint8_t GetLinkQuality(AddressType node_address) const override;
 
     uint8_t GetDirectLinkQuality(AddressType node_address) const override;
@@ -175,7 +179,9 @@ class DistanceVectorRoutingTable : public IRoutingTable {
         uint32_t reception_timestamp, uint8_t local_link_quality,
         uint8_t max_hops, uint8_t source_capabilities = 0,
         uint8_t source_allocated_data_slots = 0, float rssi = 0.0f,
-        float snr = 0.0f, uint8_t remote_absent_threshold = 1) override;
+        float snr = 0.0f, uint8_t remote_absent_threshold = 1,
+        std::span<const RoutingRefreshEntry> refresh = {},
+        int source_sequence = kNoSourceSequence) override;
 
    private:
     using NodeRoute = types::protocols::lora_mesh::NetworkNodeRoute;
@@ -228,6 +234,11 @@ class DistanceVectorRoutingTable : public IRoutingTable {
         /// Consecutive reports omitting us before the link counts as
         /// unidirectional
         uint8_t remote_absent_threshold;
+        /// Whether the sender names us in a refresh entry, which stands for
+        /// the reception quality of its last full entry
+        bool listed_by_refresh = false;
+        /// Sequence of the sender, or kNoSourceSequence
+        int sequence = kNoSourceSequence;
     };
 
     // Internal helper methods
@@ -410,12 +421,51 @@ class DistanceVectorRoutingTable : public IRoutingTable {
      * @param source_link_quality Quality of the link to the sender
      * @param max_hops Longest accepted path through the sender
      * @param reception_timestamp Time the message arrived
+     * @param sequenced Whether the message carries sequences. The entry
+     *        then refreshes the route only with a sequence that is news,
+     *        see IsSequenceNews()
      * @return bool True if the table changed
      */
     bool ApplyAdvertisedEntry(const RoutingTableEntry& entry,
                               AddressType source_address,
                               uint8_t source_link_quality, uint8_t max_hops,
-                              uint32_t reception_timestamp);
+                              uint32_t reception_timestamp,
+                              bool sequenced = false);
+
+    /**
+     * @brief Process one refresh entry of a routing table message
+     *
+     * Acts only on a stored route whose next hop is the sender: the entry
+     * is applied as the full entry the sender last sent, with the hop count
+     * and the sequence of the refresh entry.
+     */
+    bool ApplyRefreshEntry(const RoutingRefreshEntry& refresh,
+                           AddressType source_address,
+                           uint8_t source_link_quality, uint8_t max_hops,
+                           uint32_t reception_timestamp);
+
+    /**
+     * @brief Whether a sequence heard for a route tells something new
+     *
+     * The next hop of the route passes on what it holds, so any value other
+     * than the stored one is news, a restart of the destination included.
+     * From another neighbour only a value ahead of the stored one is news.
+     */
+    static bool IsSequenceNews(const NodeRoute& node, AddressType via,
+                               uint8_t sequence);
+
+    /// Whether @p sequence is the stored one or ahead of it
+    static bool IsSequenceCurrent(const NodeRoute& node, uint8_t sequence);
+
+    /// Whether a destination can go as a refresh entry in the next frame
+    static bool CanSendAsRefresh(const NodeRoute& node,
+                                 const RoutingTableEntry& entry);
+
+    /// Destinations of GetNextBroadcastSlice(), with the normal rotation
+    /// they were taken from. Caller holds table_mutex_.
+    std::vector<RoutingTableEntry> NextSliceLocked(
+        AddressType exclude_address, size_t max_entries,
+        std::vector<RoutingTableEntry>* normal_rotation);
 
     /**
      * @brief Store an advertised destination that is not yet in the table
@@ -671,6 +721,22 @@ class DistanceVectorRoutingTable : public IRoutingTable {
     BroadcastCursor broadcast_cursor_;
     /// Where the slice after the last one built starts
     BroadcastCursor pending_broadcast_cursor_;
+
+    /// One destination of the frame that waits to be sent
+    struct PendingAdvertisement {
+        RoutingTableEntry entry;  ///< The entry as built for the frame
+        bool full;                ///< Sent in full or as a refresh entry
+    };
+
+    /// What the frame built last says, taken over into the routes when
+    /// NotifyLocalRoutingBroadcast() reports it sent
+    std::vector<PendingAdvertisement> pending_advertisements_;
+
+    /// Entries that may repeat the stored sequence and still refresh
+    static constexpr uint8_t kSequenceRepeatsAllowed = 1;
+
+    /// Largest change of a quality field that still goes as a refresh entry
+    static constexpr uint8_t kRefreshQualityTolerance = 25;
 
     /// Fixed-capacity memory of last-known capabilities for the closest
     /// capability-bearing nodes. Survives route aging so a re-learned node

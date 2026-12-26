@@ -490,8 +490,8 @@ struct RoutingTableHeader {
 
     // Routing table specific fields (7 bytes)
     AddressType network_manager;     // Network Manager address (2 bytes)
-    uint8_t table_version;           // Version for change detection (1 byte)
-    uint8_t entry_count;             // Number of entries in message (1 byte)
+    uint8_t table_version;           // Sequence of the sender, +1 per frame it builds (1 byte)
+    uint8_t entry_count;             // Number of full entries in message (1 byte)
     uint8_t source_capabilities;     // Source node capability flags (1 byte)
     uint8_t source_allocated_slots;  // Source node's allocated data slots (1 byte)
     uint8_t source_control_slot_index; // Source's own control slot, 0xFF=unassigned (1 byte)
@@ -506,14 +506,54 @@ struct RoutingTableEntry {
     uint8_t control_slot_index;      // Assigned control slot, 0xFF=unassigned (1 byte)
     uint8_t reception_quality;       // Sender's raw EWMA reception quality (1 byte)
     AddressType next_hop;            // Sender's next_hop for loop prevention (2 bytes)
+    uint8_t sequence;                // table_version the destination last sent (1 byte)
+};
+
+struct RoutingRefreshEntry {
+    AddressType destination;         // Route destination (2 bytes)
+    uint8_t sequence;                // table_version the destination last sent (1 byte)
+    uint8_t hop_count;               // Hops to destination (1 byte)
 };
 ```
+
+The payload is the 7 header bytes, `entry_count` full entries of 11 bytes and then refresh entries of
+4 bytes up to the end of the payload. There is no count of refresh entries: what is left after the
+full entries must be a whole number of them, otherwise the frame is refused.
+
+**Sequence**: `table_version` of a frame is the sequence of its sender. A node stores it with the
+route to that neighbour and passes it on in the `sequence` byte of its entries for that
+destination, so every node knows how recent the news of a destination is that a path brings.
+A receiver uses it in four ways (`DistanceVectorRoutingTable`):
+
+- From the next hop of a route any sequence other than the stored one is news. This covers a
+  destination that restarted and counts from 0 again.
+- From another neighbour only a sequence ahead of the stored one is news (ahead by 1 to 127,
+  the counter wraps at 256).
+- An inactive route comes back only on news. An active route can move to another neighbour
+  whose sequence is behind the stored one, which is what a longer path brings, when that path
+  is better by the usual comparison. The route then holds the sequence of the new path, and the
+  move does not refresh it: it is refreshed when the new path brings its next sequence.
+- An entry with the stored sequence refreshes the route once more (`kSequenceRepeatsAllowed`).
+  After that the route ages until news arrives. Routes that only repeat old news to each other,
+  a ring around a node that left, stop being refreshed and time out together.
+
+**Refresh entry**: stands for a full entry whose other fields the receiver already holds. It acts
+only on a stored route whose next hop is the sender of the frame, and it is applied as that
+route's full entry with the new sequence and hop count. A receiver that holds no such route
+ignores it and waits for the full entry. A refresh entry that names the receiver itself keeps
+the reception quality the sender last reported for it.
+
+A sender puts a destination in a refresh entry when it has sent the full entry before, the route
+has a sequence, and next hop, data slots, capabilities and control slot index are unchanged and
+both qualities are within 25 of the values sent (and on the same side of zero). After 3 refresh
+entries in a row (`kRefreshEntriesPerFullEntry`) the destination goes as a full entry again, so a
+neighbour that missed the full entry gets it within 4 turns of that destination.
 
 **Routing Table Message Benefits**:
 - **Versioned Updates**: Table version enables efficient change detection
 - **Modular Architecture**: Clean separation from legacy ROUTING_UPDATE format
 - **Bidirectional Link Quality**: Separate `link_quality` (route cost) and `reception_quality` (raw EWMA) fields prevent circular feedback in quality estimation
-- **Compact Format**: 10 bytes per route entry (max 24 entries per message)
+- **Compact Format**: 11 bytes per full entry (max 22 per message) and 4 bytes per refresh entry (max 60)
 - **Loop Prevention**: `next_hop` field enables receiver-side split horizon on broadcast updates
 
 **Source control slot index**: `source_control_slot_index` carries the sender's
@@ -1060,7 +1100,7 @@ A sponsor must be awake in the discovery slots to hear a request. A member that 
 
 #### 3.4.5 Deep sleep
 
-The state of the mode (39 bytes, 8 of them the timing budget) is part of the resume snapshot. A resume snapshot with it uses format version 7. A snapshot of a node with the mode off is unchanged (version 6). A node reads no snapshot of an earlier version. `Configure` counts the 39 bytes when it checks the state store against the largest snapshot (Section 5.8.4).
+The state of the mode (39 bytes, 8 of them the timing budget) is part of the resume snapshot. A resume snapshot with it uses format version 9. A snapshot of a node with the mode off has version 8. A node reads no snapshot of an earlier version. `Configure` counts the 39 bytes when it checks the state store against the largest snapshot (Section 5.8.4).
 
 A node seals nothing between the capture of its resume snapshot and the first beacon it follows after the resume. Until then it accepts only beacons. After that it accepts only frames above the stamps it stored. The discovery slots at the end of a superframe lie between the resume and the beacon, so a member that deep-sleeps every superframe does not hear a JOIN_REQUEST and does not sponsor a join. A snapshot that belongs to the other mode is discarded with `kSnapshotSecurityMismatch` and the node joins again.
 
@@ -1803,11 +1843,11 @@ When the active routing table cannot fit in a single radio frame, the sender bro
 The slice capacity is derived from the configured PHY cap:
 
 ```
-slice_capacity = (max_packet_size − BaseHeader::Size() − RoutingTableHeader::RoutingTableFieldsSize())
-                  / RoutingTableEntry::Size()
+entry_bytes    = max_packet_size − frame_overhead − BaseHeader::Size() − RoutingTableHeader::RoutingTableFieldsSize()
+slice_capacity = entry_bytes / RoutingTableEntry::Size()
 ```
 
-clamped to `RoutingTableMessage::kMaxRoutingEntries = 24`, and further to the largest slice whose time on air fits the control slot when the node gets to the slot up to 60 ms late and then waits the guard time:
+`entry_bytes` (`ComputeBroadcastEntryBytes()`) is what a frame has for entries, full and refresh. `slice_capacity` is clamped to `RoutingTableMessage::kMaxRoutingEntries = 22`, and `entry_bytes` is cut down further to the largest frame whose time on air fits the control slot when the node gets to the slot up to 60 ms late and then waits the guard time:
 
 ```
 start_latency (60) + guard_time + ToA(slice) + rx_processing_margin (20) ≤ slot_duration
@@ -1823,20 +1863,26 @@ Why 60 ms and what a later start does. On 16 boards the 99th percentile of the s
 | SF10, 51 byte packets | 900 ms | 49 bytes, 739 ms | 91 ms | frame skipped, sent one superframe later |
 | SF12, 51 byte packets | 3300 ms | 50 bytes, 2957 ms | 273 ms | frame sent |
 
+The start limit of authenticated mode (Section 3.4.3) is a separate number and stays at 100 ms (`kStartLimitLatencyMs`): with a key a frame of any type that the node reaches more than 100 ms after its slot start waits for the node's next slot.
+
 A smaller frame is sent from a later start, since the check uses the size of the frame at hand. The cost of the tail is therefore one routing frame of one node delayed by one superframe, about once in a hundred control slots or less by the measured percentiles.
 
-Entries per frame with the default guard time of 50 ms and coding rate 4/5 (the header is 13 bytes and an entry 10):
+What a frame carries without a key, with the default guard time of 50 ms and coding rate 4/5 (the header is 13 bytes, a full entry 11 and a refresh entry 4):
 
-| Settings | Largest packet | Slot | Room in the packet | Entries per frame | Frame |
-|---|---|---|---|---|---|
-| `BALANCED` (SF7) | 85 bytes | 250 ms | 7 | 5 | 63 bytes, 118 ms |
-| `BATTERY_SENSOR`, `LOW_LATENCY` (SF7) | 54 bytes | 250 ms | 4 | 4 | 53 bytes, 103 ms |
-| `HIGH_THROUGHPUT` (SF7) | 242 bytes | 500 ms | 22 | 22 | 233 bytes, 369 ms |
-| `LARGE_NETWORK` (SF7) | 106 bytes | 300 ms | 9 | 8 | 93 bytes, 164 ms |
-| `LONG_RANGE` (SF12) | 30 bytes | 1750 ms | 1 | 1 | 23 bytes, 1483 ms |
-| SF10, coding rate 4/7, default configuration | 51 bytes | 900 ms | 3 | 3 | 43 bytes, 682 ms |
+| Settings | Largest packet | Slot | Bytes for entries | Only full entries | One full entry and refresh entries | Only refresh entries | Largest frame |
+|---|---|---|---|---|---|---|---|
+| `BALANCED` (SF7) | 85 bytes | 250 ms | 51 | 4 | 1 + 10 | 12 | 64 bytes, 118 ms |
+| `BATTERY_SENSOR`, `LOW_LATENCY` (SF7) | 54 bytes | 250 ms | 41 | 3 | 1 + 7 | 10 | 54 bytes, 103 ms |
+| `HIGH_THROUGHPUT` (SF7) | 242 bytes | 500 ms | 223 | 20 | 1 + 53 | 55 | 236 bytes, 369 ms |
+| `LARGE_NETWORK` (SF7) | 106 bytes | 300 ms | 86 | 7 | 1 + 18 | 21 | 99 bytes, 169 ms |
+| `LONG_RANGE` (SF12) | 30 bytes | 1750 ms | 12 | 1 | 1 + 0 | 3 | 25 bytes, 1483 ms |
+| SF10, coding rate 4/7, default configuration | 51 bytes | 900 ms | 36 | 3 | 1 + 6 | 9 | 49 bytes, 739 ms |
 
-A transmission that does not fit the rest of its slot is skipped, so a slice sized only by `max_packet_size` could be skipped whenever the node handles its control slot late. At SF10 to SF12 with BW125 (`max_packet_size = 51`) the packet size gives 3 entries per broadcast; at SF7–SF9 a small table fits in one slice and the cursor never advances past zero.
+With a key the tag takes 4 of these bytes: at SF10 with 51 byte packets 32 bytes are left, which is 2 full entries and 2 refresh entries, 1 and 5, or 8 refresh entries.
+
+The slice of a frame is chosen as before: `slice_capacity` destinations by the rotation below. Each goes as a refresh entry when the rule of Section 3.2.3 allows it and as a full entry otherwise. The bytes this saves are filled with the destinations that follow in the rotation, again full or refresh, while one more fits (`GetNextBroadcastFrame()`). Bytes that then carry no further destination turn refresh entries back into full ones, the destination whose full entry is oldest first, so a table that fits a frame in full is always sent in full. A neighbour can move a route to the sender only on a full entry. The rotation moves past every destination the frame carried. `ComputeRotationSteps()` counts full entries only, so a rotation takes at most the number of frames it reports and the route timeout derived from it errs on the long side.
+
+A transmission that does not fit the rest of its slot is skipped, so a slice sized only by `max_packet_size` could be skipped whenever the node handles its control slot late. At SF10 to SF12 with BW125 (`max_packet_size = 51`) the packet size gives 3 full entries per broadcast; at SF7–SF9 a small table fits in one slice and the cursor never advances past zero.
 
 The slice helper, `GetNextBroadcastSlice(exclude_address, max_entries)`, filters out the sender's own address and inactive entries, then partitions the remaining routes into a **priority** set (entries whose `capabilities` bitmap is non-zero, e.g. gateways) and a **normal** set. Priority entries take up to half of every slice so capability-bearing routes reach far nodes ahead of the rest of the table; the normal set rotates through the remaining per-slice budget via a contiguous-window cursor.
 
@@ -1861,8 +1907,6 @@ The TDMA system organizes time into power-optimized superframes with multi-hop s
 │ Slot │ Type           │ Purpose              │ Power State                   │
 │ ──────────────────────────────────────────────────────────────────────────  │
 │  0   │ SYNC_BEACON_TX │ NM original beacon   │ TX (Network Manager only)     │
-The start limit of authenticated mode (Section 3.4.3) is a separate number and stays at 100 ms (`kStartLimitLatencyMs`): with a key a frame of any type that the node reaches more than 100 ms after its slot start waits for the node's next slot.
-
 │  1   │ SYNC_BEACON_TX │ 1-hop forwarding     │ TX (1-hop nodes only)         │
 │  2   │ SYNC_BEACON_TX │ 2-hop forwarding     │ TX (2-hop nodes only)         │
 │  3   │ CONTROL_TX     │ NM routing table     │ TX (Network Manager)          │
@@ -1998,7 +2042,7 @@ neighbours it hears and every discovery slot.
 `NetworkPresetConfig::Validate()` refuses a configuration when a node could
 own no data slot (`default_data_slots` of 0, or
 `default_data_slots * max_network_nodes > max_data_slots`), when
-`max_packet_size` holds no routing table entry (under 23 bytes), when a
+`max_packet_size` holds no routing table entry (under 24 bytes), when a
 routing table frame sent `kTxStartLatencyBudgetMs` into a slot does not end
 inside it, or when `max_superframe_slots` cannot keep the Network Manager
 within `target_duty_cycle` with `max_network_nodes` nodes. The last check
@@ -2791,7 +2835,7 @@ It encodes a resume snapshot, asks the `PrepareSleepCallback` with `requested_st
 `T − M` scaled by the learned clock error. If the application queued a message meanwhile, it erases
 the snapshot and stays up.
 
-**Resume snapshot.** Little-endian, magic `"LMR1"`, format version 6, protected by a CRC-32, and
+**Resume snapshot.** Little-endian, magic `"LMR1"`, format version 8, protected by a CRC-32, and
 embedding the warm-restart snapshot (Section 6.5.1):
 
 | Part | Size (bytes) |
@@ -2802,7 +2846,7 @@ embedding the warm-restart snapshot (Section 6.5.1):
 | Membership: manager (2), beacon slot count (2), beacon node count, control slot, data slots, routing-table version (1 each), last sync, last sync beacon, last route cleanup (4 each), light-sleep and deep-sleep clock errors (4, signed ppm) each followed by its sample count (1), schedule offset at the last beacon (2, signed ms) | 32 |
 | Reliable group stream: started, next sequence | 2 |
 | Slot table: count (2); number (2), type (1), target (2) per slot, in slot order from slot 0; control slots (1), discovery slots (2), rebuild pending (1) | 6 + 5 per slot |
-| Routes: count (1); 22 per route, plus 33 of link statistics and 8 of round-trip time when they hold data | 1 + 22 to 63 per route |
+| Routes: count (1); 23 per route, 21 for a destination that is its own next hop, plus 33 of link statistics and 8 of round-trip time when they hold data | 1 + 21 to 64 per route |
 | Reliable unicast sequence streams: count (1); destination (2), next sequence (1) | 1 + 3 per stream |
 | Delivered reliable messages: count (1); source (2), kind (1), highest sequence (1), bitmap (4), last send timestamp (4), stream epoch of the sender (1) | 1 + 13 per stream |
 | Duplicate cache: count (1); source (2), sequence (1), tick count when recorded (4), oldest first. Entries past their lifetime are not saved | 1 + 7 per entry |
@@ -3783,7 +3827,7 @@ The base header structure used by all messages:
 | SYNC_BEACON | ver_flags(1), config_hash(1), network_id(2), total_slots(2), slot_duration_ms(2), network_manager(2), hops(1), propagation_delay_ms(3), node_count(1), superframe_counter(1), manager_priority(1), nm_term(1) | 24 bytes |
 | JOIN_REQUEST | requested_slots(1), next_hop(2), sponsor_address(2), hop_count(1) | 12 bytes |
 | JOIN_RESPONSE | network_id(2), allocated_slots(1), status(1), next_hop(2), target_address(2), control_slot_index(1) | 15 bytes |
-| ROUTE_TABLE | network_manager(2), table_version(1), entry_count(1), source_capabilities(1), source_allocated_slots(1), source_control_slot_index(1) + entries(10 each) | 13+ bytes |
+| ROUTE_TABLE | network_manager(2), table_version(1), entry_count(1), source_capabilities(1), source_allocated_slots(1), source_control_slot_index(1) + full entries(11 each), refresh entries(4 each) | 13+ bytes |
 | DATA | next_hop(2), ttl(1), seq_num(1) + payload | 10+ bytes |
 | DATA_BROADCAST | next_hop=0xFFFF(2), ttl(1), seq_num(1) + payload | 10+ bytes |
 | DATA_RELIABLE | next_hop(2), ttl(1), seq_num(1), msg_seq(1), stream_epoch(1), send_timestamp(4) + payload | 16+ bytes |
@@ -3820,7 +3864,7 @@ The LoRa PHY ceiling is 255 bytes. LoRaMesher additionally selects an **SF-deriv
 
 **Enforcement:** the send calls for DATA, DATA_BROADCAST, DATA_RELIABLE and DATA_GROUP reject a payload whose frame would exceed `max_packet_size` (`kInvalidParameter`, or an invalid message id for the reliable calls) and queue nothing. With the largest `max_packet_size` of 255 the user payload is at most 245 bytes for DATA and DATA_BROADCAST, 244 for DATA_GROUP, 239 for DATA_RELIABLE and 238 for acknowledged DATA_GROUP.
 
-**Routing fragmentation at high SF:** at SF10–SF12 the per-frame entry budget is smaller than `kMaxRoutingEntries = 24` (≈ 3 entries at SF12/BW125), so the routing layer fragments the table across superframes — see §4.6.
+**Routing fragmentation at high SF:** at SF10–SF12 the per-frame entry budget is smaller than `kMaxRoutingEntries = 22` (≈ 3 entries at SF12/BW125), so the routing layer fragments the table across superframes — see §4.6.
 
 ---
 

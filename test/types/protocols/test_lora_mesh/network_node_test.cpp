@@ -944,9 +944,11 @@ TEST_F(NetworkNodeRouteTest, HasNoPaddingBetweenMembers) {
     const size_t members =
         sizeof(node_.last_seen) + sizeof(node_.last_updated) +
         sizeof(node_.link_stats) + sizeof(node_.path_rtt) +
-        sizeof(node_.routing_entry) + sizeof(node_.next_hop) +
-        sizeof(node_.is_network_manager) + sizeof(node_.is_active) +
-        sizeof(node_.control_slot_index);
+        sizeof(node_.routing_entry) + sizeof(node_.advertised_entry) +
+        sizeof(node_.next_hop) + sizeof(node_.is_network_manager) +
+        sizeof(node_.is_active) + sizeof(node_.control_slot_index) +
+        sizeof(node_.has_sequence) + sizeof(node_.sequence_repeats) +
+        sizeof(node_.advertised_in_full) + sizeof(node_.refresh_streak);
     const size_t alignment = alignof(NetworkNodeRoute);
     const size_t without_padding =
         (members + alignment - 1) / alignment * alignment;

@@ -27,8 +27,17 @@ constexpr uint8_t kFlagNetworkManager = 0x01;
 constexpr uint8_t kFlagActive = 0x02;
 constexpr uint8_t kFlagLinkStats = 0x04;
 constexpr uint8_t kFlagPathRtt = 0x08;
+constexpr uint8_t kFlagHasSequence = 0x10;
+constexpr uint8_t kFlagSequenceRepeated = 0x20;
+constexpr uint8_t kFlagOwnNextHop = 0x40;
 constexpr uint8_t kKnownRouteFlags =
-    kFlagNetworkManager | kFlagActive | kFlagLinkStats | kFlagPathRtt;
+    kFlagNetworkManager | kFlagActive | kFlagLinkStats | kFlagPathRtt |
+    kFlagHasSequence | kFlagSequenceRepeated | kFlagOwnNextHop;
+
+/// A destination that is its own next hop: a direct neighbour
+bool IsOwnNextHop(const NetworkNodeRoute& route) {
+    return route.next_hop == route.routing_entry.destination;
+}
 
 /// Magic, version and embedded snapshot length
 constexpr size_t kPrefixSize = 6;
@@ -164,6 +173,9 @@ std::optional<LinkStats> ReadLinkStats(FieldReader& in) {
 
 size_t RouteSize(const NetworkNodeRoute& route) {
     size_t size = ResumeSnapshotCodec::kRouteSize;
+    if (IsOwnNextHop(route)) {
+        size -= sizeof(AddressType);
+    }
     if (HasLinkHistory(route.link_stats)) {
         size += ResumeSnapshotCodec::kLinkStatsSize;
     }
@@ -182,9 +194,15 @@ void WriteRoute(utils::ByteSerializer& out, const NetworkNodeRoute& route) {
     flags |= route.is_active ? kFlagActive : 0;
     flags |= link_stats ? kFlagLinkStats : 0;
     flags |= path_rtt ? kFlagPathRtt : 0;
+    flags |= route.has_sequence ? kFlagHasSequence : 0;
+    flags |= route.sequence_repeats != 0 ? kFlagSequenceRepeated : 0;
+    flags |= IsOwnNextHop(route) ? kFlagOwnNextHop : 0;
 
     out.WriteUint16(entry.destination);
-    out.WriteUint16(route.next_hop);
+    out.WriteUint8(flags);
+    if (!IsOwnNextHop(route)) {
+        out.WriteUint16(route.next_hop);
+    }
     out.WriteUint8(entry.hop_count);
     out.WriteUint8(entry.link_quality);
     out.WriteUint8(entry.allocated_data_slots);
@@ -192,8 +210,8 @@ void WriteRoute(utils::ByteSerializer& out, const NetworkNodeRoute& route) {
     out.WriteUint8(entry.control_slot_index);
     out.WriteUint8(entry.reception_quality);
     out.WriteUint16(entry.next_hop);
+    out.WriteUint8(entry.sequence);
     out.WriteUint8(route.control_slot_index);
-    out.WriteUint8(flags);
     out.WriteUint32(route.last_seen);
     out.WriteUint32(route.last_updated);
     if (link_stats) {
@@ -209,7 +227,9 @@ std::optional<NetworkNodeRoute> ReadRoute(FieldReader& in) {
     NetworkNodeRoute route;
     auto& entry = route.routing_entry;
     entry.destination = in.U16();
-    route.next_hop = in.U16();
+    const uint8_t flags = in.U8();
+    route.next_hop =
+        (flags & kFlagOwnNextHop) != 0 ? entry.destination : in.U16();
     entry.hop_count = in.U8();
     entry.link_quality = in.U8();
     entry.allocated_data_slots = in.U8();
@@ -217,8 +237,8 @@ std::optional<NetworkNodeRoute> ReadRoute(FieldReader& in) {
     entry.control_slot_index = in.U8();
     entry.reception_quality = in.U8();
     entry.next_hop = in.U16();
+    entry.sequence = in.U8();
     route.control_slot_index = in.U8();
-    const uint8_t flags = in.U8();
     route.last_seen = in.U32();
     route.last_updated = in.U32();
     if (!in.ok() || (flags & ~kKnownRouteFlags) != 0) {
@@ -226,6 +246,8 @@ std::optional<NetworkNodeRoute> ReadRoute(FieldReader& in) {
     }
     route.is_network_manager = (flags & kFlagNetworkManager) != 0;
     route.is_active = (flags & kFlagActive) != 0;
+    route.has_sequence = (flags & kFlagHasSequence) != 0;
+    route.sequence_repeats = (flags & kFlagSequenceRepeated) != 0 ? 1 : 0;
 
     // Initial statistics and round-trip times are never encoded
     if (flags & kFlagLinkStats) {

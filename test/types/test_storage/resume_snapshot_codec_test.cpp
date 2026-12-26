@@ -288,8 +288,8 @@ TEST(ResumeSnapshotCodecTest, OnlyRoutesWithHistoryCarryStatistics) {
 
     // Own entry and multi-hop route: plain records; the neighbour carries its
     // link statistics and round-trip time
-    const size_t expected = kFixedSize + kScheduleSlots * 5 + 3 * 22 + 33 + 8 +
-                            2 * 3 + 3 * 13 + 3 * 7 + kPendingSize;
+    const size_t expected = kFixedSize + kScheduleSlots * 5 + 2 * 23 + 21 + 33 +
+                            8 + 2 * 3 + 3 * 13 + 3 * 7 + kPendingSize;
     EXPECT_EQ(blob.size(), expected);
     EXPECT_EQ(ResumeSnapshotCodec::EncodedSize(snapshot), expected);
 }
@@ -380,7 +380,7 @@ TEST(ResumeSnapshotCodecTest, ImpossibleReceptionWindowIsRejected) {
     auto blob = EncodeOrFail(MakeSnapshot());
     // Window position of the neighbour: after the own entry and the
     // neighbour's record, at offset 31 of its statistics
-    const size_t position = kRoutesOffset + 22 + 22 + 31;
+    const size_t position = kRoutesOffset + 23 + 21 + 31;
     ASSERT_EQ(blob[position], 9u);
     blob[position] = 16;
     FixCrc(blob);
@@ -752,7 +752,7 @@ TEST(ResumeSnapshotCodecTest, SecurityStateAdds39BytesAndItsOwnVersion) {
     ResumeSnapshot snapshot = MakeSnapshot();
     const auto plain = EncodeOrFail(snapshot);
     EXPECT_EQ(plain[kVersionOffset], ResumeSnapshotCodec::kFormatVersion);
-    EXPECT_EQ(ResumeSnapshotCodec::kFormatVersion, 6);
+    EXPECT_EQ(ResumeSnapshotCodec::kFormatVersion, 8);
 
     snapshot.security.resize(ResumeSnapshot::kSecurityStateSize);
     for (size_t i = 0; i < snapshot.security.size(); ++i) {
@@ -763,7 +763,7 @@ TEST(ResumeSnapshotCodecTest, SecurityStateAdds39BytesAndItsOwnVersion) {
     EXPECT_EQ(ResumeSnapshotCodec::EncodedSize(snapshot), blob.size());
     EXPECT_EQ(blob[kVersionOffset],
               ResumeSnapshotCodec::kFormatVersionAuthenticated);
-    EXPECT_EQ(ResumeSnapshotCodec::kFormatVersionAuthenticated, 7);
+    EXPECT_EQ(ResumeSnapshotCodec::kFormatVersionAuthenticated, 9);
 
     auto decoded = ResumeSnapshotCodec::Decode(blob);
     ASSERT_TRUE(decoded.has_value());
@@ -841,7 +841,9 @@ ResumeSnapshot MakeFullSnapshot(uint16_t nodes, uint16_t slots) {
     for (AddressType i = 0; i < nodes; ++i) {
         NetworkNodeRoute route = MakeDirectNeighbour();
         route.routing_entry.destination = static_cast<AddressType>(0x4000 + i);
-        route.next_hop = route.routing_entry.destination;
+        // A node that is heard and reached through another one: its record
+        // holds the statistics and the next hop
+        route.next_hop = 0x3FFF;
         snapshot.routes.push_back(route);
         snapshot.sequence_streams.push_back({route.GetAddress(), 1});
     }

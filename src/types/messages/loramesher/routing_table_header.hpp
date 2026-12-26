@@ -28,18 +28,22 @@ class RoutingTableHeader : public BaseHeader {
       * @param dest Destination address
       * @param src Source address
       * @param network_manager_addr Network identifier
-      * @param table_version Version of the routing table (increments with changes)
-      * @param entry_count Number of routing entries in the message
+      * @param table_version Plus one in every routing frame the node builds.
+      *        Other nodes pass it on as the sequence of their route to it
+      * @param entry_count Number of full routing entries in the message
       * @param source_capabilities Source node capabilities bitmap
       * @param source_allocated_data_slots Source node's allocated data slots
       * @param source_control_slot_index Source node's own control slot index
       *        (0xFF = unassigned)
+      * @param refresh_count Number of refresh entries after the full ones.
+      *        Not a field: it follows from the payload size
       */
     RoutingTableHeader(AddressType dest, AddressType src,
                        AddressType network_manager_addr, uint8_t table_version,
                        uint8_t entry_count, uint8_t source_capabilities = 0,
                        uint8_t source_allocated_data_slots = 0,
-                       uint8_t source_control_slot_index = 0xFF);
+                       uint8_t source_control_slot_index = 0xFF,
+                       uint8_t refresh_count = 0);
 
     /**
      * @brief Get the network manager address

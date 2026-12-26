@@ -374,7 +374,7 @@ std::string NetworkPresetConfig::Validate() const {
     const uint8_t max_packet_size = EffectiveMaxPacketSize(radio, protocol);
     if (max_packet_size < kOneEntryRoutingFrameSize) {
         return "Maximum packet size too small for a routing table entry "
-               "(minimum 23 bytes)";
+               "(minimum 24 bytes)";
     }
     const uint32_t slot_duration_ms = ComputeSlotDurationMs(
         TimeOnAirMs(radio, max_packet_size), protocol.getGuardTime());

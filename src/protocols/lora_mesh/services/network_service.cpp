@@ -474,7 +474,8 @@ Result NetworkService::ProcessRoutingTableMessage(const BaseMessage& message,
     bool routes_updated = routing_table_->ProcessRoutingTableMessage(
         source, entries, reception_timestamp, local_link_quality,
         config_.max_hops, source_capabilities, source_allocated_data_slots,
-        rssi, snr, remote_absent_threshold);
+        rssi, snr, remote_absent_threshold, routing_msg.GetRefreshEntries(),
+        table_version);
 
     routing_changed |= routes_updated;
 
@@ -1657,7 +1658,7 @@ uint8_t NetworkService::CalculateLinkQuality(AddressType node_address) const {
     return routing_table_->GetLinkQuality(node_address);
 }
 
-size_t NetworkService::ComputeBroadcastSliceCapacity() const {
+size_t NetworkService::ComputeBroadcastEntryBytes() const {
     constexpr size_t header_overhead =
         BaseHeader::Size() + RoutingTableHeader::RoutingTableFieldsSize();
     static_assert(LoRaMeshProtocolConfig::kMinPacketSize ==
@@ -1667,25 +1668,32 @@ size_t NetworkService::ComputeBroadcastSliceCapacity() const {
     if (plain_size <= header_overhead) {
         return 0;
     }
-    size_t cap = (plain_size - header_overhead) / RoutingTableEntry::Size();
-    cap = std::min<size_t>(cap, RoutingTableMessage::kMaxRoutingEntries);
+    size_t bytes =
+        std::min<size_t>(plain_size - header_overhead,
+                         BaseMessage::kMaxPayloadSize -
+                             RoutingTableHeader::RoutingTableFieldsSize());
 
-    // The slice must also fit the control slot's airtime when the node gets
-    // to transmit late in the slot; a slice that does not is skipped
+    // The frame must also fit the control slot's airtime when the node gets
+    // to transmit late in the slot; a frame that does not is skipped
     const uint32_t slot_ms =
         superframe_service_ ? superframe_service_->GetSlotDuration() : 0;
     if (slot_ms == 0) {
-        return cap;
+        return bytes;
     }
-    while (cap > 1 &&
+    while (bytes > RoutingTableEntry::Size() &&
            !FitsInSlot(kTxStartLatencyBudgetMs, config_.guard_time_ms,
                        CalculateTimeOnAir(static_cast<uint8_t>(
-                           header_overhead + cap * RoutingTableEntry::Size() +
-                           config_.frame_overhead)),
+                           header_overhead + bytes + config_.frame_overhead)),
                        slot_ms)) {
-        --cap;
+        --bytes;
     }
-    return cap;
+    return bytes;
+}
+
+size_t NetworkService::ComputeBroadcastSliceCapacity() const {
+    return std::min<size_t>(
+        ComputeBroadcastEntryBytes() / RoutingTableEntry::Size(),
+        RoutingTableMessage::kMaxRoutingEntries);
 }
 
 size_t NetworkService::ComputeRotationSteps() const {
@@ -1734,10 +1742,15 @@ std::unique_ptr<BaseMessage> NetworkService::CreateRoutingTableMessage(
             config_.max_packet_size);
         return nullptr;
     }
-    std::vector<RoutingTableEntry> entries =
-        routing_table_->GetNextBroadcastSlice(node_address_, slice_capacity);
+    // A destination whose entry was sent in full and has not changed goes
+    // as a refresh entry, and the bytes that saves carry more destinations
+    const IRoutingTable::BroadcastFrame frame =
+        routing_table_->GetNextBroadcastFrame(node_address_, slice_capacity,
+                                              ComputeBroadcastEntryBytes());
+    const std::vector<RoutingTableEntry>& entries = frame.entries;
 
-    // Increment table version
+    // The table version is the sequence of this node: other nodes pass it
+    // on with their route to it
     table_version_ = (table_version_ + 1) % 256;
 
     // Get local capabilities and data slots directly
@@ -1746,7 +1759,8 @@ std::unique_ptr<BaseMessage> NetworkService::CreateRoutingTableMessage(
 
     auto routing_msg_opt = RoutingTableMessage::Create(
         destination, node_address_, network_manager_, table_version_, entries,
-        local_capabilities, local_data_slots, my_control_slot_index_);
+        local_capabilities, local_data_slots, my_control_slot_index_,
+        frame.refresh);
     if (!routing_msg_opt) {
         LOG_ERROR("Failed to create routing table message");
         return nullptr;
