@@ -48,13 +48,25 @@ enum class MessageType : uint8_t {
     ROUTE_TABLE = 0x32,  ///< 0011 0010: Routing table update
 
     // System messages (0x4x)
-    SYNC = 0x41,             ///< 0100 0001: Synchronization packet
+    SYNC = 0x41,             ///< 0100 0001: Multi-hop sync beacon
+    SYNC_BEACON = SYNC,      ///< Sync beacon with version, flags and hash
     JOIN_REQUEST = 0x42,     ///< 0100 0010: Request to join network
     JOIN_RESPONSE = 0x43,    ///< 0100 0011: Response to join request
     SLOT_REQUEST = 0x44,     ///< 0100 0100: Request for slot allocation
     SLOT_ALLOCATION = 0x45,  ///< 0100 0101: Slot allocation response
-    SYNC_BEACON = 0x46,      ///< 0100 0110: Multi-hop sync beacon
-    NM_CLAIM = 0x47,         ///< 0100 0111: Network Manager election claim
+    /// 0100 0110: Sync beacon of release 2.0.0. Never sent. A node that
+    /// receives it reports the network as incompatible.
+    SYNC_BEACON_LEGACY = 0x46,
+    NM_CLAIM = 0x47,  ///< 0100 0111: Network Manager election claim
+
+    // Bulk transfer (0x5x). Reserved for release 3.1 and never sent by
+    // this release. A node that receives one drops it at the radio, counts
+    // it and does not forward it. IsValidType() refuses these values.
+    BULK_MSG = 0x50,             ///< 0101 xxxx: Bulk transfer category
+    BULK_SESSION_OFFER = 0x51,   ///< 0101 0001: Reserved, session offer
+    BULK_SESSION_ANSWER = 0x52,  ///< 0101 0010: Reserved, session answer
+    BULK_DATA = 0x53,            ///< 0101 0011: Reserved, bulk data
+    BULK_ACK = 0x54,             ///< 0101 0100: Reserved, bulk acknowledge
 };
 
 /**
@@ -131,6 +143,41 @@ inline bool IsSystemMessage(MessageType type) {
 inline MessageType CreateType(MessageType main_type, MessageType subtype) {
     return static_cast<MessageType>((static_cast<uint8_t>(main_type) & 0xF0) |
                                     (static_cast<uint8_t>(subtype) & 0x0F));
+}
+
+/// Bit of the type byte that marks a frame with an authentication tag
+constexpr uint8_t kProtectedTypeBit = 0x80;
+/// Bit of a protected type byte that says the frame is encrypted. It is
+/// bit 3 of the subtype, so a type with a subtype of 8 to 15 cannot have a
+/// protected form: its plain type could not be told from the encrypted
+/// form of the type 8 below it.
+constexpr uint8_t kEncryptedTypeBit = 0x08;
+
+/// Whether a type byte belongs to a frame with an authentication tag
+constexpr bool IsProtectedType(uint8_t raw_type) {
+    return (raw_type & kProtectedTypeBit) != 0;
+}
+
+/**
+ * @brief Whether a type byte is one reserved for the bulk transfer of a
+ * later release
+ *
+ * True for the plain values 0x51 to 0x54 and for their form with an
+ * authentication tag, 0xD9 to 0xDC. This release sends none of them.
+ *
+ * @param raw_type Type byte of a frame as it is on the air
+ */
+constexpr bool IsReservedBulkType(uint8_t raw_type) {
+    const uint8_t plain =
+        IsProtectedType(raw_type)
+            ? static_cast<uint8_t>(raw_type &
+                                   ~(kProtectedTypeBit | kEncryptedTypeBit))
+            : raw_type;
+    const bool form_ok =
+        !IsProtectedType(raw_type) || (raw_type & kEncryptedTypeBit) != 0;
+    return form_ok &&
+           plain >= static_cast<uint8_t>(MessageType::BULK_SESSION_OFFER) &&
+           plain <= static_cast<uint8_t>(MessageType::BULK_ACK);
 }
 
 /**

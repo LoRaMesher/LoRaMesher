@@ -21,11 +21,16 @@
 #include "lora_mesh/services/superframe_service.hpp"
 #include "os/rtos.hpp"
 #include "os/task_run_gate.hpp"
+#include "security/security_engine.hpp"
+#include "security/security_events.hpp"
 #include "types/application/application_types.hpp"
 #include "types/configurations/protocol_configuration.hpp"
 #include "types/messages/loramesher/sync_beacon_header.hpp"
 #include "types/protocols/protocol.hpp"
+#include "types/radio/message_pool.hpp"
 #include "utils/compat/span.hpp"
+#include "utils/duty_cycle_ledger.hpp"
+#include "utils/packet_log.hpp"
 
 namespace loramesher {
 namespace protocols {
@@ -221,6 +226,34 @@ class LoRaMeshProtocol : public Protocol {
     void SetDataReceivedExCallback(
         lora_mesh::NetworkService::DataReceivedExCallback callback);
 
+    /** @brief Register the callback for networks this node cannot join */
+    void SetIncompatibleNetworkCallback(
+        lora_mesh::NetworkService::IncompatibleNetworkCallback callback);
+
+    /** @brief Number of sync beacons refused as incompatible */
+    uint32_t GetIncompatibleBeaconCount() const;
+
+    /**
+     * @brief Register the callback for the events of the authenticated mode
+     *
+     * Called from the protocol task. Set it before Start().
+     */
+    void SetSecurityEventCallback(security::SecurityEventCallback callback);
+
+    /** @brief Counters of the authenticated mode */
+    security::SecurityStats GetSecurityStats() const;
+
+    /** @brief Frame protection the protocol runs with */
+    security::SecurityMode GetSecurityMode() const;
+
+    /**
+     * @brief Largest application payload of a DATA message, in bytes
+     *
+     * The configured maximum packet size less the DATA header, and less the
+     * 4-byte tag in authenticated mode.
+     */
+    size_t GetMaxDataPayloadSize() const;
+
     /**
      * @brief Pause all protocol services
      *
@@ -402,9 +435,8 @@ class LoRaMeshProtocol : public Protocol {
      * asynchronously.
      *
      * A change requested while the protocol is stopped is applied at the
-     * next Start(). Avoid AUTO: while cross-network merge is disabled, an
-     * election among AUTO nodes can split the mesh into networks that never
-     * merge.
+     * next Start(). Avoid AUTO: an election among AUTO nodes can split the
+     * mesh into networks that stay separate.
      *
      * @param role Desired NodeRole (AUTO, NETWORK_MANAGER, or NODE_ONLY)
      * @return Result Success if queued; error if the protocol is not
@@ -457,6 +489,17 @@ class LoRaMeshProtocol : public Protocol {
      * @return uint32_t Slot duration in milliseconds
      */
     uint32_t GetSlotDuration();
+
+    /**
+     * @brief Order of the data band the slot table is laid out in
+     *
+     * A manager uses its configured order. A member uses the order its
+     * manager announces in the sync beacon, whatever its own configuration
+     * says.
+     */
+    DataBandOrder GetDataBandOrderInUse() const {
+        return network_service_->GetDataBandOrderInUse();
+    }
 
     /**
      * @brief Get current slot table
@@ -518,6 +561,95 @@ class LoRaMeshProtocol : public Protocol {
      * @return uint8_t Number of TX slots, or 0 if not in NORMAL_OPERATION
      */
     uint8_t GetDataSlotsPerSuperframe() const;
+
+    /**
+     * @brief Counters of the interrupt-driven transmit
+     */
+    struct InterruptTransmitStats {
+        uint32_t started = 0;    ///< Transmissions started
+        uint32_t completed = 0;  ///< Ended by the interrupt of the radio
+        uint32_t timed_out = 0;  ///< Ended by the timeout, no interrupt came
+        /// Transmit turns passed because a frame was still in the air. A
+        /// frame waiting for such a turn stays queued.
+        uint32_t deferred = 0;
+    };
+
+    /**
+     * @brief Counters of the interrupt-driven transmit
+     *
+     * @return InterruptTransmitStats All zero while the transmit is not
+     *         interrupt driven, see IsTransmitInterruptDriven()
+     */
+    InterruptTransmitStats GetInterruptTransmitStats() const;
+
+    /**
+     * @brief What the node holds back to stay within its duty cycle limit
+     */
+    struct DutyHoldStats {
+        /// Discovery slot frames that waited for a later slot since the
+        /// node started. A frame that waits through several slots counts
+        /// once per slot.
+        uint32_t held_frames = 0;
+        /// True while discovery slot frames wait
+        bool holding = false;
+        /// Time on air of the discovery slot frames sent inside the window
+        /// of the duty cycle ledger (ms)
+        uint32_t discovery_airtime_ms = 0;
+    };
+
+    /**
+     * @brief What the node holds back to stay within its duty cycle limit
+     *
+     * The limit and the time on air are those of the duty cycle ledger of
+     * the hardware layer (IHardwareManager::GetDutyCycleStatus()).
+     *
+     * @return DutyHoldStats Safe to call from any task
+     */
+    DutyHoldStats GetDutyHoldStats() const;
+
+    /**
+     * @brief Whether a transmission returns while the frame is in the air
+     *
+     * Decided when the protocol starts, from the configured TransmitMode
+     * and from what the radio can do.
+     *
+     * @return bool True if the transmit is interrupt driven, false if the
+     *         protocol task waits for the end of each frame
+     */
+    bool IsTransmitInterruptDriven() const {
+        return interrupt_driven_transmit_;
+    }
+
+    /**
+     * @brief Counters of the message pool
+     *
+     * @return MessagePoolStats Blocks in use, high-water marks and refused
+     *         requests since the pool was made. All zero when the node does
+     *         not use a message pool.
+     */
+    MessagePoolStats GetMessagePoolStats() const;
+
+    /**
+     * @brief Number of message blocks the pool needs so it cannot run out
+     *
+     * @param message_queue_size Limit of each transmit queue
+     * @return size_t Messages the receive queue, the transmit queues and the
+     *         radio hand-over can hold at the same time
+     */
+    static size_t RequiredMessagePoolBlocks(size_t message_queue_size);
+
+    /**
+     * @brief Data TX slots this node left unused since start
+     *
+     * A member leaves its data slots of a superframe unused when the
+     * superframe layout is in motion and it did not receive the sync beacon
+     * of that superframe. See NetworkService::MayTransmitInDataSlots().
+     *
+     * @return uint32_t Number of data TX slots left unused
+     */
+    uint32_t GetDataSlotsHeldBack() const {
+        return data_slots_held_back_.load(std::memory_order_relaxed);
+    }
 
     /**
      * @brief Get the duration of the current superframe
@@ -612,6 +744,19 @@ class LoRaMeshProtocol : public Protocol {
      */
     size_t GetRxQueueSize() const;
 
+    /**
+     * @brief Time to wait in a slot handler before a guarded frame starts
+     *
+     * @param guard_time_ms Guard time of the slot
+     * @param time_in_slot_ms Time since the slot started
+     * @return uint32_t Rest of the guard time, 0 when it has passed
+     */
+    static constexpr uint32_t GuardWaitMs(uint32_t guard_time_ms,
+                                          uint32_t time_in_slot_ms) {
+        return time_in_slot_ms < guard_time_ms ? guard_time_ms - time_in_slot_ms
+                                               : 0;
+    }
+
    private:
     /**
      * @brief Main protocol task function
@@ -626,6 +771,45 @@ class LoRaMeshProtocol : public Protocol {
      * Polls for radio events and forwards to network service
      */
     void ProcessRadioEvents();
+
+    /**
+     * @brief Put the radio in the state the current slot needs after a
+     *        radio event: receive inside a listening window, sleep otherwise
+     *
+     * @param receive_failure_text Log text for a failed switch to receive
+     */
+    void SetRadioStateAfterEvent(const char* receive_failure_text);
+
+    /**
+     * @brief Whether a frame started with the interrupt-driven transmit is
+     *        still in the air
+     *
+     * A slot that finds one keeps its own frame queued and counts it.
+     *
+     * @return bool True if the slot cannot transmit
+     */
+    bool TransmitStillInTheAir();
+
+    /// Chooses the transmit mode from the configuration and from what the
+    /// radio can do, and tells the hardware.
+    void SelectTransmitMode();
+
+    /**
+     * @brief Sends a frame taken from a queue, or puts it back
+     *
+     * With the interrupt-driven transmit a frame that finds the radio still
+     * transmitting goes back to its queue and is counted. In every other
+     * case the frame is sent. In authenticated mode the frame is sealed
+     * first, and a frame that may not be sealed now goes back to the front
+     * of its queue.
+     *
+     * @param slot_type Queue the frame was taken from
+     * @param message The frame
+     * @return Result Result of the send or of putting the frame back
+     */
+    Result SendOrKeepQueued(
+        types::protocols::lora_mesh::SlotAllocation::SlotType slot_type,
+        MessagePtr message);
 
     /**
      * @brief Handle slot transition callback from superframe service
@@ -702,6 +886,17 @@ class LoRaMeshProtocol : public Protocol {
     bool TryDeepSleep(uint32_t until_active_ms, uint16_t next_active_slot);
 
     /**
+     * @brief Erases a resume snapshot the node does not sleep with
+     *
+     * In authenticated mode the store is read back. While it still holds a
+     * snapshot the node stays locked, and the erase is tried again at the
+     * start of every superframe.
+     *
+     * @return true when the node may go on (the lock is lifted)
+     */
+    bool DiscardStoredState(storage::IStateStore& store);
+
+    /**
      * @brief Process messages for current slot type
      * 
      * @param slot_type Type of current slot
@@ -760,6 +955,12 @@ class LoRaMeshProtocol : public Protocol {
      * @brief Undo the steps of a Start() that failed after wiring callbacks
      */
     void RollbackStart();
+
+    /**
+     * @brief Make the message pool when the configuration asks for it and
+     *        hand the pool in use to the queue service and the hardware
+     */
+    void SetUpMessagePool();
 
     /**
      * @brief Park the protocol task and wait until it is parked
@@ -872,6 +1073,68 @@ class LoRaMeshProtocol : public Protocol {
     /// @param min_delay_ms  Delay always waited before transmitting (guard time)
     bool CanEverFitInSlot(size_t message_size, uint32_t min_delay_ms) const;
 
+    /// Builds the state of the authenticated mode from the configured key
+    /// and store. The key is erased from the configuration.
+    Result ConfigureSecurity();
+
+    /// Bytes the authenticated mode adds to a frame on air (0 with it off)
+    size_t FrameOverhead() const;
+
+    /// Size on air of a queued message
+    size_t OnAirSize(const BaseMessage& message) const;
+
+    /// Hands a received frame to the network service. In authenticated mode
+    /// the frame is opened first and only an accepted one is handed over.
+    void DispatchReceivedMessage(const BaseMessage& message,
+                                 uint32_t reception_timestamp, float rssi,
+                                 float snr);
+
+    /// Tag checks allowed in a slot of type @p slot_type
+    uint8_t TagCheckCap(
+        types::protocols::lora_mesh::SlotAllocation::SlotType slot_type) const;
+
+    /**
+     * @brief Latest start of a frame after the start of a slot of a type
+     *
+     * In a data or control slot one node sends. It waits one guard time
+     * after the slot start and may start up to kStartLimitLatencyMs
+     * later (SenderStartLimitMs, which the sender keeps). A frame that
+     * starts later than two guard times, that latency and the node's
+     * lateness bound is refused there. Slots with subslots
+     * have no limit, and neither has a slot that ends before the limit.
+     *
+     * @return The limit in ms, 0 for no limit
+     */
+    uint32_t StartLimitMs(
+        types::protocols::lora_mesh::SlotAllocation::SlotType slot_type) const;
+
+    /// Raises the events for frames of the other kind on the channel
+    void TrackOtherKindFrames();
+
+    /// Whether the PKT_TX and PKT_RX lines are written: INFO is compiled in
+    /// and passes the run-time level.
+    bool PacketLogEnabled() const;
+
+    /// Sets the slot and superframe of a record to the position of the
+    /// node's schedule at record.time_ms.
+    void FillSchedulePosition(utils::PacketLogRecord& record) const;
+
+    /// Hands a frame to the radio and writes its PKT_TX line with the result.
+    /// For a sealed frame @p plain is the frame before the seal: the line
+    /// has its addresses, next hop and sequence, and the type and size of
+    /// the frame on air.
+    Result SendToRadio(const BaseMessage& message,
+                       const BaseMessage* plain = nullptr);
+
+    /// Notes a frame the radio took: a discovery slot frame is added to
+    /// discovery_ledger_, and any other frame checks whether the frames
+    /// that are never held pass the duty cycle limit by themselves
+    void NoteFrameSent(size_t frame_size);
+
+    /// Whether a discovery slot frame of @p frame_size bytes fits the duty
+    /// cycle limit now. Counts the frame as held when it does not.
+    bool DutyLimitAllowsDiscoveryFrame(uint8_t frame_size);
+
     /// Extracts a queued message and sends it with guard-time + ToA check.
     /// A message that fits no slot is discarded.
     Result TrySendGuardedMessage(
@@ -896,6 +1159,10 @@ class LoRaMeshProtocol : public Protocol {
     /// @param waited_for_start  The sender slept until that offset
     bool StartsAfterListenWindow(uint32_t nominal_start_ms,
                                  bool waited_for_start) const;
+
+    /// Size on the air of a sync beacon, the frame a sync slot is laid out
+    /// for.
+    uint8_t SyncBeaconLayoutFrameSize() const;
 
     /// Sets up the listen windows of the listening slot the radio has just
     /// entered. Without windows the radio stays in receive for the slot.
@@ -938,7 +1205,13 @@ class LoRaMeshProtocol : public Protocol {
         false};  ///< Between a successful Start() and Stop()
     bool stop_pending_ =
         false;  ///< A Stop() timed out waiting for the task to park; guarded by lifecycle_mutex_
+    /// A radio event as it crosses the radio event queue
+    using QueuedRadioEvent = utils::DetachedPoolPtr<radio::RadioEvent>;
+
     os::QueueHandle_t radio_event_queue_;
+
+    /// Storage of the messages and radio events, nullptr without the pool
+    std::shared_ptr<MessagePool> message_pool_;
     os::QueueHandle_t
         protocol_notification_queue_;  ///< Queue for protocol event notifications
     os::QueueHandle_t
@@ -963,6 +1236,43 @@ class LoRaMeshProtocol : public Protocol {
                 ///< radio stays in RX for the whole slot to catch every sender
     uint32_t current_slot_arrival_time_ms_ =
         0;  ///< GetTimeInSlot() at slot boundary (from SlotTransitionData)
+    /// Frames kept queued because a frame was still in the air
+    std::atomic<uint32_t> transmits_deferred_{0};
+    /// Time on air of the discovery slot frames, in the window of the
+    /// ledger of the hardware layer. The rest of that ledger is the time
+    /// on air of the frames that are never held.
+    mutable utils::DutyCycleLedger discovery_ledger_;
+    /// Discovery slot frames that waited for a later slot
+    std::atomic<uint32_t> duty_held_frames_{0};
+    /// True while discovery slot frames wait for the duty cycle limit
+    std::atomic<bool> duty_holding_{false};
+    /// True while the frame handed to the radio is one of a discovery slot
+    bool sending_discovery_frame_ = false;
+    /// Tick of the last warning that the frames never held pass the limit
+    uint32_t duty_warning_ms_ = 0;
+    bool duty_warned_ = false;
+    /// The transmit mode chosen at start, read in the slot handlers
+    bool interrupt_driven_transmit_ = false;
+
+    /// Authenticated mode of the node, nullptr with the mode off
+    security::SecurityEngineHandle security_engine_;
+    security::SecurityEventCallback security_event_callback_;
+    /// Tag checks allowed in the slot in progress
+    uint8_t tag_check_cap_ = 2;
+    /// Latest start of a frame after the start of the current slot, in
+    /// ms, 0 when the slot has no such limit
+    uint32_t start_limit_ms_ = 0;
+    /// Frames of the other kind dropped until the last superframe start
+    uint32_t other_kind_drops_seen_ = 0;
+    /// The stored security record was replaced when the node was configured
+    bool security_record_replaced_ = false;
+    /// A discarded resume snapshot is still in the store
+    bool state_erase_pending_ = false;
+    /// Superframes in a row that brought frames of the other kind
+    uint8_t other_kind_superframes_ = 0;
+    bool other_kind_event_raised_ = false;
+    /// Data TX slots left unused, see GetDataSlotsHeldBack()
+    std::atomic<uint32_t> data_slots_held_back_{0};
 
     // Listen windows of the current slot
     lora_mesh::ListenPlan listen_plan_;
@@ -978,14 +1288,14 @@ class LoRaMeshProtocol : public Protocol {
     uint32_t listen_step_ms_ = 0;   ///< Tick time of the plan's next step
     /// Cleared when the radio answered that it cannot report arriving frames
     bool radio_reports_activity_ = true;
-    /// Size of a sync beacon, the frame a sync slot is laid out for: the
-    /// size of the beacon this node last forwarded
-    uint8_t sync_beacon_frame_size_ = static_cast<uint8_t>(
-        BaseHeader::Size() + SyncBeaconHeader::SyncBeaconFieldsSize());
+    /// Size on the air of the sync beacon this node last forwarded, 0
+    /// before the first one
+    uint8_t sync_beacon_frame_size_ = 0;
     /// Largest clock error of the light sleeps since the schedule was last
     /// confirmed, in ms
     uint32_t listen_sleep_error_ms_ = 0;
-    uint32_t listen_sleep_end_ms_ = 0;  ///< Tick time the last light sleep ended
+    uint32_t listen_sleep_end_ms_ =
+        0;  ///< Tick time the last light sleep ended
 
     // Runtime role change — written by application threads, read on the
     // protocol task when draining ROLE_CHANGE_REQUEST notifications.
@@ -1016,4 +1326,4 @@ class LoRaMeshProtocol : public Protocol {
 };
 
 }  // namespace protocols
-}  // namespace loramesher
+}  // namespace loramesher

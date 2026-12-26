@@ -423,6 +423,9 @@ class NetworkNodeRoute {
     // Node identity information
     RoutingTableEntry routing_entry;  ///< Routing entry for this node
 
+    /// The entry as this node last sent it in full (local, not serialized)
+    RoutingTableEntry advertised_entry;
+
     AddressType next_hop = 0;         ///< Next hop to reach this node
     bool is_network_manager = false;  ///< Whether node is network manager
     bool is_active = false;           ///< Whether route is active
@@ -430,6 +433,15 @@ class NetworkNodeRoute {
     // Control slot tracking (NM-local, not serialized for network transmission)
     uint8_t control_slot_index =
         0xFF;  ///< Assigned control slot index (0xFF = unassigned)
+
+    // Sequence of the destination and what was sent about it (local, not
+    // serialized). routing_entry.sequence holds the sequence itself.
+    bool has_sequence = false;  ///< Whether routing_entry.sequence was heard
+    uint8_t sequence_repeats =
+        0;  ///< Entries that repeated the sequence and still refreshed
+    bool advertised_in_full = false;  ///< Whether advertised_entry was sent
+    uint8_t refresh_streak =
+        0;  ///< Refresh entries sent since the last full entry
 
     /**
      * @brief Equality operator (based on address)

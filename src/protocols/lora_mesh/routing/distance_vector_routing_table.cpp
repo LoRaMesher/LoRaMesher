@@ -629,6 +629,15 @@ DistanceVectorRoutingTable::GetNodesCopy() const {
     return nodes_;
 }
 
+void DistanceVectorRoutingTable::CopyNodesInto(
+    std::vector<types::protocols::lora_mesh::NetworkNodeRoute>& out) const {
+    std::lock_guard<std::mutex> lock(table_mutex_);
+    // Room for a full table from the first copy on, so that a later copy of
+    // a larger table reuses it
+    out.reserve(nodes_.capacity());
+    out.assign(nodes_.begin(), nodes_.end());
+}
+
 size_t DistanceVectorRoutingTable::GetSize() const {
     std::lock_guard<std::mutex> lock(table_mutex_);
     return nodes_.size();
@@ -657,18 +666,171 @@ std::vector<RoutingTableEntry> DistanceVectorRoutingTable::GetRoutingEntries(
 std::vector<RoutingTableEntry>
 DistanceVectorRoutingTable::GetNextBroadcastSlice(AddressType exclude_address,
                                                   size_t max_entries) {
+    std::vector<RoutingTableEntry> slice;
+    FillNextBroadcastSlice(exclude_address, max_entries, slice);
+    return slice;
+}
 
+void DistanceVectorRoutingTable::FillNextBroadcastSlice(
+    AddressType exclude_address, size_t max_entries,
+    std::vector<RoutingTableEntry>& slice) {
     std::lock_guard<std::mutex> lock(table_mutex_);
+    pending_advertisements_.clear();
+    FillSliceLocked(exclude_address, max_entries, slice);
+}
+
+bool DistanceVectorRoutingTable::CanSendAsRefresh(
+    const NodeRoute& node, const RoutingTableEntry& entry) {
+    if (!node.advertised_in_full || !node.has_sequence ||
+        node.refresh_streak >= kRefreshEntriesPerFullEntry) {
+        return false;
+    }
+    const RoutingTableEntry& sent = node.advertised_entry;
+    const auto close = [](uint8_t a, uint8_t b) {
+        return (a > b ? a - b : b - a) <= kRefreshQualityTolerance;
+    };
+    return sent.next_hop == entry.next_hop &&
+           sent.allocated_data_slots == entry.allocated_data_slots &&
+           sent.capabilities == entry.capabilities &&
+           sent.control_slot_index == entry.control_slot_index &&
+           close(sent.link_quality, entry.link_quality) &&
+           (sent.reception_quality == 0) == (entry.reception_quality == 0) &&
+           close(sent.reception_quality, entry.reception_quality);
+}
+
+IRoutingTable::BroadcastFrame DistanceVectorRoutingTable::GetNextBroadcastFrame(
+    AddressType exclude_address, size_t max_entries, size_t entry_bytes) {
+    BroadcastFrame frame;
+    FillNextBroadcastFrame(exclude_address, max_entries, entry_bytes, frame);
+    return frame;
+}
+
+void DistanceVectorRoutingTable::FillNextBroadcastFrame(
+    AddressType exclude_address, size_t max_entries, size_t entry_bytes,
+    BroadcastFrame& frame) {
+    std::lock_guard<std::mutex> lock(table_mutex_);
+    pending_advertisements_.clear();
+    frame.entries.clear();
+    frame.refresh.clear();
+
+    // The slice, and in slice_normal_scratch_ the normal rotation it was
+    // taken from
+    std::vector<RoutingTableEntry>& slice = frame_slice_scratch_;
+    FillSliceLocked(exclude_address, max_entries, slice);
+    if (max_entries == 0) {
+        return;
+    }
+    const std::vector<RoutingTableEntry>& normal = slice_normal_scratch_;
+
+    size_t bytes_left = entry_bytes;
+    // Puts one destination in the frame, as a refresh entry when it can go
+    // as one. False when the frame has no room for it.
+    const auto add = [&](const RoutingTableEntry& entry) {
+        const auto node = GetNode(entry.destination);
+        const bool as_refresh =
+            node != nodes_.end() && CanSendAsRefresh(*node, entry);
+        const size_t size = as_refresh ? RoutingRefreshEntry::Size()
+                                       : RoutingTableEntry::Size();
+        if (size > bytes_left) {
+            return false;
+        }
+        bytes_left -= size;
+        if (as_refresh) {
+            RoutingRefreshEntry refresh;
+            refresh.destination = entry.destination;
+            refresh.sequence = entry.sequence;
+            refresh.hop_count = entry.hop_count;
+            frame.refresh.push_back(refresh);
+        } else {
+            frame.entries.push_back(entry);
+        }
+        pending_advertisements_.push_back({entry, !as_refresh});
+        return true;
+    };
+
+    for (const auto& entry : slice) {
+        if (!add(entry)) {
+            break;
+        }
+    }
+
+    // The bytes that refresh entries saved carry the destinations that
+    // follow in the normal rotation
+    const auto in_frame = [this](AddressType destination) {
+        return std::any_of(pending_advertisements_.begin(),
+                           pending_advertisements_.end(),
+                           [destination](const PendingAdvertisement& sent) {
+                               return sent.entry.destination == destination;
+                           });
+    };
+    size_t next = pending_broadcast_cursor_.normal;
+    for (size_t tried = 0; tried < normal.size(); ++tried) {
+        if (next >= normal.size()) {
+            next = 0;
+        }
+        if (in_frame(normal[next].destination) || !add(normal[next])) {
+            break;
+        }
+        ++next;
+    }
+    if (!normal.empty()) {
+        pending_broadcast_cursor_.normal = next >= normal.size() ? 0 : next;
+    }
+
+    // Bytes that carry no further destination turn refresh entries back
+    // into full ones, the destination whose full entry is oldest first. A
+    // table that fits a frame in full is sent in full, as a neighbour can
+    // only move a route to this node on a full entry.
+    constexpr size_t kUpgradeBytes =
+        RoutingTableEntry::Size() - RoutingRefreshEntry::Size();
+    while (bytes_left >= kUpgradeBytes && !frame.refresh.empty()) {
+        PendingAdvertisement* oldest = nullptr;
+        uint8_t oldest_streak = 0;
+        for (auto& sent : pending_advertisements_) {
+            if (sent.full) {
+                continue;
+            }
+            const auto node = GetNode(sent.entry.destination);
+            const uint8_t streak =
+                node != nodes_.end() ? node->refresh_streak : 0;
+            if (oldest == nullptr || streak > oldest_streak) {
+                oldest = &sent;
+                oldest_streak = streak;
+            }
+        }
+        if (oldest == nullptr) {
+            break;
+        }
+        const AddressType destination = oldest->entry.destination;
+        frame.refresh.erase(
+            std::remove_if(frame.refresh.begin(), frame.refresh.end(),
+                           [destination](const RoutingRefreshEntry& entry) {
+                               return entry.destination == destination;
+                           }),
+            frame.refresh.end());
+        frame.entries.push_back(oldest->entry);
+        oldest->full = true;
+        bytes_left -= kUpgradeBytes;
+    }
+}
+
+void DistanceVectorRoutingTable::FillSliceLocked(
+    AddressType exclude_address, size_t max_entries,
+    std::vector<RoutingTableEntry>& slice) {
+    slice.clear();
+    slice_normal_scratch_.clear();
 
     // Partition advertisable routes into capability-bearing ("priority") and
     // normal sets, preserving table order. Priority entries take up to half
     // of every broadcast, so capability information travels ahead of the
     // rest of the table; normal entries rotate through the remaining
     // per-slice budget.
-    std::vector<RoutingTableEntry> priority;
-    std::vector<RoutingTableEntry> normal;
-    priority.reserve(nodes_.size());
-    normal.reserve(nodes_.size());
+    std::vector<RoutingTableEntry>& priority = slice_priority_scratch_;
+    std::vector<RoutingTableEntry>& normal = slice_normal_scratch_;
+    priority.clear();
+    normal.clear();
+    priority.reserve(nodes_.capacity());
+    normal.reserve(nodes_.capacity());
     for (const auto& node : nodes_) {
         if (!node.is_active ||
             node.routing_entry.destination == exclude_address ||
@@ -685,7 +847,7 @@ DistanceVectorRoutingTable::GetNextBroadcastSlice(AddressType exclude_address,
     if ((priority.empty() && normal.empty()) || max_entries == 0) {
         broadcast_cursor_ = {};
         pending_broadcast_cursor_ = {};
-        return {};
+        return;
     }
     BroadcastCursor cursor = broadcast_cursor_;
 
@@ -701,7 +863,6 @@ DistanceVectorRoutingTable::GetNextBroadcastSlice(AddressType exclude_address,
     const size_t priority_budget =
         CapabilityPlacesPerSlice(priority.size(), normal.size(), max_entries);
 
-    std::vector<RoutingTableEntry> slice;
     slice.reserve(max_entries);
 
     // Emit priority entries, rotating only when they exceed the per-slice budget.
@@ -735,7 +896,6 @@ DistanceVectorRoutingTable::GetNextBroadcastSlice(AddressType exclude_address,
     }
 
     pending_broadcast_cursor_ = cursor;
-    return slice;
 }
 
 uint8_t DistanceVectorRoutingTable::GetLinkQuality(
@@ -796,6 +956,31 @@ void DistanceVectorRoutingTable::SetRouteUpdateCallback(
 void DistanceVectorRoutingTable::SetMaxHops(uint8_t max_hops) {
     std::lock_guard<std::mutex> lock(table_mutex_);
     max_hops_ = max_hops;
+}
+
+void DistanceVectorRoutingTable::SetNetworkManagerFlag(
+    AddressType manager_address, uint32_t current_time) {
+    std::lock_guard<std::mutex> lock(table_mutex_);
+    for (auto& node : nodes_) {
+        const AddressType address = node.routing_entry.destination;
+        if (address == node_address_) {
+            continue;
+        }
+        node.UpdateNodeInfo(address == manager_address,
+                            node.routing_entry.capabilities,
+                            node.GetAllocatedDataSlots(), current_time);
+        LOG_DEBUG("Updated node 0x%04X in routing table (caps=0x%02X)", address,
+                  node.routing_entry.capabilities);
+    }
+}
+
+void DistanceVectorRoutingTable::ReserveWorkingMemory() {
+    std::lock_guard<std::mutex> lock(table_mutex_);
+    slice_priority_scratch_.reserve(nodes_.capacity());
+    slice_normal_scratch_.reserve(nodes_.capacity());
+    frame_slice_scratch_.reserve(nodes_.capacity());
+    pending_advertisements_.reserve(nodes_.capacity());
+    feasible_.reserve(kMaxFeasibleDistances);
 }
 
 void DistanceVectorRoutingTable::SetMaxNodes(size_t max_nodes) {
@@ -1029,16 +1214,40 @@ void DistanceVectorRoutingTable::NotifyLocalRoutingBroadcast() {
     for (auto& node : nodes_) {
         node.link_stats.RecordLocalBroadcast();
     }
+    for (const auto& sent : pending_advertisements_) {
+        auto node = GetNode(sent.entry.destination);
+        if (node == nodes_.end()) {
+            continue;
+        }
+        if (sent.full) {
+            node->advertised_entry = sent.entry;
+            node->advertised_in_full = true;
+            node->refresh_streak = 0;
+        } else {
+            node->refresh_streak++;
+        }
+    }
+    pending_advertisements_.clear();
 }
 
 bool DistanceVectorRoutingTable::ProcessRoutingTableMessage(
     AddressType source_address, std::span<const RoutingTableEntry> entries,
     uint32_t reception_timestamp, uint8_t local_link_quality, uint8_t max_hops,
     uint8_t source_capabilities, uint8_t source_allocated_data_slots,
-    float rssi, float snr, uint8_t remote_absent_threshold) {
+    float rssi, float snr, uint8_t remote_absent_threshold,
+    std::span<const RoutingRefreshEntry> refresh, int source_sequence,
+    std::span<utils::RouteVerdict> verdicts) {
     std::lock_guard<std::mutex> lock(table_mutex_);
     update_count_++;
 
+    std::fill(verdicts.begin(), verdicts.end(),
+              utils::RouteVerdict::kNotEvaluated);
+
+    const bool listed_by_refresh =
+        std::any_of(refresh.begin(), refresh.end(),
+                    [this](const RoutingRefreshEntry& entry) {
+                        return entry.destination == node_address_;
+                    });
     const SourceReport report{source_address,
                               reception_timestamp,
                               local_link_quality,
@@ -1046,7 +1255,10 @@ bool DistanceVectorRoutingTable::ProcessRoutingTableMessage(
                               source_allocated_data_slots,
                               rssi,
                               snr,
-                              remote_absent_threshold};
+                              remote_absent_threshold,
+                              listed_by_refresh,
+                              source_sequence};
+    const bool sequenced = source_sequence != kNoSourceSequence;
 
     bool routing_changed = false;
 
@@ -1060,6 +1272,11 @@ bool DistanceVectorRoutingTable::ProcessRoutingTableMessage(
         routing_changed = UpdateSourceNeighbor(*source_node, report);
     } else if (AddSourceNeighbor(report)) {
         source_node = &nodes_.back();
+        if (sequenced) {
+            source_node->routing_entry.sequence =
+                static_cast<uint8_t>(source_sequence);
+            source_node->has_sequence = true;
+        }
         routing_changed = true;
     }
 
@@ -1086,10 +1303,22 @@ bool DistanceVectorRoutingTable::ProcessRoutingTableMessage(
     }
 
     // Process each routing entry from the message
-    for (const auto& entry : entries) {
-        if (ApplyAdvertisedEntry(entry, source_address, source_link_quality,
-                                 max_hops, reception_timestamp)) {
+    // The verdicts of the refresh entries follow those of the full entries
+    for (size_t i = 0; i < entries.size() + refresh.size(); ++i) {
+        utils::RouteVerdict verdict = utils::RouteVerdict::kNotEvaluated;
+        const bool entry_changed =
+            i < entries.size()
+                ? ApplyAdvertisedEntry(entries[i], source_address,
+                                       source_link_quality, max_hops,
+                                       reception_timestamp, sequenced, verdict)
+                : ApplyRefreshEntry(refresh[i - entries.size()], source_address,
+                                    source_link_quality, max_hops,
+                                    reception_timestamp, verdict);
+        if (entry_changed) {
             routing_changed = true;
+        }
+        if (i < verdicts.size()) {
+            verdicts[i] = verdict;
         }
     }
 
@@ -1114,6 +1343,13 @@ bool DistanceVectorRoutingTable::UpdateSourceNeighbor(
         changed = true;
     }
 
+    // The frame itself gives the sequence of its sender
+    if (report.sequence != kNoSourceSequence) {
+        source.routing_entry.sequence = static_cast<uint8_t>(report.sequence);
+        source.has_sequence = true;
+        source.sequence_repeats = 0;
+    }
+
     return changed;
 }
 
@@ -1122,7 +1358,13 @@ uint8_t DistanceVectorRoutingTable::RecordSourceReception(
     // Update direct link statistics (always tracks the physical link)
     source.link_stats.ReceivedMessage(report.timestamp, report.rssi,
                                       report.snr);
-    source.link_stats.UpdateRemoteQuality(report.local_link_quality,
+    // A refresh entry for this node stands for the reception quality the
+    // sender last reported in full
+    const uint8_t reported_quality =
+        report.local_link_quality == 0 && report.listed_by_refresh
+            ? source.link_stats.remote_link_quality
+            : report.local_link_quality;
+    source.link_stats.UpdateRemoteQuality(reported_quality,
                                           report.remote_absent_threshold);
     source.last_seen = report.timestamp;
     const uint8_t direct_quality = source.link_stats.CalculateQuality();
@@ -1284,10 +1526,12 @@ bool DistanceVectorRoutingTable::CapRouteQualityThroughNeighbor(
 
 bool DistanceVectorRoutingTable::ApplyAdvertisedEntry(
     const RoutingTableEntry& entry, AddressType source_address,
-    uint8_t source_link_quality, uint8_t max_hops,
-    uint32_t reception_timestamp) {
+    uint8_t source_link_quality, uint8_t max_hops, uint32_t reception_timestamp,
+    bool sequenced, utils::RouteVerdict& verdict) {
     // Skip entries for ourselves or invalid addresses
     if (entry.destination == node_address_ || entry.destination == 0) {
+        verdict = entry.destination == 0 ? utils::RouteVerdict::kInvalid
+                                         : utils::RouteVerdict::kSelf;
         return false;
     }
 
@@ -1296,10 +1540,12 @@ bool DistanceVectorRoutingTable::ApplyAdvertisedEntry(
     // us → source → us → ... The wire format carries next_hop
     // so we can detect this deterministically.
     if (entry.next_hop == node_address_) {
+        verdict = utils::RouteVerdict::kSplitHorizon;
         return false;
     }
 
     if (entry.hop_count >= 255) {
+        verdict = utils::RouteVerdict::kInvalid;
         return false;
     }
 
@@ -1318,6 +1564,7 @@ bool DistanceVectorRoutingTable::ApplyAdvertisedEntry(
 
     // Don't consider routes that exceed max hops
     if (advertisement.hop_count > max_hops) {
+        verdict = utils::RouteVerdict::kHopLimit;
         return false;
     }
 
@@ -1325,32 +1572,144 @@ bool DistanceVectorRoutingTable::ApplyAdvertisedEntry(
     auto node_it = GetNode(advertisement.destination);
     if (node_it == nodes_.end()) {
         const Feasibility feasibility = IsFeasible(nullptr, advertisement);
-        if (feasibility == Feasibility::kNo ||
-            !AddAdvertisedNode(entry, advertisement)) {
+        if (feasibility == Feasibility::kNo) {
+            // The node waits before it takes a path longer than it held
+            verdict = utils::RouteVerdict::kWaiting;
             return false;
         }
+        if (!AddAdvertisedNode(entry, advertisement)) {
+            verdict = utils::RouteVerdict::kTableFull;
+            return false;
+        }
+        nodes_.back().has_sequence = sequenced;
         if (feasibility == Feasibility::kAfterHold) {
             RaiseHeldHops(advertisement.destination, advertisement.hop_count);
         } else {
             NoteHeldHops(advertisement.destination, advertisement.hop_count);
         }
+        verdict = utils::RouteVerdict::kAdded;
         return true;
     }
 
+    // With sequences, what a neighbour says about a destination counts by
+    // how new it is. A route that timed out comes back only on news. A
+    // route in use can move to a neighbour whose news is older, which is
+    // what a longer path brings, but that does not make the route younger.
+    const bool news =
+        !sequenced || IsSequenceNews(*node_it, source_address, entry.sequence);
+    if (!news && !node_it->is_active) {
+        verdict = utils::RouteVerdict::kWaiting;
+        return false;
+    }
+    const bool older_news_of_another_path =
+        sequenced && node_it->has_sequence &&
+        node_it->next_hop != source_address &&
+        !IsSequenceCurrent(*node_it, entry.sequence);
+
+    const uint32_t last_seen_before = node_it->last_seen;
     const bool changed =
         ApplyAdvertisementToKnownRoute(*node_it, advertisement);
+    if (older_news_of_another_path) {
+        if (node_it->next_hop == source_address) {
+            // The route now stands for this path and for its news
+            node_it->routing_entry.sequence = entry.sequence;
+        }
+        node_it->last_seen = last_seen_before;
+        verdict = changed ? utils::RouteVerdict::kUpdated
+                          : utils::RouteVerdict::kKept;
+        return changed;
+    }
 
     // A route stays fresh only while its own next hop keeps advertising the
     // destination with a path no longer than the stored one. A mention by any
     // other neighbour may repeat a route learned through that same next hop,
     // and a longer path from the next hop is not the path this route stands
     // for.
-    if (node_it->next_hop == advertisement.via &&
-        advertisement.hop_count <= node_it->routing_entry.hop_count) {
+    const bool stands_for_route =
+        node_it->next_hop == advertisement.via &&
+        advertisement.hop_count <= node_it->routing_entry.hop_count;
+
+    // With sequences the same news again refreshes the route
+    // kSequenceRepeatsAllowed times. After that the route ages as if
+    // nothing had been heard, also when the entry moved it to another next
+    // hop.
+    bool refreshed = false;
+    if (stands_for_route) {
+        if (!sequenced) {
+            refreshed = true;
+        } else if (news) {
+            node_it->routing_entry.sequence = entry.sequence;
+            node_it->has_sequence = true;
+            node_it->sequence_repeats = 0;
+            refreshed = true;
+        } else if (node_it->sequence_repeats < kSequenceRepeatsAllowed) {
+            node_it->sequence_repeats++;
+            refreshed = true;
+        }
+    }
+    if (refreshed) {
         node_it->UpdateLastSeen(advertisement.timestamp);
+    } else if (sequenced) {
+        node_it->last_seen = last_seen_before;
     }
 
+    if (changed) {
+        verdict = utils::RouteVerdict::kUpdated;
+    } else if (!node_it->is_active) {
+        verdict = utils::RouteVerdict::kWaiting;
+    } else {
+        verdict = refreshed ? utils::RouteVerdict::kRefreshed
+                            : utils::RouteVerdict::kKept;
+    }
     return changed;
+}
+
+bool DistanceVectorRoutingTable::IsSequenceNews(const NodeRoute& node,
+                                                AddressType via,
+                                                uint8_t sequence) {
+    if (!node.has_sequence) {
+        return true;
+    }
+    if (node.next_hop == via) {
+        return sequence != node.routing_entry.sequence;
+    }
+    return sequence != node.routing_entry.sequence &&
+           IsSequenceCurrent(node, sequence);
+}
+
+bool DistanceVectorRoutingTable::IsSequenceCurrent(const NodeRoute& node,
+                                                   uint8_t sequence) {
+    // Serial number arithmetic on one byte: up to 127 steps ahead
+    return !node.has_sequence ||
+           static_cast<uint8_t>(sequence - node.routing_entry.sequence) < 128;
+}
+
+bool DistanceVectorRoutingTable::ApplyRefreshEntry(
+    const RoutingRefreshEntry& refresh, AddressType source_address,
+    uint8_t source_link_quality, uint8_t max_hops, uint32_t reception_timestamp,
+    utils::RouteVerdict& verdict) {
+    if (refresh.destination == node_address_ || refresh.destination == 0) {
+        verdict = refresh.destination == 0 ? utils::RouteVerdict::kInvalid
+                                           : utils::RouteVerdict::kSelf;
+        return false;
+    }
+    const auto node = GetNode(refresh.destination);
+    if (node == nodes_.end() || node->next_hop != source_address) {
+        // The fields a refresh entry leaves out are not known here
+        verdict = utils::RouteVerdict::kKept;
+        return false;
+    }
+
+    // The entry the sender stands by: the stored route, one hop nearer
+    RoutingTableEntry entry = node->routing_entry;
+    entry.hop_count = refresh.hop_count;
+    entry.sequence = refresh.sequence;
+    entry.control_slot_index = node->control_slot_index;
+    entry.reception_quality = 0;
+    entry.next_hop = refresh.hop_count == 1 ? refresh.destination : 0;
+    return ApplyAdvertisedEntry(entry, source_address, source_link_quality,
+                                max_hops, reception_timestamp,
+                                /*sequenced=*/true, verdict);
 }
 
 bool DistanceVectorRoutingTable::AddAdvertisedNode(
@@ -1581,6 +1940,84 @@ void DistanceVectorRoutingTable::FormatRouteEntry(
             node.routing_entry.hop_count, node.routing_entry.link_quality,
             node.is_active ? 1 : 0, node.is_network_manager ? 1 : 0);
     }
+}
+
+uint32_t DistanceVectorRoutingTable::RouteSignatureLocked() const {
+    // FNV-1a over the fields a dump is triggered by
+    uint32_t hash = 2166136261u;
+    auto mix = [&hash](uint32_t value) {
+        for (int i = 0; i < 4; ++i) {
+            hash ^= (value >> (8 * i)) & 0xFFu;
+            hash *= 16777619u;
+        }
+    };
+    for (const auto& node : nodes_) {
+        mix((static_cast<uint32_t>(node.routing_entry.destination) << 16) |
+            node.next_hop);
+        mix((static_cast<uint32_t>(node.routing_entry.hop_count) << 8) |
+            (node.is_active ? 1u : 0u));
+    }
+    return hash;
+}
+
+size_t DistanceVectorRoutingTable::LogTableIfDue(uint32_t now_ms,
+                                                 uint32_t interval_ms) {
+    if (!utils::RoutingLogCompiledAndVisible()) {
+        return 0;
+    }
+
+    size_t total = 0;
+    bool periodic = false;
+    {
+        std::lock_guard<std::mutex> lock(table_mutex_);
+        const uint32_t signature = RouteSignatureLocked();
+        const bool changed =
+            !table_logged_ || signature != table_log_signature_;
+        periodic = !changed && interval_ms > 0 &&
+                   (now_ms - table_log_time_ms_) >= interval_ms;
+        if (!changed && !periodic) {
+            return 0;
+        }
+        table_log_signature_ = signature;
+        table_log_time_ms_ = now_ms;
+        table_logged_ = true;
+        total = nodes_.size();
+    }
+
+    // The rows of each line are copied under the lock and written without
+    // it, so a slow log output does not hold the table.
+    const size_t parts = utils::RoutingLogParts(total);
+    size_t written = 0;
+    for (size_t part = 0; part < parts; ++part) {
+        utils::RoutingTableLogRow rows[utils::kRoutingLogEntriesPerLine];
+        size_t row_count = 0;
+        {
+            std::lock_guard<std::mutex> lock(table_mutex_);
+            const size_t first = part * utils::kRoutingLogEntriesPerLine;
+            const size_t last =
+                std::min({nodes_.size(), total,
+                          first + utils::kRoutingLogEntriesPerLine});
+            for (size_t i = first; i < last; ++i) {
+                const NodeRoute& node = nodes_[i];
+                utils::RoutingTableLogRow& row = rows[row_count++];
+                row.destination = node.routing_entry.destination;
+                row.next_hop = node.next_hop;
+                row.hop_count = node.routing_entry.hop_count;
+                row.active = node.is_active;
+                row.link_quality = node.routing_entry.link_quality;
+                row.control_slot_index = node.control_slot_index;
+                row.capabilities = node.routing_entry.capabilities;
+                row.age_s = (now_ms - node.last_seen) / 1000u;
+            }
+        }
+        char line[utils::kRoutingLogLineSize];
+        if (utils::FormatRoutingTableLine(rows, row_count, total, part,
+                                          periodic, line, sizeof(line)) > 0) {
+            LOG.LogRaw(LogLevel::kInfo, line);
+            ++written;
+        }
+    }
+    return written;
 }
 
 void DistanceVectorRoutingTable::LogRouteEntry(

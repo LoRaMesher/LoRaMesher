@@ -120,8 +120,11 @@ TEST_P(ControlIndexDroppedNetwork, MemberHeardAgainAfterTheHold) {
     const bool back = RunUntil(
         60, [this]() { return ManagerListsMember() && InNetwork(kMember); });
     Report("after-hold", removed_ms, Now() - healed_at);
+    // The manager applies the join at its next superframe start
+    RunSuperframes(2);
 
     EXPECT_TRUE(back) << "the manager does not list the member again";
+    EXPECT_TRUE(InNetwork(kMember));
     EXPECT_GE(Net(kMember)->GetControlSlotRejoins(), 1u);
     EXPECT_LT(Net(kMember)->GetMyControlSlotIndex(),
               Net(0)->GetAllocatedControlSlots());

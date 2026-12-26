@@ -42,13 +42,12 @@ enum class NetworkPreset : uint8_t {
      * Mains relays with battery leaves: SF7, packets of 85 bytes, 3 data
      * slots per node.
      *
-     * Superframe 68.0 s (272 slots of 250 ms), up to 68 s per hop, 159
-     * messages of 75 bytes per node and hour, radio on 11.0 %, duty cycle
-     * 1.00 %, up to 33 nodes (superframe 90.5 s).
+     * Superframe 62.8 s (251 slots of 250 ms), up to 63 s per hop, 172
+     * messages of 75 bytes per node and hour, radio on 12.7 %, duty cycle
+     * 1.00 %, up to 33 nodes (superframe 62.8 s).
      *
      * For a mixed network whose relays have power. Wrong for relays on small
-     * batteries, for payloads above 75 bytes and for spreading factors above
-     * 9 with more than 11 nodes.
+     * batteries and for payloads above 75 bytes.
      */
     BALANCED,
 
@@ -57,7 +56,7 @@ enum class NetworkPreset : uint8_t {
      * 1 data slot per node, superframe never under 288 slots.
      *
      * Superframe 72.0 s (288 slots of 250 ms), up to 72 s per hop, 50 messages
-     * of 44 bytes per node and hour, radio on 8.3 %, duty cycle 0.46 %, up to
+     * of 44 bytes per node and hour, radio on 9.0 %, duty cycle 0.37 %, up to
      * 50 nodes (superframe 72.0 s).
      *
      * For sensors that report every few minutes or less often. Wrong for
@@ -69,10 +68,9 @@ enum class NetworkPreset : uint8_t {
      * Commands and alarms at the default range: SF7, packets of 54 bytes,
      * 1 data slot per node, the shortest superframe the duty cycle allows.
      *
-     * Superframe 33.5 s (134 slots of 250 ms), up to 34 s per hop, 107
-     * messages of 44 bytes per node and hour, radio on 17.9 %, duty cycle
-     * 1.00 %, up to 16 nodes (superframe 42.8 s). With 5 nodes, 2 hops deep:
-     * superframe 26.5 s.
+     * Superframe 27.0 s (108 slots of 250 ms), up to 27 s per hop, 133
+     * messages of 44 bytes per node and hour, radio on 24.1 %, duty cycle
+     * 0.99 %, up to 16 nodes (superframe 27.0 s).
      *
      * For small networks that must react within a minute. Wrong for battery
      * leaves, for payloads above 44 bytes and for anything that needs an
@@ -85,9 +83,11 @@ enum class NetworkPreset : uint8_t {
      * Images and files: SF7, the largest packet (242 bytes), 6 data slots
      * per node.
      *
-     * Superframe 250.5 s (501 slots of 500 ms), up to 4.2 min per hop, 86
-     * messages of 232 bytes per node and hour (480 kB per day), radio on
-     * 7.8 %, duty cycle 1.00 %, up to 12 nodes (superframe 254.0 s).
+     * Superframe 253.0 s (506 slots of 500 ms), up to 4.2 min per hop, 85
+     * messages of 232 bytes per node and hour (475 kB per day), radio on
+     * 7.7 %, duty cycle 1.00 %, up to 12 nodes (superframe 256.0 s). With a
+     * network key the frames are longer, the plan keeps a share for renewal
+     * answers and the limit is 9 nodes.
      *
      * For camera traps and data loggers. Wrong for commands, for more than
      * 12 nodes and for any other spreading factor: only SF7 keeps the duty
@@ -99,10 +99,9 @@ enum class NetworkPreset : uint8_t {
      * Few nodes far apart: SF12, packets of 30 bytes, 1 data slot per node.
      * At SF11, SF10 and SF9 the packet is 31, 34 and 39 bytes.
      *
-     * Superframe 724.5 s (414 slots of 1750 ms), up to 12.1 min per hop, 5
-     * messages of 20 bytes per node and hour, radio on 5.8 %, duty cycle
-     * 1.00 %, up to 15 nodes (superframe 14.8 min). With 5 nodes, 2 hops
-     * deep: superframe 9.3 min.
+     * Superframe 462.0 s (264 slots of 1750 ms), up to 7.7 min per hop, 8
+     * messages of 20 bytes per node and hour, radio on 10.6 %, duty cycle
+     * 1.00 %, up to 15 nodes (superframe 7.7 min).
      *
      * For sparse networks where range matters more than time. Wrong for
      * payloads above 20 bytes and for anything that must arrive within
@@ -115,12 +114,12 @@ enum class NetworkPreset : uint8_t {
      * data band of up to 255 slots.
      *
      * Superframe 76.8 s (256 slots of 300 ms), up to 77 s per hop, 141
-     * messages of 96 bytes per node and hour, radio on 11.7 %, duty cycle
-     * 1.00 %, up to 50 nodes (superframe 99.6 s, radio on 21 %).
+     * messages of 96 bytes per node and hour, radio on 12.5 %, duty cycle
+     * 1.00 %, up to 50 nodes (superframe 95.7 s, radio on 26 %).
      *
      * For large networks on mains power or large batteries. Wrong for small
      * batteries (every node listens to the control slot of every other
-     * node) and for spreading factors above 9 with more than 11 nodes.
+     * node).
      */
     LARGE_NETWORK,
 };
@@ -169,8 +168,12 @@ struct NetworkFigures {
     float messages_per_hour = 0.0F;
     /// Share of slots in which an idle leaf is not asleep (0.0 to 1.0)
     float radio_on_fraction = 0.0F;
-    /// Time on air the Network Manager plans for itself (0.01 = 1 %)
+    /// Time on air the Network Manager plans for itself (0.01 = 1 %), the
+    /// share of renewal_duty_cycle included
     float manager_duty_cycle = 0.0F;
+    /// The part of manager_duty_cycle kept for the answers to members that
+    /// renew their timing proof. 0 without a network key.
+    float renewal_duty_cycle = 0.0F;
     /// True when the superframe is long enough for the target duty cycle
     bool duty_cycle_target_met = false;
     /// True when the slots of every node fit in the superframe

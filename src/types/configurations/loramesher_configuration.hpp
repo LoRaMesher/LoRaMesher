@@ -65,6 +65,10 @@ class Config {
 
     /**
      * @brief Sets the pin configuration
+     *
+     * Like every setter of this class it stores the value as given. IsValid(),
+     * Validate() and Check() report a value that is out of range.
+     *
      * @param config New pin configuration to apply
      */
     void setPinConfig(const PinConfig& config);
@@ -142,6 +146,12 @@ class Config {
      * @return Empty string if valid, otherwise error description
      */
     std::string Validate() const;
+
+    /**
+     * @brief Validates the configuration and returns the outcome as a Result
+     * @return Result Success, or kInvalidParameter with the text of Validate()
+     */
+    [[nodiscard]] Result Check() const;
 
    private:
     PinConfig pinConfig_;              ///< Pin configuration settings

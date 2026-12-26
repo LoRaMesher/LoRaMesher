@@ -58,25 +58,28 @@ class PinConfig {
     int8_t getDio1() const { return dio1_; }
 
     /**
-     * @brief Sets the chip select pin with validation
+     * @brief Sets the chip select pin
+     *
+     * The value is stored as given. IsValid() and Validate() report a
+     * negative pin.
      * @param nss New NSS pin number to assign
      */
     void setNss(int8_t nss);
 
     /**
-     * @brief Sets the reset pin with validation
+     * @brief Sets the reset pin
      * @param reset New reset pin number to assign
      */
     void setReset(int8_t reset);
 
     /**
-     * @brief Sets the DIO0 interrupt pin with validation
+     * @brief Sets the DIO0 interrupt pin
      * @param dio0 New DIO0 pin number to assign
      */
     void setDio0(int8_t dio0);
 
     /**
-     * @brief Sets the DIO1 interrupt pin with validation
+     * @brief Sets the DIO1 interrupt pin
      * @param dio1 New DIO1 pin number to assign
      */
     void setDio1(int8_t dio1);

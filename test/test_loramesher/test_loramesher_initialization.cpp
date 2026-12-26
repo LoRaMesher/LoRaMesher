@@ -111,12 +111,12 @@ class LoraMesherInitializationTest : public ::testing::Test {
  */
 TEST_F(LoraMesherInitializationTest, CreateAndDestroy) {
     // Should not throw
-    EXPECT_NO_THROW({ mesher_ = CreateValidLoraMesher(); });
+    { mesher_ = CreateValidLoraMesher(); }
 
     EXPECT_NE(mesher_, nullptr);
 
     // Destructor should handle cleanup properly
-    EXPECT_NO_THROW({ mesher_.reset(); });
+    { mesher_.reset(); }
 }
 
 /**
@@ -247,7 +247,7 @@ TEST_F(LoraMesherInitializationTest, StopWithoutStart) {
     ASSERT_NE(mesher_, nullptr);
 
     // Stop() without Start() should not crash
-    EXPECT_NO_THROW({ mesher_->Stop(); });
+    { mesher_->Stop(); }
 }
 
 /**
@@ -310,11 +310,142 @@ TEST_F(LoraMesherInitializationTest, StartReturnsErrorWhenProtocolStartFails) {
  * @brief Test configuration validation in Builder
  */
 TEST_F(LoraMesherInitializationTest, ConfigurationValidation) {
-    // Invalid pin configuration should throw during Build()
-    EXPECT_THROW(
-        { auto invalid_mesher = CreateInvalidPinLoraMesher(); },
-        std::invalid_argument);
+    // An invalid pin configuration gives no instance
+    auto invalid_mesher = CreateInvalidPinLoraMesher();
+    EXPECT_EQ(invalid_mesher, nullptr);
+
+    // The builder names the reason
+    PinConfig invalid_pins(-1, -1, -1, -1);
+    const Result check = LoraMesher::Builder()
+                             .withRadioConfig(radio_config_)
+                             .withPinConfig(invalid_pins)
+                             .withLoRaMeshProtocol(mesh_config_)
+                             .Validate();
+    EXPECT_FALSE(check.IsSuccess());
+    EXPECT_EQ(check.getErrorCode(), LoraMesherErrorCode::kInvalidParameter);
+    EXPECT_NE(check.GetErrorMessage().find("Invalid NSS pin"),
+              std::string::npos);
+
+    // A valid configuration passes the same check
+    EXPECT_TRUE(LoraMesher::Builder()
+                    .withRadioConfig(radio_config_)
+                    .withPinConfig(pin_config_)
+                    .withLoRaMeshProtocol(mesh_config_)
+                    .Validate()
+                    .IsSuccess());
 }
+
+#if LORAMESHER_ENABLE_AUTHENTICATED_MODE
+/**
+ * @brief A configuration the authenticated mode refuses gives no instance:
+ * here a node with a key that deep sleeps on the default sleep clock. The
+ * reason is in the log and in Validate().
+ */
+TEST_F(LoraMesherInitializationTest, InvalidModeConfigurationGivesNoInstance) {
+    security::Key128 key{};
+    key.fill(0x42);
+    mesh_config_.setNodeAddress(0x1001);
+    power::DeepSleepPolicy policy;
+    policy.enabled = true;
+    std::unique_ptr<LoraMesher> mesher =
+        LoraMesher::Builder()
+            .withRadioConfig(radio_config_)
+            .withPinConfig(pin_config_)
+            .withLoRaMeshProtocol(mesh_config_)
+            .withNetworkKey(key)
+            .withSecurityStore(
+                std::make_shared<security::MemorySecurityStore>())
+            .withDeepSleep(policy)
+            .Build();
+    EXPECT_EQ(mesher, nullptr);
+}
+
+/**
+ * @brief A node built with withNetworkKey() starts in authenticated mode.
+ */
+TEST_F(LoraMesherInitializationTest, NetworkKeyStartsTheAuthenticatedMode) {
+    security::Key128 key{};
+    key.fill(0x42);
+    mesh_config_.setNodeAddress(0x1001);
+    mesher_ = LoraMesher::Builder()
+                  .withRadioConfig(radio_config_)
+                  .withPinConfig(pin_config_)
+                  .withLoRaMeshProtocol(mesh_config_)
+                  .withNetworkKey(key)
+                  .withSecurityStore(
+                      std::make_shared<security::MemorySecurityStore>())
+                  .Build();
+    ASSERT_NE(mesher_, nullptr);
+    EXPECT_TRUE(mesher_->Start());
+    EXPECT_EQ(mesher_->GetSecurityMode(),
+              security::SecurityMode::kAuthenticated);
+}
+
+/**
+ * @brief Section 10. A node that was given a key and whose record cannot
+ * be read does not start, at the first try and at every later one. It
+ * never comes up without the mode. Once the record can be read, the same
+ * object starts in authenticated mode.
+ */
+TEST_F(LoraMesherInitializationTest,
+       KeyedNodeWithACorruptRecordNeverRunsPlain) {
+    auto store = std::make_shared<security::MemorySecurityStore>();
+    store->CorruptRecord();
+    security::Key128 key{};
+    key.fill(0x42);
+    mesh_config_.setNodeAddress(0x1001);
+    mesher_ = LoraMesher::Builder()
+                  .withRadioConfig(radio_config_)
+                  .withPinConfig(pin_config_)
+                  .withLoRaMeshProtocol(mesh_config_)
+                  .withNetworkKey(key)
+                  .withSecurityStore(store)
+                  .Build();
+    ASSERT_NE(mesher_, nullptr);
+
+    for (int attempt = 0; attempt < 3; ++attempt) {
+        SCOPED_TRACE(attempt);
+        const Result started = mesher_->Start();
+        EXPECT_FALSE(started);
+        EXPECT_EQ(started.getErrorCode(),
+                  LoraMesherErrorCode::kSecurityRecordCorrupt);
+        EXPECT_FALSE(mesher_->Send(0x1002, {0x01}));
+    }
+
+    // The owner clears the record. The key was kept for this.
+    ASSERT_TRUE(store->Store(security::SecurityRecord{}));
+    EXPECT_TRUE(mesher_->Start());
+    EXPECT_EQ(mesher_->GetSecurityMode(),
+              security::SecurityMode::kAuthenticated);
+}
+
+/**
+ * @brief Section 10. The same without a store on a platform that has none
+ * of its own.
+ */
+TEST_F(LoraMesherInitializationTest, KeyedNodeWithoutAStoreNeverRunsPlain) {
+    security::Key128 key{};
+    key.fill(0x42);
+    mesh_config_.setNodeAddress(0x1001);
+    mesher_ = LoraMesher::Builder()
+                  .withRadioConfig(radio_config_)
+                  .withPinConfig(pin_config_)
+                  .withLoRaMeshProtocol(mesh_config_)
+                  .withNetworkKey(key)
+                  .Build();
+    ASSERT_NE(mesher_, nullptr);
+    for (int attempt = 0; attempt < 3; ++attempt) {
+        SCOPED_TRACE(attempt);
+        const Result started = mesher_->Start();
+        EXPECT_FALSE(started);
+        EXPECT_EQ(started.getErrorCode(),
+                  LoraMesherErrorCode::kSecurityNotConfigured);
+        EXPECT_NE(mesher_->GetSecurityMode(),
+                  security::SecurityMode::kAuthenticated);
+        EXPECT_FALSE(mesher_->Send(0x1002, {0x01}));
+    }
+}
+#endif  // LORAMESHER_ENABLE_AUTHENTICATED_MODE
 
 /**
  * @brief Test basic data sending interface
@@ -353,11 +484,11 @@ TEST_F(LoraMesherInitializationTest, NetworkStatusAccess) {
     EXPECT_TRUE(start_result);
 
     // These methods should not crash and return valid data structures
-    EXPECT_NO_THROW({
+    {
         (void)mesher_->GetRoutingTable();
         (void)mesher_->GetNetworkStatus();
         (void)mesher_->GetSlotTable();
-    });
+    }
 }
 
 /**

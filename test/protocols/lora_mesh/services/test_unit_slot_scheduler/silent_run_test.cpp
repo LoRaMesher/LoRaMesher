@@ -445,17 +445,47 @@ TEST(SilentRunTest, GenerationGrowsWhenTheTableIsReplaced) {
 
 TEST(SilentRunTest, GenerationGrowsWhenSyncListeningExpandsOverSleepSlots) {
     Line line;
-    const auto before = line.manager.Build();
-    // The manager sleeps in the sync slots of the deeper hops
-    ASSERT_EQ(before[2].type, SlotType::SLEEP);
-    const uint32_t generation = line.manager.scheduler->GetSilentGeneration();
+    const auto before = line.relay.Build();
+    // The relay sleeps in the sync slots of the hop after its own
+    size_t asleep = before.size();
+    for (size_t i = 1; i < before.size() && asleep == before.size(); ++i) {
+        if (before[i].type == SlotType::SLEEP) {
+            asleep = i;
+        }
+    }
+    ASSERT_LT(asleep, before.size());
+    const uint32_t generation = line.relay.scheduler->GetSilentGeneration();
 
-    SlotScheduler::Context ctx = line.manager.Context();
+    SlotScheduler::Context ctx = line.relay.Context();
     ctx.no_received_sync_beacon_count = kExpandListeningThreshold;
-    line.manager.scheduler->ExpandSyncBeaconListening(ctx);
-    EXPECT_EQ(line.manager.scheduler->GetSlotTable()[2].type,
+    line.relay.scheduler->ExpandSyncBeaconListening(ctx);
+    EXPECT_EQ(line.relay.scheduler->GetSlotTable()[asleep].type,
               SlotType::SYNC_BEACON_RX);
-    EXPECT_GT(line.manager.scheduler->GetSilentGeneration(), generation);
+    EXPECT_GT(line.relay.scheduler->GetSilentGeneration(), generation);
+}
+
+TEST(SilentRunTest, GenerationGrowsWhenSleepSlotsAreOpened) {
+    Line line;
+    const auto before = line.leaf.Build();
+    const uint32_t generation = line.leaf.scheduler->GetSilentGeneration();
+    uint16_t asleep = 0;
+    for (const auto& slot : before) {
+        asleep += slot.type == SlotType::SLEEP ? 1 : 0;
+    }
+    ASSERT_GT(asleep, 0);
+
+    EXPECT_EQ(line.leaf.scheduler->ListenInSleepSlots(), asleep);
+    const auto after = line.leaf.scheduler->GetSlotTable();
+    for (size_t i = 0; i < after.size(); ++i) {
+        if (before[i].type == SlotType::SLEEP) {
+            EXPECT_EQ(after[i].type, SlotType::SYNC_BEACON_RX) << i;
+        } else {
+            EXPECT_EQ(after[i].type, before[i].type) << i;
+        }
+    }
+    EXPECT_GT(line.leaf.scheduler->GetSilentGeneration(), generation);
+    EXPECT_FALSE(line.leaf.scheduler->FindSilentRun(0, kFrameSlots, 1, true)
+                     .has_value());
 }
 
 TEST(SilentRunTest, JoiningLayoutChangesTheGeneration) {

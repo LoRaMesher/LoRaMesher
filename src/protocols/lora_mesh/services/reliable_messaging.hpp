@@ -65,13 +65,15 @@ class ReliableMessaging {
         std::function<uint32_t()> now_ms;  ///< Monotonic millisecond clock
         /// Serialize+enqueue a BaseMessage onto a TX slot queue.
         std::function<Result(
-            types::protocols::lora_mesh::SlotAllocation::SlotType,
-            std::unique_ptr<BaseMessage>)>
+            types::protocols::lora_mesh::SlotAllocation::SlotType, MessagePtr)>
             enqueue;
+        /// Store a message for the queue. Empty: the heap is used. Returns
+        /// an empty pointer when the message pool has no free block.
+        std::function<MessagePtr(BaseMessage&&)> new_message;
         /// Routing next-hop toward a destination (0 if none).
         std::function<AddressType(AddressType)> find_next_hop;
-        /// Forward an ACK DataMessage toward its destination.
-        std::function<Result(const DataMessage&)> forward_data_message;
+        /// Forward a received ACK frame toward its destination.
+        std::function<Result(const BaseMessage&)> forward_data_frame;
         /// Deliver a received payload addressed to @p dest (this node or a
         /// group) to the app. The component passes the message's remaining
         /// TTL; the coordinator converts it to a hop count.
@@ -264,8 +266,11 @@ class ReliableMessaging {
     void DispatchOutcomes(const OutcomeBatch& batch);
     bool IsMemberOfGroupLocked(AddressType group) const;
 
-    Result ForwardGroupMessage(const GroupMessage& original);
+    Result ForwardGroupFrame(const BaseMessage& received);
     Result SendReliableAttempt(const reliability::AttemptRequest& request);
+
+    /// Stores a message for the queue with the host's allocator
+    MessagePtr NewMessage(BaseMessage&& message) const;
     /// Fold an acknowledgement's round-trip sample into @p peer's estimate.
     void RecordRttSample(AddressType peer, uint32_t echo_ts);
     uint32_t SuperframeOrDefault() const;

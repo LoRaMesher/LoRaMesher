@@ -10,10 +10,14 @@
 
 #include "protocols/lora_mesh/services/slot_plan.hpp"
 #include "protocols/lora_mesh/services/slot_tx_budget.hpp"
+#include "protocols/lora_mesh/services/subslot_scheduler.hpp"
+#include "protocols/lora_mesh/services/sync_beacon_position.hpp"
 #include "types/messages/base_header.hpp"
 #include "types/messages/loramesher/data_header.hpp"
 #include "types/messages/loramesher/routing_table_entry.hpp"
 #include "types/messages/loramesher/routing_table_header.hpp"
+#include "types/messages/loramesher/sync_beacon_header.hpp"
+#include "types/messages/wire_version.hpp"
 #include "utils/lora_airtime.hpp"
 
 namespace loramesher {
@@ -23,6 +27,7 @@ namespace {
 using protocols::lora_mesh::ComputeManagerTxTimeMs;
 using protocols::lora_mesh::ComputeSlotDurationMs;
 using protocols::lora_mesh::ComputeSlotPlan;
+using protocols::lora_mesh::RenewalDutyShare;
 using protocols::lora_mesh::SlotPlan;
 using protocols::lora_mesh::SlotPlanInput;
 
@@ -168,15 +173,47 @@ uint32_t TimeOnAirMs(const RadioConfig& radio, uint8_t size) {
                                   radio.getBandwidth()));
 }
 
-/// Largest packet the protocol uses with the given radio settings
+/// Bytes the authenticated mode adds to every frame of the given protocol
+size_t FrameOverhead(const LoRaMeshProtocolConfig& protocol) {
+    return protocol.getSecurityMode() == security::SecurityMode::kAuthenticated
+               ? LoRaMeshProtocolConfig::kAuthenticationTagSize
+               : 0;
+}
+
+/// Largest packet the protocol uses with the given radio settings. In
+/// authenticated mode the protocol raises a size whose slot is too short
+/// for the frames of the mode.
 uint8_t EffectiveMaxPacketSize(const RadioConfig& radio,
                                const LoRaMeshProtocolConfig& protocol) {
-    return std::min(protocol.getMaxPacketSize(),
-                    RadioConfig::GetMaxPacketSizeForSf(
-                        radio.getSpreadingFactor(), radio.getBandwidth()));
+    const uint8_t cap = RadioConfig::GetMaxPacketSizeForSf(
+        radio.getSpreadingFactor(), radio.getBandwidth());
+    const uint8_t size = std::min(protocol.getMaxPacketSize(), cap);
+    if (FrameOverhead(protocol) == 0) {
+        return size;
+    }
+    return protocols::lora_mesh::AuthenticatedMaxPacketSize(
+        size, cap, protocol.getGuardTime(),
+        [&radio](uint8_t frame) { return TimeOnAirMs(radio, frame); });
 }
 
 /// Superframe the Network Manager announces for a network of the given size
+/// Sync slots of a hop layer after the manager with these settings
+uint8_t SyncSlotsPerLayerFor(const RadioConfig& radio,
+                             const LoRaMeshProtocolConfig& protocol,
+                             uint32_t slot_duration_ms) {
+    const size_t beacon_size =
+        BaseHeader::Size() + SyncBeaconHeader::SyncBeaconFieldsSize() +
+        (FrameOverhead(protocol) != 0 ? wire::kAuthenticatedBeaconExtra : 0);
+    const uint8_t subslots =
+        protocols::lora_mesh::SubslotScheduler::SubslotsThatFit(
+            slot_duration_ms, protocol.getSyncBeaconSubslotConfig(),
+            TimeOnAirMs(radio, static_cast<uint8_t>(beacon_size)));
+    return protocols::lora_mesh::SyncSlotsPerLayer(
+        protocols::lora_mesh::SyncPositionGroups(
+            protocol.getSlotConfig().Sanitized().max_network_nodes),
+        subslots);
+}
+
 SlotPlan PlanFor(const RadioConfig& radio,
                  const LoRaMeshProtocolConfig& protocol, uint8_t node_count,
                  uint8_t network_depth, uint32_t slot_duration_ms) {
@@ -187,11 +224,28 @@ SlotPlan PlanFor(const RadioConfig& radio,
     input.control_slots = std::min(node_count, slots.max_network_nodes);
     input.network_depth = network_depth;
     input.slot_duration_ms = slot_duration_ms;
+    // In authenticated mode a beacon carries a network time, and every
+    // frame a tag
+    const size_t frame_overhead = FrameOverhead(protocol);
+    input.sync_slots_per_layer =
+        SyncSlotsPerLayerFor(radio, protocol, slot_duration_ms);
     input.nm_tx_time_ms = ComputeManagerTxTimeMs(
         input.control_slots, slots.default_data_slots,
-        EffectiveMaxPacketSize(radio, protocol),
-        [&radio](uint8_t size) { return TimeOnAirMs(radio, size); });
-    return ComputeSlotPlan(input);
+        EffectiveMaxPacketSize(radio, protocol), protocol.getGuardTime(),
+        slot_duration_ms,
+        [&radio](uint8_t size) { return TimeOnAirMs(radio, size); },
+        frame_overhead != 0 ? wire::kAuthenticatedBeaconExtra : 0,
+        frame_overhead);
+    // With a key the answers to members that renew their timing proof
+    // have their own share of the duty cycle
+    const float renewal_share =
+        frame_overhead != 0
+            ? RenewalDutyShare(
+                  input.control_slots, slot_duration_ms,
+                  [&radio](uint8_t size) { return TimeOnAirMs(radio, size); })
+            : 0.0f;
+    return protocols::lora_mesh::ComputeSlotPlanWithRenewals(input,
+                                                             renewal_share);
 }
 
 /// True when the superframe is long enough for the planned duty cycle
@@ -248,9 +302,10 @@ NetworkFigures NetworkPresetConfig::Estimate(uint8_t node_count,
     figures.node_count = std::min(node_count, slots.max_network_nodes);
     figures.network_depth = network_depth;
     figures.max_packet_size = EffectiveMaxPacketSize(radio, protocol);
+    const size_t data_overhead = kDataHeaderSize + FrameOverhead(protocol);
     figures.max_payload_bytes =
-        figures.max_packet_size > kDataHeaderSize
-            ? static_cast<uint8_t>(figures.max_packet_size - kDataHeaderSize)
+        figures.max_packet_size > data_overhead
+            ? static_cast<uint8_t>(figures.max_packet_size - data_overhead)
             : 0;
     figures.slot_duration_ms = ComputeSlotDurationMs(
         TimeOnAirMs(radio, figures.max_packet_size), protocol.getGuardTime());
@@ -262,6 +317,7 @@ NetworkFigures NetworkPresetConfig::Estimate(uint8_t node_count,
                             figures.slot_duration_ms;
     figures.max_delay_per_hop_ms = figures.superframe_ms;
     figures.manager_duty_cycle = plan.actual_tx_duty_cycle;
+    figures.renewal_duty_cycle = plan.reserved_duty_cycle;
     figures.duty_cycle_target_met =
         MeetsDutyTarget(plan, slots.target_duty_cycle);
     figures.active_band_fits = !plan.active_band_truncated;
@@ -277,7 +333,10 @@ NetworkFigures NetworkPresetConfig::Estimate(uint8_t node_count,
     // forwards it in its own layer, and is awake in every control slot, in
     // its data slots and in those of the neighbours it hears, and in every
     // discovery slot
-    const uint32_t sync_slots = std::min<uint32_t>(plan.sync_beacon_slots, 3U);
+    const uint32_t layer_slots = SyncSlotsPerLayerFor(
+        radio, protocol, static_cast<uint32_t>(figures.slot_duration_ms));
+    const uint32_t sync_slots =
+        std::min<uint32_t>(plan.sync_beacon_slots, 1U + 2U * layer_slots);
     const uint32_t heard = std::min<uint32_t>(
         heard_neighbours, plan.control_slots > 0 ? plan.control_slots - 1U : 0);
     const uint32_t data_slots = std::min<uint32_t>(
@@ -327,14 +386,15 @@ std::string NetworkPresetConfig::Validate() const {
     const uint8_t max_packet_size = EffectiveMaxPacketSize(radio, protocol);
     if (max_packet_size < kOneEntryRoutingFrameSize) {
         return "Maximum packet size too small for a routing table entry "
-               "(minimum 23 bytes)";
+               "(minimum 24 bytes)";
     }
     const uint32_t slot_duration_ms = ComputeSlotDurationMs(
         TimeOnAirMs(radio, max_packet_size), protocol.getGuardTime());
     if (!protocols::lora_mesh::FitsInSlot(
             protocols::lora_mesh::kTxStartLatencyBudgetMs,
             protocol.getGuardTime(),
-            TimeOnAirMs(radio, static_cast<uint8_t>(kOneEntryRoutingFrameSize)),
+            TimeOnAirMs(radio, static_cast<uint8_t>(kOneEntryRoutingFrameSize +
+                                                    FrameOverhead(protocol))),
             slot_duration_ms)) {
         return "Slot too short for a routing table frame: raise the maximum "
                "packet size";

@@ -288,8 +288,8 @@ TEST(ResumeSnapshotCodecTest, OnlyRoutesWithHistoryCarryStatistics) {
 
     // Own entry and multi-hop route: plain records; the neighbour carries its
     // link statistics and round-trip time
-    const size_t expected = kFixedSize + kScheduleSlots * 5 + 3 * 22 + 33 + 8 +
-                            2 * 3 + 3 * 13 + 3 * 7 + kPendingSize;
+    const size_t expected = kFixedSize + kScheduleSlots * 5 + 2 * 23 + 21 + 33 +
+                            8 + 2 * 3 + 3 * 13 + 3 * 7 + kPendingSize;
     EXPECT_EQ(blob.size(), expected);
     EXPECT_EQ(ResumeSnapshotCodec::EncodedSize(snapshot), expected);
 }
@@ -380,7 +380,7 @@ TEST(ResumeSnapshotCodecTest, ImpossibleReceptionWindowIsRejected) {
     auto blob = EncodeOrFail(MakeSnapshot());
     // Window position of the neighbour: after the own entry and the
     // neighbour's record, at offset 31 of its statistics
-    const size_t position = kRoutesOffset + 22 + 22 + 31;
+    const size_t position = kRoutesOffset + 23 + 21 + 31;
     ASSERT_EQ(blob[position], 9u);
     blob[position] = 16;
     FixCrc(blob);
@@ -396,6 +396,20 @@ TEST(ResumeSnapshotCodecTest, InvalidContentIsNotEncoded) {
     };
 
     EXPECT_TRUE(ResumeSnapshotCodec::IsValid(MakeSnapshot()));
+    // A member holds a control slot index of its own
+    EXPECT_TRUE(
+        rejects([](ResumeSnapshot& s) { s.member.control_slot_index = 0; }));
+    EXPECT_TRUE(
+        rejects([](ResumeSnapshot& s) { s.member.control_slot_index = 0xFF; }));
+    // The slot table lies inside the superframe it was saved with
+    EXPECT_TRUE(rejects([](ResumeSnapshot& s) {
+        s.timing.total_slots = 2;
+        s.network.superframe_duration_ms = 2 * 1000;
+    }));
+    EXPECT_FALSE(rejects([](ResumeSnapshot& s) {
+        s.timing.total_slots = 3;
+        s.network.superframe_duration_ms = 3 * 1000;
+    }));
     EXPECT_TRUE(rejects(
         [](ResumeSnapshot& s) { s.network.was_network_manager = true; }));
     EXPECT_TRUE(rejects([](ResumeSnapshot& s) { s.network.node_address = 0; }));
@@ -742,6 +756,74 @@ TEST(ResumeSnapshotCodecTest, CraftedOpenMessageIsChecked) {
     EXPECT_FALSE(ResumeSnapshotCodec::Decode(crafted).has_value());
 }
 
+/**
+ * A snapshot of a node in authenticated mode carries 39 more bytes and the
+ * format version 7. Without that state the bytes and the version 6 are as
+ * before. Lean: cost_snapshot_bytes.
+ */
+TEST(ResumeSnapshotCodecTest, SecurityStateAdds39BytesAndItsOwnVersion) {
+    constexpr size_t kVersionOffset = 4;
+    ResumeSnapshot snapshot = MakeSnapshot();
+    const auto plain = EncodeOrFail(snapshot);
+    EXPECT_EQ(plain[kVersionOffset], ResumeSnapshotCodec::kFormatVersion);
+    EXPECT_EQ(ResumeSnapshotCodec::kFormatVersion, 8);
+
+    snapshot.security.resize(ResumeSnapshot::kSecurityStateSize);
+    for (size_t i = 0; i < snapshot.security.size(); ++i) {
+        snapshot.security[i] = static_cast<uint8_t>(0xA0 + i);
+    }
+    const auto blob = EncodeOrFail(snapshot);
+    EXPECT_EQ(blob.size(), plain.size() + 39);
+    EXPECT_EQ(ResumeSnapshotCodec::EncodedSize(snapshot), blob.size());
+    EXPECT_EQ(blob[kVersionOffset],
+              ResumeSnapshotCodec::kFormatVersionAuthenticated);
+    EXPECT_EQ(ResumeSnapshotCodec::kFormatVersionAuthenticated, 9);
+
+    auto decoded = ResumeSnapshotCodec::Decode(blob);
+    ASSERT_TRUE(decoded.has_value());
+    ExpectSameSnapshot(*decoded, snapshot);
+    EXPECT_EQ(decoded->security, snapshot.security);
+
+    auto decoded_plain = ResumeSnapshotCodec::Decode(plain);
+    ASSERT_TRUE(decoded_plain.has_value());
+    EXPECT_TRUE(decoded_plain->security.empty());
+}
+
+/**
+ * A version byte that does not match the presence of the security state is
+ * refused, and so is a security state of another size.
+ */
+TEST(ResumeSnapshotCodecTest, SecurityStateMustMatchTheVersion) {
+    constexpr size_t kVersionOffset = 4;
+    ResumeSnapshot snapshot = MakeSnapshot();
+    auto plain = EncodeOrFail(snapshot);
+    plain[kVersionOffset] = ResumeSnapshotCodec::kFormatVersionAuthenticated;
+    FixCrc(plain);
+    EXPECT_FALSE(ResumeSnapshotCodec::Decode(plain).has_value());
+
+    snapshot.security.assign(ResumeSnapshot::kSecurityStateSize, 0x11);
+    auto blob = EncodeOrFail(snapshot);
+    blob[kVersionOffset] = ResumeSnapshotCodec::kFormatVersion;
+    FixCrc(blob);
+    EXPECT_FALSE(ResumeSnapshotCodec::Decode(blob).has_value());
+    blob[kVersionOffset] = 8;
+    FixCrc(blob);
+    EXPECT_FALSE(ResumeSnapshotCodec::Decode(blob).has_value());
+
+    // No older version is read, with or without the state of the mode
+    for (const uint8_t version : {0, 1, 2, 3, 4, 5}) {
+        blob[kVersionOffset] = version;
+        FixCrc(blob);
+        EXPECT_FALSE(ResumeSnapshotCodec::Decode(blob).has_value())
+            << static_cast<int>(version);
+    }
+
+    snapshot.security.assign(ResumeSnapshot::kSecurityStateSize - 1, 0x11);
+    EXPECT_FALSE(ResumeSnapshotCodec::Encode(snapshot).has_value());
+    snapshot.security.assign(ResumeSnapshot::kSecurityStateSize + 1, 0x11);
+    EXPECT_FALSE(ResumeSnapshotCodec::Encode(snapshot).has_value());
+}
+
 TEST(SlidingWindowPdrStateTest, StateRoundTripsAndInvalidStateIsRefused) {
     SlidingWindowPDR<16> window;
     window.Expect();
@@ -773,7 +855,9 @@ ResumeSnapshot MakeFullSnapshot(uint16_t nodes, uint16_t slots) {
     for (AddressType i = 0; i < nodes; ++i) {
         NetworkNodeRoute route = MakeDirectNeighbour();
         route.routing_entry.destination = static_cast<AddressType>(0x4000 + i);
-        route.next_hop = route.routing_entry.destination;
+        // A node that is heard and reached through another one: its record
+        // holds the statistics and the next hop
+        route.next_hop = 0x3FFF;
         snapshot.routes.push_back(route);
         snapshot.sequence_streams.push_back({route.GetAddress(), 1});
     }
@@ -818,6 +902,12 @@ TEST(ResumeSnapshotCodecTest, WorstCaseSizeIsTheSizeOfAFullSnapshot) {
         ASSERT_FALSE(blob.empty());
         EXPECT_EQ(ResumeSnapshotCodec::WorstCaseSize(nodes, slots),
                   blob.size());
+
+        // With the state of the authenticated mode
+        ResumeSnapshot authenticated = MakeFullSnapshot(nodes, slots);
+        authenticated.security.assign(ResumeSnapshot::kSecurityStateSize, 0x11);
+        EXPECT_EQ(ResumeSnapshotCodec::WorstCaseSize(nodes, slots, true),
+                  EncodeOrFail(authenticated).size());
     }
 }
 

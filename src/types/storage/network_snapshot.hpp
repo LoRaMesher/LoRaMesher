@@ -51,6 +51,8 @@ struct NetworkSnapshot {
     uint8_t network_depth = 0;
     /// Superframe duration of the network in milliseconds
     uint32_t superframe_duration_ms = 0;
+    /// The data band of the network was laid out in the interleaved order
+    bool interleaved_data_band = false;
     /// Members' control slots (network manager only)
     std::vector<ControlSlotReservation> reservations;
 
@@ -62,6 +64,7 @@ struct NetworkSnapshot {
                stream_epoch == other.stream_epoch &&
                network_depth == other.network_depth &&
                superframe_duration_ms == other.superframe_duration_ms &&
+               interleaved_data_band == other.interleaved_data_band &&
                reservations == other.reservations;
     }
 };

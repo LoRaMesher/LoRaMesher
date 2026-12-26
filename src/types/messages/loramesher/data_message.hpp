@@ -8,6 +8,7 @@
 #include "data_header.hpp"
 #include "types/messages/base_message.hpp"
 #include "utils/byte_operations.h"
+#include "utils/compat/span.hpp"
 #include "utils/logger.hpp"
 
 namespace loramesher {
@@ -21,6 +22,65 @@ namespace loramesher {
  */
 class DataMessage : public IConvertibleToBaseMessage {
    public:
+    /**
+     * @brief Fields of a data frame read in place from a BaseMessage
+     *
+     * The payload refers to the bytes of the message the view was parsed
+     * from and is valid while that message is.
+     */
+    struct View {
+        AddressType destination = 0;
+        AddressType source = 0;
+        AddressType next_hop = 0;
+        uint8_t ttl = 0;
+        uint8_t seq_num = 0;
+        MessageType type = MessageType::DATA;
+        std::span<const uint8_t> payload;
+    };
+
+    /**
+     * @brief Reads a data frame without copying its payload
+     *
+     * @param message A message of the data family (DATA, DATA_RELIABLE, ACK)
+     * @return std::optional<View> The fields, std::nullopt for another type
+     *         or a payload shorter than the data fields
+     */
+    static std::optional<View> Parse(const BaseMessage& message);
+
+    /**
+     * @brief Builds the BaseMessage of a data frame without heap memory
+     *
+     * Gives the same message as Create() followed by ToBaseMessage().
+     *
+     * @param dest Final destination address
+     * @param src Original source address
+     * @param next_hop Next hop address
+     * @param payload User payload
+     * @param ttl Time-to-live
+     * @param seq_num Sequence number
+     * @param type DATA, DATA_RELIABLE or ACK
+     * @return std::optional<BaseMessage> The frame, std::nullopt for another
+     *         type or a payload that is too large
+     */
+    static std::optional<BaseMessage> Build(
+        AddressType dest, AddressType src, AddressType next_hop,
+        std::span<const uint8_t> payload, uint8_t ttl = 0, uint8_t seq_num = 0,
+        MessageType type = MessageType::DATA);
+
+    /**
+     * @brief Builds the copy of a received data frame for the next hop
+     *
+     * Gives the same message as CreateForwarded() followed by
+     * ToBaseMessage(): the next hop replaced and the TTL one lower.
+     *
+     * @param received Received data frame
+     * @param new_next_hop Next hop of the copy
+     * @return std::optional<BaseMessage> The frame to send, std::nullopt for
+     *         a frame that is not a data frame or whose TTL is 1 or less
+     */
+    static std::optional<BaseMessage> BuildForwarded(
+        const BaseMessage& received, AddressType new_next_hop);
+
     /**
      * @brief Creates a new data message
      *
@@ -156,6 +216,10 @@ class DataMessage : public IConvertibleToBaseMessage {
      * @param payload The user data payload
      */
     DataMessage(const DataHeader& header, const std::vector<uint8_t>& payload);
+
+    /// Assembles the BaseMessage of a data frame from its fields
+    static BaseMessage Assemble(const DataHeader& header,
+                                std::span<const uint8_t> payload);
 
     DataHeader header_;             ///< Data message header
     std::vector<uint8_t> payload_;  ///< User data payload

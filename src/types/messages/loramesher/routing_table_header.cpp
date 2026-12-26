@@ -11,10 +11,12 @@ namespace loramesher {
 RoutingTableHeader::RoutingTableHeader(
     AddressType dest, AddressType src, AddressType network_manager_addr,
     uint8_t table_version, uint8_t entry_count, uint8_t source_capabilities,
-    uint8_t source_allocated_data_slots, uint8_t source_control_slot_index)
-    : BaseHeader(
-          dest, src, MessageType::ROUTE_TABLE,
-          RoutingTableFieldsSize() + RoutingTableEntry::Size() * entry_count),
+    uint8_t source_allocated_data_slots, uint8_t source_control_slot_index,
+    uint8_t refresh_count)
+    : BaseHeader(dest, src, MessageType::ROUTE_TABLE,
+                 RoutingTableFieldsSize() +
+                     RoutingTableEntry::Size() * entry_count +
+                     RoutingRefreshEntry::Size() * refresh_count),
       network_manager_addr_(network_manager_addr),
       table_version_(table_version),
       entry_count_(entry_count),
@@ -83,11 +85,21 @@ std::optional<RoutingTableHeader> RoutingTableHeader::Deserialize(
         return std::nullopt;
     }
 
+    // The refresh entries are what the payload holds after the full ones
+    const size_t full_size =
+        RoutingTableFieldsSize() + RoutingTableEntry::Size() * *entry_count;
+    const uint8_t refresh_count =
+        base_header->GetPayloadSize() > full_size
+            ? static_cast<uint8_t>((base_header->GetPayloadSize() - full_size) /
+                                   RoutingRefreshEntry::Size())
+            : 0;
+
     // Create and return the routing table header
     RoutingTableHeader header(
         base_header->GetDestination(), base_header->GetSource(), *network_id,
         *table_version, *entry_count, *source_capabilities,
-        *source_allocated_data_slots, *source_control_slot_index);
+        *source_allocated_data_slots, *source_control_slot_index,
+        refresh_count);
 
     return header;
 }

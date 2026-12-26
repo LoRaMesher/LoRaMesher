@@ -126,7 +126,7 @@ TEST_F(HardwareManagerTest, SetActionReceiveAfterInit) {
     auto mgr = CreateManager();
     ASSERT_TRUE(mgr->Initialize());
     bool called = false;
-    auto cb = [&called](std::unique_ptr<radio::RadioEvent>) {
+    auto cb = [&called](radio::RadioEventPtr) {
         called = true;
     };
     Result result = mgr->setActionReceive(cb);
@@ -164,7 +164,7 @@ TEST_F(HardwareManagerTest, SendMessageWithCallbackInvokesCallback) {
     ASSERT_TRUE(mgr->Start());
 
     bool cb_called = false;
-    auto cb = [&cb_called](std::unique_ptr<radio::RadioEvent> event) {
+    auto cb = [&cb_called](radio::RadioEventPtr event) {
         if (event)
             cb_called = true;
     };
@@ -216,19 +216,43 @@ TEST_F(HardwareManagerTest, UpdateRadioConfigValidSucceeds) {
     EXPECT_TRUE(result) << result.GetErrorMessage();
 }
 
+TEST_F(HardwareManagerTest, UpdateRadioConfigInvalidIsRefused) {
+    auto mgr = CreateManager();
+    ASSERT_TRUE(mgr->Initialize());
+
+    RadioConfig invalid = RadioConfig::CreateDefaultSx1276();
+    invalid.setSpreadingFactor(13);
+    Result result = mgr->updateRadioConfig(invalid);
+    EXPECT_EQ(result.getErrorCode(), LoraMesherErrorCode::kInvalidParameter);
+    EXPECT_EQ(mgr->getRadioConfig().getSpreadingFactor(),
+              radio_config_.getSpreadingFactor());
+}
+
+TEST_F(HardwareManagerTest, InitializeRefusesAnInvalidRadioConfig) {
+    RadioConfig invalid = RadioConfig::CreateDefaultSx1276();
+    invalid.setFrequency(100.0F);
+    auto mgr = std::make_shared<HardwareManager>(pin_config_, invalid);
+
+    Result result = mgr->Initialize();
+    EXPECT_EQ(result.getErrorCode(), LoraMesherErrorCode::kInvalidParameter);
+    EXPECT_NE(result.GetErrorMessage().find("Frequency out of range"),
+              std::string::npos);
+    EXPECT_FALSE(mgr->Start());
+}
+
 // ---- SetLocalAddress ----
 
 TEST_F(HardwareManagerTest, SetLocalAddressAfterInit) {
     auto mgr = CreateManager();
     ASSERT_TRUE(mgr->Initialize());
     // Should not crash
-    EXPECT_NO_THROW(mgr->SetLocalAddress(0x1234));
+    mgr->SetLocalAddress(0x1234);
 }
 
 TEST_F(HardwareManagerTest, SetLocalAddressBeforeInit) {
     auto mgr = CreateManager();
     // radio_ is null — should not crash (has null guard)
-    EXPECT_NO_THROW(mgr->SetLocalAddress(0x5678));
+    mgr->SetLocalAddress(0x5678);
 }
 
 // ---- getTimeOnAir ----

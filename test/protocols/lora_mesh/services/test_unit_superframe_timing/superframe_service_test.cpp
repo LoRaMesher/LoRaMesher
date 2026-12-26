@@ -4,6 +4,7 @@
  */
 
 #include <gtest/gtest.h>
+#include <atomic>
 #include <chrono>
 #include <memory>
 #include <set>
@@ -379,21 +380,49 @@ TEST_F(SuperframeServiceSynchronizeWithTest, SynchronizeWithVeryLargeSlot) {
         << "SynchronizeWith should have failed with very large slot";
 }
 
+/// Counts the error lines of the log
+class ErrorCountingLogHandler : public LogHandler {
+   public:
+    explicit ErrorCountingLogHandler(std::atomic<int>& errors)
+        : errors_(errors) {}
+
+    void Write(LogLevel level, const char* /*node_addr*/,
+               const char* /*message*/) override {
+        if (level == LogLevel::kError) {
+            errors_.fetch_add(1);
+        }
+    }
+
+    void Flush() override {}
+
+   private:
+    std::atomic<int>& errors_;
+};
+
 /**
- * @brief Test synchronization with time underflow condition
+ * @brief A superframe start whose tick is smaller than the time into the
+ * superframe is taken like any other: a node that has been up for less
+ * than one superframe gets such a start when it is told a slot late in the
+ * superframe. No error is logged and the slot is the one that was named.
  */
-TEST_F(SuperframeServiceSynchronizeWithTest, SynchronizeWithTimeUnderflow) {
+TEST_F(SuperframeServiceSynchronizeWithTest, StartTickBelowTheTimeIntoIt) {
     ASSERT_TRUE(service_->StartSuperframe().IsSuccess());
 
-    // Test with time that would cause underflow
-    // Slot 5 with start time 400ms: 5 * 100 = 500ms elapsed, but start time is only 400ms
+    // Slot 5 of 100 ms slots lies 500 ms into the superframe, and the
+    // superframe started at tick 400
     uint32_t external_slot_start_time = 400;
     uint16_t external_slot = 5;
 
+    std::atomic<int> errors{0};
+    std::unique_ptr<LogHandler> previous =
+        LOG.SetHandler(std::make_unique<ErrorCountingLogHandler>(errors));
     auto result =
         service_->SynchronizeWith(external_slot_start_time, external_slot);
-    EXPECT_TRUE(result.IsSuccess())
-        << "SynchronizeWith should have failed with underflow condition";
+    LOG.SetHandler(std::move(previous));
+
+    EXPECT_TRUE(result.IsSuccess());
+    EXPECT_TRUE(service_->IsSynchronized());
+    EXPECT_EQ(errors.load(), 0);
 }
 
 /**

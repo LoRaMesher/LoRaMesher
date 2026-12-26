@@ -365,7 +365,7 @@ TEST(SubslotSchedulerTest,
 
     const size_t beacon_size =
         BaseHeader::Size() + SyncBeaconHeader::SyncBeaconFieldsSize();
-    ASSERT_EQ(beacon_size, 21u);
+    ASSERT_EQ(beacon_size, 24u);
 
     for (uint8_t sf = 7; sf <= 12; ++sf) {
         const bool ldro = airtime::ShouldEnableLdro(sf, 125.0f);
@@ -582,6 +582,22 @@ TEST(SubslotSchedulerTest, DifferentNodesGetDifferentOffsets) {
     EXPECT_NE(t0.tx_start_offset_ms, t1.tx_start_offset_ms);
     EXPECT_NE(t1.tx_start_offset_ms, t2.tx_start_offset_ms);
     EXPECT_NE(t0.tx_start_offset_ms, t2.tx_start_offset_ms);
+}
+
+/**
+ * Rule B7 of the authenticated mode, the sender's side of the start limit:
+ * one guard time and the latency budget of 100 ms after the slot start. No
+ * limit without a guard time, and none in a slot that ends before the
+ * limit a receiver would use (two guard times and the budget).
+ * Lean: not modelled.
+ */
+TEST(SlotTxBudgetTest, SenderStartLimitIsGuardPlusLatencyBudget) {
+    EXPECT_EQ(SenderStartLimitMs(50, 1000), 150u);
+    EXPECT_EQ(SenderStartLimitMs(10, 1000), 110u);
+    EXPECT_EQ(SenderStartLimitMs(0, 1000), 0u);
+    EXPECT_EQ(SenderStartLimitMs(50, 201), 150u);
+    EXPECT_EQ(SenderStartLimitMs(50, 200), 0u);
+    EXPECT_EQ(SenderStartLimitMs(500, 1000), 0u);
 }
 
 }  // namespace

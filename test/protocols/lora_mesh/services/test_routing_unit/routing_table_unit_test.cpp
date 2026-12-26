@@ -8,8 +8,10 @@
 
 #include <gtest/gtest.h>
 
+#include <array>
 #include <cstring>
 #include <string>
+#include <vector>
 
 #include "protocols/lora_mesh/routing/distance_vector_routing_table.hpp"
 #include "types/messages/loramesher/routing_table_message.hpp"
@@ -2701,6 +2703,189 @@ TEST_F(RoutingTableUnitTest, RouteEntryLogLineDoesNotAllocate) {
 
     EXPECT_EQ(lines_written, 4u);
     EXPECT_EQ(allocations, 0u);
+}
+
+namespace {
+
+constexpr AddressType kFlagLocal = 0x1000;
+
+/// A table with direct and remote nodes, one of them the manager so far
+std::unique_ptr<DistanceVectorRoutingTable> MakeFlagTable() {
+    auto table = std::make_unique<DistanceVectorRoutingTable>(kFlagLocal, 16);
+    table->UpdateRoute(0x1001, 0x1001, 1, 200, 2, 0x01, 1000);
+    table->UpdateRoute(0x1002, 0x1002, 1, 180, 1, 0x00, 1100);
+    table->UpdateRoute(0x1001, 0x2001, 2, 150, 3, 0x02, 1200);
+    table->UpdateRoute(0x1002, 0x2002, 3, 120, 0, 0x00, 1300);
+    table->UpdateNode(0x1001, true, 2, 0x01, 1400);
+    return table;
+}
+
+void ExpectSameNodes(const std::vector<NetworkNodeRoute>& a,
+                     const std::vector<NetworkNodeRoute>& b) {
+    ASSERT_EQ(a.size(), b.size());
+    for (size_t i = 0; i < a.size(); i++) {
+        SCOPED_TRACE(i);
+        EXPECT_EQ(a[i].routing_entry.destination,
+                  b[i].routing_entry.destination);
+        EXPECT_EQ(a[i].routing_entry.hop_count, b[i].routing_entry.hop_count);
+        EXPECT_EQ(a[i].routing_entry.link_quality,
+                  b[i].routing_entry.link_quality);
+        EXPECT_EQ(a[i].routing_entry.capabilities,
+                  b[i].routing_entry.capabilities);
+        EXPECT_EQ(a[i].GetAllocatedDataSlots(), b[i].GetAllocatedDataSlots());
+        EXPECT_EQ(a[i].next_hop, b[i].next_hop);
+        EXPECT_EQ(a[i].is_active, b[i].is_active);
+        EXPECT_EQ(a[i].is_network_manager, b[i].is_network_manager);
+        EXPECT_EQ(a[i].last_seen, b[i].last_seen);
+        EXPECT_EQ(a[i].last_updated, b[i].last_updated);
+    }
+}
+
+/// Counts routing log lines without allocating.
+class RoutingLineCounter : public LogHandler {
+   public:
+    void Write(LogLevel /*level*/, const char* /*node_addr*/,
+               const char* message) override {
+        if (std::strncmp(message, "RT_", 3) == 0) {
+            ++routing_lines_;
+        }
+    }
+
+    void Flush() override {}
+
+    size_t routing_lines_ = 0;
+};
+
+}  // namespace
+
+TEST(RoutingTableManagerFlagTest, InPlaceMarkEqualsOneUpdatePerNode) {
+    auto in_place = MakeFlagTable();
+    auto per_node = MakeFlagTable();
+    ExpectSameNodes(in_place->GetNodesCopy(), per_node->GetNodesCopy());
+
+    // The table's own implementation against the generic one of the
+    // interface, which copies the table and updates node by node
+    in_place->SetNetworkManagerFlag(0x2001, 5000);
+    per_node->IRoutingTable::SetNetworkManagerFlag(0x2001, 5000);
+
+    const auto nodes = in_place->GetNodesCopy();
+    ExpectSameNodes(nodes, per_node->GetNodesCopy());
+    size_t managers = 0;
+    for (const auto& node : nodes) {
+        if (node.is_network_manager) {
+            managers++;
+            EXPECT_EQ(node.routing_entry.destination, 0x2001);
+        }
+    }
+    EXPECT_EQ(managers, 1u);
+
+    // A manager that is not in the table leaves no node marked
+    in_place->SetNetworkManagerFlag(0x7777, 6000);
+    per_node->IRoutingTable::SetNetworkManagerFlag(0x7777, 6000);
+    ExpectSameNodes(in_place->GetNodesCopy(), per_node->GetNodesCopy());
+    for (const auto& node : in_place->GetNodesCopy()) {
+        EXPECT_FALSE(node.is_network_manager);
+    }
+}
+
+TEST(RoutingTableManagerFlagTest, MarkingTheManagerUsesNoHeap) {
+    auto table = MakeFlagTable();
+    AllocationCounter allocations;
+    table->SetNetworkManagerFlag(0x1002, 7000);
+    EXPECT_EQ(allocations.Count(), 0u);
+}
+
+TEST(RoutingTableManagerFlagTest, ReservedWorkingMemoryServesAFullTable) {
+    auto table = std::make_unique<DistanceVectorRoutingTable>(kFlagLocal, 16);
+    table->ReserveWorkingMemory();
+    std::vector<NetworkNodeRoute> copy;
+    table->CopyNodesInto(copy);
+    std::vector<RoutingTableEntry> slice;
+    slice.reserve(24);
+
+    // The table fills up after the reservation
+    for (uint16_t i = 0; i < 16; i++) {
+        table->UpdateRoute(static_cast<AddressType>(0x1001 + i),
+                           static_cast<AddressType>(0x1001 + i), 1, 200, 1,
+                           static_cast<uint8_t>(i % 2), 1000 + i);
+    }
+
+    AllocationCounter allocations;
+    table->CopyNodesInto(copy);
+    table->FillNextBroadcastSlice(0, 24, slice);
+    EXPECT_EQ(allocations.Count(), 0u);
+    EXPECT_EQ(copy.size(), 16u);
+    EXPECT_EQ(slice.size(), 16u);
+}
+
+/**
+ * @brief Reporting a verdict per entry, writing the RT_RX lines of a frame
+ * and dumping the table as RT_TABLE lines take no heap allocation.
+ */
+TEST_F(RoutingTableUnitTest, RoutingLogLinesAreWrittenWithoutAllocating) {
+    auto handler = std::make_unique<RoutingLineCounter>();
+    auto* lines = handler.get();
+    std::unique_ptr<LogHandler> previous = LOG.SetHandler(std::move(handler));
+    // DEBUG, so that the RT_RX lines list all the refreshed entries
+    LOG.SetLogLevel(LogLevel::kDebug);
+
+    std::vector<RoutingTableEntry> entries;
+    for (uint16_t i = 0; i < 20; ++i) {
+        RoutingTableEntry entry =
+            CreateEntry(static_cast<AddressType>(kRemoteNode + i), 1);
+        entry.next_hop = entry.destination;
+        entries.push_back(entry);
+    }
+    ReceiveRoutingMessage(kNeighbor1, entries);
+
+    utils::RoutingFrameLogInfo info;
+    info.received = true;
+    info.peer = kNeighbor1;
+    std::array<utils::RouteVerdict, 24> verdicts;
+
+    size_t allocations = 0;
+    {
+        loramesher::test::AllocationCounter counter;
+        // A frame that only refreshes routes, with a verdict per entry
+        routing_table_->ProcessRoutingTableMessage(
+            kNeighbor1, entries, kCurrentTime + 1000, 200, kMaxHops, 0, 0, 0.0f,
+            0.0f, 1, {}, protocols::lora_mesh::IRoutingTable::kNoSourceSequence,
+            verdicts);
+        utils::LogRoutingFrame(info, entries.data(), verdicts.data(),
+                               entries.size());
+        routing_table_->LogTableIfDue(kCurrentTime + 2000, 300000);
+        allocations = counter.Count();
+    }
+    const size_t lines_written = lines->routing_lines_;
+
+    std::unique_ptr<LogHandler> counting = LOG.SetHandler(std::move(previous));
+    LOG.SetLogLevel(LogLevel::kDebug);
+
+    // Two RT_RX lines for 20 entries and two RT_TABLE lines for 21 rows
+    EXPECT_EQ(lines_written, 4u);
+    EXPECT_EQ(verdicts[0], utils::RouteVerdict::kRefreshed);
+    EXPECT_EQ(allocations, 0u);
+}
+
+/**
+ * @brief Entries of a sender that is not an active direct neighbour are not
+ * evaluated, and their verdicts say so.
+ */
+TEST_F(RoutingTableUnitTest, FrameFromARelayedSourceLeavesVerdictsUnset) {
+    // kRemoteNode is known through kNeighbor1, two hops away
+    ReceiveRoutingMessage(kNeighbor1, {CreateEntry(kRemoteNode, 1)});
+    ASSERT_EQ(routing_table_->FindNextHop(kRemoteNode), kNeighbor1);
+
+    // Its own frame arrives once: the direct link is not trusted yet, so the
+    // relayed route stays and its entries are not taken
+    std::array<utils::RouteVerdict, 1> verdicts{utils::RouteVerdict::kAdded};
+    const std::vector<RoutingTableEntry> entries = {CreateEntry(0x3000, 1)};
+    routing_table_->ProcessRoutingTableMessage(
+        kRemoteNode, entries, kCurrentTime, 200, kMaxHops, 0, 0, 0.0f, 0.0f, 1,
+        {}, protocols::lora_mesh::IRoutingTable::kNoSourceSequence, verdicts);
+
+    EXPECT_EQ(verdicts[0], utils::RouteVerdict::kNotEvaluated);
+    EXPECT_FALSE(routing_table_->IsNodePresent(0x3000));
 }
 
 }  // namespace test

@@ -59,6 +59,12 @@ struct DutyCycleStatus {
     float usage = 0.0f;
     /// Frames recorded since the ledger started
     uint32_t frames = 0;
+    /// Discovery slot frames that waited for a later slot because of the
+    /// limit, since the node started. A frame that waits through several
+    /// slots counts once per slot. Filled in by LoraMesher.
+    uint32_t held_frames = 0;
+    /// True while discovery slot frames wait. Filled in by LoraMesher.
+    bool holding = false;
 };
 
 }  // namespace loramesher

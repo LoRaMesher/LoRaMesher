@@ -36,7 +36,11 @@ inline void* CountedAllocate(std::size_t size) {
     ++t_allocation_count;
     void* block = std::malloc(size == 0 ? 1 : size);
     if (block == nullptr) {
+#if defined(__cpp_exceptions)
         throw std::bad_alloc();
+#else
+        std::abort();
+#endif
     }
     return block;
 }

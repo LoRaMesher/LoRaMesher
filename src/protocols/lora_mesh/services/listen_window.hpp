@@ -33,7 +33,8 @@ inline constexpr uint32_t kDetectExtraSymbols = 5;
 inline constexpr uint32_t kListenQueryMarginMs = 5;
 
 /// How late a sender may start in a subslot it waited for, in ms. The first
-/// subslot of a slot allows kTxStartLatencyBudgetMs.
+/// subslot of a slot allows kStartLimitLatencyMs, the latency of the start
+/// limit of authenticated mode.
 inline constexpr uint32_t kSubslotStartJitterMs = 30;
 
 /// Most windows a slot can hold (one per subslot)
@@ -86,7 +87,8 @@ inline constexpr uint32_t ListenDriftAllowanceMs(uint32_t schedule_age_ms) {
 /**
  * @brief Latest start of a transmission a listen window still catches
  *
- * A sender past this offset keeps its frame for a later slot.
+ * A sender past this offset keeps its frame for a later slot. For a sender
+ * that waits one guard time this is SenderStartLimitMs().
  *
  * @param nominal_start_ms Offset the sender aims for (guard time, or its
  *        subslot start)
@@ -98,7 +100,7 @@ inline constexpr uint32_t ListenDriftAllowanceMs(uint32_t schedule_age_ms) {
 inline constexpr uint32_t ListenLatestStartMs(uint32_t nominal_start_ms,
                                               bool waited_for_start) {
     return nominal_start_ms +
-           (waited_for_start ? kSubslotStartJitterMs : kTxStartLatencyBudgetMs);
+           (waited_for_start ? kSubslotStartJitterMs : kStartLimitLatencyMs);
 }
 
 /**

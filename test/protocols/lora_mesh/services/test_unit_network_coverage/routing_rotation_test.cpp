@@ -15,6 +15,7 @@
 #include <algorithm>
 #include <map>
 #include <memory>
+#include <optional>
 #include <vector>
 
 #include "os/os_port.hpp"
@@ -86,22 +87,31 @@ class RoutingRotationTest : public ::testing::TestWithParam<int> {
         return static_cast<AddressType>(kFirstDestination + index);
     }
 
-    /// The sender hears 15 nodes, the first @p gateways of them gateways
+    /// The sender hears a routing frame of each of 15 nodes, the first
+    /// @p gateways of them gateways. Every call is one more frame of each
+    /// node, with the next table version.
     void HearDestinations(Node& sender, int gateways) {
+        heard_frames_++;
         for (int i = 0; i < kDestinations; i++) {
-            sender.service->UpdateRouteEntry(
-                Destination(i), Destination(i), 0, 200, 1,
+            auto frame = RoutingTableMessage::Create(
+                0xFFFF, Destination(i), 0, heard_frames_, {},
                 i < gateways ? NodeCapabilities::GATEWAY
-                             : NodeCapabilities::NONE);
+                             : NodeCapabilities::NONE,
+                1, static_cast<uint8_t>(i + 2));
+            ASSERT_TRUE(frame.has_value());
+            ASSERT_TRUE(sender.service->ProcessReceivedMessage(
+                frame->ToBaseMessage(), GetRTOS().getTickCount()));
         }
     }
 
     /// The next routing frame of @p sender, sent
-    std::unique_ptr<BaseMessage> NextFrame(Node& sender) {
-        auto frame = sender.service->CreateRoutingTableMessage();
-        if (frame) {
-            EXPECT_TRUE(frame->InvokePreSendCallback());
+    std::optional<BaseMessage> NextFrame(Node& sender) {
+        auto stored = sender.service->CreateRoutingTableMessage();
+        if (!stored) {
+            return std::nullopt;
         }
+        BaseMessage frame = stored->ToBaseMessage();
+        EXPECT_TRUE(frame.InvokePreSendCallback());
         return frame;
     }
 
@@ -111,6 +121,9 @@ class RoutingRotationTest : public ::testing::TestWithParam<int> {
         EXPECT_TRUE(routing.has_value());
         if (routing) {
             for (const auto& entry : routing->GetEntries()) {
+                destinations.push_back(entry.destination);
+            }
+            for (const auto& entry : routing->GetRefreshEntries()) {
                 destinations.push_back(entry.destination);
             }
         }
@@ -138,6 +151,8 @@ class RoutingRotationTest : public ::testing::TestWithParam<int> {
     }
 
     os::RTOSMock* mock_ = nullptr;
+    /// Routing frames each destination has sent
+    uint8_t heard_frames_ = 0;
 };
 
 TEST_P(RoutingRotationTest, ReportedRotationIsTheOneTheFramesTake) {
@@ -153,7 +168,11 @@ TEST_P(RoutingRotationTest, ReportedRotationIsTheOneTheFramesTake) {
         GetParam(), kDestinations, reported, measured);
     fflush(stdout);
 
-    EXPECT_EQ(reported, measured);
+    // Refresh entries let a frame carry more destinations than the full
+    // entries the reported rotation counts, so a rotation takes at most
+    // the reported number of frames
+    EXPECT_LE(measured, reported);
+    EXPECT_GT(measured, 0u);
 }
 
 // A neighbour hears every routing frame of the sender but one. The route
@@ -173,7 +192,7 @@ TEST_P(RoutingRotationTest, RouteSurvivesOneLostFrame) {
         // The sender keeps hearing its neighbours
         HearDestinations(sender, GetParam());
         auto frame = NextFrame(sender);
-        ASSERT_NE(frame, nullptr);
+        ASSERT_TRUE(frame.has_value());
         const auto destinations = DestinationsOf(*frame);
         const bool carries_watched =
             std::find(destinations.begin(), destinations.end(), watched) !=
@@ -222,7 +241,7 @@ TEST_P(RoutingRotationTest, GatewaysShareOnePlaceOfThree) {
     size_t most_gateways_in_a_frame = 0;
     for (size_t frame_number = 1; frame_number <= 80; frame_number++) {
         auto frame = NextFrame(sender);
-        ASSERT_NE(frame, nullptr);
+        ASSERT_TRUE(frame.has_value());
         size_t in_frame = 0;
         for (AddressType destination : DestinationsOf(*frame)) {
             const bool gateway = destination < Destination(gateways);

@@ -77,6 +77,23 @@ TEST(SnapshotCodecTest, LayoutIsLittleEndianWithMagicFirst) {
     EXPECT_EQ(blob[9], 0x12);
 }
 
+TEST(SnapshotCodecTest, DataBandOrderIsStoredInFlagBitOne) {
+    NetworkSnapshot snapshot = MakeMemberSnapshot();
+    EXPECT_EQ(EncodeOrFail(snapshot)[5] & 0x02, 0u);
+
+    snapshot.interleaved_data_band = true;
+    const auto blob = EncodeOrFail(snapshot);
+    EXPECT_EQ(blob[5], 0x02);
+    auto decoded = SnapshotCodec::Decode(blob);
+    ASSERT_TRUE(decoded.has_value());
+    EXPECT_TRUE(decoded->interleaved_data_band);
+    EXPECT_EQ(*decoded, snapshot);
+
+    NetworkSnapshot manager = MakeManagerSnapshot();
+    manager.interleaved_data_band = true;
+    EXPECT_EQ(EncodeOrFail(manager)[5], 0x03);
+}
+
 TEST(SnapshotCodecTest, StreamEpochIsStoredBeforeTheReservationCount) {
     NetworkSnapshot snapshot = MakeMemberSnapshot();
     for (uint8_t epoch : {uint8_t{0}, uint8_t{1}, uint8_t{255}}) {
@@ -187,8 +204,13 @@ TEST(SnapshotCodecTest, OtherFormatVersionIsRejected) {
 TEST(SnapshotCodecTest, UnknownFlagIsRejected) {
     NetworkSnapshot snapshot = MakeManagerSnapshot();
     snapshot.superframe_duration_ms = 0;
-    EXPECT_FALSE(
-        SnapshotCodec::Decode(EncodeUnchecked(snapshot, 1, 0x03)).has_value());
+    for (uint8_t flags : {uint8_t{0x05}, uint8_t{0x81}}) {
+        EXPECT_FALSE(
+            SnapshotCodec::Decode(
+                EncodeUnchecked(snapshot, SnapshotCodec::kFormatVersion, flags))
+                .has_value())
+            << static_cast<int>(flags);
+    }
 }
 
 struct InvalidSnapshotCase {

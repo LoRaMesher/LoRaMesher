@@ -30,10 +30,29 @@ TEST_F(PinConfigTest, CustomConstructorSetsValues) {
 }
 
 TEST_F(PinConfigTest, SettersValidateInput) {
-    EXPECT_THROW(defaultConfig.setNss(-1), std::invalid_argument);
-    EXPECT_THROW(defaultConfig.setReset(-1), std::invalid_argument);
-    EXPECT_THROW(defaultConfig.setDio0(-1), std::invalid_argument);
-    EXPECT_THROW(defaultConfig.setDio1(-1), std::invalid_argument);
+    PinConfig nss;
+    nss.setNss(-1);
+    EXPECT_EQ(nss.getNss(), -1);
+    EXPECT_FALSE(nss.IsValid());
+    EXPECT_EQ(nss.Validate(), "Invalid NSS pin. ");
+
+    PinConfig reset;
+    reset.setReset(-1);
+    EXPECT_FALSE(reset.IsValid());
+    EXPECT_EQ(reset.Validate(), "Invalid Reset pin. ");
+
+    PinConfig dio0;
+    dio0.setDio0(-1);
+    EXPECT_FALSE(dio0.IsValid());
+    EXPECT_EQ(dio0.Validate(), "Invalid DIO0 pin. ");
+
+    PinConfig dio1;
+    dio1.setDio1(-1);
+    EXPECT_FALSE(dio1.IsValid());
+    EXPECT_EQ(dio1.Validate(), "Invalid DIO1 pin. ");
+
+    dio1.setDio1(33);
+    EXPECT_TRUE(dio1.IsValid());
 }
 
 TEST_F(PinConfigTest, ValidationWorksCorrectly) {

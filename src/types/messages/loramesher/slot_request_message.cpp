@@ -77,7 +77,7 @@ BaseMessage SlotRequestMessage::ToBaseMessage() const {
                            {});
     }
 
-    return base_message.value();
+    return *base_message;
 }
 
 std::optional<std::vector<uint8_t>> SlotRequestMessage::Serialize() const {

@@ -24,8 +24,20 @@ TEST_F(ConfigTest, DefaultConstructorCreatesValidConfig) {
 
 TEST_F(ConfigTest, SettersValidateConfigs) {
     PinConfig invalidPins(-1, -1, -1, -1);
-    EXPECT_THROW(defaultConfig.setPinConfig(invalidPins),
-                 std::invalid_argument);
+    defaultConfig.setPinConfig(invalidPins);
+    EXPECT_FALSE(defaultConfig.IsValid());
+    EXPECT_NE(defaultConfig.Validate().find("Pin config errors"),
+              std::string::npos);
+
+    const Result check = defaultConfig.Check();
+    EXPECT_FALSE(check.IsSuccess());
+    EXPECT_EQ(check.getErrorCode(), LoraMesherErrorCode::kInvalidParameter);
+    EXPECT_NE(check.GetErrorMessage().find("Invalid NSS pin"),
+              std::string::npos);
+
+    defaultConfig.setPinConfig(PinConfig());
+    EXPECT_TRUE(defaultConfig.IsValid());
+    EXPECT_TRUE(defaultConfig.Check().IsSuccess());
     // // TODO: // Implement
     //     ProtocolConfig invalidProtocol(500, 400, 0);
     //     EXPECT_THROW(defaultConfig.setProtocolConfig(invalidProtocol),
@@ -33,18 +45,34 @@ TEST_F(ConfigTest, SettersValidateConfigs) {
 }
 
 TEST_F(ConfigTest, SleepDurationValidation) {
-    EXPECT_THROW(defaultConfig.setSleepDuration(0), std::invalid_argument);
-    EXPECT_NO_THROW(defaultConfig.setSleepDuration(1000));
+    defaultConfig.setSleepDuration(0);
+    EXPECT_FALSE(defaultConfig.IsValid());
+    EXPECT_NE(defaultConfig.Validate().find("Invalid sleep duration"),
+              std::string::npos);
+    defaultConfig.setSleepDuration(1000);
+    EXPECT_TRUE(defaultConfig.IsValid());
 }
 
 TEST_F(ConfigTest, SetRadioConfigValid) {
     RadioConfig valid_radio;
-    EXPECT_NO_THROW(defaultConfig.setRadioConfig(valid_radio));
+    defaultConfig.setRadioConfig(valid_radio);
+    EXPECT_TRUE(defaultConfig.IsValid());
+}
+
+TEST_F(ConfigTest, SetRadioConfigInvalidIsReportedByValidation) {
+    RadioConfig invalid_radio;
+    invalid_radio.setSpreadingFactor(13);
+    defaultConfig.setRadioConfig(invalid_radio);
+    EXPECT_EQ(defaultConfig.getRadioConfig().getSpreadingFactor(), 13);
+    EXPECT_FALSE(defaultConfig.IsValid());
+    EXPECT_NE(defaultConfig.Validate().find("Radio config errors"),
+              std::string::npos);
 }
 
 TEST_F(ConfigTest, SetProtocolConfigValid) {
     ProtocolConfig valid_protocol = ProtocolConfig::CreateDefault();
-    EXPECT_NO_THROW(defaultConfig.setProtocolConfig(valid_protocol));
+    defaultConfig.setProtocolConfig(valid_protocol);
+    EXPECT_TRUE(defaultConfig.IsValid());
 }
 
 TEST_F(ConfigTest, SetDeepSleepEnabled) {
@@ -65,7 +93,8 @@ TEST_F(ConfigTest, IsValidTrueForDefault) {
 
 TEST_F(ConfigTest, SetPinConfigValid) {
     PinConfig valid_pins;
-    EXPECT_NO_THROW(defaultConfig.setPinConfig(valid_pins));
+    defaultConfig.setPinConfig(valid_pins);
+    EXPECT_TRUE(defaultConfig.IsValid());
 }
 
 TEST_F(ConfigTest, ParameterizedConstructor) {

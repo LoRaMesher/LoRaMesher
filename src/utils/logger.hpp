@@ -1,9 +1,11 @@
 // utils/logger.hpp
 #pragma once
 
+#include <algorithm>
 #include <atomic>
 #include <cinttypes>
 #include <cstdarg>
+#include <cstring>
 #include <memory>
 
 #include "config/system_config.hpp"
@@ -132,27 +134,63 @@ class SerialLogHandler : public LogHandler {
                 break;
         }
 
+        // The whole line goes to the port in one write, so text that another
+        // task prints with its own single write cannot land inside it.
+        size_t length = 0;
 #ifndef LOGGER_DISABLE_COLORS
-        const char* color = GetColorForLevel(level);
-        Serial.print(color);
+        length = Append(length, GetColorForLevel(level));
 #endif
-        Serial.print("[");
-        Serial.print(level_str);
-        Serial.print("] ");
+        length = Append(length, "[");
+        length = Append(length, level_str);
+        length = Append(length, "] ");
         if (node_addr[0] != '\0') {
-            Serial.print("[");
-            Serial.print(node_addr);
-            Serial.print("] ");
+            length = Append(length, "[");
+            length = Append(length, node_addr);
+            length = Append(length, "] ");
         }
-        Serial.print(message);
+
+        // A message longer than the buffer continues in further writes
+        size_t remaining = std::strlen(message);
+        while (remaining > kLineBufferSize - kLineEndReserve - length) {
+            const size_t chunk = kLineBufferSize - kLineEndReserve - length;
+            std::memcpy(line_ + length, message, chunk);
+            Serial.write(reinterpret_cast<const uint8_t*>(line_),
+                         length + chunk);
+            message += chunk;
+            remaining -= chunk;
+            length = 0;
+        }
+        std::memcpy(line_ + length, message, remaining);
+        length += remaining;
 #ifndef LOGGER_DISABLE_COLORS
-        Serial.println(Colors::kReset);
+        length = Append(length, Colors::kReset);
 #endif
+        length = Append(length, "\r\n");
+        Serial.write(reinterpret_cast<const uint8_t*>(line_), length);
     }
 
     void Flush() override {
         Serial.flush();  // This waits for TX buffer to be empty
     }
+
+   private:
+    /// Holds a routing log line, the longest the library writes, with its
+    /// prefix, in one piece.
+    static constexpr size_t kLineBufferSize = 704;
+    /// Room kept for the colour reset and the line end.
+    static constexpr size_t kLineEndReserve = 8;
+
+    /// Copies @p text to line_ at @p length and returns the new length. Text
+    /// that does not fit is cut.
+    size_t Append(size_t length, const char* text) {
+        const size_t size =
+            std::min(std::strlen(text), kLineBufferSize - length);
+        std::memcpy(line_ + length, text, size);
+        return length + size;
+    }
+
+    /// The line being written. Write() runs under the logger lock.
+    char line_[kLineBufferSize];
 };
 
 #else

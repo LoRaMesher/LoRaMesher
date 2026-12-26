@@ -564,13 +564,13 @@ TEST_F(SyncBeaconMessageTest, TotalSlotsAbove255SurviveSerialization) {
 /**
  * @brief Test the size of the beacon on the air
  */
-TEST_F(SyncBeaconMessageTest, SerializedBeaconIs21Bytes) {
+TEST_F(SyncBeaconMessageTest, SerializedBeaconIs24Bytes) {
     ASSERT_TRUE(original_msg.has_value());
 
     auto serialized = original_msg->Serialize();
     ASSERT_TRUE(serialized.has_value());
-    EXPECT_EQ(serialized->size(), 21u);
-    EXPECT_EQ(SyncBeaconHeader::SyncBeaconFieldsSize(), 15u);
+    EXPECT_EQ(serialized->size(), 24u);
+    EXPECT_EQ(SyncBeaconHeader::SyncBeaconFieldsSize(), 18u);
 }
 
 /**

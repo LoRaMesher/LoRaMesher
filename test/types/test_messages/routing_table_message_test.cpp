@@ -98,7 +98,7 @@ TEST_F(RoutingTableMessageTest, CreationTest) {
 /**
  * @brief Test creation failure with too many entries
  *
- * kMaxRoutingEntries is 30. Creating a message with 31 entries must return
+ * kMaxRoutingEntries is 22. Creating a message with 23 entries must return
  * nullopt (exercises routing_table_message.cpp lines 58-62).
  */
 TEST_F(RoutingTableMessageTest, TooManyEntriesTest) {
@@ -312,7 +312,7 @@ TEST_F(RoutingTableMessageTest, GetHeaderTest) {
  * @brief Test deserialization failure when entry_count in header exceeds max
  *
  * Manually patches the entry_count byte in a valid serialized buffer to a
- * value larger than kMaxRoutingEntries (30), then verifies that
+ * value larger than kMaxRoutingEntries (22), then verifies that
  * CreateFromSerialized returns nullopt
  * (exercises routing_table_message.cpp lines 105-109).
  */
@@ -655,6 +655,125 @@ TEST_F(RoutingTableMessageTest, GetReceptionQualityForMissingNodeReturnsZero) {
     ASSERT_TRUE(msg_ptr != nullptr);
 
     EXPECT_EQ(msg_ptr->GetReceptionQualityFor(0xDEAD), 0);
+}
+
+// ---------------------------------------------------------------------------
+// Refresh entries
+// ---------------------------------------------------------------------------
+
+namespace {
+
+std::vector<RoutingRefreshEntry> TwoRefreshEntries() {
+    RoutingRefreshEntry first;
+    first.destination = 0x4444;
+    first.sequence = 17;
+    first.hop_count = 2;
+    RoutingRefreshEntry second;
+    second.destination = 0x5555;
+    second.sequence = 200;
+    second.hop_count = 1;
+    return {first, second};
+}
+
+}  // namespace
+
+/**
+ * Refresh entries follow the full entries, 4 bytes each, with no count of
+ * their own: the payload size gives it.
+ */
+TEST_F(RoutingTableMessageTest, RefreshEntriesFollowTheFullEntries) {
+    auto message =
+        RoutingTableMessage::Create(dest, src, network_id, table_version,
+                                    entries, 0, 0, 0xFF, TwoRefreshEntries());
+    ASSERT_TRUE(message.has_value());
+
+    const size_t payload = RoutingTableHeader::RoutingTableFieldsSize() +
+                           3 * RoutingTableEntry::Size() +
+                           2 * RoutingRefreshEntry::Size();
+    EXPECT_EQ(payload, 7u + 33u + 8u);
+    EXPECT_EQ(message->GetTotalPayloadSize(), payload);
+
+    auto serialized = message->Serialize();
+    ASSERT_TRUE(serialized.has_value());
+    ASSERT_EQ(serialized->size(), BaseHeader::Size() + payload);
+    // payload_size of the base header counts both kinds
+    EXPECT_EQ((*serialized)[5], payload);
+    // entry_count counts the full entries only
+    EXPECT_EQ((*serialized)[9], 3);
+    const std::vector<uint8_t> tail(serialized->end() - 8, serialized->end());
+    EXPECT_EQ(tail,
+              (std::vector<uint8_t>{0x44, 0x44, 17, 2, 0x55, 0x55, 200, 1}));
+
+    // Both ways of reading a frame give the same entries
+    auto parsed = RoutingTableMessage::CreateFromSerialized(*serialized);
+    ASSERT_TRUE(parsed.has_value());
+    auto from_base =
+        RoutingTableMessage::CreateFromBaseMessage(message->ToBaseMessage());
+    ASSERT_TRUE(from_base.has_value());
+    for (const RoutingTableMessage* read : {&*parsed, &*from_base}) {
+        ASSERT_EQ(read->GetEntries().size(), 3u);
+        ASSERT_EQ(read->GetRefreshEntries().size(), 2u);
+        EXPECT_EQ(read->GetRefreshEntries()[0].destination, 0x4444);
+        EXPECT_EQ(read->GetRefreshEntries()[0].sequence, 17);
+        EXPECT_EQ(read->GetRefreshEntries()[0].hop_count, 2);
+        EXPECT_EQ(read->GetRefreshEntries()[1].destination, 0x5555);
+        EXPECT_EQ(read->GetRefreshEntries()[1].sequence, 200);
+        EXPECT_EQ(read->GetRefreshEntries()[1].hop_count, 1);
+        EXPECT_TRUE(read->Lists(0x1111));
+        EXPECT_TRUE(read->Lists(0x5555));
+        EXPECT_FALSE(read->Lists(0x6666));
+        EXPECT_EQ(read->GetHeader().GetPayloadSize(), payload);
+    }
+}
+
+TEST_F(RoutingTableMessageTest, FrameOfRefreshEntriesOnly) {
+    auto message =
+        RoutingTableMessage::Create(dest, src, network_id, table_version, {}, 0,
+                                    0, 0xFF, TwoRefreshEntries());
+    ASSERT_TRUE(message.has_value());
+    auto parsed =
+        RoutingTableMessage::CreateFromBaseMessage(message->ToBaseMessage());
+    ASSERT_TRUE(parsed.has_value());
+    EXPECT_EQ(parsed->GetEntries().size(), 0u);
+    EXPECT_EQ(parsed->GetRefreshEntries().size(), 2u);
+}
+
+/**
+ * Bytes after the full entries that are not whole refresh entries make the
+ * frame unreadable.
+ */
+TEST_F(RoutingTableMessageTest, PartOfARefreshEntryIsRefused) {
+    auto message =
+        RoutingTableMessage::Create(dest, src, network_id, table_version,
+                                    entries, 0, 0, 0xFF, TwoRefreshEntries());
+    ASSERT_TRUE(message.has_value());
+    const BaseMessage whole = message->ToBaseMessage();
+    for (size_t cut = 1; cut < RoutingRefreshEntry::Size(); ++cut) {
+        std::vector<uint8_t> payload(whole.GetPayload().begin(),
+                                     whole.GetPayload().end() - cut);
+        auto shorter =
+            BaseMessage::Create(dest, src, MessageType::ROUTE_TABLE, payload);
+        ASSERT_TRUE(shorter.has_value());
+        EXPECT_FALSE(
+            RoutingTableMessage::CreateFromBaseMessage(*shorter).has_value())
+            << cut << " bytes short";
+    }
+}
+
+TEST_F(RoutingTableMessageTest, TooManyRefreshEntriesAreRefused) {
+    std::vector<RoutingRefreshEntry> refresh(
+        RoutingTableMessage::kMaxRefreshEntries + 1);
+    EXPECT_FALSE(RoutingTableMessage::Create(dest, src, network_id,
+                                             table_version, {}, 0, 0, 0xFF,
+                                             refresh)
+                     .has_value());
+    // 22 full entries leave no room for one refresh entry
+    std::vector<RoutingTableEntry> full(RoutingTableMessage::kMaxRoutingEntries,
+                                        RoutingTableEntry(0x1000, 1, 80, 1));
+    EXPECT_FALSE(RoutingTableMessage::Create(dest, src, network_id,
+                                             table_version, full, 0, 0, 0xFF,
+                                             TwoRefreshEntries())
+                     .has_value());
 }
 
 }  // namespace test

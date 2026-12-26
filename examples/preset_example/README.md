@@ -15,12 +15,12 @@ Change `NETWORK_PRESET` in `src/main.cpp`. All nodes of a network must use the s
 
 | Preset | Meant for | Superframe | Messages per node and hour | Radio on | Max nodes |
 |---|---|---|---|---|---|
-| `BALANCED` | Mains relays with battery leaves | 68.0 s | 159 of 75 bytes | 11.0 % | 33 |
-| `BATTERY_SENSOR` | A few small readings per hour on battery | 72.0 s | 50 of 44 bytes | 8.3 % | 50 |
-| `LOW_LATENCY` | Commands and alarms in a small network | 33.5 s | 107 of 44 bytes | 17.9 % | 16 |
-| `HIGH_THROUGHPUT` | Images and files | 250.5 s | 86 of 232 bytes | 7.8 % | 12 |
-| `LONG_RANGE` | Few nodes far apart (SF12) | 724.5 s | 5 of 20 bytes | 5.8 % | 15 |
-| `LARGE_NETWORK` | Up to 50 nodes on mains or large batteries | 76.8 s | 141 of 96 bytes | 11.7 % | 50 |
+| `BALANCED` | Mains relays with battery leaves | 62.8 s | 172 of 75 bytes | 12.7 % | 33 |
+| `BATTERY_SENSOR` | A few small readings per hour on battery | 72.0 s | 50 of 44 bytes | 9.0 % | 50 |
+| `LOW_LATENCY` | Commands and alarms in a small network | 27.0 s | 133 of 44 bytes | 24.1 % | 16 |
+| `HIGH_THROUGHPUT` | Images and files | 253.0 s | 85 of 232 bytes | 7.7 % | 12 |
+| `LONG_RANGE` | Few nodes far apart (SF12) | 462.0 s | 8 of 20 bytes | 10.6 % | 15 |
+| `LARGE_NETWORK` | Up to 50 nodes on mains or large batteries | 76.8 s | 141 of 96 bytes | 12.5 % | 50 |
 
 Figures for 10 nodes, 3 hops deep. A message can wait up to one superframe at every hop. See the main README, section "Network presets", for the full table.
 

@@ -15,8 +15,8 @@ namespace test {
 
 using protocols::lora_mesh::kClockDriftPpm;
 using protocols::lora_mesh::kListenQueryMarginMs;
+using protocols::lora_mesh::kStartLimitLatencyMs;
 using protocols::lora_mesh::kSubslotStartJitterMs;
-using protocols::lora_mesh::kTxStartLatencyBudgetMs;
 using protocols::lora_mesh::ListenDetectTimeMs;
 using protocols::lora_mesh::ListenDriftAllowanceMs;
 using protocols::lora_mesh::ListenLatestStartMs;
@@ -63,10 +63,10 @@ TEST(ListenPlanTest, GuardedWindowPerSpreadingFactor) {
 TEST(ListenPlanTest, WindowCoversTheLatestStartAndItsDetection) {
     const uint32_t detect = ListenDetectTimeMs(10, kBandwidthKhz, kPreamble);
     const ListenPlan plan = ListenPlan::Guarded(900, kGuardMs, 0, detect);
-    // A sender is served at most kTxStartLatencyBudgetMs into its slot and
+    // A sender is served at most kStartLimitLatencyMs into its slot and
     // then waits one guard time
     EXPECT_EQ(ListenLatestStartMs(kGuardMs, false),
-              kGuardMs + kTxStartLatencyBudgetMs);
+              kGuardMs + kStartLimitLatencyMs);
     EXPECT_GE(plan.At(0).close_ms,
               ListenLatestStartMs(kGuardMs, false) + detect);
     // A sender that slept until its subslot is late by less
@@ -133,7 +133,7 @@ TEST(ListenPlanTest, OneWindowPerSubslotStart) {
     ASSERT_EQ(plan.Count(), 2u);
     // First start: from the slot start, late by the latency budget
     EXPECT_EQ(plan.At(0).open_ms, 0u);
-    EXPECT_EQ(plan.At(0).close_ms, 50 + kTxStartLatencyBudgetMs + kGuardMs +
+    EXPECT_EQ(plan.At(0).close_ms, 50 + kStartLimitLatencyMs + kGuardMs +
                                        detect + kListenQueryMarginMs);
     // Second start: one guard early, late by the subslot jitter
     EXPECT_EQ(plan.At(1).open_ms, 480 - kGuardMs - kListenQueryMarginMs);

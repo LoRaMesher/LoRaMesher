@@ -6,6 +6,7 @@
 #include <gtest/gtest.h>
 
 #include "types/error_codes/result.hpp"
+#include "utils/alloc_counter.hpp"
 
 namespace loramesher {
 namespace test {
@@ -272,6 +273,50 @@ TEST(ErrorInfoTest, Construction) {
     ErrorInfo info(LoraMesherErrorCode::kNoRoute, "no route to host");
     EXPECT_EQ(info.code, LoraMesherErrorCode::kNoRoute);
     EXPECT_EQ(info.message, "no route to host");
+}
+
+// ---- A code without a text ----
+
+TEST(ResultTest, AnErrorCodeAloneAllocatesNothing) {
+    AllocationCounter allocations;
+    Result result = Result::Error(LoraMesherErrorCode::kMemoryError);
+    EXPECT_FALSE(result.IsSuccess());
+    EXPECT_EQ(result.getErrorCode(), LoraMesherErrorCode::kMemoryError);
+    EXPECT_TRUE(result.HasError(LoraMesherErrorCode::kMemoryError));
+    EXPECT_FALSE(result.HasError(LoraMesherErrorCode::kTimeout));
+    EXPECT_EQ(result.GetErrorCount(), 1u);
+    Result copy = result;
+    EXPECT_FALSE(copy.IsSuccess());
+    EXPECT_EQ(allocations.Count(), 0u);
+}
+
+TEST(ResultTest, AnErrorCodeAloneReadsAsBefore) {
+    const Result result = Result::Error(LoraMesherErrorCode::kMemoryError);
+    const std::string expected = LoraMesherErrorCategory::GetInstance().message(
+        static_cast<int>(LoraMesherErrorCode::kMemoryError));
+    EXPECT_EQ(result.GetErrorMessage(), expected);
+    ASSERT_EQ(result.GetAllErrorCodes().size(), 1u);
+    EXPECT_EQ(result.GetAllErrorCodes()[0], LoraMesherErrorCode::kMemoryError);
+
+    // Further errors keep the first one first
+    Result grown = result;
+    grown.AddError(LoraMesherErrorCode::kTimeout, "late");
+    EXPECT_EQ(grown.getErrorCode(), LoraMesherErrorCode::kMemoryError);
+    EXPECT_EQ(grown.GetErrorCount(), 2u);
+    EXPECT_EQ(grown.GetErrorMessage(), expected + "\nlate");
+
+    Result merged = Result::Success();
+    merged.MergeErrors(result);
+    EXPECT_EQ(merged.getErrorCode(), LoraMesherErrorCode::kMemoryError);
+    EXPECT_EQ(merged.GetErrorMessage(), expected);
+
+    EXPECT_TRUE(Result::Error(LoraMesherErrorCode::kSuccess).IsSuccess());
+
+    // A code with its own text holds that one error only
+    const Result described(LoraMesherErrorCode::kQueueFull, "queue is full");
+    EXPECT_EQ(described.getErrorCode(), LoraMesherErrorCode::kQueueFull);
+    EXPECT_EQ(described.GetErrorCount(), 1u);
+    EXPECT_EQ(described.GetErrorMessage(), "queue is full");
 }
 
 }  // namespace test

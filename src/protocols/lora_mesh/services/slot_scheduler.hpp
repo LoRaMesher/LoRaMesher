@@ -73,6 +73,8 @@ class SlotScheduler {
         /// back after its restart (0 = none)
         uint8_t reserved_control_slot_max = 0;
         uint8_t no_received_sync_beacon_count = 0;
+        /// Sync slots of every hop layer after the manager (at least 1)
+        uint8_t sync_slots_per_layer = 1;
         /// Layout parameters of the superframe
         SlotConfig slots;
         /// Current time (ms)
@@ -88,6 +90,10 @@ class SlotScheduler {
     struct Host {
         /// All routing nodes (ordered as the routing table returns them).
         std::function<std::vector<NetworkNodeRoute>()> get_routing_nodes;
+        /// Optional: the same nodes copied into a vector the scheduler
+        /// keeps, so that a rebuild reuses its memory. When unset the
+        /// scheduler calls get_routing_nodes.
+        std::function<void(std::vector<NetworkNodeRoute>&)> copy_routing_nodes;
         /// This node's hop distance to the Network Manager (0 if NM).
         std::function<uint8_t()> get_hop_distance_to_nm;
         /// Slot duration in ms (returns a sane fallback when unavailable).
@@ -95,6 +101,9 @@ class SlotScheduler {
         /// Total NM TX time (ms) for the given control/data slot counts.
         std::function<uint32_t(uint8_t control_slots, uint8_t data_slots)>
             calculate_nm_tx_time;
+        /// Share of time on air kept for the manager's renewal answers in a
+        /// network of the given size, see RenewalDutyShare(). May be empty.
+        std::function<float(uint8_t control_slots)> renewal_duty_share;
         /// Push the new total slot count to the superframe service.
         std::function<Result(uint16_t total_slots)> notify_superframe;
     };
@@ -144,6 +153,12 @@ class SlotScheduler {
     /// a superframe with another length is heard wherever it falls. The next
     /// rebuild restores the table.
     void ListenInEverySlot(const Context& ctx);
+
+    /// Turn every SLEEP slot to RX and leave the other slots as they are,
+    /// so a node keeps its place in its network and hears what falls in
+    /// between. The next rebuild restores the table.
+    /// @return Slots that changed
+    uint16_t ListenInSleepSlots();
 
     /// Restore the SYNC_BEACON_TX slot demoted by ExpandSyncBeaconListening().
     void RestoreSyncBeaconTxSlot(const Context& ctx);
@@ -246,6 +261,14 @@ class SlotScheduler {
     /// Number of control slots allocated in the slot table.
     uint8_t GetAllocatedControlSlots() const;
 
+    /**
+     * @brief Allocate now the copy of the routing nodes a rebuild works on
+     *
+     * Called once when the node starts, so that the first rebuild takes no
+     * memory from the heap.
+     */
+    void ReserveWorkingMemory();
+
    private:
     /// Rebuild the table from the current routing nodes and @p ctx.
     Result RebuildSlotTable(const Context& ctx);
@@ -314,6 +337,12 @@ class SlotScheduler {
 
     /// Guards the slot table, its size and the allocated band sizes.
     mutable std::mutex mutex_;
+
+    /// Held for a whole rebuild: guards rebuild_nodes_. Taken before mutex_.
+    std::mutex rebuild_mutex_;
+
+    /// Routing nodes of the rebuild in progress, kept between rebuilds.
+    std::vector<NetworkNodeRoute> rebuild_nodes_;
 
     /// Fixed-size slot table, no heap allocation.
     std::array<SlotAllocation, kMaxSlots> slot_table_{};

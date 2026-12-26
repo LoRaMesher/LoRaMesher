@@ -52,6 +52,16 @@ std::optional<JoinRequestMessage> JoinRequestMessage::CreateFromSerialized(
         return std::nullopt;
     }
 
+    // The frame holds the payload its base header announces, no more than a
+    // BaseMessage carries
+    auto announced = BaseMessage::AnnouncedPayloadSize(
+        data, JoinRequestHeader::JoinRequestFieldsSize());
+    if (!announced) {
+        LOG_ERROR("Invalid length for join request message: %zu bytes",
+                  data.size());
+        return std::nullopt;
+    }
+
     utils::ByteDeserializer deserializer(data);
 
     // Deserialize the header
@@ -61,18 +71,19 @@ std::optional<JoinRequestMessage> JoinRequestMessage::CreateFromSerialized(
         return std::nullopt;
     }
 
-    // Read any additional information that might be present
-    std::vector<uint8_t> additional_info;
-    if (data.size() > kMinHeaderSize) {
-        size_t additional_size = data.size() - kMinHeaderSize;
-        additional_info.resize(additional_size);
+    // The additional information follows the join request fields, up to the
+    // announced length
+    std::vector<uint8_t> additional_info(
+        data.begin() + kMinHeaderSize,
+        data.begin() + BaseHeader::Size() + *announced);
 
-        // Copy the remaining data as additional information
-        std::copy(data.begin() + kMinHeaderSize, data.end(),
-                  additional_info.begin());
-    }
+    JoinRequestHeader sized_header(
+        header->GetDestination(), header->GetSource(),
+        header->GetRequestedSlots(), header->GetNextHop(),
+        additional_info.size(), header->GetSponsorAddress(),
+        header->GetHopCount());
 
-    return JoinRequestMessage(*header, additional_info);
+    return JoinRequestMessage(sized_header, additional_info);
 }
 
 std::optional<JoinRequestMessage> JoinRequestMessage::CreateFromBaseMessage(
@@ -153,7 +164,13 @@ BaseMessage JoinRequestMessage::ToBaseMessage() const {
         JoinRequestHeader::JoinRequestFieldsSize() + additional_info_.size();
 
     std::array<uint8_t, BaseMessage::kMaxPayloadSize> payload_buf{};
-    utils::ByteSerializer serializer(payload_buf.data(), payload_size);
+    if (payload_size > payload_buf.size()) {
+        LOG_ERROR("Join request payload too large: %zu > %zu", payload_size,
+                  payload_buf.size());
+        return BaseMessage(header_.GetDestination(), header_.GetSource(),
+                           MessageType::JOIN_REQUEST, {});
+    }
+    utils::ByteSerializer serializer(payload_buf.data(), payload_buf.size());
 
     // Serialize only the JOIN_REQUEST specific fields (not the BaseHeader part)
     serializer.WriteUint8(header_.GetRequestedSlots());
@@ -174,6 +191,12 @@ BaseMessage JoinRequestMessage::ToBaseMessage() const {
 }
 
 std::optional<std::vector<uint8_t>> JoinRequestMessage::Serialize() const {
+    if (GetTotalSize() > BaseMessage::kMaxSerializedSize) {
+        LOG_ERROR("Join request message too large: %zu > %zu", GetTotalSize(),
+                  BaseMessage::kMaxSerializedSize);
+        return std::nullopt;
+    }
+
     // Create a buffer for the serialized message
     std::vector<uint8_t> serialized(GetTotalSize());
     utils::ByteSerializer serializer(serialized);

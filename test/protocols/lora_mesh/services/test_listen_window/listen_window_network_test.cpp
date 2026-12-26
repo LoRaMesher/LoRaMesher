@@ -18,6 +18,8 @@
 
 #include "../test_integration/lora_mesh_test_fixture.hpp"
 #include "protocols/lora_mesh/services/listen_window.hpp"
+#include "security/build_options.hpp"
+#include "security/memory_security_store.hpp"
 #include "types/messages/loramesher/data_header.hpp"
 #include "types/messages/loramesher/data_message.hpp"
 
@@ -39,11 +41,19 @@ class ListenWindowNetworkTest : public LoRaMeshTestFixture {
     /// A transmitter outside the network that only the member hears
     static constexpr AddressType kGhost = 0x1F00;
     static constexpr uint8_t kSpreadingFactor = 10;
-    static constexpr uint8_t kSyncBeaconType = 0x46;
+    static constexpr uint8_t kSyncBeaconType =
+        static_cast<uint8_t>(MessageType::SYNC_BEACON);
     static constexpr size_t kTypeOffset = 4;
+
+    static constexpr security::Key128 kNetworkKey = {
+        0x10, 0x21, 0x32, 0x43, 0x54, 0x65, 0x76, 0x87,
+        0x98, 0xA9, 0xBA, 0xCB, 0xDC, 0xED, 0xFE, 0x0F};
 
     TestNode* manager_ = nullptr;
     TestNode* member_ = nullptr;
+    /// True for nodes with a network key
+    bool with_key_ = false;
+    std::vector<std::shared_ptr<security::MemorySecurityStore>> stores_;
     uint8_t next_seq_ = 100;
 
     void TearDown() override {
@@ -60,10 +70,18 @@ class ListenWindowNetworkTest : public LoRaMeshTestFixture {
 
     TestNode& Create(const char* name, AddressType address, NodeRole role,
                      bool window_on) {
-        return CreateNode(name, address, role, PinConfig(), Sf10(),
-                          [window_on](LoRaMeshProtocolConfig& config) {
-                              config.setShortListenWindow(window_on);
-                          });
+        const bool with_key = with_key_;
+        auto store = std::make_shared<security::MemorySecurityStore>();
+        stores_.push_back(store);
+        return CreateNode(
+            name, address, role, PinConfig(), Sf10(),
+            [window_on, with_key, store](LoRaMeshProtocolConfig& config) {
+                config.setShortListenWindow(window_on);
+                if (with_key) {
+                    config.setNetworkKey(kNetworkKey);
+                    config.setSecurityStore(store);
+                }
+            });
     }
 
     /// Manager and member in one network, with the ghost transmitter
@@ -367,6 +385,57 @@ TEST_F(ListenWindowNetworkTest, DataFlowsBothWaysForTenSuperframes) {
     EXPECT_EQ(member_->protocol->GetState(), ProtocolState::NORMAL_OPERATION);
 }
 
+// --- With a network key -----------------------------------------------------
+
+TEST_F(ListenWindowNetworkTest, WithANetworkKeyDataFlowsThroughTheWindows) {
+    if (!security::kAuthenticatedModeBuilt) {
+        GTEST_SKIP() << "built without authenticated mode";
+    }
+    with_key_ = true;
+    Form(/*window_on=*/true);
+    const uint16_t slot = ManagerDataSlot();
+    RunToSlot(slot, LatestGuardedCloseMs() + 20);
+    EXPECT_EQ(Radio(*member_), RadioState::kSleep)
+        << "the radio still listens to an empty slot after its window";
+
+    int sent = 0;
+    for (uint8_t i = 0; i < 10; i++) {
+        ASSERT_TRUE(
+            SendMessage(*manager_, *member_, std::vector<uint8_t>(8, 0xD0)));
+        ASSERT_TRUE(
+            SendMessage(*member_, *manager_, std::vector<uint8_t>(8, 0xD1)));
+        sent++;
+        AdvanceTime(GetSuperframeDuration(*manager_), 0, 10);
+    }
+    AdvanceTime(GetSuperframeDuration(*manager_), 0, 10);
+    EXPECT_EQ(GetReceivedMessages(*member_, kManager).size(),
+              static_cast<size_t>(sent));
+    EXPECT_EQ(GetReceivedMessages(*manager_, kMember).size(),
+              static_cast<size_t>(sent));
+    EXPECT_EQ(member_->protocol->GetState(), ProtocolState::NORMAL_OPERATION);
+}
+
+// --- The sync slots of a manager --------------------------------------------
+
+TEST_F(ListenWindowNetworkTest, ManagerListensToTheWholeSyncSlotsOfItsMembers) {
+    Form(/*window_on=*/true);
+    uint16_t slot = 0;
+    for (const auto& entry : manager_->protocol->GetSlotTable()) {
+        if (entry.type == SlotType::SYNC_BEACON_RX && entry.slot_number > 0) {
+            slot = entry.slot_number;
+        }
+    }
+    ASSERT_GT(slot, 0u) << "the manager listens in no sync slot of a member";
+    RunToSlot(slot, SlotMs() - 20);
+    EXPECT_EQ(Radio(*manager_), RadioState::kReceive)
+        << "a beacon forwarded under another manager keeps another time";
+
+    // In the control slot of its member the manager has a window
+    const uint16_t control = FirstSlotOfType(*manager_, SlotType::CONTROL_RX);
+    RunToSlot(control, SlotMs() - 20);
+    EXPECT_EQ(Radio(*manager_), RadioState::kSleep);
+}
+
 // --- A schedule that is not confirmed --------------------------------------
 
 TEST_F(ListenWindowNetworkTest, AfterAMissedBeaconTheWholeSlotIsListenedTo) {
@@ -512,11 +581,11 @@ TEST_F(ListenWindowNetworkTest, NodeJoinsBehindAMemberThatUsesWindows) {
 
 // --- A sender that is served late -------------------------------------------
 
-/// A member whose protocol task is held until 150 ms into its own control
+/// A member whose protocol task is held until 200 ms into its own control
 /// slot, later than the latest start its receivers wait for
 class LateSenderTest : public ListenWindowNetworkTest {
    protected:
-    static constexpr uint32_t kServedAtMs = 150;
+    static constexpr uint32_t kServedAtMs = 200;
 
     /// Pause() waits for the protocol task to park, so it runs on a helper
     /// thread while this thread advances virtual time
@@ -586,7 +655,7 @@ class LateSenderTest : public ListenWindowNetworkTest {
 
 TEST_F(LateSenderTest, FrameServedLateIsKeptForTheNextSlot) {
     Form(/*window_on=*/true);
-    ASSERT_GT(kServedAtMs, protocols::lora_mesh::kTxStartLatencyBudgetMs);
+    ASSERT_GT(kServedAtMs, LatestStartMs());
     size_t sent_in_next_slot = 0;
     EXPECT_EQ(FramesOfALateControlSlot(sent_in_next_slot), 0u)
         << "a frame started after the listen window of its receivers";

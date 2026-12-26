@@ -216,6 +216,12 @@ struct ResumeSnapshot {
     std::vector<SeenMessage> seen_messages;
     /// Reliable messages and group windows still open
     std::vector<PendingReliable> pending_reliable;
+    /// State of the authenticated mode: empty with the mode off, otherwise
+    /// kSecurityStateSize bytes
+    std::vector<uint8_t> security;
+
+    /// Size of the state of the authenticated mode, in bytes
+    static constexpr size_t kSecurityStateSize = 39;
 };
 
 }  // namespace storage

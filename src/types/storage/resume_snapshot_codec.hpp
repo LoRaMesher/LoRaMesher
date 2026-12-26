@@ -56,13 +56,16 @@ namespace storage {
  * | P x var | Open reliable messages, see below                      |
  * | 4       | CRC-32 of all previous bytes                           |
  *
- * Each route is a 22-byte record: destination (2), next hop (2), hop count,
+ * Each route is a record of up to 23 bytes: destination (2), next hop (2), hop count,
  * link quality, data slots, capabilities, advertised control slot, reception
- * quality (1 each), advertised next hop (2), local control slot (1), flags
- * (1), last seen (4), last updated (4). Flag bits 0-1 hold the network
- * manager and active flags. Bit 2 appends the link statistics (33 bytes) and
- * bit 3 the path round-trip time (8 bytes); both are omitted while they hold
- * their initial values.
+ * quality (1 each), advertised next hop (2), sequence of the destination
+ * (1), local control slot (1), last seen (4), last updated (4), with the
+ * flags (1) after the destination. Flag bits 0-1 hold the network manager
+ * and active flags. Bit 2 appends the link statistics (33 bytes) and bit 3
+ * the path round-trip time (8 bytes); both are omitted while they hold
+ * their initial values. Bit 4 says that the sequence was heard and bit 5
+ * that an entry repeated it. Bit 6 marks a destination that is its own
+ * next hop, and the next hop (2) is then left out.
  *
  * Each open reliable message is a 29-byte record followed by its payload:
  * destination (2), sequence (1), flags (1), retries left, retries allowed,
@@ -77,8 +80,11 @@ class ResumeSnapshotCodec {
    public:
     /// Magic "LMR1" read as a little-endian 32-bit value
     static constexpr uint32_t kMagic = 0x31524D4C;
-    static constexpr uint8_t kFormatVersion = 6;
-    static constexpr size_t kRouteSize = 22;
+    static constexpr uint8_t kFormatVersion = 8;
+    /// Version of a snapshot that ends with the state of the authenticated
+    /// mode (ResumeSnapshot::kSecurityStateSize bytes before the CRC)
+    static constexpr uint8_t kFormatVersionAuthenticated = 9;
+    static constexpr size_t kRouteSize = 23;
     static constexpr size_t kLinkStatsSize = 33;
     static constexpr size_t kPathRttSize = 8;
     static constexpr size_t kSequenceStreamSize = 3;
@@ -112,9 +118,12 @@ class ResumeSnapshotCodec {
      *
      * @param network_nodes Nodes the routing table can hold
      * @param superframe_slots Slots of the superframe the member follows
+     * @param authenticated The snapshot ends with the state of the
+     *        authenticated mode
      * @return Size in bytes
      */
-    static size_t WorstCaseSize(size_t network_nodes, size_t superframe_slots);
+    static size_t WorstCaseSize(size_t network_nodes, size_t superframe_slots,
+                                bool authenticated = false);
 
     /**
      * @brief Encode a snapshot

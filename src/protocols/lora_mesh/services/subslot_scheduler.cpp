@@ -83,6 +83,7 @@ SubslotTiming SubslotScheduler::ComputeTiming(uint32_t slot_duration_ms,
     }
     timing.tx_window_ms = tx_window;
     timing.subslot_duration_ms = subslot_duration;
+    timing.subslot_count = effective_subslots;
 
     // A message longer than the TX window cannot use every subslot: keep the
     // leading ones in which it ends, with the processing margin, inside the
@@ -126,6 +127,14 @@ SubslotTiming SubslotScheduler::ComputeTiming(uint32_t slot_duration_ms,
               timing.tx_start_offset_ms, timing.tx_window_ms);
 
     return timing;
+}
+
+uint8_t SubslotScheduler::SubslotsThatFit(uint32_t slot_duration_ms,
+                                          const SubslotConfig& config,
+                                          uint32_t toa_ms) {
+    const SubslotTiming timing =
+        ComputeTiming(slot_duration_ms, config, 0, toa_ms);
+    return timing.is_valid ? timing.subslot_count : 1;
 }
 
 Result SubslotScheduler::ValidateConfig(uint32_t slot_duration_ms,

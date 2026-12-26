@@ -84,7 +84,7 @@ BaseMessage SlotAllocationMessage::ToBaseMessage() const {
                            {});
     }
 
-    return base_message.value();
+    return *base_message;
 }
 
 std::optional<std::vector<uint8_t>> SlotAllocationMessage::Serialize() const {

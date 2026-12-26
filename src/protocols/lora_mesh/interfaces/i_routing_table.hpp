@@ -15,6 +15,7 @@
 #include "types/messages/loramesher/routing_table_entry.hpp"
 #include "types/protocols/lora_mesh/network_node_route.hpp"
 #include "utils/compat/span.hpp"
+#include "utils/routing_log.hpp"
 
 namespace loramesher {
 namespace protocols {
@@ -165,6 +166,19 @@ class IRoutingTable {
     GetNodesCopy() const = 0;
 
     /**
+     * @brief Copy all network nodes into a vector the caller keeps
+     *
+     * A caller that passes the same vector every time pays for its memory
+     * once: the copy reuses the capacity the vector already has.
+     *
+     * @param out Receives the nodes, its previous content is replaced
+     */
+    virtual void CopyNodesInto(
+        std::vector<types::protocols::lora_mesh::NetworkNodeRoute>& out) const {
+        out = GetNodesCopy();
+    }
+
+    /**
      * @brief Get the number of nodes in the routing table
      * 
      * @return size_t Number of nodes
@@ -198,6 +212,99 @@ class IRoutingTable {
      */
     virtual std::vector<RoutingTableEntry> GetNextBroadcastSlice(
         AddressType exclude_address, size_t max_entries) = 0;
+
+    /// Entries of one routing frame
+    struct BroadcastFrame {
+        std::vector<RoutingTableEntry> entries;    ///< Full entries
+        std::vector<RoutingRefreshEntry> refresh;  ///< Refresh entries
+    };
+
+    /**
+     * @brief Get the entries of the next routing frame
+     *
+     * Takes the destinations GetNextBroadcastSlice() would return. A
+     * destination whose full entry was sent before and has not changed
+     * since goes as a refresh entry, at most kRefreshEntriesPerFullEntry
+     * times in a row. The bytes this saves carry the destinations that
+     * follow in the rotation. The rotation and the record of what was sent
+     * move on only when NotifyLocalRoutingBroadcast() reports the frame
+     * sent.
+     *
+     * @param exclude_address Address to exclude (typically own address)
+     * @param max_entries Full entries that fit in the frame
+     * @param entry_bytes Bytes of the frame that can hold entries
+     * @return BroadcastFrame Full and refresh entries of the frame
+     */
+    virtual BroadcastFrame GetNextBroadcastFrame(AddressType exclude_address,
+                                                 size_t max_entries,
+                                                 size_t entry_bytes) = 0;
+
+    /**
+     * @brief GetNextBroadcastFrame() into a frame the caller keeps
+     *
+     * A caller that keeps @p frame between calls builds its frames without
+     * an allocation once the vectors of the frame have their capacity.
+     *
+     * @param frame Receives the frame, its previous content is replaced
+     */
+    virtual void FillNextBroadcastFrame(AddressType exclude_address,
+                                        size_t max_entries, size_t entry_bytes,
+                                        BroadcastFrame& frame) {
+        frame =
+            GetNextBroadcastFrame(exclude_address, max_entries, entry_bytes);
+    }
+
+    /// Refresh entries a destination is sent as between two full entries
+    static constexpr uint8_t kRefreshEntriesPerFullEntry = 3;
+
+    /// Sequence of the sender of a routing table message when the message
+    /// was built without one: its entries then refresh routes whatever
+    /// their sequence
+    static constexpr int kNoSourceSequence = -1;
+
+    /**
+     * @brief GetNextBroadcastSlice() into a vector the caller keeps
+     *
+     * Gives the same entries and moves the cursor the same way. A caller
+     * that passes the same vector every time pays for its memory once.
+     *
+     * @param exclude_address Address to exclude (typically own address)
+     * @param max_entries Maximum entries to return in this slice
+     * @param out Receives the slice, its previous content is replaced
+     */
+    virtual void FillNextBroadcastSlice(AddressType exclude_address,
+                                        size_t max_entries,
+                                        std::vector<RoutingTableEntry>& out) {
+        out = GetNextBroadcastSlice(exclude_address, max_entries);
+    }
+
+    /**
+     * @brief Mark one node as the network manager and every other as not
+     *
+     * Has the effect of UpdateNode() on every node of the table with its
+     * own capabilities and data slots, the manager flag set for
+     * @p manager_address only, and @p current_time.
+     *
+     * @param manager_address Address of the network manager
+     * @param current_time Current time (ms)
+     */
+    virtual void SetNetworkManagerFlag(AddressType manager_address,
+                                       uint32_t current_time) {
+        for (const auto& node : GetNodesCopy()) {
+            UpdateNode(node.routing_entry.destination,
+                       node.routing_entry.destination == manager_address,
+                       node.GetAllocatedDataSlots(),
+                       node.routing_entry.capabilities, current_time);
+        }
+    }
+
+    /**
+     * @brief Allocate now the working memory the table uses later
+     *
+     * Called once when the node starts, so that the first use of a buffer
+     * of the table does not take memory from the heap while the node runs.
+     */
+    virtual void ReserveWorkingMemory() {}
 
     /**
      * @brief Calculate link quality for a specific node
@@ -253,6 +360,26 @@ class IRoutingTable {
      * @param enable Whether to include the extra fields
      */
     virtual void SetLogRoutingCapabilities(bool enable) { (void)enable; }
+
+    /**
+     * @brief Write the table to the log as RT_TABLE lines when one is due
+     *
+     * A dump is due when a destination was added or removed, or the next
+     * hop, hop count or active state of a route changed since the last dump,
+     * or when @p interval_ms passed since it. The first call always writes.
+     * Writing can take tens of milliseconds on a serial port, so the caller
+     * picks a moment when nothing is waiting to be transmitted. Default
+     * implementation is a no-op.
+     *
+     * @param now_ms Current time
+     * @param interval_ms Longest time between two dumps, 0 for changes only
+     * @return size_t Number of lines written
+     */
+    virtual size_t LogTableIfDue(uint32_t now_ms, uint32_t interval_ms) {
+        (void)now_ms;
+        (void)interval_ms;
+        return 0;
+    }
 
     /**
      * @brief Set the route update callback
@@ -385,6 +512,13 @@ class IRoutingTable {
      * @param source_allocated_data_slots Number of allocated data slots for source node
      * @param remote_absent_threshold Consecutive sliced broadcasts that may
      *        omit our entry before the direct link is treated as unidirectional
+     * @param refresh Refresh entries of the message
+     * @param source_sequence Table version of the message, which is the
+     *        sequence of its sender, or kNoSourceSequence
+     * @param verdicts When not empty, receives what was done with each entry,
+     *        in the order of @p entries. An entry beyond its size is not
+     *        reported. Every verdict stays kNotEvaluated when the sender is
+     *        not an active direct neighbour.
      * @return bool True if any routes were updated
      */
     virtual bool ProcessRoutingTableMessage(
@@ -392,7 +526,10 @@ class IRoutingTable {
         uint32_t reception_timestamp, uint8_t local_link_quality,
         uint8_t max_hops, uint8_t source_capabilities = 0,
         uint8_t source_allocated_data_slots = 0, float rssi = 0.0f,
-        float snr = 0.0f, uint8_t remote_absent_threshold = 1) = 0;
+        float snr = 0.0f, uint8_t remote_absent_threshold = 1,
+        std::span<const RoutingRefreshEntry> refresh = {},
+        int source_sequence = kNoSourceSequence,
+        std::span<utils::RouteVerdict> verdicts = {}) = 0;
 };
 
 /**

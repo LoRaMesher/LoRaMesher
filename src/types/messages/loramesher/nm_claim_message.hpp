@@ -82,11 +82,26 @@ class NMClaimMessage : public IConvertibleToBaseMessage {
                       data.size(), kMinSize);
             return std::nullopt;
         }
-        utils::ByteDeserializer deserializer(data);
-        auto header = NMClaimHeader::Deserialize(deserializer);
-        if (!header)
+        if (!BaseMessage::AnnouncedPayloadSize(
+                data, NMClaimHeader::NMClaimFieldsSize())) {
+            LOG_ERROR("Invalid length for NMClaimMessage: %zu bytes",
+                      data.size());
             return std::nullopt;
-        return NMClaimMessage(*header);
+        }
+        utils::ByteDeserializer deserializer(data);
+        auto parsed = NMClaimHeader::Deserialize(deserializer);
+        if (!parsed)
+            return std::nullopt;
+        if (parsed->GetType() != MessageType::NM_CLAIM) {
+            LOG_ERROR("Invalid message type for NMClaimMessage: %d",
+                      static_cast<int>(parsed->GetType()));
+            return std::nullopt;
+        }
+        NMClaimHeader header(parsed->GetDestination(), parsed->GetSource(),
+                             parsed->GetPriority(),
+                             parsed->GetNetworkNodeCount(),
+                             parsed->GetNetworkId());
+        return NMClaimMessage(header);
     }
 
     uint8_t GetPriority() const { return header_.GetPriority(); }
@@ -104,9 +119,8 @@ class NMClaimMessage : public IConvertibleToBaseMessage {
     size_t GetTotalSize() const { return header_.GetSize(); }
 
     BaseMessage ToBaseMessage() const override {
-        size_t payload_size = NMClaimHeader::NMClaimFieldsSize();
-        std::array<uint8_t, BaseMessage::kMaxPayloadSize> buf{};
-        utils::ByteSerializer serializer(buf.data(), payload_size);
+        std::array<uint8_t, NMClaimHeader::NMClaimFieldsSize()> buf{};
+        utils::ByteSerializer serializer(buf.data(), buf.size());
         serializer.WriteUint8(header_.GetPriority());
         serializer.WriteUint8(header_.GetNetworkNodeCount());
         serializer.WriteUint16(header_.GetNetworkId());
