@@ -390,6 +390,41 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   superframes later. Code that sends right after joining, before the first
   routing update, now gets the error and has to retry: check
   `IsReadyToSend(destination)` first (#221).
+- **The library no longer throws.** It compiles with `-fno-exceptions`, the
+  default of ESP-IDF, and reports every error through a return value in
+  every build. What changes for code that relied on an exception:
+  - `LoraMesher::Builder::Build()` returns `nullptr` for an invalid
+    configuration and writes the reasons to the log as an error. It threw
+    `std::invalid_argument`. Test the pointer before use. The new
+    `Builder::Validate()` returns the reasons as a `Result`.
+  - The setters of `RadioConfig` (`setFrequency`, `setSpreadingFactor`,
+    `setBandwidth`, `setCodingRate`, `setPower`, `setCurrentLimit`,
+    `setTcxoVoltage`), of `PinConfig` (`setNss`, `setReset`, `setDio0`,
+    `setDio1`) and of `Config` (`setPinConfig`, `setRadioConfig`,
+    `setProtocolConfig`, `setSleepDuration`) store the value they are given.
+    They threw `std::invalid_argument` for a value out of range and kept the
+    old value. `IsValid()` and `Validate()` report the value, and `Build()`
+    refuses the configuration. The signatures are unchanged.
+  - The `RadioConfig` constructor stores its arguments. It threw for a value
+    out of range. `NetworkPresetConfig::Create()` with a spreading factor
+    above 12 returns a configuration whose `Validate()` names the error. It
+    threw.
+  - `RadioConfig::IsValid()` and `Validate()` also check the current limit
+    (0 for auto, or 45 to 240 mA) and the TCXO voltage (0.0 to 3.3 V), which
+    only the setters checked.
+  - `HardwareManager::Initialize()` returns `kInvalidParameter` for radio
+    settings out of range, and the time on air helpers of
+    `utils/lora_airtime.hpp` return 0 for a spreading factor outside 5 to 12,
+    so a value that a setter stored never reaches the radio or a shift.
+  - `ProtocolConfig::getLoRaMeshConfig()` returns a default LoRaMesh
+    configuration when the active configuration is of another protocol. It
+    threw `std::bad_cast`. The new `tryGetLoRaMeshConfig()` returns a pointer
+    that is null in that case.
+  - Radio operations a module does not offer return `kNotImplemented`, or
+    zero from a getter, and write an error line. They threw
+    `std::runtime_error`.
+  - `FileLogHandler` (host builds) leaves `IsOpen()` false when the file
+    cannot be opened. Its constructor threw `std::runtime_error`.
 
 These changes keep the frame formats and still need every node of a network
 on the same version to work as described:

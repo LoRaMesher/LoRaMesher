@@ -403,8 +403,17 @@ TEST(NetworkPresetTest, KeepsTheRadioSettingsOfTheBoard) {
 }
 
 TEST(NetworkPresetTest, RejectsSpreadingFactorsOutsideTheRange) {
-    EXPECT_THROW(NetworkPresetConfig::Create(NetworkPreset::BALANCED, 13),
-                 std::invalid_argument);
+    const NetworkPresetConfig sf13 =
+        NetworkPresetConfig::Create(NetworkPreset::BALANCED, 13);
+    EXPECT_EQ(sf13.Validate(), "Invalid spreading factor. ");
+
+    // The figures of a configuration out of range are computed without
+    // undefined behaviour, whatever they say
+    const NetworkPresetConfig sf200 =
+        NetworkPresetConfig::Create(NetworkPreset::LONG_RANGE, 200);
+    EXPECT_EQ(sf200.Validate(), "Invalid spreading factor. ");
+    const NetworkFigures figures = sf200.Estimate(5, 2, 3);
+    EXPECT_EQ(figures.node_count, 5);
 
     const NetworkPresetConfig sf6 =
         NetworkPresetConfig::Create(NetworkPreset::BALANCED, 6);

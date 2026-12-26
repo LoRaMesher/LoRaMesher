@@ -93,6 +93,25 @@ which provides `setup()`/`loop()` (the root project has no sketch of its own). I
 only when the library and that example compile and every symbol resolves, and catches
 errors in Arduino/RadioLib-specific code paths.
 
+### Build without C++ exceptions
+
+The library has no `throw`, `try` or `catch` of its own and must keep compiling with
+`-fno-exceptions`, the default of ESP-IDF. Report an error with a `Result`, an empty
+`std::optional` or a null pointer. The one guarded exception is the logger, which
+shields itself from a throwing log handler under `#if LORAMESHER_HAS_EXCEPTIONS`.
+
+```bash
+pio run -e esp32_no_exceptions                                # library and simple example, ESP32
+LM_ENV=test_native_no_exceptions scripts/lmtest.sh fast       # host suites built without exceptions
+```
+
+In that host environment the mock RTOS cannot unwind a deleted task out of `delay()`:
+`delay()` returns at once and the task function ends at its next
+`ShouldStopOrPause()` test. A test task that sleeps in `delay()` must test it after
+the call. Do not use `EXPECT_NO_THROW` or `EXPECT_THROW` for library calls: both
+expand to `try` and do not compile there, and the library does not throw. A test
+of a test double that needs `try` goes inside `#if LORAMESHER_HAS_EXCEPTIONS`.
+
 ### CMake (Desktop Testing)
 ```bash
 mkdir build && cd build

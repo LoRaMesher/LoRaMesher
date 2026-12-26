@@ -14,6 +14,18 @@
 
 // #define DEBUG  // Uncomment to enable debug functionality
 
+// 1 when the compiler has C++ exceptions enabled, 0 when the build uses
+// -fno-exceptions. The library never throws. It only uses this to guard the
+// one place that shields itself from a throwing application callback, and the
+// host test doubles.
+#ifndef LORAMESHER_HAS_EXCEPTIONS
+#if defined(__cpp_exceptions) || defined(__EXCEPTIONS)
+#define LORAMESHER_HAS_EXCEPTIONS 1
+#else
+#define LORAMESHER_HAS_EXCEPTIONS 0
+#endif
+#endif
+
 // Lowest log level compiled into the library:
 // 0=DEBUG, 1=INFO, 2=WARNING, 3=ERROR, 4=NO_LOG.
 // Set it as a build flag (-DLORAMESHER_LOG_LEVEL=1) so that every source file

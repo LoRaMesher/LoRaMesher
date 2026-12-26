@@ -297,7 +297,8 @@ class RadioLibRadio : public IRadio {
      */
     Result setState(RadioState state) override;
 
-    /* Unused functions */
+    /* Operations of the module interface that RadioLibRadio does not offer.
+     * A Result operation returns kNotImplemented, getPacketLength returns 0. */
 
     /**
      * @brief Sets the callback function for packet reception
@@ -309,26 +310,21 @@ class RadioLibRadio : public IRadio {
     Result setActionReceive(void (*callback)(void)) override {
         // Prevent unused parameter warnings
         (void)callback;
-        throw std::runtime_error(
-            "setActionReceive not supported in RadioLibRadio");
+        return Result::Error(LoraMesherErrorCode::kNotImplemented);
     }
 
-    uint8_t getPacketLength() override {
-        throw std::runtime_error(
-            "getPacketLength not supported in RadioLibRadio");
-    }
+    uint8_t getPacketLength() override { return 0; }
 
     Result readData(uint8_t* data, size_t len) override {
         // Prevent unused parameter warnings
         (void)data;
         (void)len;
 
-        throw std::runtime_error("readData not supported in RadioLibRadio");
+        return Result::Error(LoraMesherErrorCode::kNotImplemented);
     }
 
     Result ClearActionReceive() override {
-        throw std::runtime_error(
-            "ClearActionReceive not supported in RadioLibRadio");
+        return Result::Error(LoraMesherErrorCode::kNotImplemented);
     }
 
     void SetLocalAddress(AddressType address) override {

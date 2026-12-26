@@ -1189,23 +1189,22 @@ class LoRaMeshTestFixture : public ::testing::Test {
         // Create unique log filename
         std::string log_filename = log_directory_ + "/" + test_name + ".log";
 
-        try {
-            // Create file log handler
-            auto handler =
-                std::make_unique<FileLogHandler>(log_filename, false, true);
-            file_log_handler_ = handler.get();
-
-            // Set the file handler as the active logger
-            LOG.SetHandler(std::move(handler));
-
-            // Log test start
-            LOG_INFO("=== Test Started: %s ===", test_name.c_str());
-
-        } catch (const std::exception& e) {
+        // Create file log handler
+        auto handler =
+            std::make_unique<FileLogHandler>(log_filename, false, true);
+        if (!handler->IsOpen()) {
             // If file logging fails, continue with console logging
-            std::cerr << "Warning: Could not set up file logging: " << e.what()
-                      << std::endl;
+            std::cerr << "Warning: Could not set up file logging: "
+                      << log_filename << std::endl;
+            return;
         }
+        file_log_handler_ = handler.get();
+
+        // Set the file handler as the active logger
+        LOG.SetHandler(std::move(handler));
+
+        // Log test start
+        LOG_INFO("=== Test Started: %s ===", test_name.c_str());
     }
 
     /**

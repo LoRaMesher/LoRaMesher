@@ -10,6 +10,7 @@
 #include <chrono>
 #include <cmath>
 #include <cstdint>
+#include <cstdio>
 #include <cstdlib>
 #include <functional>
 #include <iostream>
@@ -19,6 +20,7 @@
 #include <optional>
 #include <queue>
 #include <random>
+#include <stdexcept>
 #include <string>
 #include <vector>
 
@@ -30,6 +32,21 @@
 #include "types/radio/radio_state.hpp"
 
 // Forward declaration for RadioLibRadio
+/**
+ * @brief Ends the test program on a misuse of the test tools
+ *
+ * Throws std::runtime_error when exceptions are enabled, so GoogleTest reports
+ * the case. Without exceptions it prints the message and aborts.
+ */
+[[noreturn]] inline void FailTestProgram(const char* message) {
+#if defined(__cpp_exceptions)
+    throw std::runtime_error(message);
+#else
+    std::fprintf(stderr, "%s\n", message);
+    std::abort();
+#endif
+}
+
 namespace loramesher {
 namespace radio {
 class RadioLibRadio;
@@ -1265,7 +1282,7 @@ class VirtualTimeController {
                 return static_cast<uint32_t>(rtos_mock->getVirtualTime());
             });
         } else {
-            throw std::runtime_error("RTOS is not an RTOSMock instance");
+            FailTestProgram("RTOS is not an RTOSMock instance");
         }
 #endif  // LORAMESHER_BUILD_NATIVE
     }
@@ -1292,7 +1309,7 @@ class VirtualTimeController {
      */
     static uint32_t GetCurrentTime() {
         if (!instance_) {
-            throw std::runtime_error("VirtualTimeController not initialized");
+            FailTestProgram("VirtualTimeController not initialized");
         }
         return instance_->current_time_;
     }
@@ -1312,7 +1329,7 @@ class VirtualTimeController {
         os::RTOSMock* rtos_mock = dynamic_cast<os::RTOSMock*>(&GetRTOS());
 
         if (!rtos_mock) {
-            throw std::runtime_error("RTOS is not an RTOSMock instance");
+            FailTestProgram("RTOS is not an RTOSMock instance");
         }
         rtos_mock->advanceTime(time_ms, &network_events_);
 #else

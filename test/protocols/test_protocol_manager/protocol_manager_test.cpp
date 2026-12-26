@@ -311,17 +311,15 @@ TEST_F(ProtocolManagerTest, ConfigureProtocolUnknownTypeReturnsError) {
 
 TEST_F(ProtocolManagerTest, ConfigureProtocolWrongConfigTypeReturnsError) {
     // Create a LoraMesh protocol, then try to configure it with a configuration
-    // of another type. getLoRaMeshConfig() will throw std::bad_cast, which
-    // ConfigureProtocol catches and returns kInvalidParameter.
+    // of another type. tryGetLoRaMeshConfig() gives nullptr and
+    // ConfigureProtocol returns kInvalidParameter.
     manager_->CreateProtocol(ProtocolType::kLoraMesh, hardware_manager_,
                              kNodeAddress);
 
     // Pass a ProtocolConfig of the custom type but call ConfigureProtocol with
-    // kLoraMesh type so it tries to cast to LoRaMeshConfig and throws bad_cast.
+    // kLoraMesh type so it asks for a LoRaMeshConfig that is not there.
     ProtocolConfig mismatch_cfg(std::make_unique<CustomProtocolConfig>());
 
-    // ConfigureProtocol(kLoraMesh, ...) will call config.getLoRaMeshConfig()
-    // which throws std::bad_cast because the inner config is not LoRaMesh.
     Result result =
         manager_->ConfigureProtocol(ProtocolType::kLoraMesh, mismatch_cfg);
     EXPECT_FALSE(result);

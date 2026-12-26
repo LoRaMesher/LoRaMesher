@@ -1035,17 +1035,27 @@ class LoraMesher::Builder {
     }
 
     /**
+     * @brief Check the configuration collected so far
+     *
+     * @return Result Success, or kInvalidParameter with a message that names
+     *         each value that is out of range
+     */
+    [[nodiscard]] Result Validate() const { return config_.Check(); }
+
+    /**
      * @brief Build the LoraMesher instance
      *
-     * An invalid configuration gives no instance: the reasons are written
-     * to the log as an error. The caller must test the pointer before use.
+     * An invalid configuration gives no instance: the reasons are written to
+     * the log as an error and Validate() returns them. The caller must test
+     * the pointer before use.
      *
      * @return std::unique_ptr<LoraMesher> The created instance, or nullptr
      *         when the configuration is invalid or memory ran out
      */
     [[nodiscard]] std::unique_ptr<LoraMesher> Build() {
-        if (!config_.IsValid()) {
-            LOG_ERROR("Invalid configuration: %s", config_.Validate().c_str());
+        const Result check = Validate();
+        if (!check) {
+            LOG_ERROR("%s", check.GetErrorMessage().c_str());
             return nullptr;
         }
         return std::unique_ptr<LoraMesher>(new (std::nothrow)

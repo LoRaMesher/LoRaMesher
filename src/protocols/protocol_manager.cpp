@@ -85,17 +85,17 @@ std::shared_ptr<Protocol> ProtocolManager::CreateProtocolWithConfig(
             }
 
             // Apply specific configuration
-            try {
-                const auto& lora_config = config.getLoRaMeshConfig();
-                Result config_result = lora_mesh->Configure(lora_config);
-                if (!config_result) {
-                    LOG_ERROR("Failed to configure LoRaMesh protocol: %s",
-                              config_result.GetErrorMessage().c_str());
-                    last_error_ = config_result;
-                    return nullptr;
-                }
-            } catch (const std::bad_cast& e) {
+            const LoRaMeshProtocolConfig* lora_config =
+                config.tryGetLoRaMeshConfig();
+            if (lora_config == nullptr) {
                 LOG_ERROR("Invalid configuration type for LoRaMesh protocol");
+                return nullptr;
+            }
+            Result config_result = lora_mesh->Configure(*lora_config);
+            if (!config_result) {
+                LOG_ERROR("Failed to configure LoRaMesh protocol: %s",
+                          config_result.GetErrorMessage().c_str());
+                last_error_ = config_result;
                 return nullptr;
             }
             break;
@@ -138,14 +138,14 @@ Result ProtocolManager::ConfigureProtocol(ProtocolType type,
             }
 
             // Apply LoRaMesh configuration
-            try {
-                const auto& lora_config = config.getLoRaMeshConfig();
-                return lora_mesh->Configure(lora_config);
-            } catch (const std::bad_cast& e) {
+            const LoRaMeshProtocolConfig* lora_config =
+                config.tryGetLoRaMeshConfig();
+            if (lora_config == nullptr) {
                 return Result(
                     LoraMesherErrorCode::kInvalidParameter,
                     "Invalid configuration type for LoRaMesh protocol");
             }
+            return lora_mesh->Configure(*lora_config);
         }
 
             // case ProtocolType::kCustomProtocol:

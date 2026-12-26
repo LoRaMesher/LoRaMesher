@@ -468,8 +468,7 @@ namespace {
 void SleepyTask(void* param) {
     auto* started = static_cast<std::atomic<bool>*>(param);
     started->store(true);
-    while (true) {
-        GetRTOS().ShouldStopOrPause();
+    while (!GetRTOS().ShouldStopOrPause()) {
         GetRTOS().delay(1000);
     }
 }
@@ -1026,7 +1025,11 @@ TEST_F(RTOSMockTimeTest, ForceKillSleepingTask) {
         [](void* param) {
             auto state = *static_cast<std::shared_ptr<SharedState>*>(param);
 
+#if LORAMESHER_HAS_EXCEPTIONS
             try {
+#else
+            {
+#endif
                 // Record start time and set started flag
                 state->startTime = GetRTOS().getTickCount();
                 state->taskStarted = true;
@@ -1037,11 +1040,21 @@ TEST_F(RTOSMockTimeTest, ForceKillSleepingTask) {
                 // Sleep for a very long time - this should be interrupted by task deletion
                 GetRTOS().delay(100000);  // 100 seconds
 
+                // Without exceptions an interrupted delay returns to its
+                // caller, which ends here
+                if (GetRTOS().ShouldStopOrPause()) {
+                    return;
+                }
+
                 // This should not be reached if task is killed
                 state->taskCompleted = true;
+#if LORAMESHER_HAS_EXCEPTIONS
             } catch (...) {
                 // Task was forcefully terminated, this is expected
             }
+#else
+            }
+#endif
         },
         "ForceKillTask", 2048, taskParam, 1, &task));
 
@@ -1114,7 +1127,7 @@ TEST_F(RTOSMockTimeTest, WaitForTasksReblocksAfterQueueDataArrives) {
                 os::QueueResult::kOk)
                 s->second->received = v;
             // Keep task alive so TearDown can DeleteTask cleanly
-            while (true)
+            while (!GetRTOS().ShouldStopOrPause())
                 GetRTOS().delay(100000);
         },
         "Receiver", 2048, p, 1, &task);

@@ -420,7 +420,7 @@ TEST_F(LoraMeshProtocolCoverageTest,
 TEST_F(LoraMeshProtocolCoverageTest,
        SetNodeCapabilitiesNullServiceDoesNotCrash) {
     auto protocol = std::make_unique<protocols::LoRaMeshProtocol>();
-    EXPECT_NO_THROW(protocol->SetNodeCapabilities(0xFF));
+    protocol->SetNodeCapabilities(0xFF);
 }
 
 // ---------------------------------------------------------------------------
@@ -510,12 +510,12 @@ TEST_F(LoraMeshProtocolCoverageTest, StartedProtocolStateAccessors) {
     auto protocol = CreateStarted();
 
     // State accessors must not crash
-    EXPECT_NO_THROW({
+    {
         (void)protocol->GetState();
         (void)protocol->GetCurrentSlot();
         (void)protocol->GetNetworkManager();
         (void)protocol->GetNetworkNodes();
-    });
+    }
 
     protocol->Stop();
 }
@@ -751,12 +751,12 @@ TEST_F(LoraMeshProtocolCoverageTest, PauseAndResumeRunningProtocol) {
 TEST_F(LoraMeshProtocolCoverageTest, QueueSizesOnFreshNode) {
     auto protocol = CreateStarted();
 
-    EXPECT_NO_THROW({
+    {
         (void)protocol->GetDataSlotsPerSuperframe();
         (void)protocol->GetTxQueueSize();
         (void)protocol->GetRxQueueSize();
         (void)protocol->GetTimeUntilNextDataSlot(0);
-    });
+    }
 
     protocol->Stop();
 }

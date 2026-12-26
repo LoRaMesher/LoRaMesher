@@ -72,6 +72,18 @@ summary, see [CHANGELOG.md](CHANGELOG.md).
 - An application `IStateStore` can override `Capacity()` to report its size.
   With deep sleep enabled, `Configure` then warns when the configured limits
   allow a saved state that does not fit. The default reports no limit.
+- The library no longer throws. `Builder::Build()` returns `nullptr` for an
+  invalid configuration (it threw `std::invalid_argument`), so test the
+  pointer: `if (!mesher) { /* the log names the reason */ }`.
+  `Builder::Validate()` returns the reason as a `Result` without building.
+  Remove `try` and `catch` blocks around configuration setters: a setter
+  stores the value, and `IsValid()`, `Validate()` or `Build()` report a value
+  out of range. A setter used to keep the old value when it refused the new
+  one, so code that probed a value with a setter now has to call `IsValid()`
+  after it. `ProtocolConfig::getLoRaMeshConfig()` no longer throws
+  `std::bad_cast`, use `tryGetLoRaMeshConfig()` to test the type. The library
+  builds with `-fno-exceptions`, see the README section "Building without
+  C++ exceptions".
 - The upgrade window also covers the reliable prefix: a 2.0.0 node misreads
   a 3.0.0 reliable message, as it misreads the beacon.
 

@@ -25,6 +25,14 @@ Result HardwareManager::Initialize() {
         return Result::Success();
     }
 
+    // The radio settings are stored as given, so they are checked here,
+    // before any of them reaches the radio module.
+    if (!radio_config_.IsValid()) {
+        return Result(
+            LoraMesherErrorCode::kInvalidParameter,
+            "Invalid radio configuration: " + radio_config_.Validate());
+    }
+
     Result result = InitializeHalModules();
     if (!result) {
         return result;
