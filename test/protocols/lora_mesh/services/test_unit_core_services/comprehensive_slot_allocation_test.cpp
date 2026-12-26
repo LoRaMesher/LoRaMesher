@@ -322,7 +322,7 @@ TEST_F(ComprehensiveSlotAllocationTest, SyncBeacon_NetworkManagerAllocation) {
             {0, SlotAllocation::SlotType::
                     SYNC_BEACON_TX},  // Slot 0: NM transmits original
             {1, SlotAllocation::SlotType::
-                    SLEEP},  // Slot 1: Forward to hop-1 nodes
+                    SYNC_BEACON_RX},  // Slot 1: a beacon of another manager
             // Note: Only 2 sync slots allocated for 2 node network
         },
         2);  // max_hop_count

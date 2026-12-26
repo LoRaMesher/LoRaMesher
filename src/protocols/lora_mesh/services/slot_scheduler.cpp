@@ -296,11 +296,16 @@ void SlotScheduler::FillSlotTableLocked(
         const size_t hop_layer =
             sync_slot == 0 ? 0 : 1 + (sync_slot - 1) / slots_per_layer;
         SlotAllocation::SlotType sync_type;
+        const bool is_manager = ctx.in_network_manager_state &&
+                                ctx.network_manager == ctx.node_address;
         if (hop_layer == 0) {
-            sync_type = (ctx.in_network_manager_state &&
-                         ctx.network_manager == ctx.node_address)
-                            ? SlotAllocation::SlotType::SYNC_BEACON_TX
-                            : SlotAllocation::SlotType::SYNC_BEACON_RX;
+            sync_type = is_manager ? SlotAllocation::SlotType::SYNC_BEACON_TX
+                                   : SlotAllocation::SlotType::SYNC_BEACON_RX;
+        } else if (is_manager) {
+            // The manager listens in the rest of the sync band. A beacon
+            // forwarded there under another manager of its network is how
+            // it learns that the network has two managers.
+            sync_type = SlotAllocation::SlotType::SYNC_BEACON_RX;
         } else if (our_hop_distance == hop_layer) {
             sync_type = SlotAllocation::SlotType::SYNC_BEACON_TX;
         } else if (our_hop_distance == hop_layer + 1) {
@@ -692,6 +697,22 @@ void SlotScheduler::ListenInEverySlot(const Context& ctx) {
         "Listening for a sync beacon in %d more of %d slots after %d missed "
         "beacons",
         changed, slot_count_, ctx.no_received_sync_beacon_count);
+}
+
+uint16_t SlotScheduler::ListenInSleepSlots() {
+    std::lock_guard<std::mutex> lock(mutex_);
+    uint16_t changed = 0;
+    for (uint16_t i = 0; i < slot_count_; i++) {
+        auto& slot = slot_table_[i];
+        if (slot.type == SlotAllocation::SlotType::SLEEP) {
+            SetSlotTypeLocked(slot, SlotAllocation::SlotType::SYNC_BEACON_RX);
+            changed++;
+        }
+    }
+    if (changed > 0) {
+        ++silent_generation_;
+    }
+    return changed;
 }
 
 void SlotScheduler::RestoreSyncBeaconTxSlot(const Context& ctx) {

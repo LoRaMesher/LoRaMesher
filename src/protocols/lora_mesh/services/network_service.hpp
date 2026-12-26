@@ -17,6 +17,7 @@
 #include "protocols/lora_mesh/interfaces/i_network_service.hpp"
 #include "protocols/lora_mesh/interfaces/i_routing_table.hpp"
 #include "protocols/lora_mesh/interfaces/i_superframe_service.hpp"
+#include "protocols/lora_mesh/services/manager_rank.hpp"
 #include "protocols/lora_mesh/services/message_cache.hpp"
 #include "protocols/lora_mesh/services/reliable_messaging.hpp"
 #include "protocols/lora_mesh/services/slot_scheduler.hpp"
@@ -1204,6 +1205,20 @@ class NetworkService : public INetworkService {
      */
     void ListenInEverySlot();
 
+    /// Superframes between two open superframes of a node, at least
+    static constexpr uint8_t kOpenSuperframePause = 16;
+
+    /**
+     * @brief Open superframes since start
+     *
+     * In an open superframe a member or a manager listens in every slot it
+     * would sleep in, to hear the sync beacon of another manager of its
+     * network wherever it falls. One follows a routing table of a sender
+     * that follows another manager, and a manager without members has one
+     * on its own, at most one in kOpenSuperframePause superframes.
+     */
+    uint32_t GetOpenSuperframes() const { return open_superframes_; }
+
     /**
      * @brief Restore the SYNC_BEACON_TX slot demoted by ExpandSyncBeaconListening()
      *
@@ -1753,16 +1768,58 @@ class NetworkService : public INetworkService {
      * @brief Whether this manager gives its network up to another manager
      *
      * True when the beacon announces this node's own network id under another
-     * manager whose address is lower than this node's. A beacon carries no
-     * election priority, so the address alone orders two managers of one
-     * network: both sides reach the same result from each other's beacon. A
-     * forwarded copy of this node's own beacon names this node and never
-     * matches.
+     * manager that stays by the order of OutranksAsManager(): the sizes of
+     * the two halves, the terms and the election priorities the two beacons
+     * carry, then the addresses. Both sides reach the same result from each
+     * other's beacon. A forwarded copy of this node's own beacon names this
+     * node and never matches.
      *
      * @param beacon Sync beacon heard in NETWORK_MANAGER state
      * @return true if this node must yield to the beacon's manager
      */
     bool YieldsToManagerOfSameNetwork(const SyncBeaconMessage& beacon) const;
+
+    /**
+     * @brief What this node's own beacon says about it as a manager
+     */
+    ManagerRank OwnManagerRank() const;
+
+    /**
+     * @brief What the last accepted beacon said about the manager this node
+     *        follows
+     */
+    ManagerRank FollowedManagerRank() const;
+
+    /// What happens with a beacon of the node's network under another
+    /// manager, heard by a member
+    enum class OtherManagerBeacon : uint8_t {
+        kNotOne,  ///< The beacon is of the manager this node follows
+        kIgnore,  ///< The manager this node follows stays
+        kMove,    ///< The other manager stays: the node joins it
+    };
+
+    /**
+     * @brief Judge a beacon of this network that names another manager
+     *
+     * Only for a member in NORMAL_OPERATION without a network key. In
+     * authenticated mode the network time orders the beacons.
+     *
+     * @param beacon Plausible sync beacon
+     * @return OtherManagerBeacon What to do with it
+     */
+    OtherManagerBeacon JudgeOtherManagerBeacon(
+        const SyncBeaconMessage& beacon) const;
+
+    /**
+     * @brief Leave the manager this node follows for another manager of the
+     *        same network
+     *
+     * The node gives its control slot back and enters DISCOVERY, so the
+     * beacon that named the other manager starts the join.
+     *
+     * @param other_manager Manager the node moves to
+     */
+    void MoveToManager(AddressType other_manager);
 
     /**
      * @brief The same decision in authenticated mode
@@ -1773,7 +1830,7 @@ class NetworkService : public INetworkService {
      *    beacon of that manager confirms it, or at once when it is too far
      *    ahead to follow, whatever the two addresses are;
      *  - a beacon at this node's time, or one superframe behind it, makes
-     *    it yield when the other manager's address is lower;
+     *    it yield when the other manager stays by OutranksAsManager();
      *  - an older beacon changes nothing.
      *
      * @param beacon Sync beacon heard in NETWORK_MANAGER state, already
@@ -1901,6 +1958,29 @@ class NetworkService : public INetworkService {
     /// Superframe counter: a manager advances it with every beacon it
     /// sends, a member takes it from the beacon it accepted
     std::atomic<uint8_t> superframe_counter_{0};
+    /// Election priority and term of the manager this node follows, from
+    /// the last sync beacon it accepted
+    uint8_t followed_manager_priority_ = 0xFF;
+    uint8_t followed_manager_term_ = 0;
+
+    /// Ask for an open superframe, unless one was held in the last
+    /// kOpenSuperframePause superframes
+    void RequestOpenSuperframe();
+
+    /// End the open superframe that ran and start the one that is due
+    void TurnOpenSuperframe();
+
+    /// A routing table of a sender that follows another manager was heard:
+    /// the next superframe is an open one
+    bool open_superframe_due_ = false;
+    /// The node listens in the slots it would sleep in, for this superframe
+    bool open_superframe_ = false;
+    /// Superframes that still have to start before the next open one
+    uint8_t open_superframe_pause_ = 0;
+    /// Open superframes since start
+    uint32_t open_superframes_ = 0;
+    /// Superframes in a row this node managed a network without members
+    uint8_t superframes_without_members_ = 0;
 
     uint8_t no_received_sync_beacon_count_ =
         0;  ///< Consecutive superframes that ended without a sync beacon

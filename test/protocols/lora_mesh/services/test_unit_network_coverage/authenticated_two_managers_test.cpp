@@ -114,12 +114,14 @@ class AuthenticatedTwoManagersTest : public ::testing::Test {
         return engine_->ClockAt(GetRTOS().getTickCount());
     }
 
-    /// A beacon of this node's network under another manager
+    /// A beacon of this node's network under another manager, which is
+    /// alone and has the election priority of this node
     BaseMessage Beacon(AddressType manager, uint32_t net_time) {
         auto beacon = SyncBeaconMessage::CreateOriginal(
             0xFFFF, manager, network_id_, kTotalSlots, kSlotMs, manager, 0, 4,
-            3);
+            1);
         EXPECT_TRUE(beacon.has_value());
+        beacon->SetManagerRank(64, 0);
         beacon->SetVersioned(wire::MakeVerFlags(wire::kWireVersion, 0),
                              config_.slots.Sanitized().ConfigHash());
         beacon->SetNetTime(net_time);
@@ -183,8 +185,8 @@ TEST_F(AuthenticatedTwoManagersTest, OldBeaconOfALowerAddressChangesNothing) {
 }
 
 /**
- * Two managers at the same network time are ordered by address, as with the
- * mode off: the higher address yields, to a beacon of its own time or of
+ * Two managers at the same network time, of the same size and election
+ * priority, are ordered by address, as with the mode off: the higher address yields, to a beacon of its own time or of
  * the superframe before, and joins with that beacon.
  */
 TEST_F(AuthenticatedTwoManagersTest, SameTimeIsOrderedByAddress) {

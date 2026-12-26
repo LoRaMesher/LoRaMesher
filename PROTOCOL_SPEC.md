@@ -170,6 +170,7 @@ stateDiagram-v2
     JOINING --> NORMAL_OPERATION : Join accepted
     JOINING --> FAULT_RECOVERY : Join rejected or timeout
     NORMAL_OPERATION --> FAULT_RECOVERY : Sync beacons missed
+    NORMAL_OPERATION --> JOINING : Another manager of the network stays
     NETWORK_MANAGER --> DISCOVERY : Yield or demotion
     NETWORK_MANAGER --> JOINING : Own network under a lower-address manager
     FAULT_RECOVERY --> JOINING : Sync beacon received
@@ -244,6 +245,8 @@ Two events act from several states and are left out of the diagram:
 - **Transitions**:
   - The missed-beacon counter reaches `kMaxNoReceivedSyncBeacons` (5), which is five consecutive
     superframes that ended without a sync beacon (Section 5.9) → `FAULT_RECOVERY`
+  - Sync beacon of the node's own `network_id` under another manager that stays by the order of
+    Section 5.9.1 → `JOINING` with that manager
 
 #### NETWORK_MANAGER
 - **Purpose**: Coordinate network timing and topology
@@ -257,8 +260,8 @@ Two events act from several states and are left out of the diagram:
   - NM_CLAIM for its own network received from a claimant that outranks it (Section 5.9), or
     demotion at run time (`SetNodeRole(NODE_ONLY)` or `SetNodeRole(AUTO)`) → `DISCOVERY`. The node stops sending
     beacons and joins the next network it hears like any other node.
-  - Sync beacon received that carries the node's own `network_id` and names another manager with a
-    lower address (Section 5.9) → `JOINING`. The node stops sending beacons and joins that manager
+  - Sync beacon received that carries the node's own `network_id` and names another manager that
+    stays by the order of Section 5.9.1 → `JOINING`. The node stops sending beacons and joins that manager
     with the beacon it heard.
 
 #### FAULT_RECOVERY
@@ -297,8 +300,9 @@ Two events act from several states and are left out of the diagram:
 | JOINING | NORMAL_OPERATION | Join Success | JOIN_RESPONSE with status ACCEPTED |
 | JOINING | FAULT_RECOVERY | Join Failed | JOIN_RESPONSE with a rejection, or no response within the join timeout. The failed round starts a pause before the next one (Section 6.3.3) |
 | NORMAL_OPERATION | FAULT_RECOVERY | Connection Lost | Missed-beacon counter at `kMaxNoReceivedSyncBeacons` (five consecutive missed beacons) |
+| NORMAL_OPERATION | JOINING | Manager Change | Sync beacon of its own `network_id` under another manager that stays (Section 5.9.1) |
 | NETWORK_MANAGER | DISCOVERY | Yield | NM_CLAIM for its own network from a claimant that outranks it, or demotion at run time |
-| NETWORK_MANAGER | JOINING | Yield | Sync beacon with its own `network_id` that names a manager with a lower address |
+| NETWORK_MANAGER | JOINING | Yield | Sync beacon with its own `network_id` that names a manager that stays (Section 5.9.1) |
 | FAULT_RECOVERY | JOINING | Network Found | Valid sync beacon received, any role |
 | FAULT_RECOVERY | NM_ELECTION | Backoff Expired | Election backoff ran out, NM_CLAIM sent |
 | FAULT_RECOVERY | DISCOVERY | Surrender | NM_CLAIM from a claimant that outranks the node |
@@ -963,12 +967,12 @@ A receiver handles a beacon that verified as follows:
 
 A change of manager therefore takes two beacons per hop and one join exchange per member.
 
-A manager judges the beacon of another manager of its own network (Section 5.9) by the same table before it looks at the addresses:
+A manager judges the beacon of another manager of its own network (Section 5.9) by the same table before it applies the order of Section 5.9.1:
 
 | Beacon of another manager of the manager's own network | Result |
 |--------|--------|
 | `net_time` more than 1 superframe below the manager's own time | Nothing. A beacon that was recorded earlier never makes a manager give its network up. |
-| `net_time` from 1 superframe below to 1 superframe above the manager's own time | The manager with the higher address yields, as with the mode off |
+| `net_time` from 1 superframe below to 1 superframe above the manager's own time | The order of Section 5.9.1 decides which manager yields, as with the mode off |
 | `net_time` further ahead, first beacon | Held |
 | The next beacon of that manager | The manager yields, whatever the two addresses are: the members follow the later time |
 | 65,536 or more ahead | The manager yields at once |
@@ -1032,7 +1036,7 @@ behind the schedule its sponsor had at the proof. A recorded frame is accepted o
 
 | Network | Slot | Time between renewals | Airtime of one renewal on the last hop |
 |--------|------|------|------|
-| `BALANCED`, SF7 | 250 ms | 39 minutes (34 superframes of 272 slots) | 0.12 s |
+| `BALANCED`, SF7 | 250 ms | 39 minutes (34 superframes of 274 slots) | 0.12 s |
 | SF10, 44 slots | 900 ms | 2.3 hours (213 superframes) | 0.78 s |
 | `LONG_RANGE`, SF12 | 1,750 ms | 4.6 hours (22 superframes of 414 slots) | 2.8 s |
 
@@ -2222,9 +2226,9 @@ The protocol uses hop-layered slot allocation where different hop distances tran
 │  Slot    Purpose              NM (hop=0)  Node A (hop=1)  Node B (hop=2)   │
 │  ────────────────────────────────────────────────────────────────────────   │
 │   0   │ Original transmission    TX          RX            RX              │
-│   1   │ 1-hop forwarding        SLEEP        TX            RX              │  
-│   2   │ 2-hop forwarding        SLEEP       SLEEP          TX              │
-│   3   │ 3-hop forwarding        SLEEP       SLEEP         SLEEP            │
+│   1   │ 1-hop forwarding         RX          TX            RX              │  
+│   2   │ 2-hop forwarding         RX         SLEEP          TX              │
+│   3   │ 3-hop forwarding         RX         SLEEP         SLEEP            │
 │  ...  │ Additional hops          ...         ...           ...             │
 │   N   │ Control/Data slots      CTRL         CTRL          CTRL            │
 └─────────────────────────────────────────────────────────────────────────────┘
@@ -2241,6 +2245,10 @@ for (hop_layer = 0; hop_layer < max_hops; hop_layer++) {
         } else {
             slot[0] = SYNC_BEACON_RX;  // Others receive
         }
+    } else if (is_network_manager) {
+        // The manager listens for a beacon of another manager of its
+        // network (Section 5.9.1)
+        slot[hop_layer] = SYNC_BEACON_RX;
     } else {
         // Slots 1+: Hop-layered forwarding
         if (my_hop_distance == hop_layer) {
@@ -2912,21 +2920,72 @@ applies the same order to every claim it does not ignore.
 - If the beacon carries a non-zero `network_id` different from ours → ignore (§10.6.9)
 - Else if it names this node as network manager → ignore: it is a forwarded copy of our own beacon
 - Else another node manages the same network. This happens when two claimants of one election did
-  not hear each other's NM_CLAIM. The beacon carries no `election_priority`, so the two managers are
-  ordered by their 16-bit address alone and each of them computes the same winner from the other's
-  beacon, direct or forwarded. If the beacon's manager address is lower than ours → yield: stop the
-  beacons, clear pending joins, and join that manager with this beacon (DISCOVERY and JOINING in one
-  step). If the join does not complete, the node keeps listening through the surrender windows of
-  Section 2.2 before it may manage a network again. If the beacon's manager address is higher → keep
+  not hear each other's NM_CLAIM, and when a network split in two halves and the half without the
+  manager elected one. The two managers are ordered by Section 5.9.1 and each of them computes the
+  same result from the other's beacon, direct or forwarded. If the other manager stays → yield:
+  stop the beacons, clear pending joins, and join that manager with this beacon (DISCOVERY and
+  JOINING in one step). If the join does not complete, the node keeps listening through the
+  surrender windows of Section 2.2 before it may manage a network again. If this node stays → keep
   the network and send nothing: the other manager yields when it hears one of our beacons.
 
-The address order of two managers can differ from the claim order above, where the role comes first:
-a manager with the NETWORK_MANAGER role yields to an AUTO manager with a lower address. If the two
-managers also exchange NM_CLAIMs at that moment, both can yield, and the network then elects again
-after `kMaxNoReceivedSyncBeacons`. A manager only hears the other while its own schedule has a
-receive slot open, so the repair time depends on the offset between the two superframes. A routing
-table message names the sender's manager but carries no `network_id`, so it does not trigger this
-rule: a manager of another network in range must not be taken for a second manager of ours.
+A manager only hears the other while its own schedule has a receive slot open, so the repair time
+depends on the offset between the two superframes. A routing table message names the sender's
+manager but carries no `network_id`, so it does not trigger this rule: a manager of another network
+in range must not be taken for a second manager of ours.
+
+#### 5.9.1 Two Managers of One Network
+
+Every sync beacon carries what is needed to order its manager against another manager of the same
+`network_id`: `node_count`, `nm_term` and `manager_priority` (Section 3.2.4), and the manager's
+address. The steps are tried in order and the first that applies decides
+(`OutranksAsManager()`, `manager_rank.hpp`):
+
+| Step | Condition | Result |
+|------|-----------|--------|
+| 1 | The two `node_count` values add up to more than `max_network_nodes` | Nobody moves. The manager that stays could not take every node. |
+| 2 | One manager is alone (`node_count` 1) and the other has members | The manager with members stays |
+| 3 | Both beacons carry a `nm_term` other than 0 and the terms differ | The newer term stays. Terms wrap at 256, and a term is newer when it is at most 127 steps ahead. |
+| 4 | Otherwise | The lower `manager_priority` stays. At equal priority the lower address stays. |
+
+Each step gives opposite answers for the two managers, or "nobody moves" for both, so the two halves
+never both give up. `nm_term` is 0 in this release, so step 3 never applies yet.
+
+Who applies the order:
+
+- **A manager** that hears the beacon of the other manager, as described above. A manager listens
+  in the whole sync band for it. Two halves of one network keep the superframe phase they had
+  together, so the manager of one half sends its beacon while the other does, and what reaches it
+  from the other half is a beacon that a member forwards later in the sync band.
+- **A member** in NORMAL_OPERATION that hears a beacon of its `network_id` naming another manager
+  than the one it follows. It compares that beacon with the last beacon it accepted from its own
+  manager. If the other manager stays, the member gives its control slot index back, enters
+  DISCOVERY and joins the other manager with this beacon. If its own manager stays and the member
+  missed no beacon of it, the member takes nothing from the beacon. A member that already missed a
+  beacon of its own manager follows the beacon as before this rule: its manager may be gone and
+  the other one elected in its place.
+- **In authenticated mode** the network time orders the beacons first (Section 3.4.3). The order
+  of this section decides between two managers at the same network time. A member in the mode
+  applies only the network time rules.
+
+Only the same `network_id` (and, in the mode, the same key) is healed. Two networks with different
+ids stay apart (Section 10.6.9).
+
+**Open superframe.** Two halves whose superframes have different lengths drift against each other,
+and a beacon of one half then falls where the nodes of the other half sleep. A member or a manager
+that drops a routing table because its sender follows another manager takes it as a hint: in its
+next superframe it listens in every slot it would sleep in (`ListenInSleepSlots()`), and it keeps
+its own transmit and receive slots. A beacon it hears then is handled as above. A node has at most
+one open superframe in 16 (`kOpenSuperframePause`), so a foreign network next door costs a node
+one superframe of listening in 16. A manager without members has an open superframe of its own
+every 16 superframes, hint or not. `GetOpenSuperframes()` counts them. A routing table names a
+manager and no network, so it can only raise the hint. In authenticated mode a frame that fails
+its tag never reaches this code.
+
+Limits. A manager or member applies the order only to a beacon it hears, so two halves whose
+beacons never reach a node of the other half stay split. The node counts are those of the control
+band: an index held for a node that left (Section 5.6) counts as a node. The members of the manager
+that yields move one by one, each when it hears a beacon of the manager that stays or after it
+lost its own manager's beacon, and each needs one join exchange.
 
 **Limit**: two nodes that take over the same lost network keep its superframe phase, so both send
 their beacon in slot 0 at the same instant. Neither is listening then, and a node in range of both

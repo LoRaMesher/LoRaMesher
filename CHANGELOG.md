@@ -20,6 +20,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   one). The airtime at SF10 and SF12 is the same as before without a key.
 
 ### Added
+- Two halves of one network heal. A network that splits elects a second
+  manager in the half that lost the first one. When the halves hear each
+  other again every node orders the two managers by what their sync
+  beacons carry: nobody moves when the two halves do not fit in
+  `max_network_nodes`, a manager alone yields to one with members, then
+  the lower election priority stays, then the lower address. The manager
+  that yields joins the other, and so does each of its members when it
+  hears a beacon of the manager that stays. Before, the address alone
+  ordered two managers, a manager of the `NETWORK_MANAGER` role could
+  yield to one of the `AUTO` role, and a member followed whichever beacon
+  it heard last. Networks with different ids are still not merged.
+  To hear the other half a manager listens in the whole sync band, and a
+  node that hears a routing table of a sender under another manager
+  listens in its sleep slots for one superframe, at most once in 16
+  (`GetOpenSuperframes()`). A manager without members does that every 16
+  superframes on its own.
 - Authenticated mode. A network key turns it on
   (`Builder::withNetworkKey()` or `LoRaMeshProtocolConfig::setNetworkKey()`),
   there is no second switch, and a node without a key behaves as before.

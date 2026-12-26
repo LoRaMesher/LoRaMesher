@@ -147,6 +147,12 @@ class SlotScheduler {
     /// rebuild restores the table.
     void ListenInEverySlot(const Context& ctx);
 
+    /// Turn every SLEEP slot to RX and leave the other slots as they are,
+    /// so a node keeps its place in its network and hears what falls in
+    /// between. The next rebuild restores the table.
+    /// @return Slots that changed
+    uint16_t ListenInSleepSlots();
+
     /// Restore the SYNC_BEACON_TX slot demoted by ExpandSyncBeaconListening().
     void RestoreSyncBeaconTxSlot(const Context& ctx);
 

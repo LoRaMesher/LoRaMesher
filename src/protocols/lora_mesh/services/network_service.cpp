@@ -412,6 +412,8 @@ Result NetworkService::ProcessRoutingTableMessage(const BaseMessage& message,
             "Ignoring routing table from 0x%04X: it follows manager 0x%04X "
             "(ours: 0x%04X)",
             source, network_manager, network_manager_.load());
+        // It may be the other half of this network: listen for its beacon
+        RequestOpenSuperframe();
         return Result::Success();
     }
 
@@ -3356,7 +3358,69 @@ Result NetworkService::UpdateSlotTable() {
 }
 
 Result NetworkService::UpdateSlotTableIfDirty(bool force) {
-    return slot_scheduler_->UpdateSlotTableIfDirty(MakeSlotContext(), force);
+    Result result =
+        slot_scheduler_->UpdateSlotTableIfDirty(MakeSlotContext(), force);
+    if (result && open_superframe_) {
+        // A table rebuilt inside an open superframe stays open
+        slot_scheduler_->ListenInSleepSlots();
+    }
+    return result;
+}
+
+void NetworkService::RequestOpenSuperframe() {
+    const ProtocolState state = state_;
+    if (state != ProtocolState::NORMAL_OPERATION &&
+        state != ProtocolState::NETWORK_MANAGER) {
+        return;
+    }
+    // The request is for the next superframe start, which takes one off
+    // the pause
+    if (open_superframe_due_ || open_superframe_pause_ > 1) {
+        return;
+    }
+    open_superframe_due_ = true;
+}
+
+void NetworkService::TurnOpenSuperframe() {
+    const ProtocolState state = state_;
+    const bool in_network = state == ProtocolState::NORMAL_OPERATION ||
+                            state == ProtocolState::NETWORK_MANAGER;
+    if (open_superframe_) {
+        open_superframe_ = false;
+        if (in_network) {
+            // The table with its SLEEP slots comes back
+            UpdateSlotTable();
+        }
+    }
+    if (open_superframe_pause_ > 0) {
+        open_superframe_pause_--;
+    }
+    if (!in_network) {
+        open_superframe_due_ = false;
+        return;
+    }
+    // A manager without members may be the cut-off part of a network that
+    // still runs next to it: it has an open superframe of its own every
+    // kOpenSuperframePause superframes
+    if (state == ProtocolState::NETWORK_MANAGER &&
+        network_manager_ == node_address_ && GetAllocatedControlSlots() <= 1) {
+        if (++superframes_without_members_ >= kOpenSuperframePause) {
+            superframes_without_members_ = 0;
+            RequestOpenSuperframe();
+        }
+    } else {
+        superframes_without_members_ = 0;
+    }
+    if (!open_superframe_due_) {
+        return;
+    }
+    open_superframe_due_ = false;
+    open_superframe_ = true;
+    open_superframe_pause_ = kOpenSuperframePause;
+    open_superframes_++;
+    const uint16_t opened = slot_scheduler_->ListenInSleepSlots();
+    LOG_INFO("Open superframe: listening in %d slots this node sleeps in",
+             opened);
 }
 
 Result NetworkService::SetDiscoverySlots() {
@@ -4048,6 +4112,24 @@ Result NetworkService::ProcessSyncBeacon(const BaseMessage& message,
         return Result::Success();
     }
 
+    // Two halves of one network that each have a manager: every member
+    // applies the same order to the two beacons, so both halves end up
+    // under one manager
+    switch (JudgeOtherManagerBeacon(sync_beacon)) {
+        case OtherManagerBeacon::kIgnore:
+            LOG_DEBUG(
+                "Ignoring sync beacon of manager 0x%04X: manager 0x%04X of "
+                "this network stays",
+                sync_beacon.GetNetworkManager(), network_manager_.load());
+            return Result::Success();
+        case OtherManagerBeacon::kMove:
+            MoveToManager(sync_beacon.GetNetworkManager());
+            break;
+        case OtherManagerBeacon::kNotOne:
+        default:
+            break;
+    }
+
     // A network that refused this node, or did not answer it, starts no new
     // join round until the pause after the failed round is over
     if ((state_ == ProtocolState::DISCOVERY ||
@@ -4321,6 +4403,8 @@ Result NetworkService::ProcessSyncBeacon(const BaseMessage& message,
     if (beacon_nm != node_address_) {
         beacon_hops_to_nm_ = our_hop_count_to_nm;
         superframe_counter_ = sync_beacon.GetSuperframeCounter();
+        followed_manager_priority_ = sync_beacon.GetManagerPriority();
+        followed_manager_term_ = sync_beacon.GetManagerTerm();
         current_time = GetRTOS().getTickCount();
         bool direct_nm_beacon = (beacon_source == beacon_nm);
         const auto nm_route = routing_table_->FindNode(beacon_nm);
@@ -4822,6 +4906,7 @@ Result NetworkService::HandleSuperframeStart() {
         CheckElectionBackoff();
     }
 
+    TurnOpenSuperframe();
     return Result::Success();
 }
 
@@ -5416,9 +5501,60 @@ bool NetworkService::YieldsToManagerOfSameNetwork(
     if (!IsPlausibleSyncBeacon(beacon)) {
         return false;
     }
-    // A beacon carries no election priority, so two managers of one network
-    // are ordered by address alone: both compute the same winner
-    return other_manager < node_address_;
+    return OutranksAsManager(
+        ManagerRank{other_manager, beacon.GetManagerPriority(),
+                    beacon.GetManagerTerm(), beacon.GetNodeCount()},
+        OwnManagerRank(), config_.slots.max_network_nodes);
+}
+
+ManagerRank NetworkService::OwnManagerRank() const {
+    return ManagerRank{node_address_, election_priority_, 0,
+                       std::max<uint8_t>(GetAllocatedControlSlots(), 1)};
+}
+
+ManagerRank NetworkService::FollowedManagerRank() const {
+    return ManagerRank{network_manager_, followed_manager_priority_,
+                       followed_manager_term_,
+                       std::max<uint8_t>(beacon_node_count_, 1)};
+}
+
+NetworkService::OtherManagerBeacon NetworkService::JudgeOtherManagerBeacon(
+    const SyncBeaconMessage& beacon) const {
+    const AddressType other_manager = beacon.GetNetworkManager();
+    if (security_engine_ || state_ != ProtocolState::NORMAL_OPERATION ||
+        network_id_ == 0 || beacon.GetNetworkId() != network_id_ ||
+        !IsUnicastAddress(other_manager) || other_manager == node_address_ ||
+        other_manager == network_manager_ ||
+        !IsUnicastAddress(network_manager_)) {
+        return OtherManagerBeacon::kNotOne;
+    }
+    if (OutranksAsManager(
+            ManagerRank{other_manager, beacon.GetManagerPriority(),
+                        beacon.GetManagerTerm(), beacon.GetNodeCount()},
+            FollowedManagerRank(), config_.slots.max_network_nodes)) {
+        return OtherManagerBeacon::kMove;
+    }
+    // A member whose own manager went silent takes the beacon of the
+    // manager that replaced it, whatever the order of the two
+    return no_received_sync_beacon_count_ == 0 ? OtherManagerBeacon::kIgnore
+                                               : OtherManagerBeacon::kNotOne;
+}
+
+void NetworkService::MoveToManager(AddressType other_manager) {
+    LOG_WARNING(
+        "Network 0x%04X is also managed by 0x%04X, which outranks manager "
+        "0x%04X: joining it",
+        network_id_.load(), other_manager, network_manager_.load());
+    my_control_slot_index_ = 0xFF;
+    beacons_without_control_slot_ = 0;
+    selected_sponsor_ = 0;
+    network_found_ = false;
+    election_deadline_ms_.reset();
+    // The beacon of the other manager is the first one of the new join
+    last_sync_beacon_received_ = 0;
+    discovery_start_time_ = GetRTOS().getTickCount();
+    SetDiscoverySlots();
+    SetState(ProtocolState::DISCOVERY);
 }
 
 bool NetworkService::YieldsToManagerByNetworkTime(
@@ -5441,11 +5577,15 @@ bool NetworkService::YieldsToManagerByNetworkTime(
             // the ones the members follow
             return true;
         case security::BeaconVerdict::kRefuse:
-            // Two managers at the same network time are ordered by address.
-            // A beacon behind this node's time orders nothing: it may have
-            // been sent long ago.
-            return other_manager < node_address_ &&
-                   beacon_time + security::kTimeWindow >= own_time;
+            // Two managers at the same network time are ordered by what
+            // their beacons carry. A beacon behind this node's time orders
+            // nothing: it may have been sent long ago.
+            return beacon_time + security::kTimeWindow >= own_time &&
+                   OutranksAsManager(
+                       ManagerRank{other_manager, beacon.GetManagerPriority(),
+                                   beacon.GetManagerTerm(),
+                                   beacon.GetNodeCount()},
+                       OwnManagerRank(), config_.slots.max_network_nodes);
         case security::BeaconVerdict::kHold:
         default:
             return false;
