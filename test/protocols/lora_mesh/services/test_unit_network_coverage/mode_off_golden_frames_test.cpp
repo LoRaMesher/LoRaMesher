@@ -102,8 +102,7 @@ class ModeOffGoldenFramesTest : public ::testing::Test {
     }
 
     /// Takes the next frame @p node queued for @p type and records its bytes
-    MessagePtr Take(Node& node, SlotType type,
-                                      const std::string& name) {
+    MessagePtr Take(Node& node, SlotType type, const std::string& name) {
         auto message = node.queue->ExtractMessageOfType(type);
         if (!message) {
             frames_.emplace_back(name, "none");

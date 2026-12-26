@@ -587,8 +587,8 @@ void LoRaMeshProtocol::TrackOtherKindFrames() {
     }
 }
 
-Result LoRaMeshProtocol::SendOrKeepQueued(
-    SlotAllocation::SlotType slot_type, MessagePtr stored) {
+Result LoRaMeshProtocol::SendOrKeepQueued(SlotAllocation::SlotType slot_type,
+                                          MessagePtr stored) {
     // The radio took a frame while this one waited for its start time: this
     // one goes back to its queue for the node's next slot
     if (TransmitStillInTheAir()) {
