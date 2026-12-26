@@ -2729,7 +2729,8 @@ window with all 254 responders adds up to 788 bytes. When the store refuses a sn
 is too large, the node does not deep-sleep in that SLEEP run and keeps its state. A snapshot that
 is truncated, fails the CRC, has another magic or version, or is inconsistent is rejected and the
 node starts cold. Inconsistent includes a control slot index of 0 or `0xFF` and a slot table with
-more slots than the saved superframe. A snapshot with a control slot index at or above
+more slots than the saved superframe, or with more slots than the superframe size the node holds
+from its last sync beacon (unless the table waits for its rebuild or the node holds no size). A snapshot with a control slot index at or above
 `max_network_nodes`, or with more routes than `max_network_nodes`, does not fit the node that
 reads it: it is rejected as a whole and the node starts cold.
 
