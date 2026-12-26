@@ -96,8 +96,8 @@ TEST(SyncBeaconVersionedTest, SerializesTheDocumentedBytes) {
         0xFF, 0xFF,        // destination
         0x01, 0x0A,        // source
         0x41,              // type
-        0x0F,              // payload_size
-        0x20,              // ver_flags: version 1, no flags
+        0x12,              // payload_size
+        0x40,              // ver_flags: version 2, no flags
         0x5A,              // config_hash
         0xEF, 0xBE,        // network_id
         0x14, 0x00,        // total_slots
@@ -106,13 +106,62 @@ TEST(SyncBeaconVersionedTest, SerializesTheDocumentedBytes) {
         0x05,              // hops: hop_count 0, max_hops 5
         0x32, 0x00, 0x00,  // propagation_delay_ms
         0x03,              // node_count
+        0x00,              // superframe_counter
+        0xFF,              // manager_priority
+        0x00,              // nm_term
     };
     EXPECT_EQ(*bytes, expected);
-    EXPECT_EQ(bytes->size(), 21u);
+    EXPECT_EQ(bytes->size(), 24u);
 }
 
-TEST(SyncBeaconVersionedTest, HasTheSizeOfTheBeaconOfRelease2) {
-    EXPECT_EQ(MakeBeacon().GetTotalSize(), 21u);
+TEST(SyncBeaconVersionedTest, SerializesCounterPriorityAndTermAfterNodeCount) {
+    SyncBeaconMessage beacon = MakeBeacon();
+    beacon.SetSuperframeCounter(0xA7);
+    beacon.SetManagerRank(0x42, 0x09);
+    auto bytes = beacon.Serialize();
+    ASSERT_TRUE(bytes.has_value());
+    ASSERT_EQ(bytes->size(), 24u);
+    EXPECT_EQ((*bytes)[20], 0x03);
+    EXPECT_EQ((*bytes)[21], 0xA7);
+    EXPECT_EQ((*bytes)[22], 0x42);
+    EXPECT_EQ((*bytes)[23], 0x09);
+
+    auto parsed = SyncBeaconMessage::CreateFromSerialized(*bytes);
+    ASSERT_TRUE(parsed.has_value());
+    EXPECT_EQ(parsed->GetSuperframeCounter(), 0xA7);
+    EXPECT_EQ(parsed->GetManagerPriority(), 0x42);
+    EXPECT_EQ(parsed->GetManagerTerm(), 0x09);
+}
+
+// A forwarder sends the counter, the priority and the term of the manager
+// as it heard them
+TEST(SyncBeaconVersionedTest, ForwardedBeaconCopiesCounterPriorityAndTerm) {
+    SyncBeaconMessage beacon = MakeBeacon();
+    beacon.SetSuperframeCounter(0xA7);
+    beacon.SetManagerRank(0x42, 0x09);
+    auto forwarded = beacon.CreateForwardedBeacon(0x0A02, 10, 50);
+    ASSERT_TRUE(forwarded.has_value());
+    EXPECT_EQ(forwarded->GetHopCount(), 1);
+    EXPECT_EQ(forwarded->GetSuperframeCounter(), 0xA7);
+    EXPECT_EQ(forwarded->GetManagerPriority(), 0x42);
+    EXPECT_EQ(forwarded->GetManagerTerm(), 0x09);
+}
+
+// The beacon of wire version 1 ends after the node count: 21 bytes. Its
+// length is not the length of this version, so it is not parsed.
+TEST(SyncBeaconVersionedTest, BeaconOfWireVersion1IsNotParsed) {
+    const std::vector<uint8_t> version1 = {
+        0xFF, 0xFF, 0x01, 0x0A, 0x41, 0x0F, 0x20, 0x5A, 0xEF, 0xBE, 0x14,
+        0x00, 0xEE, 0x02, 0x01, 0x0A, 0x05, 0x32, 0x00, 0x00, 0x03,
+    };
+    EXPECT_FALSE(SyncBeaconMessage::CreateFromSerialized(version1).has_value());
+    auto base = BaseMessage::CreateFromSerialized(version1);
+    ASSERT_TRUE(base.has_value());
+    EXPECT_FALSE(SyncBeaconMessage::CreateFromBaseMessage(*base).has_value());
+}
+
+TEST(SyncBeaconVersionedTest, IsThreeBytesLongerThanTheBeaconOfRelease2) {
+    EXPECT_EQ(MakeBeacon().GetTotalSize(), 24u);
     EXPECT_EQ(static_cast<uint8_t>(MessageType::SYNC_BEACON), 0x41);
     EXPECT_EQ(static_cast<uint8_t>(MessageType::SYNC_BEACON_LEGACY), 0x46);
 }
@@ -121,7 +170,7 @@ TEST(SyncBeaconVersionedTest, RoundTripsThroughBaseMessage) {
     const SyncBeaconMessage beacon = MakeBeacon(3, 0x012345, 7);
     const BaseMessage base = beacon.ToBaseMessage();
     EXPECT_EQ(base.GetType(), MessageType::SYNC_BEACON);
-    EXPECT_EQ(base.GetPayload().size(), 15u);
+    EXPECT_EQ(base.GetPayload().size(), 18u);
 
     auto parsed = SyncBeaconMessage::CreateFromBaseMessage(base);
     ASSERT_TRUE(parsed.has_value());
@@ -184,8 +233,8 @@ TEST(SyncBeaconVersionedTest, DefaultsToTheCurrentVersionAndTheUncheckedHash) {
     auto bytes = beacon->Serialize();
     ASSERT_TRUE(bytes.has_value());
     const std::vector<uint8_t> expected = {
-        0xFF, 0xFF, 0x01, 0x0A, 0x41, 0x0F, 0x20, 0x00, 0xEF, 0xBE, 0x14,
-        0x00, 0xEE, 0x02, 0x01, 0x0A, 0x05, 0x32, 0x00, 0x00, 0x03,
+        0xFF, 0xFF, 0x01, 0x0A, 0x41, 0x12, 0x40, 0x00, 0xEF, 0xBE, 0x14, 0x00,
+        0xEE, 0x02, 0x01, 0x0A, 0x05, 0x32, 0x00, 0x00, 0x03, 0x00, 0xFF, 0x00,
     };
     EXPECT_EQ(*bytes, expected);
     EXPECT_EQ(beacon->GetHeader().GetWireVersion(), wire::kWireVersion);

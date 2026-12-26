@@ -15,7 +15,7 @@ namespace loramesher {
 namespace wire {
 
 /// Wire version this firmware speaks. 0 is never sent, 7 is reserved.
-inline constexpr uint8_t kWireVersion = 1;
+inline constexpr uint8_t kWireVersion = 2;
 
 /// Number of bits of `layout_flags` in the `ver_flags` byte
 inline constexpr uint8_t kLayoutFlagBits = 5;

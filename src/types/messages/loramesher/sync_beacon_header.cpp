@@ -107,6 +107,8 @@ SyncBeaconHeader SyncBeaconHeader::CreateForwardedBeacon(
 
     // A forwarder repeats the version, the flags and the hash unchanged
     forwarded.SetVersioned(ver_flags_, config_hash_);
+    forwarded.SetSuperframeCounter(superframe_counter_);
+    forwarded.SetManagerRank(manager_priority_, nm_term_);
     if (has_net_time_) {
         forwarded.SetNetTime(net_time_);
     }
@@ -139,6 +141,9 @@ Result SyncBeaconHeader::Serialize(utils::ByteSerializer& serializer) const {
     serializer.WriteUint8(static_cast<uint8_t>((delay >> 8) & 0xFF));
     serializer.WriteUint8(static_cast<uint8_t>((delay >> 16) & 0xFF));
     serializer.WriteUint8(node_count_);
+    serializer.WriteUint8(superframe_counter_);
+    serializer.WriteUint8(manager_priority_);
+    serializer.WriteUint8(nm_term_);
     if (has_net_time_) {
         serializer.WriteUint32(net_time_);
     }
@@ -181,10 +186,14 @@ std::optional<SyncBeaconHeader> SyncBeaconHeader::DeserializeFields(
     auto delay_mid = deserializer.ReadUint8();
     auto delay_high = deserializer.ReadUint8();
     auto node_count = deserializer.ReadUint8();
+    auto superframe_counter = deserializer.ReadUint8();
+    auto manager_priority = deserializer.ReadUint8();
+    auto nm_term = deserializer.ReadUint8();
 
     if (!ver_flags || !config_hash || !network_id || !total_slots ||
         !slot_duration_ms || !network_manager || !hops || !delay_low ||
-        !delay_mid || !delay_high || !node_count) {
+        !delay_mid || !delay_high || !node_count || !superframe_counter ||
+        !manager_priority || !nm_term) {
         LOG_ERROR("Failed to deserialize sync beacon fields");
         return std::nullopt;
     }
@@ -197,6 +206,8 @@ std::optional<SyncBeaconHeader> SyncBeaconHeader::DeserializeFields(
         *slot_duration_ms, *network_manager, static_cast<uint8_t>(*hops >> 4),
         delay, static_cast<uint8_t>(*hops & 0x0F), *node_count);
     header.SetVersioned(*ver_flags, *config_hash);
+    header.SetSuperframeCounter(*superframe_counter);
+    header.SetManagerRank(*manager_priority, *nm_term);
     // The network time follows when the flag announces it and the bytes
     // are there
     if ((wire::GetLayoutFlags(*ver_flags) & wire::kLayoutFlagProtected) != 0 &&

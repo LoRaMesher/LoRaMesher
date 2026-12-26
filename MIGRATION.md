@@ -11,8 +11,9 @@ summary, see [CHANGELOG.md](CHANGELOG.md).
 ## 2.0.0 → 3.0.0
 
 > **Network upgrade is all-or-nothing.** The sync beacon has a new type
-> (`0x41`, was `0x46`) and a new layout of 21 bytes with a wire version, layout
-> flags and a hash of the slot configuration. A 2.0.0 node does not handle the
+> (`0x41`, was `0x46`) and a new layout of 24 bytes with a wire version, layout
+> flags, a hash of the slot configuration, a superframe counter and the
+> priority and term of the manager. A 2.0.0 node does not handle the
 > new type, so it never sees a 3.0.0 network. A 3.0.0 node refuses the old
 > beacon and reports the network with reason `kLegacyFormat`. 2.0.0 and 3.0.0
 > nodes cannot share a network. Flash every node in one window.
@@ -87,8 +88,8 @@ modulation, and is not yet recommended for field use. To try it:
 - On a platform other than ESP32, pass a store for the 20-byte record of the
   mode with `withSecurityStore()`.
 - The largest payload is 4 bytes smaller. Read it with
-  `GetMaxDataPayloadSize()`. The sync beacon is 33 bytes (21 without a
-  key), and a `max_packet_size` below 33 is raised to 33.
+  `GetMaxDataPayloadSize()`. The sync beacon is 36 bytes (24 without a
+  key), and a `max_packet_size` below 36 is raised to 36.
 - Check the result of `Build()` and of `Start()`. With a key, a
   configuration that is not valid gives `nullptr` from `Build()`, and a
   mode that cannot start gives an error from `Start()`. The node does not

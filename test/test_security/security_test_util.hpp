@@ -70,10 +70,12 @@ struct TestVector {
 /// AES in counter mode), not with this library.
 inline const TestVector kTestVectors[] = {
     {"V1 beacon", TagDomain::kBeacon, 0,
-     "ffff010a4113 2e5aefbe1400ee02010a0532000003 05200000", "",
-     "ffff010ac91b2e5aefbe1400ee02010a05320000030520000088466c4238f44e35",
-     "ea8a65dbdc60b754b24592998dd2aa00",
-     "ff162cccc91b2e744adf9439cd354d536820abe2d8741653d588466c4238f44e35"},
+     "ffff010a4116 4e5aefbe1400ee02010a0532000003 054000 05200000", "",
+     "ffff010ac91e4e5aefbe1400ee02010a053200000305400005200000bc6d819f6aca11"
+     "8b",
+     "df50a088790b75e94957084db42e7d00",
+     "b6b02d3bc91e4ecf11faef214fdf8a9e15b166f097a4079c4efab313bc6d819f6aca11"
+     "8b"},
     {"V2 NM_CLAIM", TagDomain::kOrdinary, 9, "ffff020a4704 0703efbe", "",
      "ffff020acf080703efbe2812695f", "d76408f00ff2f1c44e82f5b99760e900",
      "bc7ecaf4cf08c2e79b492812695f"},

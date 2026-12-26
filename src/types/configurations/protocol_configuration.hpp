@@ -129,7 +129,7 @@ class LoRaMeshProtocolConfig : public BaseProtocolConfig {
     /// Smallest max_packet_size in use in authenticated mode: the sync
     /// beacon with its network time and its 8-byte tag. The protocol raises
     /// a smaller size to this one.
-    static constexpr uint8_t kMinAuthenticatedPacketSize = 33;
+    static constexpr uint8_t kMinAuthenticatedPacketSize = 36;
 
     /// The protocol is the only reader of the network key
     friend class protocols::LoRaMeshProtocol;

@@ -7,14 +7,26 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### BREAKING
+- **The sync beacon is 3 bytes longer and has wire version 2.** After
+  `node_count` it carries `superframe_counter`, `manager_priority` and
+  `nm_term`. It is 24 bytes (was 21), and 36 bytes with a network key (was
+  33). A node refuses a beacon of another wire version and reports the
+  network with reason `kWireVersion`, so every node of a network needs
+  this firmware. In authenticated mode the three bytes are encrypted and
+  covered by the tag like the fields before them. With a network key the
+  packet size is at least 36 bytes. At SF9 with a 115-byte packet a sync
+  slot keeps 2 of 5 subslots for the 24-byte beacon (3 for the 21-byte
+  one). The airtime at SF10 and SF12 is the same as before without a key.
+
 ### Added
 - Authenticated mode. A network key turns it on
   (`Builder::withNetworkKey()` or `LoRaMeshProtocolConfig::setNetworkKey()`),
   there is no second switch, and a node without a key behaves as before.
   Every frame carries a 4-byte AES-CMAC tag made with a 16-byte network key
   and bound to the network, the manager, the superframe and the slot. The
-  sync beacon carries a network time and an 8-byte tag and grows from 21 to
-  33 bytes. The largest
+  sync beacon carries a network time and an 8-byte tag and grows from 24 to
+  36 bytes. The largest
   payload is 4 bytes smaller (`GetMaxDataPayloadSize()`). New:
   `SetSecurityEventCallback()`, `GetSecurityStats()`, `GetSecurityMode()`,
   `withSecurityStore()`, `withSecurityRecordRecovery()`. Its limits are
@@ -75,8 +87,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A node that looks for a network and gets no answer from one network
   while it hears another asks the other next. Up to 4 networks are paused
   in this way.
-- With a network key the packet size is at least 33 bytes, the sync beacon
-  of the mode. `LONG_RANGE` uses 33 bytes at SF11 and SF12 (31 and 30
+- With a network key the packet size is at least 36 bytes, the sync beacon
+  of the mode. `LONG_RANGE` uses 36 bytes at SF10, SF11 and SF12 (34, 31 and 30
   without a key) and its slot is longer for it.
 - A node that was given a network key never runs without tags: when the
   mode cannot start, `Start()` returns the error. `Builder::Build()` logs

@@ -585,15 +585,15 @@ Node1 capabilities = GATEWAY (0x01)
 SYNC_BEACON = 0x41,  // Multi-hop synchronization beacon
 ```
 
-**SYNC_BEACON format**: 21 bytes in all, a 6-byte base header and 15 bytes of sync fields.
+**SYNC_BEACON format**: 24 bytes in all, a 6-byte base header and 18 bytes of sync fields.
 
 | Offset | Size | Field | Notes |
 |--------|------|-------|-------|
 | 0 | 2 | destination | 0xFFFF |
 | 2 | 2 | source | Current transmitter |
 | 4 | 1 | type | 0x41 |
-| 5 | 1 | payload_size | 15. A beacon with any other value is refused. |
-| 6 | 1 | `ver_flags` | Bits 7 to 5: `wire_version`, 1 for this format. Bits 4 to 0: `layout_flags`. |
+| 5 | 1 | payload_size | 18. A beacon with any other value is refused. |
+| 6 | 1 | `ver_flags` | Bits 7 to 5: `wire_version`, 2 for this format. Bits 4 to 0: `layout_flags`. |
 | 7 | 1 | `config_hash` | Hash of the shared slot configuration. 0 means "not checked". |
 | 8 | 2 | network_id | |
 | 10 | 2 | total_slots | |
@@ -602,12 +602,19 @@ SYNC_BEACON = 0x41,  // Multi-hop synchronization beacon
 | 16 | 1 | `hops` | Bits 7 to 4: hop_count. Bits 3 to 0: max_hops. Both 0 to 15. |
 | 17 | 3 | propagation_delay_ms | 24 bits, little-endian. Patched just before transmission. |
 | 20 | 1 | node_count | |
+| 21 | 1 | `superframe_counter` | Counter of the manager, one step per beacon, 0 to 233 or 0 to 239. A forwarder copies it. |
+| 22 | 1 | `manager_priority` | Election priority of the manager, lower wins (Section 5.9). A forwarder copies it. |
+| 23 | 1 | `nm_term` | Term of the manager. 0 means "no term". A forwarder copies it. |
 
 The superframe duration is not transmitted: it is `total_slots * slot_duration_ms`.
 
 **Node Count**: The `node_count` field carries the Network Manager's authoritative count of control slots needed. All nodes use this value to determine `allocated_control_slots` in their slot frame, replacing the previous independent computation `max(routing_table.size(), my_control_slot_index + 1)`. This ensures all nodes agree on the slot frame structure regardless of their routing table view. The NM computes this as `max_assigned_control_slot_index + 1`.
 
-**`wire_version`**: 0 is never sent. 1 is this format. 7 is reserved.
+**`superframe_counter`**: the manager adds one for every beacon it sends and returns to 0 after 233 when `max_network_nodes` is at most 27, and after 239 otherwise (Section 5.5.3). Every node of the network therefore holds the same number in the same superframe, whatever the superframe in which it joined. A forwarder picks its place in the sync band from it (Section 5.5.3). The byte carries no security: in authenticated mode the network time of Section 3.4.3 orders the beacons.
+
+**`manager_priority`** and **`nm_term`**: what a node needs to order two managers of one network when it hears both (Section 5.9.1). `manager_priority` is the value the manager used in its election. `nm_term` is 0 in this release, which counts no terms outside authenticated mode.
+
+**`wire_version`**: 0 is never sent. 1 was the 21-byte beacon that ended after `node_count`, used during the development of 3.0.0 and in no release. 2 is this format. 7 is reserved.
 
 **`layout_flags`**: bit 0 is `DATA_BAND_ORDER`, bit 1 is `PROTECTED`, bit 2 is `BEACON_TAG8` and bit 3 is `ENCRYPTED` (Section 3.4.3), bit 4 is reserved. A node refuses a network that sets a bit it does not implement. A node in authenticated mode refuses a beacon without all three of `PROTECTED`, `BEACON_TAG8` and `ENCRYPTED`, and a node with the mode off refuses a beacon with one of them.
 
@@ -627,8 +634,8 @@ The superframe duration is not transmitted: it is `total_slots * slot_duration_m
 | Check | Reported reason |
 |-------|-----------------|
 | The type is 0x41 | `kLegacyFormat` for a beacon of type 0x46, the sync beacon of release 2.0.0 |
-| `payload_size` is 15 | `kSize` |
-| `wire_version` is 1 | `kWireVersion` |
+| `payload_size` is 18 | `kSize` |
+| `wire_version` is 2 | `kWireVersion` |
 | No unsupported bit in `layout_flags` | `kLayoutFlags` |
 | `config_hash` is 0 or equals the node's own hash | `kConfigHash` |
 
@@ -636,7 +643,7 @@ From a beacon of type 0x46 a node reads only `network_id` and `network_manager` 
 
 **Receiver validation**: A node also discards a received beacon as a whole, adopting none of its fields, when `slot_duration_ms` is 0, when `total_slots` exceeds the largest superframe the node can schedule (Section 5.1), or when `total_slots` is non-zero and smaller than `max_hops + 1`.
 
-**Forwarding**: a relay rebuilds the beacon and copies `ver_flags` and `config_hash` unchanged. It never forwards a beacon it refused.
+**Forwarding**: a relay rebuilds the beacon and copies `ver_flags`, `config_hash`, `node_count`, `superframe_counter`, `manager_priority` and `nm_term` unchanged. It never forwards a beacon it refused.
 
 **Release 2.0.0**: a 2.0.0 node has no handler for type 0x41. It logs an unknown message type and changes no state, so it does not see a 3.0.0 network and a 3.0.0 node does not join a 2.0.0 network. A node that hears only refused beacons still creates its own network after the discovery timeout, as it does when it hears nothing. Frames other than the beacon carry no version.
 
@@ -917,11 +924,11 @@ A node in authenticated mode sends the sync beacon (Section 3.2.4) with the layo
 
 | Offset | Size | Field | Notes |
 |--------|------|-------|-------|
-| 0 | 21 | sync beacon | Type 0xC9, `payload_size` 27, `layout_flags` 0x0E. Encrypted but for type, size and `ver_flags`. |
-| 21 | 4 | net_time | Network time of the superframe that this beacon opens. Encrypted. |
-| 25 | 8 | tag | Context domain 0x02, slot 0 |
+| 0 | 24 | sync beacon | Type 0xC9, `payload_size` 30, `layout_flags` 0x0E. Encrypted but for type, size and `ver_flags`. |
+| 24 | 4 | net_time | Network time of the superframe that this beacon opens. Encrypted. |
+| 28 | 8 | tag | Context domain 0x02, slot 0 |
 
-The beacon is 33 bytes on the air. Its tag is longer than the tag of other frames because a beacon is not bound to a slot of the receiver: a forged data frame is good for one slot, and a forged beacon with a far network time would be good on every node until the key changes (Section 3.4.9). The tag covers the `hop_count` and the `propagation_delay_ms` that the transmitter wrote, so each forwarding node makes a new tag. A relay copies `net_time` unchanged and forwards one beacon per network time and manager. It keeps the mark of the manager it follows apart from the mark of one other manager, so a second manager with a higher time does not stop the forwarding for the first.
+The beacon is 36 bytes on the air. `superframe_counter`, `manager_priority` and `nm_term` are encrypted and covered by the tag like every other field after `ver_flags`. Its tag is longer than the tag of other frames because a beacon is not bound to a slot of the receiver: a forged data frame is good for one slot, and a forged beacon with a far network time would be good on every node until the key changes (Section 3.4.9). The tag covers the `hop_count` and the `propagation_delay_ms` that the transmitter wrote, so each forwarding node makes a new tag. A relay copies `net_time` unchanged and forwards one beacon per network time and manager. It keeps the mark of the manager it follows apart from the mark of one other manager, so a second manager with a higher time does not stop the forwarding for the first.
 
 The three flags are always set in the mode and there is no option for a shorter beacon tag or for a beacon that is not encrypted. A tagged beacon without all three is refused.
 
@@ -929,11 +936,11 @@ A tagged beacon is checked in this order: size, `wire_version`, layout flags, th
 
 | Frame, 125 kHz, CR 4/5 | Plain | In the mode | SF7 plain | SF7 in the mode | SF10 plain | SF10 in the mode |
 |--------|------|------|------|------|------|------|
-| Sync beacon | 21 B | 33 B | 56.6 ms | 71.9 ms | 370.7 ms | 452.6 ms |
+| Sync beacon | 24 B | 36 B | 61.7 ms | 77.1 ms | 370.7 ms | 493.6 ms |
 | JOIN_REQUEST | 16 B | 20 B | 51.5 ms | 56.6 ms | 329.7 ms | 370.7 ms |
 | JOIN_RESPONSE, last hop | 15 B | 25 B | 46.3 ms | 61.7 ms | 329.7 ms | 411.6 ms |
 
-Of 5 subslots, a sync slot sized for the largest packet keeps 3 for the 33-byte beacon at SF7 (4 for the plain beacon), 2 at SF9 (3) and 1 at SF12 (1).
+Of 5 subslots, a sync slot sized for the largest packet keeps 3 for the 36-byte beacon at SF7 (4 for the plain beacon), 2 at SF9 (2) and 1 at SF12 (1).
 
 A receiver handles a beacon that verified as follows:
 
@@ -1044,7 +1051,7 @@ A sponsor must be awake in the discovery slots to hear a request. A member that 
 - A member sends and accepts ordinary frames only while its time is at most 1 superframe past the last beacon it followed. After two missed beacons it is silent until it hears a beacon again. Election frames (`NM_CLAIM`) use a window of 16 superframes.
 - A node accepts a frame only if the frame's slot is not below the last slot it accepted in. A frame that it already accepted in the current slot is recognised by its tag and dropped. Relayed copies of a group message in the same slot are still accepted.
 - A node that joined accepts and sends ordinary frames from the second superframe after its join, and election frames from the 17th. `IsReadyToSend()` reports a new member ready from its second sync beacon as a member (Section 6.3.2), which is that superframe.
-- The slot must hold the 33-byte sync beacon of the mode. A smaller `max_packet_size` is raised to 33 by the library, which logs it. `LONG_RANGE` goes from 31 to 33 bytes at SF11 and from 30 to 33 bytes at SF12, and its slot is longer by the airtime of those bytes.
+- The slot must hold the 36-byte sync beacon of the mode. A smaller `max_packet_size` is raised to 36 by the library, which logs it. `LONG_RANGE` goes from 34 to 36 bytes at SF10, from 31 to 36 bytes at SF11 and from 30 to 36 bytes at SF12, and its slot is longer by the airtime of those bytes.
 - A node checks at most a fixed number of tags per slot: the number of subslots of the slot plus one in a sync or discovery slot, 2 in any other slot. Further frames are dropped without an AES operation and counted.
 
 #### 3.4.5 Deep sleep
@@ -2062,7 +2069,7 @@ Timestamps are 32-bit millisecond tick counts, which wrap every 2^32 ms (about 4
 
 The network manager broadcasts optimized synchronization information in slot 0:
 
-The beacon has 21 bytes: a 6-byte base header, the version and flags byte, the configuration hash and the sync fields. Its layout is in Section 3.2.4.
+The beacon has 24 bytes: a 6-byte base header, the version and flags byte, the configuration hash and the sync fields. Its layout is in Section 3.2.4.
 
 **First beacon of a network:**
 
@@ -3657,7 +3664,7 @@ The base header structure used by all messages:
 
 | Message Type | Additional Fields | Total Size |
 |--------------|-------------------|------------|
-| SYNC_BEACON | ver_flags(1), config_hash(1), network_id(2), total_slots(2), slot_duration_ms(2), network_manager(2), hops(1), propagation_delay_ms(3), node_count(1) | 21 bytes |
+| SYNC_BEACON | ver_flags(1), config_hash(1), network_id(2), total_slots(2), slot_duration_ms(2), network_manager(2), hops(1), propagation_delay_ms(3), node_count(1), superframe_counter(1), manager_priority(1), nm_term(1) | 24 bytes |
 | JOIN_REQUEST | requested_slots(1), next_hop(2), sponsor_address(2), hop_count(1) | 12 bytes |
 | JOIN_RESPONSE | network_id(2), allocated_slots(1), status(1), next_hop(2), target_address(2), control_slot_index(1) | 15 bytes |
 | ROUTE_TABLE | network_manager(2), table_version(1), entry_count(1), source_capabilities(1), source_allocated_slots(1), source_control_slot_index(1) + entries(10 each) | 13+ bytes |
@@ -3693,7 +3700,7 @@ The LoRa PHY ceiling is 255 bytes. LoRaMesher additionally selects an **SF-deriv
 
 **Override semantics:** `max_packet_size` is an upper bound that is itself capped by the SF-derived limit: `LoRaMeshProtocol::Configure()` applies `min(max_packet_size, GetMaxPacketSizeForSf(sf, bw_khz))` for the live radio settings. A value below the cap is kept; a value above it (including the 255 default) is reduced to the cap. When the value was set with `LoRaMeshProtocolConfig::setMaxPacketSize()` and exceeds the cap, `Configure()` also logs a warning; values from the constructor are treated as defaults and are clamped silently. A value below 23 bytes, the size of a routing table frame with one entry, is rejected by `LoRaMeshProtocolConfig::Validate()`.
 
-**Frame overheads (unchanged):** BaseHeader is 6 bytes. Sync beacons are 21 bytes total (6 base + 15 sync-specific) and always fit regardless of SF. DATA/DATA_BROADCAST messages carry an additional 4-byte DataHeader, so the maximum data payload for a given SF is `max_packet_size - 6 (BaseHeader) - 4 (DataHeader)`. Example: at SF10/BW125 the data payload is capped at 41 bytes. DATA_RELIABLE and acknowledged DATA_GROUP carry an extra 6-byte reliable prefix (reducing the payload cap by 6); DATA_GROUP uses a 5-byte extension (one extra flags byte versus broadcast).
+**Frame overheads (unchanged):** BaseHeader is 6 bytes. Sync beacons are 24 bytes total (6 base + 18 sync-specific) and always fit regardless of SF. DATA/DATA_BROADCAST messages carry an additional 4-byte DataHeader, so the maximum data payload for a given SF is `max_packet_size - 6 (BaseHeader) - 4 (DataHeader)`. Example: at SF10/BW125 the data payload is capped at 41 bytes. DATA_RELIABLE and acknowledged DATA_GROUP carry an extra 6-byte reliable prefix (reducing the payload cap by 6); DATA_GROUP uses a 5-byte extension (one extra flags byte versus broadcast).
 
 **Enforcement:** the send calls for DATA, DATA_BROADCAST, DATA_RELIABLE and DATA_GROUP reject a payload whose frame would exceed `max_packet_size` (`kInvalidParameter`, or an invalid message id for the reliable calls) and queue nothing. With the largest `max_packet_size` of 255 the user payload is at most 245 bytes for DATA and DATA_BROADCAST, 244 for DATA_GROUP, 239 for DATA_RELIABLE and 238 for acknowledged DATA_GROUP.
 
@@ -3843,7 +3850,7 @@ Recovery flow when sync is lost:
 
 | Frame Size | SF7 | SF8 | SF9 | SF10 | SF11 | SF12 |
 |------------|-----|-----|-----|------|------|------|
-| 21 bytes (Sync Beacon) | 57ms | 103ms | 185ms | 371ms | 741ms | 1483ms |
+| 24 bytes (Sync Beacon) | 62ms | 113ms | 206ms | 371ms | 823ms | 1483ms |
 | 50 bytes | 98ms | 175ms | 329ms | 616ms | 1315ms | 2302ms |
 | 100 bytes | 174ms | 308ms | 554ms | 1026ms | 2216ms | 3940ms |
 | 200 bytes | 318ms | 564ms | 1005ms | 1845ms | 4018ms | 7217ms |
@@ -4279,7 +4286,7 @@ The LoRaMesher protocol provides a robust, scalable solution for LoRa mesh netwo
 
 ### Technical Specifications
 - **BaseHeader Size**: 6 bytes (destination, source, type, payload_size)
-- **Sync Beacon Size**: 21 bytes total (6 base + 15 sync-specific)
+- **Sync Beacon Size**: 24 bytes total (6 base + 18 sync-specific)
 - **Maximum Data Payload**: 245 bytes (255-byte frame - 6 BaseHeader - 4 data header extension)
 - **Route Timeout**: Default 180,000 ms (3 minutes)
 - **Memory Footprint**: Designed for resource-constrained MCUs; fits within ESP32's available SRAM

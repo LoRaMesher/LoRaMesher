@@ -166,7 +166,7 @@ class AuthenticatedModeNetworkTests : public LoRaMeshTestFixture {
         std::vector<std::vector<uint8_t>> beacons;
         for (const auto& frame :
              virtual_network_.GetSentMessages(node.address)) {
-            if (frame.size() == 33 && frame[4] == 0xC9) {
+            if (frame.size() == 36 && frame[4] == 0xC9) {
                 beacons.push_back(frame);
             }
         }
@@ -192,7 +192,7 @@ class AuthenticatedModeNetworkTests : public LoRaMeshTestFixture {
             return false;
         }
         const std::vector<uint8_t> recorded = BeaconsOf(manager).back();
-        const uint32_t airtime = GetTimeOnAirOverhead(33);
+        const uint32_t airtime = GetTimeOnAirOverhead(36);
         // It has to be heard in full before it can be sent again
         Step(airtime + 2);
         for (int copy = 0; copy < copies; ++copy) {
@@ -400,15 +400,15 @@ TEST_F(AuthenticatedModeNetworkTests, LineNetworkFormsAndDelivers) {
         EXPECT_GT(tagged, 0u) << node->name;
         EXPECT_EQ(plain, 0u) << node->name;
     }
-    // Beacons are the 33-byte protected layout, from manager and relay
+    // Beacons are the 36-byte protected layout, from manager and relay
     for (const TestNode* node : {&manager, &relay}) {
         size_t beacons = 0;
         for (const auto& frame :
              virtual_network_.GetSentMessages(node->address)) {
             if (frame.size() > 6 && frame[4] == 0xC9) {
                 ++beacons;
-                EXPECT_EQ(frame.size(), 33u);
-                EXPECT_EQ(frame[5], 27);
+                EXPECT_EQ(frame.size(), 36u);
+                EXPECT_EQ(frame[5], 30);
                 EXPECT_EQ(frame[6] & 0x1F, 0x0E);
             }
         }
@@ -491,7 +491,7 @@ TEST_F(AuthenticatedModeNetworkTests, PlainAndAuthenticatedNodesStayApart) {
             ASSERT_TRUE(WaitForSlotStart(plain_manager, listen_slot));
             Step(12);
             virtual_network_.TransmitMessage(node.address, beacons.back());
-            Step(GetTimeOnAirOverhead(33) + 12);
+            Step(GetTimeOnAirOverhead(36) + 12);
         }
         Step(GetSuperframeDuration(plain_manager));
     }
@@ -826,7 +826,7 @@ TEST_F(AuthenticatedModeNetworkTests, ManagerRestartStartsANewTerm) {
     std::vector<uint32_t> times;
     for (const auto& frame :
          virtual_network_.GetSentMessages(manager.address)) {
-        if (frame.size() == 33 && frame[4] == 0xC9) {
+        if (frame.size() == 36 && frame[4] == 0xC9) {
             times.push_back(BeaconNetTime(frame));
         }
     }
@@ -1115,7 +1115,7 @@ TEST_F(AuthenticatedModeNetworkTests, ForgedAndRecordedBeaconsMoveNothing) {
         std::vector<uint8_t> beacon;
         for (const auto& frame :
              virtual_network_.GetSentMessages(manager.address)) {
-            if (frame.size() == 33 && frame[4] == 0xC9) {
+            if (frame.size() == 36 && frame[4] == 0xC9) {
                 beacon = frame;
             }
         }
@@ -1149,7 +1149,7 @@ TEST_F(AuthenticatedModeNetworkTests, ForgedAndRecordedBeaconsMoveNothing) {
     ASSERT_TRUE(wait_for_slot(static_cast<uint16_t>(listen_slot)));
     SetLinkStatus(manager, node, false);
     const std::vector<uint8_t> recorded = last_beacon();
-    ASSERT_EQ(recorded.size(), 33u);
+    ASSERT_EQ(recorded.size(), 36u);
     const auto slots_before = layout();
     const uint32_t start_before = superframe->GetSlotStartTime(0);
     const uint32_t slot_ms_before = GetSlotDuration(node);
@@ -1161,7 +1161,7 @@ TEST_F(AuthenticatedModeNetworkTests, ForgedAndRecordedBeaconsMoveNothing) {
     forged[10] = static_cast<uint8_t>(forged[10] ^ 0x01);
     forged[12] = static_cast<uint8_t>(forged[12] + 40);
     forged[21] = static_cast<uint8_t>(forged[21] + 1);
-    const uint32_t gap = GetTimeOnAirOverhead(33) + 6;
+    const uint32_t gap = GetTimeOnAirOverhead(36) + 6;
     virtual_network_.TransmitMessage(forger.address, forged);
     step(gap);
     security::SecurityStats after = node.protocol->GetSecurityStats();
@@ -1774,7 +1774,7 @@ TEST_F(AuthenticatedModeNetworkTests, GuardNoReadableContentLeavesAKeyedNode) {
                 addresses.count(source) != 0) {
                 ++header_looks_plain;
             }
-            if (frame[4] == 0xC9 && frame.size() == 33) {
+            if (frame[4] == 0xC9 && frame.size() == 36) {
                 ++beacons;
                 const std::vector<uint8_t> clear = ClearBeacon(frame);
                 // Network id and manager address, as a key holder reads them

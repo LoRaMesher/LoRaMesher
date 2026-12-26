@@ -240,13 +240,13 @@ TEST(NetworkPresetTest, AuthenticatedModeCountsTheTagAndTheNetworkTime) {
 
             const NetworkFigures plain_figures = plain.Estimate(8, 2, 2);
             const NetworkFigures figures = authenticated.Estimate(8, 2, 2);
-            // A packet below the 33-byte beacon of the mode is raised to it
+            // A packet below the 36-byte beacon of the mode is raised to it
             const bool raised =
                 plain_figures.max_packet_size <
                 LoRaMeshProtocolConfig::kMinAuthenticatedPacketSize;
-            EXPECT_EQ(raised, preset == NetworkPreset::LONG_RANGE && sf >= 11);
+            EXPECT_EQ(raised, preset == NetworkPreset::LONG_RANGE && sf >= 10);
             if (raised) {
-                EXPECT_EQ(figures.max_packet_size, 33);
+                EXPECT_EQ(figures.max_packet_size, 36);
                 EXPECT_GT(figures.slot_duration_ms,
                           plain_figures.slot_duration_ms);
             } else {
@@ -303,23 +303,23 @@ TEST(NetworkPresetTest, AuthenticatedModeNeedsRoomForItsBeacon) {
     long_range.protocol.setNetworkKey(kPresetTestKey);
     EXPECT_EQ(long_range.Validate(), "");
     const NetworkFigures figures = long_range.Estimate(5, 2, 2);
-    EXPECT_EQ(figures.max_packet_size, 33);
-    EXPECT_EQ(figures.max_payload_bytes, 33 - 10 - 4);
+    EXPECT_EQ(figures.max_packet_size, 36);
+    EXPECT_EQ(figures.max_payload_bytes, 36 - 10 - 4);
     EXPECT_GT(figures.slot_duration_ms, plain_slot_ms);
 
     // A size that is enough is used as it is
     NetworkPresetConfig config =
-        NetworkPresetConfig::Create(NetworkPreset::LONG_RANGE, 10);
+        NetworkPresetConfig::Create(NetworkPreset::LONG_RANGE, 9);
     config.protocol.setNetworkKey(kPresetTestKey);
     const uint8_t enough = config.protocol.getMaxPacketSize();
-    ASSERT_GE(enough, 33);
+    ASSERT_GE(enough, 36);
     EXPECT_EQ(config.Validate(), "");
     EXPECT_EQ(config.Estimate(5, 2, 2).max_packet_size, enough);
 
     // A size set below the beacon of the mode is raised to it
     config.protocol.setMaxPacketSize(28);
     EXPECT_EQ(config.Validate(), "");
-    EXPECT_EQ(config.Estimate(5, 2, 2).max_packet_size, 33);
+    EXPECT_EQ(config.Estimate(5, 2, 2).max_packet_size, 36);
 
     // With the mode off a packet of 28 bytes stays 28 bytes
     config = NetworkPresetConfig::Create(NetworkPreset::LONG_RANGE, 10);

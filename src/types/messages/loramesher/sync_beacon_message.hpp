@@ -100,6 +100,21 @@ class SyncBeaconMessage : public IConvertibleToBaseMessage {
     uint8_t GetMaxHops() const;
     uint8_t GetNodeCount() const;
 
+    /// Superframe counter of the manager, copied by every forwarder
+    uint8_t GetSuperframeCounter() const;
+
+    /// Sets the superframe counter (the manager, once per superframe)
+    void SetSuperframeCounter(uint8_t superframe_counter);
+
+    /// Election priority of the manager (lower wins)
+    uint8_t GetManagerPriority() const;
+
+    /// Term of the manager (0: no term)
+    uint8_t GetManagerTerm() const;
+
+    /// Sets the election priority and the term of the manager
+    void SetManagerRank(uint8_t manager_priority, uint8_t nm_term);
+
     /**
      * @brief Updates the propagation delay field
      *

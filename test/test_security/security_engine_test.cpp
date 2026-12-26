@@ -88,13 +88,13 @@ std::vector<uint8_t> Header(uint16_t destination, uint16_t source, uint8_t type,
     return frame;
 }
 
-/// Plain beacon as the beacon service queues it, 25 bytes
+/// Plain beacon as the beacon service queues it, 28 bytes
 std::vector<uint8_t> PlainBeacon(uint16_t source, uint16_t manager,
                                  uint32_t net_time = 0,
                                  uint16_t network_id = kNetworkId) {
-    std::vector<uint8_t> frame = Header(0xFFFF, source, 0x41, 19);
-    // Wire version 1, PROTECTED, BEACON_TAG8, ENCRYPTED
-    frame.push_back(0x2E);
+    std::vector<uint8_t> frame = Header(0xFFFF, source, 0x41, 22);
+    // Wire version 2, PROTECTED, BEACON_TAG8, ENCRYPTED
+    frame.push_back(0x4E);
     frame.push_back(kConfigHash);
     Put16(frame, network_id);
     Put16(frame, kSlots);
@@ -105,6 +105,10 @@ std::vector<uint8_t> PlainBeacon(uint16_t source, uint16_t manager,
     frame.push_back(0);
     frame.push_back(0);
     frame.push_back(3);
+    // Superframe counter, manager priority and manager term
+    frame.push_back(0);
+    frame.push_back(0x40);
+    frame.push_back(0);
     Put32(frame, net_time);
     return frame;
 }
@@ -217,10 +221,10 @@ std::vector<uint8_t> RemadeBeacon(
     context.domain = TagDomain::kBeacon;
     context.network_id = static_cast<uint16_t>(frame[8] | (frame[9] << 8));
     context.owner = static_cast<uint16_t>(frame[14] | (frame[15] << 8));
-    context.net_time = static_cast<uint32_t>(frame[21]) |
-                       (static_cast<uint32_t>(frame[22]) << 8) |
-                       (static_cast<uint32_t>(frame[23]) << 16) |
-                       (static_cast<uint32_t>(frame[24]) << 24);
+    context.net_time = static_cast<uint32_t>(frame[24]) |
+                       (static_cast<uint32_t>(frame[25]) << 8) |
+                       (static_cast<uint32_t>(frame[26]) << 16) |
+                       (static_cast<uint32_t>(frame[27]) << 24);
     EXPECT_TRUE(TestTagger().Seal(context, frame, {}, kBeaconTagSize));
     EXPECT_TRUE(TestTagger().Crypt(context, frame, kBeaconTagSize));
     return frame;
@@ -229,10 +233,10 @@ std::vector<uint8_t> RemadeBeacon(
 /// Network time of a beacon, sealed or plain
 uint32_t BeaconNetTime(const std::vector<uint8_t>& beacon) {
     const std::vector<uint8_t> frame = ClearBeacon(beacon);
-    return static_cast<uint32_t>(frame[21]) |
-           (static_cast<uint32_t>(frame[22]) << 8) |
-           (static_cast<uint32_t>(frame[23]) << 16) |
-           (static_cast<uint32_t>(frame[24]) << 24);
+    return static_cast<uint32_t>(frame[24]) |
+           (static_cast<uint32_t>(frame[25]) << 8) |
+           (static_cast<uint32_t>(frame[26]) << 16) |
+           (static_cast<uint32_t>(frame[27]) << 24);
 }
 
 /// One node: an engine, the store that outlives it and the events it raised
@@ -436,10 +440,10 @@ TEST_F(SecurityEngineTest, ManagerStartsItsFirstTermFromFlash) {
     EXPECT_EQ(manager_.engine->GetStats().terms_used, 1u);
 
     const std::vector<uint8_t> beacon = NextSuperframe(0);
-    // 25 bytes and the tag of 8
-    ASSERT_EQ(beacon.size(), 33u);
+    // 28 bytes and the tag of 8
+    ASSERT_EQ(beacon.size(), 36u);
     EXPECT_EQ(beacon[4], 0xC9);
-    EXPECT_EQ(beacon[5], 27);
+    EXPECT_EQ(beacon[5], 30);
     EXPECT_EQ(BeaconNetTime(beacon), MakeNetTime(1, 0));
 }
 
@@ -880,7 +884,7 @@ TEST_F(SecurityEngineTest, EveryFrameTypeIsTaggedOrNotSent) {
              index, 2);
     ASSERT_EQ(beacon.status, SealStatus::kSealed);
     EXPECT_EQ(beacon.frame[4], 0xC9);
-    EXPECT_EQ(beacon.frame.size(), 33u);
+    EXPECT_EQ(beacon.frame.size(), 36u);
 
     // Join request and both join answers
     TestNode joiner(kNodeC);
@@ -1080,32 +1084,32 @@ TEST_F(SecurityEngineTest, BeaconChecksComeBeforeTheTag) {
     const std::vector<uint8_t> beacon = NextSuperframe(0);
     const uint32_t calls = FrameTagger::TotalCmacCalls();
 
-    // Size other than 33
+    // Size other than 36
     std::vector<uint8_t> long_beacon = beacon;
     long_beacon.push_back(0);
-    long_beacon[5] = 28;
+    long_beacon[5] = 31;
     EXPECT_EQ(Receive(node_a_, long_beacon, 0, 0), OpenStatus::kMalformed);
     // A beacon cut to a tag of 4 bytes, as every other frame has
     std::vector<uint8_t> short_tag(beacon.begin(), beacon.end() - 4);
-    short_tag[5] = 23;
+    short_tag[5] = 26;
     EXPECT_EQ(Receive(node_a_, short_tag, 0, 0), OpenStatus::kMalformed);
 
     // Another wire version
     std::vector<uint8_t> other_version = beacon;
-    other_version[6] = 0x42;
+    other_version[6] = 0x2E;
     EXPECT_EQ(Receive(node_a_, other_version, 0, 0), OpenStatus::kGateRefused);
 
     // PROTECTED flag missing, the flag of the 8-byte tag missing, and the
     // ENCRYPTED flag missing: the beacon of firmware that only authenticates
-    ASSERT_EQ(beacon[6], 0x2E);
+    ASSERT_EQ(beacon[6], 0x4E);
     std::vector<uint8_t> not_protected = beacon;
-    not_protected[6] = 0x2C;
+    not_protected[6] = 0x4C;
     EXPECT_EQ(Receive(node_a_, not_protected, 0, 0), OpenStatus::kGateRefused);
     std::vector<uint8_t> no_tag8 = beacon;
-    no_tag8[6] = 0x2A;
+    no_tag8[6] = 0x4A;
     EXPECT_EQ(Receive(node_a_, no_tag8, 0, 0), OpenStatus::kGateRefused);
     std::vector<uint8_t> not_encrypted = beacon;
-    not_encrypted[6] = 0x26;
+    not_encrypted[6] = 0x46;
     EXPECT_EQ(Receive(node_a_, not_encrypted, 0, 0), OpenStatus::kGateRefused);
 
     EXPECT_EQ(FrameTagger::TotalCmacCalls(), calls);
@@ -2244,10 +2248,10 @@ TEST(TimingProof, EchoBytesAndTheProvenSlot) {
 // A beacon without the PROTECTED layout is never sealed
 TEST_F(SecurityEngineTest, BeaconWithoutTheProtectedLayoutIsDropped) {
     std::vector<uint8_t> plain = PlainBeacon(kManager, kManager);
-    plain[6] = 0x20;
+    plain[6] = 0x40;
     EXPECT_EQ(Send(manager_, plain, 0, 0).status, SealStatus::kDropped);
-    std::vector<uint8_t> short_beacon = Header(0xFFFF, kManager, 0x41, 15);
-    short_beacon.resize(21, 0);
+    std::vector<uint8_t> short_beacon = Header(0xFFFF, kManager, 0x41, 18);
+    short_beacon.resize(24, 0);
     EXPECT_EQ(Send(manager_, short_beacon, 0, 0).status, SealStatus::kDropped);
 }
 
@@ -4299,8 +4303,8 @@ TEST_F(SecurityEngineTest, EveryFrameTypeLeavesEncrypted) {
     std::vector<uint8_t> beacon_plain = PlainBeacon(kManager, kManager);
     Sent beacon = Send(manager_, beacon_plain, index, 0);
     ASSERT_EQ(beacon.status, SealStatus::kSealed);
-    beacon_plain[21] = static_cast<uint8_t>(MakeNetTime(1, index));
-    beacon_plain[22] = static_cast<uint8_t>(MakeNetTime(1, index) >> 8);
+    beacon_plain[24] = static_cast<uint8_t>(MakeNetTime(1, index));
+    beacon_plain[25] = static_cast<uint8_t>(MakeNetTime(1, index) >> 8);
     EXPECT_EQ(beacon.frame[6], beacon_plain[6]);
     EXPECT_LE(ReadableBytes(beacon.frame, beacon_plain, 7), 2u);
     // Network id and manager address are not on the air
@@ -4530,7 +4534,7 @@ TEST_F(SecurityEngineTest, FrameThatCannotBeEncryptedIsNotSent) {
     EXPECT_EQ(beacon2.status, SealStatus::kRefused);
     ASSERT_EQ(beacon2.frame.size(), beacon_plain.size());
     EXPECT_EQ(beacon2.frame[4], 0x41);
-    EXPECT_TRUE(std::equal(beacon_plain.begin(), beacon_plain.begin() + 21,
+    EXPECT_TRUE(std::equal(beacon_plain.begin(), beacon_plain.begin() + 24,
                            beacon2.frame.begin()));
     backend->blocks_left = -1;
     Sent beacon3 = Send(sender, beacon_plain, 0, 0, 14);

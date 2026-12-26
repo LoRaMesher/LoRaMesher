@@ -80,6 +80,26 @@ class SyncBeaconHeader : public BaseHeader {
 
     uint8_t GetNodeCount() const { return node_count_; }
 
+    /// Superframe counter of the manager, copied by every forwarder
+    uint8_t GetSuperframeCounter() const { return superframe_counter_; }
+
+    /// Sets the superframe counter (the manager, once per superframe)
+    void SetSuperframeCounter(uint8_t superframe_counter) {
+        superframe_counter_ = superframe_counter;
+    }
+
+    /// Election priority of the manager (lower wins), copied by forwarders
+    uint8_t GetManagerPriority() const { return manager_priority_; }
+
+    /// Term of the manager, copied by forwarders. 0: no term
+    uint8_t GetManagerTerm() const { return nm_term_; }
+
+    /// Sets the election priority and the term of the manager
+    void SetManagerRank(uint8_t manager_priority, uint8_t nm_term) {
+        manager_priority_ = manager_priority;
+        nm_term_ = nm_term;
+    }
+
     /// Version and layout flags byte
     uint8_t GetVerFlags() const { return ver_flags_; }
 
@@ -219,7 +239,10 @@ class SyncBeaconHeader : public BaseHeader {
                sizeof(uint8_t) +      // hop_count
                sizeof(uint32_t) +     // propagation_delay_ms
                sizeof(uint8_t) +      // max_hops
-               sizeof(uint8_t);       // node_count
+               sizeof(uint8_t) +      // node_count
+               sizeof(uint8_t) +      // superframe_counter
+               sizeof(uint8_t) +      // manager_priority
+               sizeof(uint8_t);       // nm_term
     }
 
     /// Byte offset of propagation_delay_ms within the serialized payload
@@ -275,6 +298,13 @@ class SyncBeaconHeader : public BaseHeader {
     // Network topology field
     uint8_t node_count_ =
         1;  ///< Active nodes in network (authoritative from NM)
+
+    /// Superframe counter of the manager
+    uint8_t superframe_counter_ = 0;
+    /// Election priority of the manager (lower wins)
+    uint8_t manager_priority_ = 0xFF;
+    /// Term of the manager (0: no term)
+    uint8_t nm_term_ = 0;
 
     /// Wire version and layout flags
     uint8_t ver_flags_ = wire::MakeVerFlags(wire::kWireVersion, 0);

@@ -38,9 +38,9 @@ constexpr size_t kBeaconVerFlagsOffset = 6;
 constexpr size_t kBeaconConfigHashOffset = 7;
 constexpr size_t kBeaconNetworkIdOffset = 8;
 constexpr size_t kBeaconManagerOffset = 14;
-constexpr size_t kBeaconNetTimeOffset = 21;
+constexpr size_t kBeaconNetTimeOffset = 24;
 /// Size of a sync beacon of the protected layout before the tag is added
-constexpr size_t kBeaconPlainSize = 25;
+constexpr size_t kBeaconPlainSize = 28;
 
 /// Result of an attempt to seal a frame
 enum class SealStatus : uint8_t {

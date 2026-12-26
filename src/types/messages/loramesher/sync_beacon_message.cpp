@@ -168,6 +168,27 @@ uint8_t SyncBeaconMessage::GetNodeCount() const {
     return header_.GetNodeCount();
 }
 
+uint8_t SyncBeaconMessage::GetSuperframeCounter() const {
+    return header_.GetSuperframeCounter();
+}
+
+void SyncBeaconMessage::SetSuperframeCounter(uint8_t superframe_counter) {
+    header_.SetSuperframeCounter(superframe_counter);
+}
+
+uint8_t SyncBeaconMessage::GetManagerPriority() const {
+    return header_.GetManagerPriority();
+}
+
+uint8_t SyncBeaconMessage::GetManagerTerm() const {
+    return header_.GetManagerTerm();
+}
+
+void SyncBeaconMessage::SetManagerRank(uint8_t manager_priority,
+                                       uint8_t nm_term) {
+    header_.SetManagerRank(manager_priority, nm_term);
+}
+
 AddressType SyncBeaconMessage::GetSource() const {
     return header_.GetSource();
 }

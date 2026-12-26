@@ -365,7 +365,7 @@ TEST(SubslotSchedulerTest,
 
     const size_t beacon_size =
         BaseHeader::Size() + SyncBeaconHeader::SyncBeaconFieldsSize();
-    ASSERT_EQ(beacon_size, 21u);
+    ASSERT_EQ(beacon_size, 24u);
 
     for (uint8_t sf = 7; sf <= 12; ++sf) {
         const bool ldro = airtime::ShouldEnableLdro(sf, 125.0f);

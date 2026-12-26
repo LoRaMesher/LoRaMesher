@@ -301,7 +301,7 @@ TEST_F(VersionedBeaconTest, ManagerSendsVersionFlagsAndHash) {
         message_queue_->ExtractMessageOfType(SlotType::SYNC_BEACON_TX);
     ASSERT_NE(queued, nullptr);
     EXPECT_EQ(static_cast<uint8_t>(queued->GetType()), 0x41);
-    EXPECT_EQ(queued->GetTotalSize(), 21u);
+    EXPECT_EQ(queued->GetTotalSize(), 24u);
 
     auto beacon = SyncBeaconMessage::CreateFromBaseMessage(*queued);
     ASSERT_TRUE(beacon.has_value());

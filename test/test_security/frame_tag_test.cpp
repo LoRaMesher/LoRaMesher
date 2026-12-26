@@ -535,13 +535,13 @@ TEST(AuthenticatedModeCost, AirtimeOfTheTagAndTheTimingProof) {
         EXPECT_EQ(most, range.most_us) << static_cast<int>(range.sf);
     }
 
-    // Sync beacon: 21 bytes plain, 33 with the network time and its tag of
+    // Sync beacon: 24 bytes plain, 36 with the network time and its tag of
     // 8 bytes
-    EXPECT_EQ(21u + 4u + kBeaconTagSize, 33u);
-    EXPECT_EQ(airtime_us(7, 21), 56576u);
-    EXPECT_EQ(airtime_us(7, 33), 71936u);
-    EXPECT_EQ(airtime_us(10, 21), 370688u);
-    EXPECT_EQ(airtime_us(10, 33), 452608u);
+    EXPECT_EQ(24u + 4u + kBeaconTagSize, 36u);
+    EXPECT_EQ(airtime_us(7, 24), 61696u);
+    EXPECT_EQ(airtime_us(7, 36), 77056u);
+    EXPECT_EQ(airtime_us(10, 24), 370688u);
+    EXPECT_EQ(airtime_us(10, 36), 493568u);
     // Join request: 16 bytes plain, 20 with the challenge
     EXPECT_EQ(airtime_us(7, 16), 51456u);
     EXPECT_EQ(airtime_us(7, 20), 56576u);
@@ -698,8 +698,8 @@ TEST(FrameEncryption, TagLengthBelongsToTheDomain) {
     const std::vector<uint8_t> tag8 = Hex("0102030405060708");
     EXPECT_TRUE(tagger.KeystreamSeed(ordinary, 0x99, 13, tag4, seed));
     EXPECT_FALSE(tagger.KeystreamSeed(ordinary, 0x99, 13, tag8, seed));
-    EXPECT_TRUE(tagger.KeystreamSeed(beacon, 0xC9, 27, tag8, seed));
-    EXPECT_FALSE(tagger.KeystreamSeed(beacon, 0xC9, 27, tag4, seed));
+    EXPECT_TRUE(tagger.KeystreamSeed(beacon, 0xC9, 30, tag8, seed));
+    EXPECT_FALSE(tagger.KeystreamSeed(beacon, 0xC9, 30, tag4, seed));
 }
 
 }  // namespace
