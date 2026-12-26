@@ -211,6 +211,21 @@ class NetworkService : public INetworkService {
     Result SendRoutingTableUpdate() override;
 
     /**
+     * @brief Write the routing log lines that wait for a transmission
+     *
+     * Called by the protocol task right after it handed a frame to the
+     * radio, so that writing the lines cannot delay the start of that
+     * transmission. Writes, when each is due: NM_COUNTS for a change of the
+     * counts announced in the sync beacon, RT_TX for the routing frame just
+     * sent, and RT_TABLE for the routing table. Does nothing when the
+     * routing log is off.
+     *
+     * @param radio_accepted Whether the radio accepted the frame. The RT_TX
+     *        line of a refused routing frame is dropped.
+     */
+    void WriteDeferredRoutingLog(bool radio_accepted);
+
+    /**
      * @brief Find the best next hop to reach a destination
      * 
      * Searches routing table for the best route based on hop count
@@ -2059,6 +2074,35 @@ class NetworkService : public INetworkService {
     /// Sender of the beacon whose timing the node took last, 0 if none
     AddressType followed_beacon_source_ = 0;
     uint8_t table_version_;
+
+    /// Fields and entries of the routing frame built last, kept for its
+    /// RT_TX line. Guarded by network_mutex_.
+    struct RoutingTxLog {
+        utils::RoutingFrameLogInfo info;
+        std::array<RoutingTableEntry, RoutingTableMessage::kMaxRoutingEntries>
+            entries{};
+        uint8_t count = 0;
+    };
+
+    RoutingTxLog routing_tx_log_;
+
+    /// Value of routing_tx_version_ when routing_tx_log_ describes no frame
+    static constexpr uint16_t kNoRoutingTxLog = 0xFFFF;
+    /// Table version of the frame routing_tx_log_ describes. Atomic so that
+    /// the pre-send hook of a frame reads it without taking a lock.
+    std::atomic<uint16_t> routing_tx_version_{kNoRoutingTxLog};
+    /// Set by the pre-send hook of the frame routing_tx_log_ describes
+    std::atomic<bool> routing_tx_sent_{false};
+
+    /// Whether this node writes routing log lines now
+    bool RoutingLogEnabled() const;
+
+    /// Write the RT_RX line of a received routing frame
+    void LogRoutingFrameReceived(const RoutingTableMessage& message,
+                                 AddressType source, uint8_t reception_quality,
+                                 utils::RoutingFrameResult result,
+                                 const utils::RouteVerdict* verdicts);
+
     uint32_t discovery_start_time_;
     uint32_t joining_start_time_;
     AddressType selected_sponsor_ =

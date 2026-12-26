@@ -45,5 +45,16 @@
 #define LORAMESHER_LOG_STACK_MONITOR 0
 #endif
 #endif
+// Routing log lines RT_TX, RT_RX, RT_TABLE and NM_COUNTS (INFO): 1 compiles
+// them in, 0 leaves them out. They follow the log level when not set: present
+// at INFO and DEBUG. A node also has a run-time switch,
+// LoRaMeshProtocolConfig::setRoutingLog().
+#ifndef LORAMESHER_LOG_ROUTING
+#if LORAMESHER_LOG_LEVEL <= 1
+#define LORAMESHER_LOG_ROUTING 1
+#else
+#define LORAMESHER_LOG_ROUTING 0
+#endif
+#endif
 //#define LOGGER_DISABLE_COLORS   // Disable color output
 #define LOGGER_BUFFER_SIZE 128  // Adjust buffer size for your needs

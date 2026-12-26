@@ -8,8 +8,10 @@
 
 #include <gtest/gtest.h>
 
+#include <array>
 #include <cstring>
 #include <string>
+#include <vector>
 
 #include "protocols/lora_mesh/routing/distance_vector_routing_table.hpp"
 #include "types/messages/loramesher/routing_table_message.hpp"
@@ -2739,6 +2741,21 @@ void ExpectSameNodes(const std::vector<NetworkNodeRoute>& a,
     }
 }
 
+/// Counts routing log lines without allocating.
+class RoutingLineCounter : public LogHandler {
+   public:
+    void Write(LogLevel /*level*/, const char* /*node_addr*/,
+               const char* message) override {
+        if (std::strncmp(message, "RT_", 3) == 0) {
+            ++routing_lines_;
+        }
+    }
+
+    void Flush() override {}
+
+    size_t routing_lines_ = 0;
+};
+
 }  // namespace
 
 TEST(RoutingTableManagerFlagTest, InPlaceMarkEqualsOneUpdatePerNode) {
@@ -2799,6 +2816,75 @@ TEST(RoutingTableManagerFlagTest, ReservedWorkingMemoryServesAFullTable) {
     EXPECT_EQ(allocations.Count(), 0u);
     EXPECT_EQ(copy.size(), 16u);
     EXPECT_EQ(slice.size(), 16u);
+}
+
+/**
+ * @brief Reporting a verdict per entry, writing the RT_RX lines of a frame
+ * and dumping the table as RT_TABLE lines take no heap allocation.
+ */
+TEST_F(RoutingTableUnitTest, RoutingLogLinesAreWrittenWithoutAllocating) {
+    auto handler = std::make_unique<RoutingLineCounter>();
+    auto* lines = handler.get();
+    std::unique_ptr<LogHandler> previous = LOG.SetHandler(std::move(handler));
+    // DEBUG, so that the RT_RX lines list all the refreshed entries
+    LOG.SetLogLevel(LogLevel::kDebug);
+
+    std::vector<RoutingTableEntry> entries;
+    for (uint16_t i = 0; i < 20; ++i) {
+        RoutingTableEntry entry =
+            CreateEntry(static_cast<AddressType>(kRemoteNode + i), 1);
+        entry.next_hop = entry.destination;
+        entries.push_back(entry);
+    }
+    ReceiveRoutingMessage(kNeighbor1, entries);
+
+    utils::RoutingFrameLogInfo info;
+    info.received = true;
+    info.peer = kNeighbor1;
+    std::array<utils::RouteVerdict, 24> verdicts;
+
+    size_t allocations = 0;
+    {
+        loramesher::test::AllocationCounter counter;
+        // A frame that only refreshes routes, with a verdict per entry
+        routing_table_->ProcessRoutingTableMessage(
+            kNeighbor1, entries, kCurrentTime + 1000, 200, kMaxHops, 0, 0, 0.0f,
+            0.0f, 1, verdicts);
+        utils::LogRoutingFrame(info, entries.data(), verdicts.data(),
+                               entries.size());
+        routing_table_->LogTableIfDue(kCurrentTime + 2000, 300000);
+        allocations = counter.Count();
+    }
+    const size_t lines_written = lines->routing_lines_;
+
+    std::unique_ptr<LogHandler> counting = LOG.SetHandler(std::move(previous));
+    LOG.SetLogLevel(LogLevel::kDebug);
+
+    // Two RT_RX lines for 20 entries and two RT_TABLE lines for 21 rows
+    EXPECT_EQ(lines_written, 4u);
+    EXPECT_EQ(verdicts[0], utils::RouteVerdict::kRefreshed);
+    EXPECT_EQ(allocations, 0u);
+}
+
+/**
+ * @brief Entries of a sender that is not an active direct neighbour are not
+ * evaluated, and their verdicts say so.
+ */
+TEST_F(RoutingTableUnitTest, FrameFromARelayedSourceLeavesVerdictsUnset) {
+    // kRemoteNode is known through kNeighbor1, two hops away
+    ReceiveRoutingMessage(kNeighbor1, {CreateEntry(kRemoteNode, 1)});
+    ASSERT_EQ(routing_table_->FindNextHop(kRemoteNode), kNeighbor1);
+
+    // Its own frame arrives once: the direct link is not trusted yet, so the
+    // relayed route stays and its entries are not taken
+    std::array<utils::RouteVerdict, 1> verdicts{utils::RouteVerdict::kAdded};
+    const std::vector<RoutingTableEntry> entries = {CreateEntry(0x3000, 1)};
+    routing_table_->ProcessRoutingTableMessage(kRemoteNode, entries,
+                                               kCurrentTime, 200, kMaxHops, 0,
+                                               0, 0.0f, 0.0f, 1, verdicts);
+
+    EXPECT_EQ(verdicts[0], utils::RouteVerdict::kNotEvaluated);
+    EXPECT_FALSE(routing_table_->IsNodePresent(0x3000));
 }
 
 }  // namespace test

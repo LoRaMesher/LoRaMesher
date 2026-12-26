@@ -15,6 +15,7 @@
 #include "types/messages/loramesher/routing_table_entry.hpp"
 #include "types/protocols/lora_mesh/network_node_route.hpp"
 #include "utils/compat/span.hpp"
+#include "utils/routing_log.hpp"
 
 namespace loramesher {
 namespace protocols {
@@ -312,6 +313,26 @@ class IRoutingTable {
     virtual void SetLogRoutingCapabilities(bool enable) { (void)enable; }
 
     /**
+     * @brief Write the table to the log as RT_TABLE lines when one is due
+     *
+     * A dump is due when a destination was added or removed, or the next
+     * hop, hop count or active state of a route changed since the last dump,
+     * or when @p interval_ms passed since it. The first call always writes.
+     * Writing can take tens of milliseconds on a serial port, so the caller
+     * picks a moment when nothing is waiting to be transmitted. Default
+     * implementation is a no-op.
+     *
+     * @param now_ms Current time
+     * @param interval_ms Longest time between two dumps, 0 for changes only
+     * @return size_t Number of lines written
+     */
+    virtual size_t LogTableIfDue(uint32_t now_ms, uint32_t interval_ms) {
+        (void)now_ms;
+        (void)interval_ms;
+        return 0;
+    }
+
+    /**
      * @brief Set the route update callback
      *
      * The callback runs synchronously while the routing table is locked, so it
@@ -442,6 +463,10 @@ class IRoutingTable {
      * @param source_allocated_data_slots Number of allocated data slots for source node
      * @param remote_absent_threshold Consecutive sliced broadcasts that may
      *        omit our entry before the direct link is treated as unidirectional
+     * @param verdicts When not empty, receives what was done with each entry,
+     *        in the order of @p entries. An entry beyond its size is not
+     *        reported. Every verdict stays kNotEvaluated when the sender is
+     *        not an active direct neighbour.
      * @return bool True if any routes were updated
      */
     virtual bool ProcessRoutingTableMessage(
@@ -449,7 +474,8 @@ class IRoutingTable {
         uint32_t reception_timestamp, uint8_t local_link_quality,
         uint8_t max_hops, uint8_t source_capabilities = 0,
         uint8_t source_allocated_data_slots = 0, float rssi = 0.0f,
-        float snr = 0.0f, uint8_t remote_absent_threshold = 1) = 0;
+        float snr = 0.0f, uint8_t remote_absent_threshold = 1,
+        std::span<utils::RouteVerdict> verdicts = {}) = 0;
 };
 
 /**

@@ -552,6 +552,35 @@ class LoRaMeshProtocolConfig : public BaseProtocolConfig {
      */
     void setTransmitModeAuto() { transmit_mode_ = TransmitMode::kAuto; }
 
+    /**
+     * @brief Whether the node writes the routing log lines
+     *
+     * On by default. The lines are RT_TX and RT_RX (every routing frame
+     * sent and received, with its entries), RT_TABLE (the routing table, on
+     * a change and on an interval) and NM_COUNTS (a change of the counts a
+     * manager announces). They are INFO lines, described in
+     * docs/ROUTING_LOG.md, and are compiled in when LORAMESHER_LOG_ROUTING
+     * is 1.
+     */
+    bool getRoutingLog() const { return routing_log_; }
+
+    /** @brief Enable/disable the routing log lines. */
+    void setRoutingLog(bool enable) { routing_log_ = enable; }
+
+    /** @brief Longest time between two RT_TABLE dumps, in ms. */
+    uint32_t getRoutingLogTableIntervalMs() const {
+        return routing_log_table_interval_ms_;
+    }
+
+    /**
+     * @brief Set the longest time between two RT_TABLE dumps
+     *
+     * @param interval_ms Interval in ms, 0 to dump on changes only
+     */
+    void setRoutingLogTableIntervalMs(uint32_t interval_ms) {
+        routing_log_table_interval_ms_ = interval_ms;
+    }
+
     /** @brief Get the churn margin (absolute extra slots, default 2) */
     uint8_t getChurnMarginSlots() const {
         return slot_config_.churn_margin_slots;
@@ -1012,6 +1041,10 @@ class LoRaMeshProtocolConfig : public BaseProtocolConfig {
     uint16_t message_pool_blocks_ = 0;
     /// How the protocol task transmits
     TransmitMode transmit_mode_ = TransmitMode::kAuto;
+    /// When true, the RT_TX, RT_RX, RT_TABLE and NM_COUNTS lines are written.
+    bool routing_log_ = true;
+    /// Longest time between two RT_TABLE dumps, 0 for changes only.
+    uint32_t routing_log_table_interval_ms_ = 300000;
     float link_quality_ewma_alpha_ =
         0.30f;  ///< EWMA smoothing factor for link quality
     uint8_t consecutive_missed_for_inactivation_ =

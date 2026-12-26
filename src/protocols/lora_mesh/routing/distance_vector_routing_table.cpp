@@ -1076,9 +1076,13 @@ bool DistanceVectorRoutingTable::ProcessRoutingTableMessage(
     AddressType source_address, std::span<const RoutingTableEntry> entries,
     uint32_t reception_timestamp, uint8_t local_link_quality, uint8_t max_hops,
     uint8_t source_capabilities, uint8_t source_allocated_data_slots,
-    float rssi, float snr, uint8_t remote_absent_threshold) {
+    float rssi, float snr, uint8_t remote_absent_threshold,
+    std::span<utils::RouteVerdict> verdicts) {
     std::lock_guard<std::mutex> lock(table_mutex_);
     update_count_++;
+
+    std::fill(verdicts.begin(), verdicts.end(),
+              utils::RouteVerdict::kNotEvaluated);
 
     const SourceReport report{source_address,
                               reception_timestamp,
@@ -1127,10 +1131,15 @@ bool DistanceVectorRoutingTable::ProcessRoutingTableMessage(
     }
 
     // Process each routing entry from the message
-    for (const auto& entry : entries) {
-        if (ApplyAdvertisedEntry(entry, source_address, source_link_quality,
-                                 max_hops, reception_timestamp)) {
+    for (size_t i = 0; i < entries.size(); ++i) {
+        utils::RouteVerdict verdict = utils::RouteVerdict::kNotEvaluated;
+        if (ApplyAdvertisedEntry(entries[i], source_address,
+                                 source_link_quality, max_hops,
+                                 reception_timestamp, verdict)) {
             routing_changed = true;
+        }
+        if (i < verdicts.size()) {
+            verdicts[i] = verdict;
         }
     }
 
@@ -1325,10 +1334,12 @@ bool DistanceVectorRoutingTable::CapRouteQualityThroughNeighbor(
 
 bool DistanceVectorRoutingTable::ApplyAdvertisedEntry(
     const RoutingTableEntry& entry, AddressType source_address,
-    uint8_t source_link_quality, uint8_t max_hops,
-    uint32_t reception_timestamp) {
+    uint8_t source_link_quality, uint8_t max_hops, uint32_t reception_timestamp,
+    utils::RouteVerdict& verdict) {
     // Skip entries for ourselves or invalid addresses
     if (entry.destination == node_address_ || entry.destination == 0) {
+        verdict = entry.destination == 0 ? utils::RouteVerdict::kInvalid
+                                         : utils::RouteVerdict::kSelf;
         return false;
     }
 
@@ -1337,10 +1348,12 @@ bool DistanceVectorRoutingTable::ApplyAdvertisedEntry(
     // us → source → us → ... The wire format carries next_hop
     // so we can detect this deterministically.
     if (entry.next_hop == node_address_) {
+        verdict = utils::RouteVerdict::kSplitHorizon;
         return false;
     }
 
     if (entry.hop_count >= 255) {
+        verdict = utils::RouteVerdict::kInvalid;
         return false;
     }
 
@@ -1359,6 +1372,7 @@ bool DistanceVectorRoutingTable::ApplyAdvertisedEntry(
 
     // Don't consider routes that exceed max hops
     if (advertisement.hop_count > max_hops) {
+        verdict = utils::RouteVerdict::kHopLimit;
         return false;
     }
 
@@ -1366,8 +1380,13 @@ bool DistanceVectorRoutingTable::ApplyAdvertisedEntry(
     auto node_it = GetNode(advertisement.destination);
     if (node_it == nodes_.end()) {
         const Feasibility feasibility = IsFeasible(nullptr, advertisement);
-        if (feasibility == Feasibility::kNo ||
-            !AddAdvertisedNode(entry, advertisement)) {
+        if (feasibility == Feasibility::kNo) {
+            // The node waits before it takes a path longer than it held
+            verdict = utils::RouteVerdict::kWaiting;
+            return false;
+        }
+        if (!AddAdvertisedNode(entry, advertisement)) {
+            verdict = utils::RouteVerdict::kTableFull;
             return false;
         }
         if (feasibility == Feasibility::kAfterHold) {
@@ -1375,6 +1394,7 @@ bool DistanceVectorRoutingTable::ApplyAdvertisedEntry(
         } else {
             NoteHeldHops(advertisement.destination, advertisement.hop_count);
         }
+        verdict = utils::RouteVerdict::kAdded;
         return true;
     }
 
@@ -1386,11 +1406,21 @@ bool DistanceVectorRoutingTable::ApplyAdvertisedEntry(
     // other neighbour may repeat a route learned through that same next hop,
     // and a longer path from the next hop is not the path this route stands
     // for.
+    bool refreshed = false;
     if (node_it->next_hop == advertisement.via &&
         advertisement.hop_count <= node_it->routing_entry.hop_count) {
         node_it->UpdateLastSeen(advertisement.timestamp);
+        refreshed = true;
     }
 
+    if (changed) {
+        verdict = utils::RouteVerdict::kUpdated;
+    } else if (!node_it->is_active) {
+        verdict = utils::RouteVerdict::kWaiting;
+    } else {
+        verdict = refreshed ? utils::RouteVerdict::kRefreshed
+                            : utils::RouteVerdict::kKept;
+    }
     return changed;
 }
 
@@ -1622,6 +1652,84 @@ void DistanceVectorRoutingTable::FormatRouteEntry(
             node.routing_entry.hop_count, node.routing_entry.link_quality,
             node.is_active ? 1 : 0, node.is_network_manager ? 1 : 0);
     }
+}
+
+uint32_t DistanceVectorRoutingTable::RouteSignatureLocked() const {
+    // FNV-1a over the fields a dump is triggered by
+    uint32_t hash = 2166136261u;
+    auto mix = [&hash](uint32_t value) {
+        for (int i = 0; i < 4; ++i) {
+            hash ^= (value >> (8 * i)) & 0xFFu;
+            hash *= 16777619u;
+        }
+    };
+    for (const auto& node : nodes_) {
+        mix((static_cast<uint32_t>(node.routing_entry.destination) << 16) |
+            node.next_hop);
+        mix((static_cast<uint32_t>(node.routing_entry.hop_count) << 8) |
+            (node.is_active ? 1u : 0u));
+    }
+    return hash;
+}
+
+size_t DistanceVectorRoutingTable::LogTableIfDue(uint32_t now_ms,
+                                                 uint32_t interval_ms) {
+    if (!utils::RoutingLogCompiledAndVisible()) {
+        return 0;
+    }
+
+    size_t total = 0;
+    bool periodic = false;
+    {
+        std::lock_guard<std::mutex> lock(table_mutex_);
+        const uint32_t signature = RouteSignatureLocked();
+        const bool changed =
+            !table_logged_ || signature != table_log_signature_;
+        periodic = !changed && interval_ms > 0 &&
+                   (now_ms - table_log_time_ms_) >= interval_ms;
+        if (!changed && !periodic) {
+            return 0;
+        }
+        table_log_signature_ = signature;
+        table_log_time_ms_ = now_ms;
+        table_logged_ = true;
+        total = nodes_.size();
+    }
+
+    // The rows of each line are copied under the lock and written without
+    // it, so a slow log output does not hold the table.
+    const size_t parts = utils::RoutingLogParts(total);
+    size_t written = 0;
+    for (size_t part = 0; part < parts; ++part) {
+        utils::RoutingTableLogRow rows[utils::kRoutingLogEntriesPerLine];
+        size_t row_count = 0;
+        {
+            std::lock_guard<std::mutex> lock(table_mutex_);
+            const size_t first = part * utils::kRoutingLogEntriesPerLine;
+            const size_t last =
+                std::min({nodes_.size(), total,
+                          first + utils::kRoutingLogEntriesPerLine});
+            for (size_t i = first; i < last; ++i) {
+                const NodeRoute& node = nodes_[i];
+                utils::RoutingTableLogRow& row = rows[row_count++];
+                row.destination = node.routing_entry.destination;
+                row.next_hop = node.next_hop;
+                row.hop_count = node.routing_entry.hop_count;
+                row.active = node.is_active;
+                row.link_quality = node.routing_entry.link_quality;
+                row.control_slot_index = node.control_slot_index;
+                row.capabilities = node.routing_entry.capabilities;
+                row.age_s = (now_ms - node.last_seen) / 1000u;
+            }
+        }
+        char line[utils::kRoutingLogLineSize];
+        if (utils::FormatRoutingTableLine(rows, row_count, total, part,
+                                          periodic, line, sizeof(line)) > 0) {
+            LOG.LogRaw(LogLevel::kInfo, line);
+            ++written;
+        }
+    }
+    return written;
 }
 
 void DistanceVectorRoutingTable::LogRouteEntry(

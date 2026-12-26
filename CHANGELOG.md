@@ -8,7 +8,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
-
 - Authenticated mode. A network key turns it on
   (`Builder::withNetworkKey()` or `LoRaMeshProtocolConfig::setNetworkKey()`),
   there is no second switch, and a node without a key behaves as before.
@@ -111,6 +110,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   did not arrive.
 - `NetworkService::GetControlSlotRejoins()`: times a member joined again
   because the announced control band ended before its control slot.
+- Routing log lines at INFO, on by default at that level: `RT_TX` and `RT_RX`
+  describe every routing frame sent or received. `RT_TX` lists every entry.
+  `RT_RX` lists the entries that changed the table or were refused, with what
+  the receiver did with each, and every entry at DEBUG. `RT_TABLE` is the
+  routing table, written
+  when its routes change and every 5 minutes. `NM_COUNTS` is written by the
+  manager when the counts of its sync beacon change. They are written after
+  the radio call and allocate nothing. `LORAMESHER_LOG_ROUTING=0` compiles
+  them out, `LoRaMeshProtocolConfig::setRoutingLog(false)` turns them off for
+  a node, and `setRoutingLogTableIntervalMs()` sets the dump interval. Format
+  and cost are in `docs/ROUTING_LOG.md`.
 
 ### Changed
 
@@ -150,6 +160,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   a gateway is repeated every second, third or fourth frame, so the flag of
   a new gateway travels one hop in up to that many superframes. One frame
   per hop was the rule before, two with three or four gateways at SF10.
+- `Received routing table update from 0x....` is a DEBUG line. `RT_RX` has
+  its content at INFO.
+- The serial log handler sends each line to the port with one write, where
+  it used up to eight. Text that another task prints with a single call no
+  longer lands inside a library line. Every line ends with CR LF, also in a
+  build with `LOGGER_DISABLE_COLORS`, which had no line end.
 
 ### Fixed
 
@@ -323,6 +339,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   says so and describes how to make one network out of two. The debug line
   of a manager that hears another network now reads `Ignoring SYNC_BEACON of
   network 0x.... (ours: 0x....): separate networks stay separate`.
+
 
 ## [3.0.0] - 2026-12-24
 

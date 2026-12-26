@@ -352,6 +352,9 @@ Result LoRaMeshProtocol::Configure(const LoRaMeshProtocolConfig& config) {
     net_config.node_address = config.getNodeAddress();
     net_config.node_role = config.getNodeRole();
     net_config.log_routing_capabilities = config.getLogRoutingCapabilities();
+    net_config.routing_log = config.getRoutingLog();
+    net_config.routing_log_table_interval_ms =
+        config.getRoutingLogTableIntervalMs();
     net_config.link_quality_ewma_alpha = config.getLinkQualityEwmaAlpha();
     net_config.consecutive_missed_for_inactivation =
         config.getConsecutiveMissedForInactivation();
@@ -2318,6 +2321,8 @@ void LoRaMeshProtocol::ProcessSlotMessages(SlotAllocation::SlotType slot_type) {
                 LOG_ERROR("Failed to send message: %s",
                           result.GetErrorMessage().c_str());
             }
+            // The frame is with the radio, so these lines delay nothing
+            network_service_->WriteDeferredRoutingLog(result.IsSuccess());
             break;
         }
 
@@ -2368,6 +2373,7 @@ void LoRaMeshProtocol::ProcessSlotMessages(SlotAllocation::SlotType slot_type) {
                     break;
                 }
                 result = TrySendGuardedMessage(slot_type);
+                network_service_->WriteDeferredRoutingLog(result.IsSuccess());
             } else {
                 result = hardware_->setState(radio::RadioState::kReceive);
                 if (!result) {
@@ -2760,6 +2766,9 @@ LoRaMeshProtocol::ServiceConfiguration LoRaMeshProtocol::CreateServiceConfig(
     service_config.network_config.guard_time_ms = config.getGuardTime();
     service_config.network_config.log_routing_capabilities =
         config.getLogRoutingCapabilities();
+    service_config.network_config.routing_log = config.getRoutingLog();
+    service_config.network_config.routing_log_table_interval_ms =
+        config.getRoutingLogTableIntervalMs();
 
     // Message queue configuration
     service_config.message_queue_size = 10;

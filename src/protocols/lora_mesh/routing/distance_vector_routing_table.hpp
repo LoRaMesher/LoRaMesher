@@ -112,6 +112,7 @@ class DistanceVectorRoutingTable : public IRoutingTable {
     // Configuration and callbacks
 
     void SetLogRoutingCapabilities(bool enable) override;
+    size_t LogTableIfDue(uint32_t now_ms, uint32_t interval_ms) override;
 
     /**
      * @brief Whether RTENTRY log lines currently include capability/slot fields.
@@ -187,7 +188,8 @@ class DistanceVectorRoutingTable : public IRoutingTable {
         uint32_t reception_timestamp, uint8_t local_link_quality,
         uint8_t max_hops, uint8_t source_capabilities = 0,
         uint8_t source_allocated_data_slots = 0, float rssi = 0.0f,
-        float snr = 0.0f, uint8_t remote_absent_threshold = 1) override;
+        float snr = 0.0f, uint8_t remote_absent_threshold = 1,
+        std::span<utils::RouteVerdict> verdicts = {}) override;
 
    private:
     using NodeRoute = types::protocols::lora_mesh::NetworkNodeRoute;
@@ -422,12 +424,22 @@ class DistanceVectorRoutingTable : public IRoutingTable {
      * @param source_link_quality Quality of the link to the sender
      * @param max_hops Longest accepted path through the sender
      * @param reception_timestamp Time the message arrived
+     * @param verdict Receives what was done with the entry
      * @return bool True if the table changed
      */
     bool ApplyAdvertisedEntry(const RoutingTableEntry& entry,
                               AddressType source_address,
                               uint8_t source_link_quality, uint8_t max_hops,
-                              uint32_t reception_timestamp);
+                              uint32_t reception_timestamp,
+                              utils::RouteVerdict& verdict);
+
+    /**
+     * @brief Value that changes when the set of routes changes
+     *
+     * Covers the destination, next hop, hop count and active state of every
+     * node. Link quality and ages are left out. Caller holds table_mutex_.
+     */
+    uint32_t RouteSignatureLocked() const;
 
     /**
      * @brief Store an advertised destination that is not yet in the table
@@ -662,6 +674,13 @@ class DistanceVectorRoutingTable : public IRoutingTable {
     RouteUpdateCallback route_callback_;  ///< Route update callback
     /// When true, RTENTRY log lines include capabilities and data-slot fields.
     bool log_capabilities_ = false;
+
+    /// RouteSignatureLocked() of the table at its last RT_TABLE dump
+    uint32_t table_log_signature_ = 0;
+    /// Time of the last RT_TABLE dump
+    uint32_t table_log_time_ms_ = 0;
+    /// Whether an RT_TABLE dump was written since the table was created
+    bool table_logged_ = false;
 
     // Statistics
     mutable uint32_t lookup_count_;       ///< Number of route lookups

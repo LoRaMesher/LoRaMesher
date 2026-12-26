@@ -119,7 +119,37 @@ Result SyncBeaconService::SendSyncBeacon(const Context& ctx) {
 
     LOG_INFO("Queued sync beacon for transmission: %d total slots, %d max hops",
              total_slots, ctx.current_network_depth);
+
+    const SyncBeaconMessage& beacon = sync_beacon_opt.value();
+    utils::ManagerCounts counts;
+    counts.total_slots = beacon.GetTotalSlots();
+    counts.control_slots = beacon.GetNodeCount();
+    counts.depth = beacon.GetMaxHops();
+    counts.slot_duration_ms = beacon.GetSlotDuration();
+    if (!has_announced_ || !(counts == announced_counts_)) {
+        // An earlier change that was not logged yet keeps its old values
+        if (!counts_change_pending_) {
+            previous_counts_ = announced_counts_;
+            pending_change_is_first_ = !has_announced_;
+        }
+        announced_counts_ = counts;
+        has_announced_ = true;
+        counts_change_pending_ = true;
+    }
     return Result::Success();
+}
+
+bool SyncBeaconService::TakeAnnouncedCountsChange(
+    utils::ManagerCounts& previous, utils::ManagerCounts& current,
+    bool& first) {
+    if (!counts_change_pending_) {
+        return false;
+    }
+    counts_change_pending_ = false;
+    previous = previous_counts_;
+    current = announced_counts_;
+    first = pending_change_is_first_;
+    return true;
 }
 
 Result SyncBeaconService::ForwardSyncBeacon(
