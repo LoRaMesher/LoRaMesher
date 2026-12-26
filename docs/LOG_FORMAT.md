@@ -94,8 +94,12 @@ Captures made before `via` was added end at `size=` (`PKT_TX`) or `snr=`
 | `0x12` | DATA_BROADCAST | | `0x43` | JOIN_RESPONSE |
 | `0x13` | DATA_RELIABLE | | `0x44` | SLOT_REQUEST |
 | `0x14` | DATA_GROUP | | `0x45` | SLOT_ALLOCATION |
-| `0x21` | ACK | | `0x46` | SYNC_BEACON |
+| `0x21` | ACK | | `0x41` | SYNC_BEACON |
 | `0x32` | ROUTE_TABLE | | `0x47` | NM_CLAIM |
+
+Release 2.0.0 sent the sync beacon with type `0x46`. The tools read both.
+
+In a network with a key the type byte of a frame on air has two more bits set, `0x80` and `0x08`. A `PKT_TX` or `PKT_RX` line of such a frame has that type and the size on air, with the tag. Its addresses, `via` and `seq` are the ones of the frame before it was encrypted. A frame a node could not open has a `PKT_RX_REFUSED` line with `type`, `size`, `rssi`, `snr` and `reason`, and no addresses.
 
 ## Other lines the tools read
 

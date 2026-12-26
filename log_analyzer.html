@@ -1513,7 +1513,7 @@
             [MessageType.ACK]: 'ACK',
             [MessageType.HELLO]: 'HELLO',
             [MessageType.ROUTE_TABLE]: 'ROUTE_TABLE',
-            [MessageType.SYNC]: 'SYNC',
+            [MessageType.SYNC]: 'SYNC_BEACON',
             [MessageType.JOIN_REQUEST]: 'JOIN_REQUEST',
             [MessageType.JOIN_RESPONSE]: 'JOIN_RESPONSE',
             [MessageType.SLOT_REQUEST]: 'SLOT_REQUEST',
@@ -1594,7 +1594,7 @@
                     break;
                 case MessageType.SYSTEM_MSG:
                     category = 'system';
-                    if (numType === MessageType.SYNC_BEACON) {
+                    if (numType === MessageType.SYNC_BEACON || numType === MessageType.SYNC) {
                         cssClass = direction === 'received' ? 'beacon-rx' : 'beacon';
                     } else if (numType === MessageType.NM_CLAIM) {
                         cssClass = direction === 'received' ? 'nm-claim-rx' : 'nm-claim';
@@ -1646,7 +1646,7 @@
             DATA:17,ACK:33,HELLO:49,ROUTE_TABLE:50,SYNC:65,JOIN_REQUEST:66,
             JOIN_RESPONSE:67,SLOT_REQUEST:68,SLOT_ALLOCATION:69,SYNC_BEACON:70,NM_CLAIM:71};
         const MessageTypeName={0:'ANY',17:'DATA',33:'ACK',49:'HELLO',
-            50:'ROUTE_TABLE',65:'SYNC',66:'JOIN_REQUEST',67:'JOIN_RESPONSE',68:'SLOT_REQUEST',
+            50:'ROUTE_TABLE',65:'SYNC_BEACON',66:'JOIN_REQUEST',67:'JOIN_RESPONSE',68:'SLOT_REQUEST',
             69:'SLOT_ALLOCATION',70:'SYNC_BEACON',71:'NM_CLAIM'};
         Object.assign(MessageType,{DATA_BROADCAST:18,DATA_RELIABLE:19,DATA_GROUP:20});
         Object.assign(MessageTypeName,{18:'DATA_BROADCAST',19:'DATA_RELIABLE',20:'DATA_GROUP'});
@@ -1675,7 +1675,7 @@
             else if(mt===32){category='control';cssClass=direction==='received'?'control-rx':'control';}
             else if(mt===48){category='routing';cssClass=direction==='received'?'routing-rx':'routing';}
             else if(mt===64){category='system';
-                if(n===70)cssClass=direction==='received'?'beacon-rx':'beacon';
+                if(n===70||n===65)cssClass=direction==='received'?'beacon-rx':'beacon';
                 else if(n===71)cssClass=direction==='received'?'nm-claim-rx':'nm-claim';
                 else if(n===66||n===67)cssClass=direction==='received'?'join-rx':'join';
                 else cssClass=direction==='received'?'system-rx':'system';

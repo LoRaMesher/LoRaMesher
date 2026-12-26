@@ -123,6 +123,18 @@ const checks = {
         assert.deepStrictEqual(r.timeRange, { start: 1000000, end: 1000050 });
     },
 
+    'both beacon types are read as a sync beacon'() {
+        const r = parse([
+            '[1000050 ms] [INFO] [0x1000] PKT_TX dst=0xFFFF src=0x1000 type=0x41 size=24 via=- seq=- slot=0 sf=1 t=1000050 res=ok',
+            '[2000050 ms] [INFO] [0x1000] PKT_TX dst=0xFFFF src=0x1000 type=0x46 size=21 via=- seq=- slot=0 sf=2 t=2000050 res=ok',
+        ].join('\n'));
+        assert.strictEqual(r.messages.length, 2);
+        for (const m of r.messages) {
+            assert.strictEqual(m.typeName, 'SYNC_BEACON');
+            assert.strictEqual(m.type, 'beacon');
+        }
+    },
+
     'slot table rows without prefix continue the line above'() {
         const r = parse([
             '[1000000 ms] [DEBUG] [0x1000] SlotTable[16] NM=1000 hop=0:',

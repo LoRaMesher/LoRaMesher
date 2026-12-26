@@ -95,7 +95,7 @@ TEST(PacketLogFormat, SentDataFrame) {
 
 TEST(PacketLogFormat, ReceivedFrameWithoutRouteFields) {
     EXPECT_EQ(Line(ReceivedBeacon()),
-              "PKT_RX src=0x1000 dst=0xFFFF type=0x46 size=21 rssi=-100.0 "
+              "PKT_RX src=0x1000 dst=0xFFFF type=0x41 size=21 rssi=-100.0 "
               "snr=0.0 via=- seq=- slot=0 sf=1 t=1000107 res=ok");
 }
 
@@ -181,7 +181,7 @@ TEST(PacketLogFormat, EarlierPatternsStillMatch) {
     ASSERT_TRUE(std::regex_search(rx, match, earlier_rx));
     EXPECT_EQ(match[1], "1000");
     EXPECT_EQ(match[2], "FFFF");
-    EXPECT_EQ(match[3], "46");
+    EXPECT_EQ(match[3], "41");
     EXPECT_EQ(match[4], "21");
     EXPECT_EQ(match[5], "-100.0");
     EXPECT_EQ(match[6], "0.0");
