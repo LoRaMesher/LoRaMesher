@@ -173,6 +173,8 @@ class RadioLibRadio : public IRadio {
      */
     uint32_t getTimeOnAir(uint8_t length) override;
 
+    uint32_t getFrameLatencyMs() override { return frame_latency_ms_; }
+
     void SetAcceptProtectedFrames(bool accept) override {
         accept_protected_frames_ = accept;
     }
@@ -404,6 +406,9 @@ class RadioLibRadio : public IRadio {
 
     /// Cached ToA indexed by packet size so getTimeOnAir() never touches SPI.
     std::array<uint32_t, 256> toa_cache_ms_{};
+
+    /// Latency of a frame with the current modulation, kept with the cache
+    uint32_t frame_latency_ms_ = 0;
 
     void RefreshToACache();
 

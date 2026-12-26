@@ -319,6 +319,22 @@ class IHardwareManager {
     virtual uint32_t GetTimeUntilFrameAllowed(uint8_t /* length */) {
         return 0;
     }
+
+    /**
+     * @brief Latency of a frame between two nodes that is safe to take off
+     * a receive tick
+     *
+     * A lower bound of the time from the tick the sender takes before a
+     * transmission to the first symbol, plus from the last symbol to the
+     * tick of the receive event. The protocol takes it off the receive
+     * tick of every frame.
+     *
+     * Non-pure to keep test mocks minimal: without a radio that knows its
+     * latency there is none.
+     *
+     * @return The latency in milliseconds
+     */
+    virtual uint32_t getFrameLatencyMs() { return 0; }
 };
 
 }  // namespace hardware

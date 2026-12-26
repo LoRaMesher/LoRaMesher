@@ -649,7 +649,9 @@ void LoRaMeshProtocol::DispatchReceivedMessage(const BaseMessage& message,
                                                uint32_t reception_timestamp,
                                                float rssi, float snr) {
     // The tick at which the frame ended on the air
-    reception_timestamp -= lora_mesh::kRxReportLatencyCompMs;
+    reception_timestamp -= lora_mesh::kRxReportLatencyIsFixed
+                               ? lora_mesh::kRxReportLatencyCompMs
+                               : hardware_->getFrameLatencyMs();
     if (!security_engine_) {
         network_service_->ProcessReceivedMessage(message, reception_timestamp,
                                                  rssi, snr);

@@ -728,12 +728,13 @@ TEST_F(LoRaMeshConfigTest, AuthenticatedModeNeedsAGuardTimeOfFiftyMs) {
 }
 
 /**
- * @brief The latency compensation of the timing is off unless a build
- * sets the measured values. Lean: not modelled.
+ * @brief Without a build flag the latency of a frame is the one the radio
+ * gives for its modulation, taken off at the receiver. No fixed number is
+ * in force. Lean: not modelled.
  */
-TEST_F(LoRaMeshConfigTest, LatencyCompensationIsZeroByDefault) {
+TEST_F(LoRaMeshConfigTest, LatencyComesFromTheRadioByDefault) {
     EXPECT_EQ(protocols::lora_mesh::kTxStartLatencyCompMs, 0u);
-    EXPECT_EQ(protocols::lora_mesh::kRxReportLatencyCompMs, 0u);
+    EXPECT_FALSE(protocols::lora_mesh::kRxReportLatencyIsFixed);
 }
 
 /**

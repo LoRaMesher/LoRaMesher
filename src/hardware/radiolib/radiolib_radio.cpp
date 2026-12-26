@@ -650,6 +650,12 @@ void RadioLibRadio::RefreshToACache() {
         toa_cache_ms_[i] =
             current_module_->getTimeOnAir(static_cast<uint8_t>(i));
     }
+    // A simulated radio reports a frame at its end
+    frame_latency_ms_ =
+        current_config_.getRadioType() == RadioType::kMockRadio
+            ? 0
+            : airtime::FrameLatencyMs(current_config_.getSpreadingFactor(),
+                                      current_config_.getBandwidth());
 }
 
 }  // namespace radio
