@@ -60,6 +60,7 @@ class NetworkServiceResumeTest : public ::testing::Test {
 
     void TearDown() override {
         nodes_.clear();
+        mock_->ResetNodeClocks();
         mock_->setTimeMode(os::RTOSMock::TimeMode::kRealTime);
     }
 
@@ -596,6 +597,31 @@ TEST_F(NetworkServiceResumeTest, SponsorStaysAwakeWhileRelayingAJoin) {
     // Released once the superframe after it is over
     mock_->advanceTime(25000);
     EXPECT_EQ(member.service->GetSleepHold(), nullptr);
+}
+
+TEST_F(NetworkServiceResumeTest, RelayHoldStaysOverAfterHalfTheTickRange) {
+    Node& member = MakeSettledMember();
+    constexpr AddressType kJoiner = 0x2009;
+    auto request =
+        JoinRequestMessage::Create(kManager, kJoiner, 2, {}, kMember, kMember);
+    ASSERT_TRUE(request.has_value());
+    ASSERT_TRUE(
+        member.service->ProcessReceivedMessage(request->ToBaseMessage(), 0));
+    ASSERT_STREQ(member.service->GetSleepHold(), "relaying a join");
+
+    // The joiner never joins. The hold ends, and superframes keep starting.
+    mock_->advanceTime(45000);
+    ASSERT_TRUE(member.service->HandleSuperframeStart());
+    ASSERT_EQ(member.service->GetSleepHold(), nullptr);
+
+    // 24.86 days and 49.7 days after the hold ended
+    for (int i = 0; i < 2; ++i) {
+        mock_->ContinueTickCountFrom(mock_->getTickCount() + 0x80000000u -
+                                     1000u);
+        EXPECT_EQ(member.service->GetSleepHold(), nullptr)
+            << "the ended hold is back after " << (i + 1)
+            << " half tick ranges";
+    }
 }
 
 TEST_F(NetworkServiceResumeTest, RelayHoldEndsWhenTheJoinerIsReachable) {

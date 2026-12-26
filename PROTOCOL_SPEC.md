@@ -2046,7 +2046,7 @@ Where `ceil_50` rounds up to the nearest 50 ms and the 50 ms margin covers super
 
 **Tick Counter Wrap:**
 
-Timestamps are 32-bit millisecond tick counts, which wrap every 2^32 ms (about 49.7 days). Elapsed times are unsigned differences of two timestamps, and a timestamp counts as reached when its signed 32-bit distance to the current time is zero or negative, so the schedule keeps running across the wrap. A synchronization may set the superframe start up to one superframe ahead of the current time, and the node reports slot 0 until that start is reached. Two timestamps compared this way lie less than 2^31 ms (about 24.8 days) apart.
+Timestamps are 32-bit millisecond tick counts, which wrap every 2^32 ms (about 49.7 days). Elapsed times are unsigned differences of two timestamps, and a timestamp counts as reached when its signed 32-bit distance to the current time is zero or negative, so the schedule keeps running across the wrap. A synchronization may set the superframe start up to one superframe ahead of the current time, and the node reports slot 0 until that start is reached. Two timestamps compared this way lie less than 2^31 ms (about 24.8 days) apart. A deadline that is not rewritten every superframe is therefore forgotten once it has passed: the sleep hold of a relayed join and the pause between join rounds are cleared at the first superframe start after they end. A timestamp that may be absent is stored as absent, not as 0, which is a valid tick count.
 
 ### 5.3 Synchronization Protocol
 
@@ -3928,9 +3928,11 @@ nothing about it is sent, and it does not change the schedule.
   progress, in fixed memory (about 300 bytes). The account spans between one
   window and one window plus one bucket (one minute with the default window),
   so the reported airtime is never below the airtime of the last window.
-- **Clock.** The 32-bit millisecond tick counter, compared through signed
-  differences, so the account stays right across the wrap of the counter
-  (every 49.7 days).
+- **Clock.** The 32-bit millisecond tick counter. The time since the bucket
+  in progress began is the unsigned difference of two readings, so the
+  account stays right across the wrap of the counter (every 49.7 days) and
+  after any silence. A reading up to one window older than the last one
+  changes nothing.
 - **Reported values.** Airtime in the window, the budget, the airtime as a
   share of the window and as a share of the budget, and the time until a
   frame of a given length fits the budget (0 when it fits now, no finite
