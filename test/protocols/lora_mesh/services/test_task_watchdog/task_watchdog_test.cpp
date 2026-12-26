@@ -18,6 +18,7 @@
 #include <thread>
 
 #include "../test_node_reboot/node_reboot_fixture.hpp"
+#include "types/configurations/network_preset.hpp"
 
 namespace loramesher {
 namespace test {
@@ -569,6 +570,74 @@ TEST_F(TaskWatchdogTest, SlowestRadioSettingsNeedMoreThanTheDefaultTimeout) {
     EXPECT_TRUE(WaitUntilAllThreeWatched(manager, superframe_ms_ * 2));
     EXPECT_TRUE(WaitUntilAllThreeWatched(member, superframe_ms_ * 2));
     EXPECT_TRUE(Mock()->GetWatchdogTrips().empty()) << DescribeTrips();
+}
+
+/**
+ * @brief Every network preset runs under the timeout the node reports for
+ * it, through an open superframe
+ *
+ * A manager without members listens in its sleep slots for one superframe
+ * in every 16. The node reads the needed timeout from its own slot and
+ * radio settings, and the simulated watchdog runs with exactly that value.
+ */
+TEST_F(TaskWatchdogTest, EveryPresetRunsUnderTheTimeoutItReports) {
+    const NetworkPreset presets[] = {
+        NetworkPreset::BALANCED,        NetworkPreset::BATTERY_SENSOR,
+        NetworkPreset::LOW_LATENCY,     NetworkPreset::HIGH_THROUGHPUT,
+        NetworkPreset::LONG_RANGE,      NetworkPreset::LARGE_NETWORK};
+    AddressType address = 0x1200;
+    for (const NetworkPreset preset : presets) {
+        const NetworkPresetConfig preset_config =
+            NetworkPresetConfig::Create(preset);
+        const char* preset_name = NetworkPresetName(preset);
+        SCOPED_TRACE(preset_name);
+        Mock()->SetWatchdogTimeoutMs(kStatedTimeoutMs);
+        TestNode& manager = CreateNode(
+            preset_name, address++, NodeRole::NETWORK_MANAGER,
+            PinConfig(), preset_config.radio,
+            [preset_config](LoRaMeshProtocolConfig& config) {
+                LoRaMeshProtocolConfig from_preset = preset_config.protocol;
+                from_preset.setNodeAddress(config.getNodeAddress());
+                from_preset.setNodeRole(config.getNodeRole());
+                TaskWatchdogConfig task_watchdog;
+                task_watchdog.enabled = true;
+                task_watchdog.platform_timeout_ms = kStatedTimeoutMs;
+                from_preset.setTaskWatchdog(task_watchdog);
+                config = from_preset;
+            });
+        ASSERT_TRUE(StartNode(manager));
+        const uint32_t superframe_ms = manager.protocol->GetSuperframeDuration();
+        const uint32_t step_ms =
+            std::clamp<uint32_t>(GetSlotDuration(manager) / 10, 15, 100);
+        ASSERT_TRUE(
+            AdvanceTime(superframe_ms * 4, superframe_ms * 4, step_ms, 0, [&]() {
+                return manager.protocol->GetState() ==
+                       ProtocolState::NETWORK_MANAGER;
+            }));
+
+        std::vector<TestNode*> nodes{&manager};
+        const uint32_t required_ms = TightenWatchdog(nodes);
+        auto* network = manager.protocol->GetNetworkServiceForTest();
+        ASSERT_NE(network, nullptr);
+        const uint32_t open_before = network->GetOpenSuperframes();
+        const uint32_t budget_ms = manager.protocol->GetSuperframeDuration() * 20;
+        AdvanceTime(budget_ms, budget_ms, step_ms, 0, []() { return false; });
+
+        const TaskHealth health = manager.protocol->GetTaskHealth();
+        std::cout << "[watchdog] preset " << preset_name << ": slot "
+                  << GetSlotDuration(manager) << " ms, superframe "
+                  << manager.protocol->GetSuperframeDuration()
+                  << " ms, required timeout " << required_ms
+                  << " ms, open superframes "
+                  << network->GetOpenSuperframes() - open_before << std::endl;
+        EXPECT_GT(network->GetOpenSuperframes(), open_before);
+        EXPECT_TRUE(health.watchdog_active);
+        EXPECT_TRUE(health.protocol_task_watched);
+        EXPECT_TRUE(health.superframe_task_watched);
+        EXPECT_EQ(health.superframes_since_last_slot, 0u);
+        EXPECT_TRUE(Mock()->GetWatchdogTrips().empty()) << DescribeTrips();
+        ShutdownNode(manager);
+    }
 }
 
 }  // namespace
