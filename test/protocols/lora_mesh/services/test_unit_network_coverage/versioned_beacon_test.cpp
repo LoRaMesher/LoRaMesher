@@ -165,7 +165,7 @@ TEST_F(VersionedBeaconTest, BeaconOfRelease2IsRefusedAsLegacy) {
 TEST_F(VersionedBeaconTest, OtherWireVersionIsRefused) {
     ExpectRefused(
         MakeBeacon(wire::MakeVerFlags(3, 0), OwnHash()).ToBaseMessage(),
-        wire::BeaconRefusal::kWireVersion);
+        wire::BeaconRefusal::kOtherWireVersion);
     EXPECT_EQ(LastReport().seen, 3);
     EXPECT_EQ(LastReport().expected, wire::kWireVersion);
 }

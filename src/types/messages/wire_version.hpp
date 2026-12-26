@@ -116,12 +116,12 @@ constexpr uint8_t Crc8(std::span<const uint8_t> data) {
 
 /// Why a node does not synchronise to a sync beacon it received
 enum class BeaconRefusal : uint8_t {
-    kNone = 0,      ///< The beacon is compatible
-    kLegacyFormat,  ///< Sync beacon of release 2.0.0 (type 0x46)
-    kSize,          ///< Payload size differs from the layout
-    kWireVersion,   ///< Another wire version
-    kLayoutFlags,   ///< A layout flag this firmware does not implement
-    kConfigHash,    ///< Another shared configuration
+    kNone = 0,          ///< The beacon is compatible
+    kLegacyFormat,      ///< Sync beacon of release 2.0.0 (type 0x46)
+    kSize,              ///< Payload size differs from the layout
+    kOtherWireVersion,  ///< Another wire version
+    kLayoutFlags,       ///< A layout flag this firmware does not implement
+    kConfigHash,        ///< Another shared configuration
 };
 
 /// What a node reports about a network whose beacons it refuses
