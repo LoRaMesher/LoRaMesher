@@ -2506,8 +2506,8 @@ hears an NM_CLAIM sent in any slot.
 - Otherwise ignore
 
 **On receiving NM_CLAIM** (in NETWORK_MANAGER):
-- If the claim carries a non-zero `network_id` different from ours → ignore while network merging is
-  disabled (§10.6.9): an election in a neighbouring network neither removes this manager nor is answered
+- If the claim carries a non-zero `network_id` different from ours → ignore (§6.1.3): an election in
+  a neighbouring network neither removes this manager nor is answered
 - Else if the claimant outranks us → yield: stop the beacons, enter DISCOVERY and join the winner
 - Otherwise answer with our own NM_CLAIM
 
@@ -2517,7 +2517,7 @@ of two nodes that hear each other's claim exactly one yields. A node in NETWORK_
 applies the same order to every claim it does not ignore.
 
 **On receiving a SYNC_BEACON** (in NETWORK_MANAGER):
-- If the beacon carries a non-zero `network_id` different from ours → ignore (§10.6.9)
+- If the beacon carries a non-zero `network_id` different from ours → ignore (§6.1.3)
 - Else if it names this node as network manager → ignore: it is a forwarded copy of our own beacon
 - Else another node manages the same network. This happens when two claimants of one election did
   not hear each other's NM_CLAIM. The beacon carries no `election_priority`, so the two managers are
@@ -2562,7 +2562,7 @@ Stable `network_id_` (set at `CreateNetwork()`, preserved from received beacons)
 
 **Node role behavior**:
 - **Explicit designation**: Configure a node with `NodeRole::NETWORK_MANAGER` to get lowest election priority base (0–63)
-- **Implicit designation**: With `NodeRole::AUTO` (default), nodes use election priority base 64–191. An election among `AUTO` nodes can leave the mesh split into separate networks that never merge (§10.6.9), so deployments use explicit roles (§6.1.2)
+- **Implicit designation**: With `NodeRole::AUTO` (default), nodes use election priority base 64–191. An election among `AUTO` nodes can leave the mesh split into separate networks that stay separate (§6.1.3), so deployments use explicit roles (§6.1.2)
 - **Join-only nodes**: Configure with `NodeRole::NODE_ONLY` to prevent network creation entirely
 
 ### 5.10 Application Data Slot Timing API
@@ -2788,7 +2788,7 @@ For deterministic network formation, nodes can be explicitly configured with one
 - **Deployment and testing**: Designate one node as NETWORK_MANAGER and all others as NODE_ONLY for deterministic network formation
 - **Fixed infrastructure**: Use NETWORK_MANAGER for gateway nodes that should always be the network coordinator
 
-**AUTO is not for deployment**: losing the Network Manager starts an election, and an election (or several nodes timing out discovery together) can split the mesh into separate networks. Cross-network merge is disabled (`kNetworkMergeEnabled = false`, §10.6.9), so these networks never merge. `LoRaMeshProtocol::Start()` logs a warning when the role in effect is AUTO.
+**AUTO is not for deployment**: losing the Network Manager starts an election, and an election (or several nodes timing out discovery together) can split the mesh into separate networks. Separate networks stay separate (§6.1.3). `LoRaMeshProtocol::Start()` logs a warning when the role in effect is AUTO.
 
 **Configuration**:
 ```cpp
@@ -2801,6 +2801,12 @@ config.setNodeRole(NodeRole::NETWORK_MANAGER);  // or NODE_ONLY
 **NETWORK_MANAGER Behavior**: Nodes with NETWORK_MANAGER role will skip the discovery phase entirely and immediately create a new network, entering the NETWORK_MANAGER protocol state. If a NETWORK_MANAGER-role node later re-enters DISCOVERY after yielding in an NM election, it does not re-create a network on discovery timeout — it remains in DISCOVERY until a SYNC_BEACON is received, similar to NODE_ONLY behavior.
 
 Discovery is extended once after a warm restart of a member (Section 6.5).
+
+#### 6.1.3 Separate Networks
+
+Two networks that come into radio range stay two networks. Nothing in the protocol merges them. A node that belongs to a network ignores the sync beacons and the NM_CLAIMs that carry another `network_id`, and the routing tables of senders that follow another manager. Both networks keep their managers, their superframes and their slot tables. On one channel they also disturb each other: with superframes of equal length the offset between them is fixed, so a frame that collides once collides in every superframe.
+
+Only a node without a network (DISCOVERY, FAULT_RECOVERY, NM_ELECTION) joins a network it hears, whatever its `network_id`. That is the way to make one network out of two. Both sides need the same radio settings and the same slot configuration. Stop the manager of one network and start it again as `NODE_ONLY`. Its `NODE_ONLY` members miss `kMaxNoReceivedSyncBeacons` beacons, enter FAULT_RECOVERY and join the remaining network by themselves, three per superframe. Restart `AUTO` members as well, or they elect a new manager for the old network. To keep two networks apart without interference, give them different frequencies or spreading factors. To exchange data between networks that stay separate, forward it at application level through a node of each, for example two gateways.
 
 ### 6.2 Discovery Messages
 
@@ -3255,7 +3261,7 @@ NORMAL_OPERATION forward beacons.
   is back within about five superframes plus that backoff keeps its role. After a longer outage a
   successor may be elected; the returning manager then joins it (step 1 above).
 - Outages that split AUTO members into partitions that each elect a manager leave several managers
-  with the same network id, which only network merging could resolve (Section 10.6.9).
+  with the same network id. Section 5.9 says when one of them yields.
 
 ---
 
@@ -3841,72 +3847,6 @@ float CalculateRouteScore(const Route& route) {
 #### 10.6.8 Fault Recovery Protocol (Planned)
 
 Network partition recovery using explicit route poisoning (ROUTE_POISON messages with infinite metric) and healing beacons (NETWORK_HEALING_BEACON). Currently, partition recovery relies on timeout-based route aging and state machine transitions to FAULT_RECOVERY → DISCOVERY.
-
-#### 10.6.9 Network Merging (Disabled)
-
-Implemented but disabled: `kNetworkMergeEnabled` (`network_service.hpp`) is `false`, so a Network Manager that hears a foreign network's sync beacon, or an NM_CLAIM carrying another network id, ignores it and the networks stay separate. The mechanism below describes the code path the flag gates.
-
-When two independently formed networks come within radio range of each other, the "lite merge"
-mechanism merges them into a single network governed by the lower-priority NM.
-
-##### Mechanism
-
-The merge reuses the existing NM_ELECTION / NM_CLAIM machinery:
-
-| Step | Actor | Action |
-|------|-------|--------|
-| 1 | Both NMs | Detect a foreign-network SYNC_BEACON (`beacon_network_id ≠ network_id_`) |
-| 2 | Both NMs | `HandleForeignBeacon()` → broadcast `NM_CLAIM` with own `election_priority_` |
-| 3 | Higher-priority NM | Receives lower-priority claim → yields: enter `DISCOVERY`, stop broadcasting |
-| 4 | Lower-priority NM | Receives higher-priority claim → do nothing (wins, remote will surrender) |
-| 5 | Yielding NM | Hears winner's `SYNC_BEACON` in `DISCOVERY` state → `StartJoining()` → joins |
-| 6 | Yielding NM's nodes | Miss 5 sync beacons → `FAULT_RECOVERY` → `DISCOVERY` → join winner's network |
-
-**Priority rule** (`ComputeElectionPriority()`):
-- `NETWORK_MANAGER` role: base 0–63 (always wins against `AUTO`)
-- `AUTO` role: base 64–191
-- Within the same role, lower address → lower priority value → wins
-- Equal priority values: the lower 16-bit node address wins
-
-##### Implementation
-
-Three changes in `network_service.cpp`:
-
-1. **`ProcessSyncBeacon()`** — NETWORK_MANAGER state: detects foreign beacon and calls
-   `HandleForeignBeacon()`. NORMAL_OPERATION/JOINING: silently drops foreign beacons
-   without overwriting `network_id_`.
-
-2. **`HandleForeignBeacon()`** — new private method: logs detection and calls `SendNMClaim()`
-   to queue an NM_CLAIM in the DISCOVERY_TX slot queue (sent via the DISCOVERY_RX fallback path).
-
-3. **`ProcessNMClaim()`** — NETWORK_MANAGER branch: if incoming priority is lower (wins), the
-   node yields by entering DISCOVERY state directly (bypassing the NETWORK_MANAGER role guard
-   in `StartDiscovery()` that would otherwise re-create the network immediately).
-
-`CreateNetwork()` always initialises `election_priority_` via `ComputeElectionPriority()` so
-nodes configured with `NETWORK_MANAGER` role participate correctly in priority comparisons
-even if they never went through `StartElectionBackoff()`.
-
-##### Known Limitations
-
-**Path A is a best-effort merge suitable for static networks with overlapping edge nodes.**
-The following scenarios require Path B (full merge protocol with `FOREIGN_DISCOVERY_RX` slots):
-
-1. **Interior nodes** — secondary nodes that cannot hear the primary NM directly will end up
-   in `FAULT_RECOVERY` and may create a new orphan network if no bridge node relays timing.
-   Mitigation: enable links so all secondary nodes can reach the primary NM directly.
-
-2. **TDMA misalignment** — detection is opportunistic: one NM's `SYNC_BEACON_TX` (slot 0)
-   must land in the other NM's `CONTROL_RX` or `DISCOVERY_RX` slot. Expected wait: 3–10
-   superframe durations (~48–160 s @ 1 s/slot × 16 slots). No periodic scan window exists.
-
-3. **Repeated proximity** — if networks drift in/out of range frequently, the merge loop
-   repeats, which is functionally correct but generates burst NM_CLAIM traffic.
-
-4. **Same-id partitions** — an outage long enough for cut-off AUTO members to elect their own
-   manager (a relay, or the centre of a star) leaves several managers sharing one network id when
-   it ends. A manager ignores beacons carrying its own network id, so these partitions are neither
-   detected nor merged. See `docs/todo_network_merge.md`.
 
 ---
 

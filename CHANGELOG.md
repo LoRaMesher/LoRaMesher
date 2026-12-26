@@ -7,6 +7,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Removed
+- **The disabled network merge code.** `kNetworkMergeEnabled` was `false`
+  since 2.0.0, so the code behind it never ran: a manager that heard the
+  beacon of another network would have answered with an NM_CLAIM
+  (`HandleForeignBeacon()`). The flag, that function, the two merge tests and
+  two more tests that needed a merge are gone, and so are
+  `docs/network_merge_design.md`, `docs/todo_network_merge.md` and
+  `todos/nm_merge_role_priority_yield.md`. Behaviour on the air is unchanged:
+  two networks in range stay separate, as before. `PROTOCOL_SPEC.md` §6.1.3
+  says so and describes how to make one network out of two. The debug line
+  of a manager that hears another network now reads `Ignoring SYNC_BEACON of
+  network 0x.... (ours: 0x....): separate networks stay separate`.
+
 ## [3.0.0] - 2026-12-24
 
 ### BREAKING
