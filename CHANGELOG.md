@@ -86,7 +86,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   (a duty cycle limit of 0, for one) no longer throws
   `std::invalid_argument` from the builder or from
   `Config::setProtocolConfig()`. `Build()` logs what `Validate()` says and
-  returns `nullptr`. Pin and radio settings throw as before.
+  returns `nullptr`. Pin and radio settings no longer throw either, see
+  "The library no longer throws" under 3.0.0.
 - The security record of the mode is written in sleep slots ahead of its
   use where possible. A store without a record starts at a random boot
   number, and a network that such a node creates at a random term.
@@ -113,6 +114,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- On ESP32 with PlatformIO the sources of the library are compiled with
+  `-fno-exceptions`, with nothing to set. The sketch and the other libraries
+  keep the flags of the project. An exception that leaves a callback of the
+  application ends the program. `-DLORAMESHER_KEEP_EXCEPTIONS` in
+  `build_flags` compiles the library with exceptions as before. Flash of the
+  simple example: 588,599 bytes (628,251 with exceptions) on
+  `espressif32@8.0.0`, 597,529 bytes (676,841) on `espressif32@6.5.0`.
 - `PKT_TX` and `PKT_RX` (INFO) keep their fields and gain `via`, `seq`,
   `slot`, `sf`, `t` and `res` at the end. They are written by the mesh
   protocol: `PKT_TX` after the radio call, `PKT_RX` after the frame is

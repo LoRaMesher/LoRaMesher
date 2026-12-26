@@ -725,7 +725,13 @@ The format of these and of the other lines the analysis tools read is fixed in [
 
 The library contains no `throw`, `try` or `catch` of its own, with one guarded exception: the logger shields itself from a log handler of the application that throws, and that block is compiled only when exceptions are enabled. Every error is a return value: a `Result`, an empty `std::optional` or a null pointer. So the library compiles with `-fno-exceptions`, which is the default of ESP-IDF (`CONFIG_COMPILER_CXX_EXCEPTIONS` off), and with `-fno-rtti`, which the Arduino core for ESP32 already uses.
 
-Arduino and PlatformIO enable exceptions by default. To turn them off for a project:
+On ESP32 with PlatformIO the library compiles its own sources with `-fno-exceptions`. Nothing has to be set. Your sketch and the other libraries keep the flags of the project, so your own code can still use exceptions. The flag removes the unwind tables of the library code, about 40 kB of flash with `espressif32@8.0.0` and about 79 kB with `espressif32@6.5.0` in the simple example. To compile the library with exceptions, add this to the project:
+
+```ini
+build_flags = -DLORAMESHER_KEEP_EXCEPTIONS
+```
+
+Arduino and PlatformIO enable exceptions for the rest of the project by default. To turn them off there too:
 
 ```ini
 build_flags = -fno-exceptions
@@ -733,12 +739,12 @@ build_flags = -fno-exceptions
 
 The Arduino framework still passes `-fexceptions` before it, and the compiler follows the flag that comes last.
 
-The repository builds both ways: `pio run -e esp32_no_exceptions` compiles the library and `examples/simple_example` for ESP32 without exceptions, and `LM_ENV=test_native_no_exceptions scripts/lmtest.sh full` runs the host suites built without them (the library, the test doubles, the tests and GoogleTest).
+The repository builds all three ways: `pio run -e esp32` compiles the library as a project gets it, `pio run -e esp32_exceptions` with exceptions in the library, `pio run -e esp32_no_exceptions` compiles the library, `examples/simple_example` and the Arduino core without exceptions, and `LM_ENV=test_native_no_exceptions scripts/lmtest.sh full` runs the host suites built without them (the library, the test doubles, the tests and GoogleTest).
 
 What does not change with the flag: the protocol, the frames and the public API. What you must know:
 
 - The standard library can still fail where the library uses it, mainly when memory runs out. With the message pool, which is on by default, the frames come from storage taken at `Start()`. The library still allocates after `Start()` in a few places: one buffer per frame in a network with a key, the copies that getters return, and a few `std::function` closures. With the pool turned off it allocates for every frame. With exceptions disabled a failed allocation ends in `abort()` and a restart. With exceptions enabled it is a `std::bad_alloc` that nothing in the library catches, which ends the same way. Keep free heap for the configured network size, and see [Restarts](#restarts-ota-updates-and-deep-sleep) for what a node keeps across a restart.
-- A callback of the application that throws must catch its own exceptions. With exceptions disabled it cannot throw at all.
+- A callback of the application that throws must catch its own exceptions. An exception that leaves a callback ends the program, because the library code it would pass through has no unwind tables. This includes a log handler: the logger catches what a handler throws only in a build with `LORAMESHER_KEEP_EXCEPTIONS`.
 
 ### Network presets
 

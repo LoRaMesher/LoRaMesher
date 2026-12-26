@@ -85,9 +85,11 @@ summary, see [CHANGELOG.md](CHANGELOG.md).
   out of range. A setter used to keep the old value when it refused the new
   one, so code that probed a value with a setter now has to call `IsValid()`
   after it. `ProtocolConfig::getLoRaMeshConfig()` no longer throws
-  `std::bad_cast`, use `tryGetLoRaMeshConfig()` to test the type. The library
-  builds with `-fno-exceptions`, see the README section "Building without
-  C++ exceptions".
+  `std::bad_cast`, use `tryGetLoRaMeshConfig()` to test the type. On ESP32
+  the library sources are compiled with `-fno-exceptions`, so an exception
+  that leaves one of your callbacks ends the program. Catch it inside the
+  callback, or add `-DLORAMESHER_KEEP_EXCEPTIONS` to `build_flags`. See the
+  README section "Building without C++ exceptions".
 - The upgrade window also covers the reliable prefix: a 2.0.0 node misreads
   a 3.0.0 reliable message, as it misreads the beacon.
 
