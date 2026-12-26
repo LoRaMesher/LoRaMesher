@@ -38,6 +38,10 @@ namespace lora_mesh {
 /// slots are expanded to RX.
 static const uint8_t kExpandListeningThreshold = 2;
 
+/// Consecutive superframes that ended without a sync beacon before every
+/// slot the node would sleep in is turned to RX.
+static const uint8_t kListenEverywhereThreshold = 3;
+
 /**
  * @brief Owns and shapes the TDMA slot table for a single node.
  *
@@ -139,6 +143,11 @@ class SlotScheduler {
 
     /// Expand sync-beacon slots to RX after repeated missed beacons.
     void ExpandSyncBeaconListening(const Context& ctx);
+
+    /// Turn the sync-beacon slots and every SLEEP slot to RX, so a beacon of
+    /// a superframe with another length is heard wherever it falls. The next
+    /// rebuild restores the table.
+    void ListenInEverySlot(const Context& ctx);
 
     /// Restore the SYNC_BEACON_TX slot demoted by ExpandSyncBeaconListening().
     void RestoreSyncBeaconTxSlot(const Context& ctx);

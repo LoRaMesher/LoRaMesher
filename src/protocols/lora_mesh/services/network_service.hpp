@@ -1318,6 +1318,16 @@ class NetworkService : public INetworkService {
     void ExpandSyncBeaconListening();
 
     /**
+     * @brief Listen in every slot this node would sleep in
+     *
+     * A sync beacon of a superframe whose length this node does not hold
+     * falls outside its sync slots. Used by a member that has heard no
+     * beacon since its join, whose own join may have changed the length,
+     * and by any member after kListenEverywhereThreshold missed beacons.
+     */
+    void ListenInEverySlot();
+
+    /**
      * @brief Restore the SYNC_BEACON_TX slot demoted by ExpandSyncBeaconListening()
      *
      * Called when a sync beacon has been received and queued for forwarding in
@@ -2365,6 +2375,9 @@ class NetworkService : public INetworkService {
         layout_unsettled_beacons_ = kLayoutSettleBeacons;
     }
 
+    /// True from ExpandSyncBeaconListening() or ListenInEverySlot() until
+    /// the next accepted sync beacon, which rebuilds the slot table
+    std::atomic<bool> listening_widened_{false};
     /// Joiner whose join this node relays (0 = none)
     AddressType relayed_joiner_ = 0;
     /// Tick count when the hold for a relayed join ends

@@ -3554,6 +3554,12 @@ Result NetworkService::SetJoiningSlots() {
 
 void NetworkService::ExpandSyncBeaconListening() {
     slot_scheduler_->ExpandSyncBeaconListening(MakeSlotContext());
+    listening_widened_ = true;
+}
+
+void NetworkService::ListenInEverySlot() {
+    slot_scheduler_->ListenInEverySlot(MakeSlotContext());
+    listening_widened_ = true;
 }
 
 void NetworkService::RestoreSyncBeaconTxSlot() {
@@ -4643,6 +4649,10 @@ Result NetworkService::ProcessSyncBeacon(const BaseMessage& message,
     }
 
     {
+        // The beacon is heard: the node sleeps in its unused slots again
+        if (listening_widened_.exchange(false)) {
+            MarkSlotTableDirty();
+        }
         Result rebuild_result = UpdateSlotTableIfDirty(false);
         if (!rebuild_result.IsSuccess()) {
             LOG_ERROR("Failed to update slot table: %s",
@@ -5052,6 +5062,14 @@ Result NetworkService::HandleSuperframeStart() {
             SetState(ProtocolState::FAULT_RECOVERY);
             StartElectionBackoff();
         } else if (no_received_sync_beacon_count_ >=
+                       kListenEverywhereThreshold ||
+                   (no_received_sync_beacon_count_ > 0 &&
+                    beacons_since_join_ == 0)) {
+            // The superframe may have another length than the one this node
+            // holds: after its own join, which can lengthen it, or after
+            // beacons that did not come in the sync slots either
+            ListenInEverySlot();
+        } else if (no_received_sync_beacon_count_ >=
                    kExpandListeningThreshold) {
             ExpandSyncBeaconListening();
         }
@@ -5427,6 +5445,7 @@ void NetworkService::ResetNetworkState() {
     MarkSlotTableDirty();
     pending_slot_table_rebuild_ = false;
     awaiting_resync_ = false;
+    listening_widened_ = false;
     ResetJoinRounds();
     layout_unsettled_beacons_ = 0;
     settled_superframes_ = 0;
