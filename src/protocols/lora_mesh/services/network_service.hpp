@@ -1914,6 +1914,30 @@ class NetworkService : public INetworkService {
     uint8_t GetMaxHopsFromRoutingTable() const;
 
     /**
+     * @brief Network depth the manager announces in the superframe that
+     *        starts now
+     *
+     * The depth sets the number of sync slots, so every change of it changes
+     * the superframe length for all nodes. It follows the routing table with
+     * three limits:
+     * - A node counts with the lowest hop count it has had. A higher one
+     *   counts once it has lasted DepthRiseSuperframes(), the time a route
+     *   to a node that left needs to expire while its hop count climbs.
+     * - A node seen for the first time counts at once.
+     * - The depth shrinks after it has been lower for
+     *   kDepthShrinkSuperframes, to the deepest value of that time.
+     * The entry of a manager that is gone (it holds this manager's control
+     * slot index) does not count.
+     *
+     * Called once per superframe by the manager.
+     */
+    uint8_t NextNetworkDepth();
+
+    /// Superframes a node must stay farther away before its new hop count
+    /// counts: the route timeout in superframes, within the two limits
+    uint8_t DepthRiseSuperframes() const;
+
+    /**
      * @brief Whether a routing table comes from a node of another network
      *
      * A node that is joining, has joined or manages a network compares the
@@ -2023,6 +2047,23 @@ class NetworkService : public INetworkService {
         0;  ///< Current network depth from sync beacons/routing table
     SlotCount number_of_slots_per_superframe_ =
         0;  ///< Number of allocated slots x superframe, received from sync beacon
+
+    /// Hop count the manager counts for one node, see NextNetworkDepth()
+    struct DepthRecord {
+        AddressType address;
+        uint8_t counted_hops;
+        uint8_t farther_superframes;  ///< In a row with a higher hop count
+        uint8_t absent_superframes;   ///< In a row without an active route
+        bool seen;                    ///< Has an active route now
+    };
+
+    static constexpr uint8_t kDepthShrinkSuperframes = 8;
+    static constexpr uint8_t kMinDepthRiseSuperframes = 4;
+    static constexpr uint8_t kMaxDepthRiseSuperframes = 32;
+    std::vector<DepthRecord> depth_records_;
+    uint8_t shallower_superframes_ = 0;  ///< In a row below the announced depth
+    uint8_t shallower_peak_ = 0;         ///< Deepest value in that time
+
     uint8_t no_received_sync_beacon_count_ =
         0;  ///< Consecutive superframes that ended without a sync beacon
     /// The running superframe has brought no sync beacon so far

@@ -190,6 +190,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   after the node has taken the superframe of the network.
 - A node named as sponsor that is not in the network logs
   `Not relaying join request` and no longer logs that it acts as sponsor.
+### Fixed
+- **The superframe changed size in a network whose topology did not
+  change.** The Network Manager announced the largest hop count of its
+  routing table as the depth at every superframe start, and the depth sets
+  the sync band and the superframe length. A route that climbed while a
+  node was out of reach, a route that moved between two hop counts and a
+  route that expired and came back each changed the layout for every
+  member, and a member that missed the beacon of the change sent in slots
+  of the old layout. The manager now counts a node that is farther away
+  after it stayed farther for one route timeout (4 to 32 superframes), does
+  not count the entry of a manager that is gone, and announces a shallower
+  depth after 8 superframes. A new node and a node that comes closer count
+  at once. In a 16-node host run with frame loss the superframe changed
+  size 0.6 times an hour (was 3.3).
 
 ## [3.0.0] - 2026-12-24
 

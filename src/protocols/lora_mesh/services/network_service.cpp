@@ -1896,6 +1896,9 @@ Result NetworkService::CreateNetwork() {
 
     // Initialize control slot assignment for NM
     my_control_slot_index_ = 0;  // NM always has slot index 0
+    depth_records_.clear();
+    shallower_superframes_ = 0;
+    shallower_peak_ = 0;
 
     // Initialize local data slots for network creator
     SetLocalAllocatedDataSlots(config_.slots.default_data_slots);
@@ -4860,7 +4863,7 @@ Result NetworkService::HandleSuperframeStart() {
         }
 
         // Update current_network_depth_ from routing table
-        uint8_t routing_max_hops = GetMaxHopsFromRoutingTable();
+        uint8_t routing_max_hops = NextNetworkDepth();
         if (routing_max_hops != current_network_depth_) {
             SetMaxHopCount(routing_max_hops);
             LOG_INFO("Updated network max_hops to %d from routing table",
@@ -5362,6 +5365,87 @@ uint8_t NetworkService::GetMaxHopsFromRoutingTable() const {
     });
 
     return max_hop_count;
+}
+
+uint8_t NetworkService::DepthRiseSuperframes() const {
+    const uint32_t superframe_ms =
+        superframe_service_ ? superframe_service_->GetSuperframeDuration() : 0;
+    if (superframe_ms == 0) {
+        return kMinDepthRiseSuperframes;
+    }
+    const uint32_t superframes = config_.route_timeout_ms / superframe_ms + 1;
+    return static_cast<uint8_t>(std::clamp<uint32_t>(
+        superframes, kMinDepthRiseSuperframes, kMaxDepthRiseSuperframes));
+}
+
+uint8_t NetworkService::NextNetworkDepth() {
+    const uint8_t rise_superframes = DepthRiseSuperframes();
+    for (auto& record : depth_records_) {
+        record.seen = false;
+    }
+    routing_table_->ForEachNode([&](const NetworkNodeRoute& node) {
+        // The manager's own index on another node is the entry of a manager
+        // that is gone: no member of this network is behind it
+        if (!node.is_active ||
+            (my_control_slot_index_ != 0xFF &&
+             node.control_slot_index == my_control_slot_index_)) {
+            return;
+        }
+        const uint8_t hops = node.routing_entry.hop_count;
+        auto it = std::find_if(depth_records_.begin(), depth_records_.end(),
+                               [&node](const DepthRecord& record) {
+                                   return record.address == node.GetAddress();
+                               });
+        if (it == depth_records_.end()) {
+            depth_records_.push_back({node.GetAddress(), hops, 0, 0, true});
+            return;
+        }
+        it->seen = true;
+        it->absent_superframes = 0;
+        if (hops <= it->counted_hops) {
+            it->counted_hops = hops;
+            it->farther_superframes = 0;
+        } else if (++it->farther_superframes >= rise_superframes) {
+            // The node has been farther away for as long as a route to a
+            // node that left takes to expire: it did move
+            it->counted_hops = hops;
+            it->farther_superframes = 0;
+        }
+    });
+    // A node whose route expired is remembered for as long as a climbing
+    // route takes to expire, so the same node coming back farther away is
+    // not taken for a new one
+    depth_records_.erase(
+        std::remove_if(depth_records_.begin(), depth_records_.end(),
+                       [rise_superframes](DepthRecord& record) {
+                           return !record.seen && ++record.absent_superframes >=
+                                                      rise_superframes;
+                       }),
+        depth_records_.end());
+
+    uint8_t depth = 0;
+    for (const auto& record : depth_records_) {
+        if (record.seen) {
+            depth = std::max(depth, record.counted_hops);
+        }
+    }
+
+    const uint8_t current = current_network_depth_;
+    if (depth >= current) {
+        shallower_superframes_ = 0;
+        shallower_peak_ = 0;
+        return depth;
+    }
+    // A shallower network is announced once it has stayed shallower, at the
+    // deepest value seen meanwhile
+    shallower_peak_ = std::max(shallower_peak_, depth);
+    if (++shallower_superframes_ < kDepthShrinkSuperframes) {
+        return current;
+    }
+    const uint8_t settled = shallower_peak_;
+    shallower_superframes_ = 0;
+    shallower_peak_ = 0;
+    return settled;
 }
 
 uint8_t NetworkService::FindLowestAvailableControlSlot() {
