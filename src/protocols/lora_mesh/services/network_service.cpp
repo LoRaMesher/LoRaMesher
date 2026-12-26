@@ -133,7 +133,8 @@ ReliableMessaging::Host NetworkService::MakeReliableMessagingHost() {
     };
     host.max_packet_size = [this]() -> uint16_t {
         std::lock_guard<std::mutex> lock(network_mutex_);
-        return static_cast<uint16_t>(config_.max_packet_size);
+        return static_cast<uint16_t>(config_.max_packet_size -
+                                     config_.frame_overhead);
     };
     host.hops_to_dest = [this](AddressType dest) -> uint8_t {
         if (routing_table_) {
@@ -237,6 +238,10 @@ SyncBeaconService::Context NetworkService::MakeSyncContext() const {
     ctx.allocated_control_slots = GetAllocatedControlSlots();
     ctx.layout_flags = AnnouncedLayoutFlags();
     ctx.config_hash = config_.slots.ConfigHash();
+    if (security_engine_) {
+        ctx.has_net_time = true;
+        ctx.net_time = security_engine_->SeenNetTime();
+    }
     return ctx;
 }
 
@@ -716,6 +721,11 @@ Result NetworkService::StartDiscovery(uint32_t discovery_timeout_ms) {
 
     // Set protocol state
     SetState(ProtocolState::DISCOVERY);
+    if (security_engine_) {
+        // The boot number of the first join request is written now, while
+        // the node follows no schedule
+        security_engine_->PrepareChallenge();
+    }
 
     // Set the slot allocation for discovery
     SetDiscoverySlots();
@@ -999,6 +1009,180 @@ void NetworkService::RecordSleepForCalibration(power::SleepKind kind,
         sleep_tally_.deep_ms += slept_ms;
     }
     sleep_tally_.woke_at_ms = GetRTOS().getTickCount();
+    if (kind == power::SleepKind::LIGHT) {
+        timing_light_slept_ms_ += slept_ms;
+        if (security_engine_) {
+            // A join request that waits for its answer is timed by this
+            // clock too
+            security_engine_->AddProofWaitDrift(security::ClockDriftUs(
+                0, slept_ms, SleepClockPpm(power::SleepKind::LIGHT)));
+        }
+    } else {
+        // The tick counter of a node that woke from deep sleep starts
+        // again, so the sleep is booked on its own
+        const uint64_t booked =
+            static_cast<uint64_t>(timing_deep_drift_us_) +
+            security::ClockDriftUs(0, slept_ms,
+                                   SleepClockPpm(power::SleepKind::DEEP));
+        timing_deep_drift_us_ =
+            static_cast<uint32_t>(std::min<uint64_t>(booked, UINT32_MAX));
+        timing_mark_ms_ = GetRTOS().getTickCount();
+        timing_light_slept_ms_ = 0;
+    }
+}
+
+uint32_t NetworkService::SleepClockPpm(power::SleepKind kind) const {
+    const bool calibrated = GetSleepClockCalibration(kind).IsCalibrated();
+    return calibrated ? config_.sleep_clock_calibrated_ppm
+                      : config_.sleep_clock_ppm;
+}
+
+security::BeaconTiming NetworkService::MakeBeaconTiming(
+    const SyncBeaconMessage& sync_beacon, uint32_t reception_timestamp) const {
+    security::BeaconTiming timing;
+    const uint32_t time_on_air_ms = CalculateTimeOnAir(
+        static_cast<uint8_t>(sync_beacon.GetTotalSize() + BeaconTagSize()));
+    timing.start_ms = sync_beacon.CalculateOriginalTiming(reception_timestamp) -
+                      time_on_air_ms;
+    timing.duration_ms = sync_beacon.GetSuperframeDuration();
+    timing.slot_ms =
+        superframe_service_ ? superframe_service_->GetSlotDuration() : 0;
+    timing.guard_ms = config_.guard_time_ms;
+    // Honest error of this node's clock since the last beacon it followed
+    const uint32_t elapsed_ms = GetRTOS().getTickCount() - timing_mark_ms_;
+    const uint32_t slept_ms = std::min(timing_light_slept_ms_, elapsed_ms);
+    const uint64_t drift_us =
+        static_cast<uint64_t>(security::ClockDriftUs(
+            elapsed_ms - slept_ms, slept_ms,
+            SleepClockPpm(power::SleepKind::LIGHT), awake_clock_ppm_)) +
+        timing_deep_drift_us_;
+    timing.drift_us =
+        static_cast<uint32_t>(std::min<uint64_t>(drift_us, UINT32_MAX));
+    return timing;
+}
+
+void NetworkService::BookTimingDriftBeforeSleep() {
+    if (!security_engine_ || !superframe_service_) {
+        return;
+    }
+    const uint32_t elapsed_ms = GetRTOS().getTickCount() - timing_mark_ms_;
+    const uint32_t slept_ms = std::min(timing_light_slept_ms_, elapsed_ms);
+    security_engine_->AddTimingDrift(
+        security::ClockDriftUs(elapsed_ms - slept_ms, slept_ms,
+                               SleepClockPpm(power::SleepKind::LIGHT),
+                               awake_clock_ppm_) +
+        timing_deep_drift_us_);
+    RestartTimingStep();
+}
+
+void NetworkService::RenewTimingBudgetIfDue() {
+    if (!security_engine_ || !superframe_service_ ||
+        state_ != ProtocolState::NORMAL_OPERATION) {
+        timing_renewal_.Reset();
+        return;
+    }
+    if (!security_engine_->TimingRenewalDue(
+            superframe_service_->GetSlotDuration())) {
+        timing_renewal_.Reset();
+        return;
+    }
+    if (!timing_renewal_.RequestNow()) {
+        return;
+    }
+    const std::optional<uint32_t> challenge =
+        security_engine_->NewJoinChallenge();
+    if (!challenge) {
+        return;
+    }
+    const auto bytes = security::EncodeChallenge(*challenge);
+    const std::vector<uint8_t> additional_info(bytes.begin(), bytes.end());
+    // The node whose beacon this node follows hears the request on its
+    // first hop: it is nearer to the manager by one beacon hop, which the
+    // answer must show. The next hop of the route can be a node at the
+    // same distance.
+    AddressType sponsor = followed_beacon_source_;
+    if (sponsor == 0 || sponsor == node_address_) {
+        sponsor = routing_table_->FindNextHop(network_manager_);
+    }
+    if (sponsor == 0) {
+        sponsor = network_manager_;
+    }
+    auto join_request = JoinRequestMessage::Create(
+        network_manager_, node_address_, config_.slots.default_data_slots,
+        additional_info, sponsor, sponsor);
+    if (!join_request ||
+        !EnqueueForTransmission(SlotAllocation::SlotType::DISCOVERY_TX,
+                                *join_request)) {
+        return;
+    }
+    security_engine_->CountRenewalAsked();
+    timing_renewal_.RequestSent(node_address_);
+    LOG_INFO("Timing budget: renewal requested through 0x%04X", sponsor);
+}
+
+void NetworkService::RestartTimingStep() {
+    timing_mark_ms_ = GetRTOS().getTickCount();
+    timing_light_slept_ms_ = 0;
+    timing_deep_drift_us_ = 0;
+}
+
+void NetworkService::ApplyTimingProof() {
+    if (!security_engine_ || !superframe_service_) {
+        return;
+    }
+    const std::optional<security::ProvenTiming> proof =
+        security_engine_->TakeTimingProof();
+    if (!proof) {
+        return;
+    }
+    RestartTimingStep();
+    const int64_t signed_lateness_ms = proof->lateness_ms;
+    const uint32_t lateness_ms = static_cast<uint32_t>(
+        signed_lateness_ms < 0 ? -signed_lateness_ms : signed_lateness_ms);
+    if (lateness_ms < config_.guard_time_ms / 2) {
+        // Near enough: the schedule stays, as after a beacon with a small
+        // correction
+        security_engine_->KeepScheduleAfterProof(GetSecuritySchedule(),
+                                                 proof->lateness_ms);
+        LOG_INFO("Timing proof: schedule was %" PRId32 " ms late, kept",
+                 proof->lateness_ms);
+        return;
+    }
+    // The schedule moves to the sponsor's: the superframe that holds this
+    // moment and the slot inside it
+    const uint32_t duration_ms = superframe_service_->GetSuperframeDuration();
+    const uint32_t slot_ms = superframe_service_->GetSlotDuration();
+    if (duration_ms == 0 || slot_ms == 0) {
+        return;
+    }
+    const uint32_t now = GetRTOS().getTickCount();
+    int64_t inside = static_cast<int64_t>(static_cast<int32_t>(
+                         now - proof->superframe_start_ms)) %
+                     static_cast<int64_t>(duration_ms);
+    if (inside < 0) {
+        inside += duration_ms;
+    }
+    const uint32_t start_ms = now - static_cast<uint32_t>(inside);
+    LOG_INFO("Timing proof: schedule was %" PRId32 " ms late, moved",
+             proof->lateness_ms);
+    superframe_service_->StopSuperframe();
+    Result sync_result = superframe_service_->SynchronizeWith(
+        start_ms, static_cast<uint16_t>(inside / slot_ms));
+    if (!sync_result) {
+        LOG_WARNING("Timing proof: schedule not moved: %s",
+                    sync_result.GetErrorMessage().c_str());
+    } else {
+        superframe_service_->DoNotUpdateStartTimeOnNewSuperframe();
+    }
+    Result start_result = superframe_service_->StartSuperframe();
+    if (!start_result) {
+        LOG_ERROR("Timing proof: superframe not started: %s",
+                  start_result.GetErrorMessage().c_str());
+    }
+    if (!sync_result) {
+        security_engine_->KeepScheduleAfterProof(GetSecuritySchedule(),
+                                                 proof->lateness_ms);
+    }
 }
 
 void NetworkService::RecordSleepClockDrift(int32_t drift_ms) {
@@ -1053,6 +1237,11 @@ const char* NetworkService::GetSleepHold() const {
     }
     if (settled_superframes_ < kSettleSuperframes) {
         return "settling after joining";
+    }
+    if (timing_renewal_.StayAwake()) {
+        // The answer to a timing renewal is timed on the tick counter, so
+        // the node stays awake for it
+        return "renewing the timing proof";
     }
     if (relayed_joiner_ != 0 &&
         !utils::TimeReached(GetRTOS().getTickCount(), relay_hold_until_ms_)) {
@@ -1334,6 +1523,10 @@ INetworkService::ProtocolState NetworkService::GetState() const {
 }
 
 void NetworkService::SetState(ProtocolState state) {
+    if (security_engine_ && state == ProtocolState::DISCOVERY) {
+        // A node that looks for a network is a member of none
+        security_engine_->LeaveNetwork();
+    }
     state_ = state;
     LOG_INFO("Network service state changed to %d", static_cast<int>(state));
     if (state_change_callback_) {
@@ -1422,11 +1615,11 @@ size_t NetworkService::ComputeBroadcastSliceCapacity() const {
     static_assert(LoRaMeshProtocolConfig::kMinPacketSize ==
                       header_overhead + RoutingTableEntry::Size(),
                   "kMinPacketSize must hold a routing frame with one entry");
-    if (config_.max_packet_size <= header_overhead) {
+    const size_t plain_size = config_.max_packet_size - config_.frame_overhead;
+    if (plain_size <= header_overhead) {
         return 0;
     }
-    size_t cap =
-        (config_.max_packet_size - header_overhead) / RoutingTableEntry::Size();
+    size_t cap = (plain_size - header_overhead) / RoutingTableEntry::Size();
     cap = std::min<size_t>(cap, RoutingTableMessage::kMaxRoutingEntries);
 
     // The slice must also fit the control slot's airtime when the node gets
@@ -1439,7 +1632,8 @@ size_t NetworkService::ComputeBroadcastSliceCapacity() const {
     while (cap > 1 &&
            !FitsInSlot(kTxStartLatencyBudgetMs, config_.guard_time_ms,
                        CalculateTimeOnAir(static_cast<uint8_t>(
-                           header_overhead + cap * RoutingTableEntry::Size())),
+                           header_overhead + cap * RoutingTableEntry::Size() +
+                           config_.frame_overhead)),
                        slot_ms)) {
         --cap;
     }
@@ -1539,6 +1733,31 @@ Result NetworkService::CreateNetwork() {
 
     // The manager lays the data band out in its own configured order
     data_band_order_in_use_ = config_.slots.data_band_order;
+    if (security_engine_) {
+        // The network id is part of what the term is stored for
+        if (network_id_ == 0) {
+            network_id_ = static_cast<uint16_t>(
+                node_address_ ^ (GetRTOS().GetRandom() & 0xFFFF));
+            if (network_id_ == 0)
+                network_id_ = node_address_;  // never 0
+        }
+        // The term of the new manager is stored before anything is sent.
+        // Without a term the node does not take the role.
+        Result term_result = security_engine_->StartTerm(
+            network_id_, security::SecurityEngine::Schedule{},
+            GetRTOS().getTickCount());
+        if (!term_result) {
+            LOG_ERROR("Cannot act as network manager: %s",
+                      term_result.GetErrorMessage().c_str());
+            return term_result;
+        }
+        // A claim that could not be sealed in its election window belongs
+        // to the term that ended
+        if (message_queue_service_ &&
+            message_queue_service_->HasMessage(MessageType::NM_CLAIM)) {
+            message_queue_service_->RemoveMessage(MessageType::NM_CLAIM);
+        }
+    }
 
     Result result = superframe_service_->StopSuperframe();
     if (!result.IsSuccess()) {
@@ -1637,7 +1856,38 @@ Result NetworkService::CreateNetwork() {
         return result;
     }
 
+    if (security_engine_) {
+        // The first superframe of the term starts now
+        security_engine_->ManagerSuperframeStart(GetSecuritySchedule(),
+                                                 GetRTOS().getTickCount());
+    }
+
     return Result::Success();
+}
+
+void NetworkService::SetSecurityEngine(security::SecurityEngineHandle engine) {
+    security_engine_ = std::move(engine);
+    if (security_engine_) {
+        security_engine_->SetConfigHash(config_.slots.ConfigHash());
+        security_engine_->SetJoinTimeoutSuperframes(kJoinTimeoutSuperframes);
+    }
+}
+
+security::SecurityEngine::Schedule NetworkService::GetSecuritySchedule() const {
+    security::SecurityEngine::Schedule schedule;
+    if (!superframe_service_) {
+        return schedule;
+    }
+    schedule.slot_duration_ms = superframe_service_->GetSlotDuration();
+    if (schedule.slot_duration_ms != 0) {
+        schedule.total_slots =
+            static_cast<uint16_t>(superframe_service_->GetSuperframeDuration() /
+                                  schedule.slot_duration_ms);
+    }
+    schedule.superframe_start_ms =
+        GetRTOS().getTickCount() -
+        superframe_service_->GetTimeSinceSuperframeStart();
+    return schedule;
 }
 
 Result NetworkService::PerformTimingSynchronization(
@@ -1650,16 +1900,14 @@ Result NetworkService::PerformTimingSynchronization(
             "Superframe service not available for timing synchronization");
     }
 
-    // Compensate for processing delay between radio DIO interrupt and timestamp capture
-    // This delay includes: task switch (~5-10ms) + SPI read (~10-20ms) +
-    // deserialization (~5-10ms) + logging (~10-15ms) = ~40-50ms total
-    const uint32_t RECEPTION_PROCESSING_DELAY_MS = 0;
-    uint32_t corrected_reception_timestamp =
-        reception_timestamp - RECEPTION_PROCESSING_DELAY_MS;
+    // The receive tick comes from the protocol with the report latency of
+    // the radio taken off (kRxReportLatencyCompMs)
+    uint32_t corrected_reception_timestamp = reception_timestamp;
 
     // Calculate original timing for synchronization using corrected reception timestamp
     uint32_t propagation_delay = sync_beacon.GetPropagationDelay();
-    uint32_t time_on_air_ms = CalculateTimeOnAir(sync_beacon.GetTotalSize());
+    uint32_t time_on_air_ms = CalculateTimeOnAir(
+        static_cast<uint8_t>(sync_beacon.GetTotalSize() + BeaconTagSize()));
     uint32_t original_timing =
         sync_beacon.CalculateOriginalTiming(corrected_reception_timestamp);
     uint32_t estimated_nm_time = original_timing - time_on_air_ms;
@@ -1718,6 +1966,7 @@ Result NetworkService::PerformTimingSynchronization(
                       context_name.c_str(), *drift, drift_threshold);
 
             schedule_offset_ms_ = *drift;
+            schedule_moved_by_beacon_ = false;
             if (pre_start_action) {
                 pre_start_action();
             }
@@ -1725,6 +1974,7 @@ Result NetworkService::PerformTimingSynchronization(
         }
     }
     schedule_offset_ms_ = 0;
+    schedule_moved_by_beacon_ = true;
 
     // Stop the superframe now that all radio-dependent computations are done.
     superframe_service_->StopSuperframe();
@@ -1850,11 +2100,20 @@ uint32_t NetworkService::CalculateTimeOnAir(uint8_t message_size) const {
     return hardware_manager_->getTimeOnAir(message_size);
 }
 
+size_t NetworkService::BeaconTagSize() const {
+    return config_.frame_overhead != 0 ? wire::kBeaconTagSize : 0;
+}
+
 uint32_t NetworkService::CalculateNMTxTimeMs(uint8_t rt_node_count,
                                              uint8_t nm_data_slots) const {
+    // In authenticated mode a beacon carries a network time, and every
+    // frame a tag
+    const size_t beacon_extra =
+        config_.frame_overhead != 0 ? wire::kAuthenticatedBeaconExtra : 0;
     return ComputeManagerTxTimeMs(
         rt_node_count, nm_data_slots, config_.max_packet_size,
-        [this](uint8_t size) { return CalculateTimeOnAir(size); });
+        [this](uint8_t size) { return CalculateTimeOnAir(size); }, beacon_extra,
+        config_.frame_overhead);
 }
 
 uint32_t NetworkService::CalculateMinSlotDuration() const {
@@ -1912,10 +2171,24 @@ Result NetworkService::SendJoinRequest(AddressType manager_address,
         }
     }
 
+    // In authenticated mode the request carries a challenge that the final
+    // answer must match
+    std::vector<uint8_t> additional_info;
+    if (security_engine_) {
+        const std::optional<uint32_t> challenge =
+            security_engine_->NewJoinChallenge();
+        if (!challenge) {
+            return Result(LoraMesherErrorCode::kInvalidState,
+                          "No join challenge: the security store failed");
+        }
+        const auto bytes = security::EncodeChallenge(*challenge);
+        additional_info.assign(bytes.begin(), bytes.end());
+    }
+
     // Create join request message with selected sponsor
     auto join_request = JoinRequestMessage::Create(
-        manager_address, node_address_, requested_slots, {}, selected_sponsor_,
-        selected_sponsor_);
+        manager_address, node_address_, requested_slots, additional_info,
+        selected_sponsor_, selected_sponsor_);
 
     if (!join_request) {
         return Result(LoraMesherErrorCode::kMemoryError,
@@ -2237,9 +2510,32 @@ Result NetworkService::ProcessJoinResponse(const BaseMessage& message,
         return Result::Success();
     }
 
+    // An answer that the engine accepted proves where the sponsor's
+    // schedule lies
+    ApplyTimingProof();
+
+    // The answer to a request that renewed the timing budget: the node
+    // never left, so only a changed control slot is taken from it
+    if (state_ == ProtocolState::NORMAL_OPERATION &&
+        timing_renewal_.pending() && message.GetSource() == network_manager_) {
+        if (join_response_opt->GetStatus() == JoinResponseStatus::ACCEPTED) {
+            timing_renewal_.Reset();
+            RestartTimingStep();
+            const uint8_t control_slot =
+                join_response_opt->GetControlSlotIndex();
+            if (control_slot != my_control_slot_index_) {
+                my_control_slot_index_ = control_slot;
+                MarkSlotTableDirty();
+            }
+            LOG_INFO("Timing budget renewed");
+        }
+        return Result::Success();
+    }
+
     // Only process in joining state if the response is for us
     if (state_ != ProtocolState::JOINING) {
         LOG_DEBUG("Ignoring join response - not in joining state");
+        DropUnusedJoin();
         return Result::Success();
     }
 
@@ -2256,6 +2552,7 @@ Result NetworkService::ProcessJoinResponse(const BaseMessage& message,
     if (source != network_manager_) {
         LOG_DEBUG("Ignoring join response - not from manager 0x%04X",
                   network_manager_.load());
+        DropUnusedJoin();
         return Result::Success();
     }
 
@@ -2265,6 +2562,7 @@ Result NetworkService::ProcessJoinResponse(const BaseMessage& message,
         ResetJoinRounds();
         settled_superframes_ = 0;
         beacons_since_join_ = 0;
+        RestartTimingStep();
         MarkSlotTableDirty();
         LOG_INFO("Received control slot index %d from NM",
                  my_control_slot_index_);
@@ -2278,6 +2576,12 @@ Result NetworkService::ProcessJoinResponse(const BaseMessage& message,
 
         // Move to normal operation first so UpdateNetworkNode allows adding local node
         SetState(ProtocolState::NORMAL_OPERATION);
+        if (security_engine_ && message_queue_service_ &&
+            message_queue_service_->HasMessage(MessageType::JOIN_REQUEST)) {
+            // A request of this node that is still queued carries a
+            // challenge that has been answered
+            message_queue_service_->RemoveMessage(MessageType::JOIN_REQUEST);
+        }
         ResetJoinRetryState();
 
         // Joining a network completes any pending surrender (merge succeeded).
@@ -2316,11 +2620,31 @@ Result NetworkService::ProcessJoinResponse(const BaseMessage& message,
         }
 
         // The round ends here; the next one waits for its pause
-        NoteJoinRoundFailed();
+        NoteJoinRoundFailed(true);
         SetState(ProtocolState::FAULT_RECOVERY);
     }
 
     return Result::Success();
+}
+
+void NetworkService::DropTentativeNetwork() {
+    if (security_engine_ && state_ == ProtocolState::DISCOVERY &&
+        !security_engine_->IsJoined()) {
+        security_engine_->LeaveNetwork();
+    }
+}
+
+void NetworkService::DropUnusedJoin() {
+    if (!security_engine_ || state_ == ProtocolState::NORMAL_OPERATION ||
+        state_ == ProtocolState::NETWORK_MANAGER ||
+        !security_engine_->IsJoined()) {
+        return;
+    }
+    // The engine took a join answer that this service does not act on. A
+    // node that is a member of no network holds no joined engine.
+    LOG_WARNING("Join answer accepted in state %d and not used: left again",
+                static_cast<int>(state_.load()));
+    security_engine_->LeaveNetwork();
 }
 
 Result NetworkService::SendJoinResponse(AddressType dest,
@@ -2578,7 +2902,8 @@ Result NetworkService::SendData(AddressType destination,
     // transmitted and would otherwise be re-queued every superframe forever.
     constexpr size_t kDataHeaderSize =
         BaseHeader::Size() + DataHeader::DataFieldsSize();
-    if (data.size() + kDataHeaderSize > config_.max_packet_size) {
+    if (data.size() + kDataHeaderSize + config_.frame_overhead >
+        config_.max_packet_size) {
         LOG_WARNING(
             "DATA payload %zu B + %zu B header exceeds max_packet_size %u; "
             "rejected",
@@ -2772,7 +3097,8 @@ Result NetworkService::SendBroadcast(std::span<const uint8_t> data) {
     // does: the slot is sized to ToA(max_packet_size).
     constexpr size_t kBroadcastHeaderSize =
         BaseHeader::Size() + BroadcastMessage::kBroadcastFieldsSize;
-    if (data.size() + kBroadcastHeaderSize > config_.max_packet_size) {
+    if (data.size() + kBroadcastHeaderSize + config_.frame_overhead >
+        config_.max_packet_size) {
         LOG_WARNING(
             "BROADCAST payload %zu B + %zu B header exceeds max_packet_size "
             "%u; rejected",
@@ -3033,13 +3359,21 @@ Result NetworkService::PerformDiscovery(uint32_t timeout_ms) {
         return ResumeNetworkAsManager();
     }
 
-    // NODE_ONLY nodes never create a network.
-    if (node_role_ == NodeRole::NODE_ONLY) {
-        return Result::Success();
-    }
-
     uint32_t end_time =
         discovery_start_time_ + timeout_ms + warm_discovery_extension_ms_;
+
+    // NODE_ONLY nodes never create a network.
+    if (node_role_ == NodeRole::NODE_ONLY) {
+        if (security_engine_ && state_ == ProtocolState::DISCOVERY &&
+            utils::TimeReached(current_time, end_time)) {
+            // A discovery time without a join: the node holds on to no
+            // network it heard, so any network may start the next round
+            discovery_start_time_ = current_time;
+            warm_discovery_extension_ms_ = 0;
+            DropTentativeNetwork();
+        }
+        return Result::Success();
+    }
 
     // Still discovering - this will be called again
     if (!utils::TimeReached(current_time, end_time)) {
@@ -3092,13 +3426,53 @@ Result NetworkService::PerformDiscovery(uint32_t timeout_ms) {
         return CreateNetwork();
     }
 
+    if (!CanBecomeManager()) {
+        // Without a term the node goes on listening for a network, and
+        // holds on to none it heard
+        discovery_start_time_ = current_time;
+        DropTentativeNetwork();
+        SetDiscoverySlots();
+        return Result::Success();
+    }
+
     // Not surrendered: discovery timed out with no network to join — create one.
     LOG_INFO("Discovery timeout - creating new network");
-    return CreateNetwork();
+    Result created = CreateNetwork();
+    if (!created && security_engine_ &&
+        state_ != ProtocolState::NETWORK_MANAGER) {
+        // The term could not be stored. The next try comes after another
+        // discovery time, not at every call.
+        discovery_start_time_ = current_time;
+    }
+    return created;
 }
 
-void NetworkService::NoteJoinRoundFailed() {
-    if (failed_join_rounds_ < UINT8_MAX) {
+void NetworkService::NoteJoinRoundFailed(bool answered) {
+    // A round does not count towards giving up while a beacon of another
+    // network verified during it: that network has not been asked yet.
+    // At most kMaxJoinRounds rounds are left out this way.
+    bool other_network_heard =
+        security_engine_ && security_engine_->TakeOtherNetworkHeard();
+    const bool another_network_waits = other_network_heard;
+    if (other_network_heard && uncounted_join_rounds_ >= kMaxJoinRounds) {
+        other_network_heard = false;
+    }
+    if (other_network_heard) {
+        ++uncounted_join_rounds_;
+    }
+    // A round that got no answer may have named a sponsor that does not
+    // hear this node, as when the beacon it sent was a copy sent on by
+    // someone else. The next round looks for another sender first.
+    avoid_sponsor_ = security_engine_ && !answered ? round_sponsor_ : 0;
+    avoid_sponsor_until_ms_.reset();
+    round_sponsor_ = 0;
+    if (security_engine_) {
+        // The node holds on to no network between two rounds, so the next
+        // beacon that verifies, of any network that is not paused, starts
+        // the next round
+        security_engine_->LeaveNetwork();
+    }
+    if (!other_network_heard && failed_join_rounds_ < UINT8_MAX) {
         ++failed_join_rounds_;
     }
     const uint8_t rounds = failed_join_rounds_;
@@ -3113,6 +3487,16 @@ void NetworkService::NoteJoinRoundFailed() {
     join_holdoff_until_ms_ =
         GetRTOS().getTickCount() +
         static_cast<uint32_t>(std::min<uint64_t>(pause_ms, UINT32_MAX / 4));
+    if (another_network_waits) {
+        // The networks that were heard and not asked come first: this one
+        // starts no round for as many rounds as the list holds networks
+        const uint64_t round_ms = static_cast<uint64_t>(GetJoinTimeout()) +
+                                  join_refused_superframe_ms_;
+        PauseNetwork(network_id_,
+                     GetRTOS().getTickCount() +
+                         static_cast<uint32_t>(std::min<uint64_t>(
+                             kPausedNetworks * round_ms, UINT32_MAX / 4)));
+    }
     if (!given_up) {
         LOG_INFO(
             "Join round %u with network 0x%04X failed: next round in %" PRIu32
@@ -3131,20 +3515,64 @@ void NetworkService::NoteJoinRoundFailed() {
     }
 }
 
+void NetworkService::PauseNetwork(uint16_t network_id, uint32_t until_ms) {
+    if (network_id == 0) {
+        return;
+    }
+    const uint32_t now = GetRTOS().getTickCount();
+    PausedNetwork* target = nullptr;
+    for (PausedNetwork& entry : paused_networks_) {
+        if (entry.network_id == network_id) {
+            target = &entry;
+            break;
+        }
+    }
+    if (!target) {
+        // A free entry or one whose pause is over, else the one that ends
+        // first
+        for (PausedNetwork& entry : paused_networks_) {
+            if (entry.network_id == 0 ||
+                utils::TimeReached(now, entry.until_ms)) {
+                target = &entry;
+                break;
+            }
+            if (!target ||
+                static_cast<int32_t>(entry.until_ms - target->until_ms) < 0) {
+                target = &entry;
+            }
+        }
+    }
+    target->network_id = network_id;
+    target->until_ms = until_ms;
+}
+
 bool NetworkService::IsJoinHeldOff(uint16_t network_id) const {
-    if (!join_holdoff_until_ms_ || network_id == 0 ||
-        network_id != join_refused_network_id_) {
+    if (network_id == 0) {
         return false;
     }
-    return !utils::TimeReached(GetRTOS().getTickCount(),
-                               *join_holdoff_until_ms_);
+    const uint32_t now = GetRTOS().getTickCount();
+    for (const PausedNetwork& entry : paused_networks_) {
+        if (entry.network_id == network_id &&
+            !utils::TimeReached(now, entry.until_ms)) {
+            return true;
+        }
+    }
+    if (!join_holdoff_until_ms_ || network_id != join_refused_network_id_) {
+        return false;
+    }
+    return !utils::TimeReached(now, *join_holdoff_until_ms_);
 }
 
 void NetworkService::ResetJoinRounds() {
     failed_join_rounds_ = 0;
+    uncounted_join_rounds_ = 0;
+    avoid_sponsor_ = 0;
+    avoid_sponsor_until_ms_.reset();
+    round_sponsor_ = 0;
     join_refused_network_id_ = 0;
     join_refused_superframe_ms_ = 0;
     join_holdoff_until_ms_.reset();
+    paused_networks_ = {};
 }
 
 Result NetworkService::PerformJoining(uint32_t timeout_ms) {
@@ -3156,7 +3584,7 @@ Result NetworkService::PerformJoining(uint32_t timeout_ms) {
         // Check if join timeout has elapsed
         if (utils::TimeReached(current_time, end_time)) {
             LOG_INFO("Join timeout - Fault recovery state");
-            NoteJoinRoundFailed();
+            NoteJoinRoundFailed(false);
             SetState(ProtocolState::FAULT_RECOVERY);
             return Result::Success();
         }
@@ -3198,7 +3626,19 @@ Result NetworkService::PerformNMElection() {
             return Result::Success();
         }
         LOG_INFO("NM_ELECTION deadline reached, creating network");
-        return CreateNetwork();
+        Result created = CreateNetwork();
+        if (!created && security_engine_ &&
+            state_ == ProtocolState::NM_ELECTION) {
+            // No term could be started: the node listens for a network
+            // and does not try again in every slot
+            network_found_ = false;
+            network_creator_ = false;
+            selected_sponsor_ = 0;
+            discovery_start_time_ = GetRTOS().getTickCount();
+            SetDiscoverySlots();
+            SetState(ProtocolState::DISCOVERY);
+        }
+        return created;
     }
     return Result::Success();
 }
@@ -3357,12 +3797,19 @@ wire::IncompatibleNetwork NetworkService::CheckBeaconCompatibility(
         return info;
     }
 
-    if (message.GetPayload().size() !=
-        SyncBeaconHeader::SyncBeaconFieldsSize()) {
+    // In authenticated mode every beacon carries a network time and sets
+    // the flag that announces it
+    const uint8_t required_flags =
+        security_engine_ ? wire::kAuthenticatedLayoutFlags : 0;
+    const uint8_t supported_flags =
+        wire::kSupportedLayoutFlags | required_flags;
+    const size_t expected_size =
+        SyncBeaconHeader::SyncBeaconFieldsSize() +
+        (security_engine_ ? wire::kBeaconNetTimeSize : 0);
+    if (message.GetPayload().size() != expected_size) {
         info.reason = wire::BeaconRefusal::kSize;
         info.seen = static_cast<uint8_t>(message.GetPayload().size());
-        info.expected =
-            static_cast<uint8_t>(SyncBeaconHeader::SyncBeaconFieldsSize());
+        info.expected = static_cast<uint8_t>(expected_size);
         return info;
     }
 
@@ -3378,11 +3825,13 @@ wire::IncompatibleNetwork NetworkService::CheckBeaconCompatibility(
         info.reason = wire::BeaconRefusal::kWireVersion;
         info.seen = header.GetWireVersion();
         info.expected = wire::kWireVersion;
-    } else if ((header.GetLayoutFlags() & ~wire::kSupportedLayoutFlags) != 0) {
-        // A flag this firmware does not implement
+    } else if ((header.GetLayoutFlags() & ~supported_flags) != 0 ||
+               (header.GetLayoutFlags() & required_flags) != required_flags) {
+        // A flag this firmware does not implement, or a beacon of the other
+        // protection
         info.reason = wire::BeaconRefusal::kLayoutFlags;
         info.seen = header.GetLayoutFlags();
-        info.expected = wire::kSupportedLayoutFlags;
+        info.expected = supported_flags;
     } else if (header.GetConfigHash() != wire::kConfigHashUnchecked &&
                header.GetConfigHash() != config_.slots.ConfigHash()) {
         info.reason = wire::BeaconRefusal::kConfigHash;
@@ -3464,7 +3913,11 @@ Result NetworkService::ProcessSyncBeacon(const BaseMessage& message,
             }
             return Result::Success();
         }
-        if (!YieldsToManagerOfSameNetwork(sb)) {
+        // In authenticated mode the network time of the beacon is part of
+        // the decision
+        const bool yields = security_engine_ ? YieldsToManagerByNetworkTime(sb)
+                                             : YieldsToManagerOfSameNetwork(sb);
+        if (!yields) {
             return Result::Success();
         }
         // The beacon that made this node yield is processed below like any
@@ -3517,12 +3970,79 @@ Result NetworkService::ProcessSyncBeacon(const BaseMessage& message,
         return Result::Success();
     }
 
+    if (TakeEarlierCopy(sync_beacon, reception_timestamp)) {
+        return Result::Success();
+    }
+
+    if (IsAvoidedSponsor(sync_beacon)) {
+        LOG_DEBUG(
+            "Sync beacon from 0x%04X starts no join round yet: the last "
+            "round through it got no answer",
+            sync_beacon.GetSource());
+        return Result::Success();
+    }
+
     uint32_t current_time = GetRTOS().getTickCount();
     if (last_sync_beacon_received_ != 0 &&
         current_time - last_sync_beacon_received_ <
             superframe_service_->GetSuperframeDuration() / 2) {
         LOG_DEBUG("Received sync beacon too soon after previous one, ignoring");
+        if (security_engine_) {
+            // The beacon verified. A node that waits for the answer of one
+            // network notes that another one is on the air.
+            security_engine_->NoteOtherNetwork(sync_beacon.GetNetworkId());
+        }
         return Result::Success();
+    }
+
+    // In authenticated mode the network time of the beacon decides what
+    // it may change
+    if (security_engine_) {
+        if (!sync_beacon.GetHeader().HasNetTime()) {
+            return Result::Success();
+        }
+        if (IsBeaconOutOfStep(sync_beacon, reception_timestamp)) {
+            LOG_DEBUG(
+                "Sync beacon from 0x%04X outside the node's sync slots "
+                "or of the time it already follows, ignoring",
+                sync_beacon.GetSource());
+            return Result::Success();
+        }
+        const security::BeaconTiming timing =
+            MakeBeaconTiming(sync_beacon, reception_timestamp);
+        const security::BeaconVerdict verdict = security_engine_->OnBeacon(
+            sync_beacon.GetNetworkId(), sync_beacon.GetNetworkManager(),
+            sync_beacon.GetHeader().GetNetTime(), current_time, &timing);
+        switch (verdict) {
+            case security::BeaconVerdict::kForeign:
+            case security::BeaconVerdict::kRefuse:
+            case security::BeaconVerdict::kEarlier:
+                LOG_DEBUG(
+                    "Sync beacon from 0x%04X changes nothing (verdict %d)",
+                    sync_beacon.GetSource(), static_cast<int>(verdict));
+                return Result::Success();
+            case security::BeaconVerdict::kHold:
+                HoldSyncBeacon(sync_beacon, current_time);
+                return Result::Success();
+            case security::BeaconVerdict::kChallenge:
+                // Too far ahead to follow, or the timing budget is used
+                // up: the node joins again, with this beacon as its
+                // tentative context
+                LOG_WARNING(
+                    "Sync beacon needs a join under a new challenge: "
+                    "joining again");
+                election_deadline_ms_.reset();
+                selected_sponsor_ = 0;
+                SetState(ProtocolState::DISCOVERY);
+                security_engine_->AdoptTentative(
+                    sync_beacon.GetNetworkId(), sync_beacon.GetNetworkManager(),
+                    sync_beacon.GetHeader().GetNetTime());
+                break;
+            case security::BeaconVerdict::kFollow:
+            case security::BeaconVerdict::kConfirm:
+            default:
+                break;
+        }
     }
 
     // Foreign-beacon guard for stable operating states: don't silently adopt a
@@ -3567,6 +4087,13 @@ Result NetworkService::ProcessSyncBeacon(const BaseMessage& message,
     // Only a beacon of the network this node follows counts as received, so
     // a foreign network nearby does not hide the loss of its own manager
     last_sync_beacon_received_ = current_time;
+    sync_beacon_hop_used_ = sync_beacon.GetHopCount();
+    followed_beacon_source_ = sync_beacon.GetSource();
+    if (security_engine_) {
+        // The distance a sponsor reports with a timing proof
+        security_engine_->SetDistanceToManager(static_cast<uint8_t>(
+            std::min<unsigned>(sync_beacon.GetHopCount() + 1u, UINT8_MAX)));
+    }
 
     {
         std::lock_guard<std::mutex> lock(network_mutex_);
@@ -3660,6 +4187,12 @@ Result NetworkService::ProcessSyncBeacon(const BaseMessage& message,
         state_ == ProtocolState::FAULT_RECOVERY) {
         selected_sponsor_ = 0;  // reset so sponsor is picked from this beacon
         SetState(ProtocolState::DISCOVERY);
+        if (security_engine_) {
+            // The node joins again with this beacon as its tentative context
+            security_engine_->AdoptTentative(
+                sync_beacon.GetNetworkId(), sync_beacon.GetNetworkManager(),
+                sync_beacon.GetHeader().GetNetTime());
+        }
     }
 
     // Sync beacons are weak evidence: relayed beacons must not install
@@ -3709,6 +4242,9 @@ Result NetworkService::ProcessSyncBeacon(const BaseMessage& message,
         // Sponsor selection: Use first sync beacon sender as sponsor
         if (selected_sponsor_ == 0) {
             selected_sponsor_ = source;
+            round_sponsor_ = source;
+            avoid_sponsor_ = 0;
+            avoid_sponsor_until_ms_.reset();
             LOG_INFO(
                 "Selected sponsor node 0x%04X from first sync beacon received",
                 selected_sponsor_);
@@ -3742,6 +4278,7 @@ Result NetworkService::ProcessSyncBeacon(const BaseMessage& message,
                         sync_result.GetErrorMessage().c_str());
             // Continue with joining process even if synchronization fails
         }
+        AnchorSecurityToBeacon(sync_beacon, reception_timestamp);
 
         no_received_sync_beacon_count_ = 0;  // Reset missed beacon counter
         sync_beacon_outstanding_ = false;
@@ -3784,6 +4321,12 @@ Result NetworkService::ProcessSyncBeacon(const BaseMessage& message,
                     sync_result.GetErrorMessage().c_str());
         // Continue even if synchronization fails
     }
+    if (security_engine_) {
+        security_engine_->TimingTaken(schedule_moved_by_beacon_);
+        RestartTimingStep();
+    }
+    AnchorSecurityToBeacon(sync_beacon, reception_timestamp);
+    RenewTimingBudgetIfDue();
 
     no_received_sync_beacon_count_ = 0;  // Reset missed beacon counter
     sync_beacon_outstanding_ = false;
@@ -3798,6 +4341,163 @@ Result NetworkService::ProcessSyncBeacon(const BaseMessage& message,
     }
 
     return Result::Success();
+}
+
+bool NetworkService::IsAvoidedSponsor(const SyncBeaconMessage& sync_beacon) {
+    if (!security_engine_ || avoid_sponsor_ == 0 ||
+        state_ != ProtocolState::DISCOVERY ||
+        sync_beacon.GetSource() != avoid_sponsor_) {
+        return false;
+    }
+    const uint32_t now = GetRTOS().getTickCount();
+    if (!avoid_sponsor_until_ms_) {
+        // Another sender of this network has kAvoidSponsorSuperframes to
+        // show up. After that this sender is the only one there is.
+        const uint32_t superframe_ms =
+            static_cast<uint32_t>(sync_beacon.GetTotalSlots()) *
+            sync_beacon.GetSlotDuration();
+        avoid_sponsor_until_ms_ =
+            now + kAvoidSponsorSuperframes * superframe_ms;
+        return true;
+    }
+    if (!utils::TimeReached(now, *avoid_sponsor_until_ms_)) {
+        return true;
+    }
+    avoid_sponsor_ = 0;
+    avoid_sponsor_until_ms_.reset();
+    return false;
+}
+
+bool NetworkService::TakeEarlierCopy(const SyncBeaconMessage& sync_beacon,
+                                     uint32_t reception_timestamp) {
+    if (!security_engine_ || state_ != ProtocolState::NORMAL_OPERATION ||
+        !superframe_service_ || !sync_beacon.GetHeader().HasNetTime()) {
+        return false;
+    }
+    const security::BeaconTiming timing =
+        MakeBeaconTiming(sync_beacon, reception_timestamp);
+    const uint32_t net_time = sync_beacon.GetHeader().GetNetTime();
+    if (!security_engine_->IsEarlierCopy(sync_beacon.GetNetworkId(),
+                                         sync_beacon.GetNetworkManager(),
+                                         net_time, timing)) {
+        return false;
+    }
+    if (security_engine_->OnBeacon(sync_beacon.GetNetworkId(),
+                                   sync_beacon.GetNetworkManager(), net_time,
+                                   GetRTOS().getTickCount(), &timing) !=
+        security::BeaconVerdict::kEarlier) {
+        return true;
+    }
+    LOG_INFO(
+        "Sync beacon from 0x%04X puts the superframe earlier than the copy "
+        "followed before: taking its timing",
+        sync_beacon.GetSource());
+    // Only the timing is taken. The beacon was counted, forwarded and used
+    // for the slot table when its first copy was followed.
+    Result sync_result = PerformTimingSynchronization(
+        sync_beacon, reception_timestamp, "Earlier copy");
+    if (!sync_result.IsSuccess()) {
+        LOG_WARNING("Timing synchronization to an earlier copy failed: %s",
+                    sync_result.GetErrorMessage().c_str());
+    }
+    security_engine_->TimingTaken(schedule_moved_by_beacon_);
+    AnchorSecurityToBeacon(sync_beacon, reception_timestamp);
+    return true;
+}
+
+void NetworkService::HoldSyncBeacon(const SyncBeaconMessage& sync_beacon,
+                                    uint32_t current_time) {
+    LOG_INFO(
+        "Sync beacon of manager 0x%04X held until the next one confirms it",
+        sync_beacon.GetNetworkManager());
+    // The next beacon decides, so an election in progress waits for it
+    const uint32_t wait_ms = 2 * sync_beacon.GetSuperframeDuration();
+    if (election_deadline_ms_ &&
+        utils::TimeReached(current_time + wait_ms, *election_deadline_ms_)) {
+        election_deadline_ms_ = current_time + wait_ms;
+    }
+    if (state_ == ProtocolState::NM_ELECTION && nm_election_start_ms_) {
+        nm_election_start_ms_ = current_time + wait_ms;
+    }
+    if (ShouldForwardSyncBeacon(sync_beacon)) {
+        Result forward_result =
+            ForwardSyncBeacon(sync_beacon, sync_beacon.GetSlotDuration());
+        if (!forward_result.IsSuccess()) {
+            LOG_WARNING("Failed to forward a held sync beacon: %s",
+                        forward_result.GetErrorMessage().c_str());
+        }
+    }
+}
+
+bool NetworkService::StartedInSyncBand(uint32_t reception_timestamp,
+                                       uint32_t time_on_air_ms) const {
+    const uint32_t slot_ms = superframe_service_->GetSlotDuration();
+    const uint32_t superframe_ms = superframe_service_->GetSuperframeDuration();
+    if (slot_ms == 0 || superframe_ms == 0) {
+        return true;
+    }
+    const uint32_t band_ms =
+        (static_cast<uint32_t>(current_network_depth_) + 1) * slot_ms;
+    const uint32_t tolerance_ms = slot_ms / 4;
+    // A node can be late by its lateness bound, and a beacon that comes
+    // that much before the node's superframe start is the one that puts
+    // it right
+    uint32_t early_ms = tolerance_ms;
+    if (security_engine_) {
+        const uint64_t bound = security::LatenessBoundMs(
+            security_engine_->timing(), config_.guard_time_ms);
+        early_ms = static_cast<uint32_t>(std::min<uint64_t>(
+            std::max<uint64_t>(bound, tolerance_ms), superframe_ms / 2));
+    }
+    // Position of the start of the reception inside the superframe, moved
+    // forward by the early tolerance so that a start before the superframe
+    // counts as well
+    const uint32_t superframe_start =
+        GetRTOS().getTickCount() -
+        superframe_service_->GetTimeSinceSuperframeStart();
+    const uint32_t reception_start = reception_timestamp - time_on_air_ms;
+    const int64_t elapsed =
+        static_cast<int32_t>(reception_start - superframe_start);
+    int64_t position = (elapsed + early_ms) % superframe_ms;
+    if (position < 0) {
+        position += superframe_ms;
+    }
+    return position < static_cast<int64_t>(band_ms) + early_ms + tolerance_ms;
+}
+
+bool NetworkService::IsBeaconOutOfStep(const SyncBeaconMessage& sync_beacon,
+                                       uint32_t reception_timestamp) const {
+    if (state_ != ProtocolState::NORMAL_OPERATION || !superframe_service_) {
+        return false;
+    }
+    // A member that is not in step, from a resume until it follows a beacon,
+    // takes the next beacon wherever it comes: its own schedule may be off
+    if (!security_engine_->InStep()) {
+        return false;
+    }
+    // A member that missed the beacon of this superframe listens for one
+    // wherever it comes
+    if (HeardSyncBeaconThisSuperframe()) {
+        const uint32_t time_on_air_ms = CalculateTimeOnAir(
+            static_cast<uint8_t>(sync_beacon.GetTotalSize() + BeaconTagSize()));
+        if (!StartedInSyncBand(reception_timestamp, time_on_air_ms)) {
+            return true;
+        }
+    }
+    // A copy of the beacon the node follows already gives nothing
+    return sync_beacon_hop_used_ != 0xFF &&
+           sync_beacon.GetHeader().GetNetTime() ==
+               security_engine_->SeenNetTime();
+}
+
+void NetworkService::AnchorSecurityToBeacon(
+    const SyncBeaconMessage& sync_beacon, uint32_t reception_timestamp) {
+    if (!security_engine_ || !sync_beacon.GetHeader().HasNetTime()) {
+        return;
+    }
+    security_engine_->AnchorToBeacon(sync_beacon.GetHeader().GetNetTime(),
+                                     reception_timestamp,
+                                     GetSecuritySchedule());
 }
 
 Result NetworkService::SendSyncBeacon() {
@@ -3823,6 +4523,17 @@ Result NetworkService::HandleSuperframeStart() {
     // before the new superframe's slot handlers run.
     message_queue_service_->ClearQueue(
         types::protocols::lora_mesh::SlotAllocation::SlotType::SYNC_BEACON_TX);
+
+    if (security_engine_ && state_ == ProtocolState::NETWORK_MANAGER) {
+        // The manager's network time advances with its superframes. Without
+        // a term for the next superframe the node sends nothing.
+        Result time_result = security_engine_->ManagerSuperframeStart(
+            GetSecuritySchedule(), GetRTOS().getTickCount());
+        if (!time_result) {
+            LOG_ERROR("Network time not advanced: %s",
+                      time_result.GetErrorMessage().c_str());
+        }
+    }
 
     // Link quality tracking for active operational states only
     if (state_ == ProtocolState::NETWORK_MANAGER ||
@@ -4053,8 +4764,11 @@ Result NetworkService::ForwardJoinRequest(
         join_request.GetDestination(),
         join_request
             .GetSource(),  // Preserve original source for end-to-end tracking
-        join_request.GetRequestedSlots(), {},  // No additional info
-        next_hop,                              // Set next hop for routing
+        join_request.GetRequestedSlots(),
+        // In authenticated mode the challenge travels with the request
+        security_engine_ ? join_request.GetAdditionalInfo()
+                         : std::vector<uint8_t>{},
+        next_hop,  // Set next hop for routing
         join_request.GetHeader()
             .GetSponsorAddress(),       // Preserve sponsor address
         join_request.GetHopCount() + 1  // Increment hop count for forwarding
@@ -4311,6 +5025,8 @@ void NetworkService::ResetNetworkState() {
     no_received_sync_beacon_count_ = 0;
     sync_beacon_outstanding_ = false;
     last_sync_beacon_received_ = 0;
+    sync_beacon_hop_used_ = 0xFF;
+    followed_beacon_source_ = 0;
 
     // Timers
     discovery_start_time_ = 0;
@@ -4321,6 +5037,9 @@ void NetworkService::ResetNetworkState() {
     // Joining
     pending_joins_.clear();
     ResetJoinRetryState();
+    if (security_engine_) {
+        security_engine_->LeaveNetwork();
+    }
 
     // Network Manager election
     election_deadline_ms_.reset();
@@ -4395,9 +5114,25 @@ uint8_t NetworkService::ComputeElectionPriority() const {
                  static_cast<uint16_t>(0xFE)));
 }
 
+bool NetworkService::CanBecomeManager() {
+    if (!security_engine_ || security_engine_->HasTermLeft()) {
+        return true;
+    }
+    security_engine_->ReportNoTermLeft();
+    return false;
+}
+
 void NetworkService::StartElectionBackoff() {
     if (node_role_ == NodeRole::NODE_ONLY) {
         election_deadline_ms_.reset();  // NODE_ONLY never elects
+        return;
+    }
+    if (!CanBecomeManager()) {
+        // A node that cannot start a term leaves the election to the others
+        LOG_WARNING(
+            "No term left under this key: not taking part in the "
+            "election");
+        election_deadline_ms_.reset();
         return;
     }
 
@@ -4469,6 +5204,10 @@ void NetworkService::CheckElectionBackoff() {
 }
 
 Result NetworkService::SendNMClaim() {
+    if (!CanBecomeManager()) {
+        return Result(LoraMesherErrorCode::kInvalidState,
+                      "No term left: this node claims no manager role");
+    }
     uint8_t node_count =
         static_cast<uint8_t>(routing_table_->GetSize() + 1);  // +1 for self
     auto claim_opt = NMClaimMessage::Create(node_address_, election_priority_,
@@ -4508,6 +5247,37 @@ bool NetworkService::YieldsToManagerOfSameNetwork(
     // A beacon carries no election priority, so two managers of one network
     // are ordered by address alone: both compute the same winner
     return other_manager < node_address_;
+}
+
+bool NetworkService::YieldsToManagerByNetworkTime(
+    const SyncBeaconMessage& beacon) {
+    const AddressType other_manager = beacon.GetNetworkManager();
+    if (!beacon.GetHeader().HasNetTime() || network_id_ == 0 ||
+        beacon.GetNetworkId() != network_id_ ||
+        !IsUnicastAddress(other_manager) || other_manager == node_address_ ||
+        network_manager_ != node_address_ || !IsPlausibleSyncBeacon(beacon)) {
+        return false;
+    }
+    const uint32_t now = GetRTOS().getTickCount();
+    const uint64_t beacon_time = beacon.GetHeader().GetNetTime();
+    const uint64_t own_time = security_engine_->ClockAt(now);
+    switch (security_engine_->OnBeacon(beacon.GetNetworkId(), other_manager,
+                                       beacon.GetHeader().GetNetTime(), now)) {
+        case security::BeaconVerdict::kConfirm:
+        case security::BeaconVerdict::kChallenge:
+            // The other manager is ahead in network time: its beacons are
+            // the ones the members follow
+            return true;
+        case security::BeaconVerdict::kRefuse:
+            // Two managers at the same network time are ordered by address.
+            // A beacon behind this node's time orders nothing: it may have
+            // been sent long ago.
+            return other_manager < node_address_ &&
+                   beacon_time + security::kTimeWindow >= own_time;
+        case security::BeaconVerdict::kHold:
+        default:
+            return false;
+    }
 }
 
 void NetworkService::YieldNetworkToManager(AddressType other_manager) {

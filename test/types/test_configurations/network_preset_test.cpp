@@ -10,7 +10,9 @@
 #include <string>
 
 #include "protocols/lora_mesh/services/slot_plan.hpp"
+#include "security/build_options.hpp"
 #include "types/configurations/network_preset.hpp"
+#include "types/messages/wire_version.hpp"
 #include "utils/lora_airtime.hpp"
 
 namespace loramesher {
@@ -113,6 +115,13 @@ uint32_t TimeOnAirMs(const RadioConfig& radio, uint8_t size) {
                                   radio.getBandwidth()));
 }
 
+#if LORAMESHER_ENABLE_AUTHENTICATED_MODE
+/// Key of the presets that are tried in authenticated mode
+constexpr security::Key128 kPresetTestKey = {0x00, 0x01, 0x02, 0x03, 0x04, 0x05,
+                                             0x06, 0x07, 0x08, 0x09, 0x0A, 0x0B,
+                                             0x0C, 0x0D, 0x0E, 0x0F};
+#endif
+
 TEST(NetworkPresetTest, DocumentedFiguresMatchTheSizingCode) {
     for (const auto& doc : kDocumented) {
         SCOPED_TRACE(NetworkPresetName(doc.preset));
@@ -206,6 +215,119 @@ TEST(NetworkPresetTest, EstimateFollowsTheSuperframePlan) {
         }
     }
 }
+
+#if LORAMESHER_ENABLE_AUTHENTICATED_MODE
+/**
+ * In authenticated mode a preset keeps its packet size and its slot. The
+ * tag takes 4 bytes of the payload, and the plan counts the network time of
+ * the beacon and the tags of the manager's frames. The one exception is
+ * LONG_RANGE at SF12, whose packet grows by one byte.
+ */
+TEST(NetworkPresetTest, AuthenticatedModeCountsTheTagAndTheNetworkTime) {
+    using protocols::lora_mesh::ComputeManagerTxTimeMs;
+    using protocols::lora_mesh::ComputeSlotPlan;
+    using protocols::lora_mesh::SlotPlan;
+    using protocols::lora_mesh::SlotPlanInput;
+
+    for (NetworkPreset preset : kAllPresets) {
+        for (uint8_t sf = 7; sf <= 12; ++sf) {
+            SCOPED_TRACE(std::string(NetworkPresetName(preset)) + " SF" +
+                         std::to_string(sf));
+            const NetworkPresetConfig plain =
+                NetworkPresetConfig::Create(preset, sf);
+            NetworkPresetConfig authenticated = plain;
+            authenticated.protocol.setNetworkKey(kPresetTestKey);
+
+            const NetworkFigures plain_figures = plain.Estimate(8, 2, 2);
+            const NetworkFigures figures = authenticated.Estimate(8, 2, 2);
+            // A packet below the 33-byte beacon of the mode is raised to it
+            const bool raised =
+                plain_figures.max_packet_size <
+                LoRaMeshProtocolConfig::kMinAuthenticatedPacketSize;
+            EXPECT_EQ(raised, preset == NetworkPreset::LONG_RANGE && sf >= 11);
+            if (raised) {
+                EXPECT_EQ(figures.max_packet_size, 33);
+                EXPECT_GT(figures.slot_duration_ms,
+                          plain_figures.slot_duration_ms);
+            } else {
+                EXPECT_EQ(figures.max_packet_size,
+                          plain_figures.max_packet_size);
+                EXPECT_EQ(figures.slot_duration_ms,
+                          plain_figures.slot_duration_ms);
+                EXPECT_EQ(figures.max_payload_bytes + 4,
+                          plain_figures.max_payload_bytes);
+            }
+            // The smallest preset packet holds the 33-byte beacon
+            EXPECT_GE(figures.max_packet_size,
+                      LoRaMeshProtocolConfig::kMinAuthenticatedPacketSize);
+
+            SlotPlanInput input;
+            input.config = authenticated.protocol.getSlotConfig();
+            input.network_creator = true;
+            input.control_slots = 8;
+            input.network_depth = 2;
+            input.slot_duration_ms = figures.slot_duration_ms;
+            input.nm_tx_time_ms = ComputeManagerTxTimeMs(
+                8, input.config.default_data_slots, figures.max_packet_size,
+                [&plain](uint8_t size) {
+                    return TimeOnAirMs(plain.radio, size);
+                },
+                wire::kAuthenticatedBeaconExtra, 4);
+            const SlotPlan plan = ComputeSlotPlan(input);
+            EXPECT_EQ(figures.superframe_slots, plan.total_superframe_slots);
+            EXPECT_FLOAT_EQ(figures.manager_duty_cycle,
+                            plan.actual_tx_duty_cycle);
+            EXPECT_GE(
+                figures.manager_duty_cycle * figures.superframe_ms,
+                plain_figures.manager_duty_cycle * plain_figures.superframe_ms);
+
+            // A preset that is valid with the mode off is valid with the
+            // mode on
+            EXPECT_EQ(authenticated.Validate().empty(),
+                      plain.Validate().empty())
+                << authenticated.Validate();
+        }
+    }
+}
+#endif  // LORAMESHER_ENABLE_AUTHENTICATED_MODE
+
+#if LORAMESHER_ENABLE_AUTHENTICATED_MODE
+TEST(NetworkPresetTest, AuthenticatedModeNeedsRoomForItsBeacon) {
+    // LONG_RANGE at SF12 has a 30-byte packet. With a key the library uses
+    // 33 bytes, the size of the beacon of the mode.
+    NetworkPresetConfig long_range =
+        NetworkPresetConfig::Create(NetworkPreset::LONG_RANGE, 12);
+    ASSERT_EQ(long_range.protocol.getMaxPacketSize(), 30);
+    const uint32_t plain_slot_ms =
+        long_range.Estimate(5, 2, 2).slot_duration_ms;
+    long_range.protocol.setNetworkKey(kPresetTestKey);
+    EXPECT_EQ(long_range.Validate(), "");
+    const NetworkFigures figures = long_range.Estimate(5, 2, 2);
+    EXPECT_EQ(figures.max_packet_size, 33);
+    EXPECT_EQ(figures.max_payload_bytes, 33 - 10 - 4);
+    EXPECT_GT(figures.slot_duration_ms, plain_slot_ms);
+
+    // A size that is enough is used as it is
+    NetworkPresetConfig config =
+        NetworkPresetConfig::Create(NetworkPreset::LONG_RANGE, 10);
+    config.protocol.setNetworkKey(kPresetTestKey);
+    const uint8_t enough = config.protocol.getMaxPacketSize();
+    ASSERT_GE(enough, 33);
+    EXPECT_EQ(config.Validate(), "");
+    EXPECT_EQ(config.Estimate(5, 2, 2).max_packet_size, enough);
+
+    // A size set below the beacon of the mode is raised to it
+    config.protocol.setMaxPacketSize(28);
+    EXPECT_EQ(config.Validate(), "");
+    EXPECT_EQ(config.Estimate(5, 2, 2).max_packet_size, 33);
+
+    // With the mode off a packet of 28 bytes stays 28 bytes
+    config = NetworkPresetConfig::Create(NetworkPreset::LONG_RANGE, 10);
+    config.protocol.setMaxPacketSize(28);
+    EXPECT_EQ(config.Validate(), "");
+    EXPECT_EQ(config.Estimate(5, 2, 2).max_packet_size, 28);
+}
+#endif  // LORAMESHER_ENABLE_AUTHENTICATED_MODE
 
 TEST(NetworkPresetTest, EveryPresetIsValidOrRefusedAtEverySpreadingFactor) {
     for (NetworkPreset preset : kAllPresets) {

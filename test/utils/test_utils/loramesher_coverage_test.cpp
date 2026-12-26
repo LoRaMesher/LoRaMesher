@@ -1378,23 +1378,34 @@ TEST_F(BuilderCoverageTest, WithDutyCycleLimit) {
 }
 
 /**
- * @brief A limit or window out of range makes Build() throw
+ * @brief A limit or window out of range makes Build() give no instance
  */
-TEST_F(BuilderCoverageTest, WithDutyCycleLimitOutOfRangeThrows) {
-    EXPECT_THROW(LoraMesher::Builder()
-                     .withRadioConfig(radio_config_)
-                     .withPinConfig(pin_config_)
-                     .withLoRaMeshProtocol()
-                     .withDutyCycleLimit(0.0f)
-                     .Build(),
-                 std::invalid_argument);
-    EXPECT_THROW(LoraMesher::Builder()
-                     .withRadioConfig(radio_config_)
-                     .withPinConfig(pin_config_)
-                     .withLoRaMeshProtocol()
-                     .withDutyCycleLimit(0.01f, 500)
-                     .Build(),
-                 std::invalid_argument);
+TEST_F(BuilderCoverageTest, WithDutyCycleLimitOutOfRangeGivesNoInstance) {
+    // A protocol setting that is out of range is reported by Build(): it
+    // logs the reason and gives no instance, and nothing throws
+    std::unique_ptr<LoraMesher> mesher;
+    EXPECT_NO_THROW(mesher = LoraMesher::Builder()
+                                 .withRadioConfig(radio_config_)
+                                 .withPinConfig(pin_config_)
+                                 .withLoRaMeshProtocol()
+                                 .withDutyCycleLimit(0.0f)
+                                 .Build());
+    EXPECT_EQ(mesher, nullptr);
+    EXPECT_NO_THROW(mesher = LoraMesher::Builder()
+                                 .withRadioConfig(radio_config_)
+                                 .withPinConfig(pin_config_)
+                                 .withLoRaMeshProtocol()
+                                 .withDutyCycleLimit(0.01f, 500)
+                                 .Build());
+    EXPECT_EQ(mesher, nullptr);
+    // The same settings in range give one
+    EXPECT_NO_THROW(mesher = LoraMesher::Builder()
+                                 .withRadioConfig(radio_config_)
+                                 .withPinConfig(pin_config_)
+                                 .withLoRaMeshProtocol()
+                                 .withDutyCycleLimit(0.01f)
+                                 .Build());
+    EXPECT_NE(mesher, nullptr);
 }
 
 /**

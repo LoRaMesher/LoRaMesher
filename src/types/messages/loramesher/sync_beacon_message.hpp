@@ -118,6 +118,13 @@ class SyncBeaconMessage : public IConvertibleToBaseMessage {
      */
     void SetVersioned(uint8_t ver_flags, uint8_t config_hash);
 
+    /**
+     * @brief Adds the network time of the authenticated mode
+     *
+     * @param net_time term << 12 | superframe number
+     */
+    void SetNetTime(uint32_t net_time);
+
     // Calculated/derived field getters
     uint32_t GetSuperframeDuration() const;
 

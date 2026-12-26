@@ -5,6 +5,84 @@ All notable changes to this project are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Added
+- Authenticated mode. A network key turns it on
+  (`Builder::withNetworkKey()` or `LoRaMeshProtocolConfig::setNetworkKey()`),
+  there is no second switch, and a node without a key behaves as before.
+  Every frame carries a 4-byte AES-CMAC tag made with a 16-byte network key
+  and bound to the network, the manager, the superframe and the slot. The
+  sync beacon carries a network time and an 8-byte tag and grows from 21 to
+  33 bytes. The largest
+  payload is 4 bytes smaller (`GetMaxDataPayloadSize()`). New:
+  `SetSecurityEventCallback()`, `GetSecurityStats()`, `GetSecurityMode()`,
+  `withSecurityStore()`, `withSecurityRecordRecovery()`. The mode
+  authenticates frames and does not encrypt them. Its limits are listed in
+  the README.
+- Timing proof of the mode: the join answer on its last hop carries 6 more
+  bytes (25 bytes on the air) that say where in its slot the sponsor heard
+  the join request and how long ago. The joining node computes the
+  sponsor's schedule from them on its own clock, so recorded beacons and a
+  late answer do not move it.
+- Replay limit of the mode: a recorded frame is accepted at most
+  `guard time + 2 × drift` late, with drift 40 ppm of the time since the
+  node last proved its timing. A member renews that proof with one join
+  request and one answer after three quarters of 12,500 slot times and stays
+  in the network meanwhile. A beacon that would put the superframe later
+  than the limit is refused, and one that puts it earlier is always
+  followed. After two refused beacons in a row the node joins again
+  (`kBeaconsTooLate`). A member joins again after a change of manager.
+- `Validate()` refuses a network key on a node that sleeps unless its sleep
+  clock is good enough for the timing renewal: at most 41 ppm with the
+  default largest superframe (a 32 kHz crystal).
+- `Validate()` refuses a network key together with a guard time below
+  50 ms. The first beacon after a join looks late by about twice the
+  latency of a frame between the task and the radio and is followed only
+  within one guard time. The radio gives a lower bound of that latency
+  for its modulation (11 ms at SF10 and 125 kHz, where boards showed
+  17 ms) and the protocol takes it off the tick of every received frame.
+  `LORAMESHER_TX_START_LATENCY_COMP_MS` and
+  `LORAMESHER_RX_REPORT_LATENCY_COMP_MS` set fixed numbers for a board
+  that was measured.
+- Members whose timing renewal falls due in the same superframe no longer
+  repeat an unanswered request in the same slot every time: each waits
+  four to seven superframes, a number of its own each time.
+- The mode is new. It has run in host tests and for three hours on 16
+  boards with one radio and one modulation (SX1276, SF10, 125 kHz). It is
+  not yet recommended for field use.
+- A node in the mode that gets to its data or control slot later than the
+  guard time plus 100 ms keeps the frame for its next slot
+  (`tx_late_start`), because a receiver would refuse it.
+- A node that looks for a network and gets no answer from one network
+  while it hears another asks the other next. Up to 4 networks are paused
+  in this way.
+- With a network key the packet size is at least 33 bytes, the sync beacon
+  of the mode. `LONG_RANGE` uses 33 bytes at SF11 and SF12 (31 and 30
+  without a key) and its slot is longer for it.
+- A node that was given a network key never runs without tags: when the
+  mode cannot start, `Start()` returns the error. `Builder::Build()` logs
+  the reason and returns `nullptr` for a configuration of the mode that is
+  not valid. This holds for every protocol setting: a value out of range
+  (a duty cycle limit of 0, for one) no longer throws
+  `std::invalid_argument` from the builder or from
+  `Config::setProtocolConfig()`. `Build()` logs what `Validate()` says and
+  returns `nullptr`. Pin and radio settings throw as before.
+- The security record of the mode is written in sleep slots ahead of its
+  use where possible. A store without a record starts at a random boot
+  number, and a network that such a node creates at a random term.
+- `GetSecurityStats()` has counters for a first run on hardware, among them
+  `late_beacon_rejoins`, `timing_renewals_asked`, `rx_late_start`,
+  `tx_late_start`,
+  `deferred_writes`, `timing_drift_us` and `seal_task_stack_free`.
+- The code of authenticated mode is part of every build.
+  `LORAMESHER_ENABLE_AUTHENTICATED_MODE=0` leaves it out and saves about
+  34 kB of flash. In such a build `withNetworkKey()` and `setNetworkKey()`
+  do not compile, and the error names the flag.
+- Resume snapshots of a node in authenticated mode use format version 7
+  and are 39 bytes longer. Snapshots of a node with the mode off stay at
+  version 6.
+
 ## [3.0.0] - 2026-12-24
 
 ### BREAKING

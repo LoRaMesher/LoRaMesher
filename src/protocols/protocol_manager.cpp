@@ -91,6 +91,7 @@ std::shared_ptr<Protocol> ProtocolManager::CreateProtocolWithConfig(
                 if (!config_result) {
                     LOG_ERROR("Failed to configure LoRaMesh protocol: %s",
                               config_result.GetErrorMessage().c_str());
+                    last_error_ = config_result;
                     return nullptr;
                 }
             } catch (const std::bad_cast& e) {

@@ -103,6 +103,26 @@ class SyncBeaconHeader : public BaseHeader {
      */
     void SetVersioned(uint8_t ver_flags, uint8_t config_hash);
 
+    /**
+     * @brief Whether the beacon carries a network time (authenticated mode)
+     */
+    bool HasNetTime() const { return has_net_time_; }
+
+    /**
+     * @brief Network time carried by the beacon, 0 without one
+     */
+    uint32_t GetNetTime() const { return net_time_; }
+
+    /**
+     * @brief Adds the network time of the authenticated mode to a versioned
+     * beacon
+     *
+     * Sets the PROTECTED layout flag. The 4 bytes follow the node count.
+     *
+     * @param net_time term << 12 | superframe number
+     */
+    void SetNetTime(uint32_t net_time);
+
     // Calculated/derived field getters
     uint32_t GetSuperframeDuration() const {
         return static_cast<uint32_t>(total_slots_) * slot_duration_ms_;
@@ -235,7 +255,8 @@ class SyncBeaconHeader : public BaseHeader {
      * @return size_t Size of the header in bytes (base + sync beacon fields)
      */
     size_t GetSize() const override {
-        return BaseHeader::Size() + SyncBeaconFieldsSize();
+        return BaseHeader::Size() + SyncBeaconFieldsSize() +
+               (has_net_time_ ? wire::kBeaconNetTimeSize : 0);
     }
 
    private:
@@ -259,6 +280,8 @@ class SyncBeaconHeader : public BaseHeader {
     uint8_t ver_flags_ = wire::MakeVerFlags(wire::kWireVersion, 0);
     /// Hash of the shared configuration
     uint8_t config_hash_ = wire::kConfigHashUnchecked;
+    bool has_net_time_ = false;  ///< Serialize the network time
+    uint32_t net_time_ = 0;      ///< Network time, authenticated mode only
 };
 
 }  // namespace loramesher

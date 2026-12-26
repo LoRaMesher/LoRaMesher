@@ -6,6 +6,7 @@
 
 #include <functional>
 #include <memory>
+#include <new>
 #include <optional>
 #include <vector>
 
@@ -13,6 +14,10 @@
 #include "hardware/hardware_manager.hpp"
 #include "protocols/lora_mesh_protocol.hpp"
 #include "protocols/protocol_manager.hpp"
+#include "security/memory_security_store.hpp"
+#include "security/nvs_security_store.hpp"
+#include "security/security_events.hpp"
+#include "security/security_store.hpp"
 #include "types/application/application_types.hpp"
 #include "types/configurations/loramesher_configuration.hpp"
 #include "types/configurations/network_preset.hpp"
@@ -345,6 +350,45 @@ class LoraMesher {
     uint32_t GetIncompatibleBeaconCount() const;
 
     /**
+     * @brief Register a callback for the events of the authenticated mode
+     *
+     * The callback runs in the protocol task and gets the event and one
+     * value that belongs to it (a count or a network time). A node with the
+     * mode off gets kProtectedNetworkOnChannel when tagged frames are heard
+     * in three superframes in a row.
+     *
+     * Set it before Start(): the protocol task reads the callback without
+     * a lock, so setting it while the node runs is not safe. The callback
+     * runs inside the handling of a beacon or a frame. Keep it short and
+     * light on stack: set a flag or post to a queue, and do the work in a
+     * task of the application.
+     *
+     * @param callback Function to call, or nullptr to remove it
+     */
+    void SetSecurityEventCallback(security::SecurityEventCallback callback);
+
+    /**
+     * @brief Counters of the authenticated mode
+     *
+     * With the mode off only rx_protected_dropped counts: tagged frames the
+     * node heard and dropped.
+     */
+    security::SecurityStats GetSecurityStats() const;
+
+    /**
+     * @brief Frame protection the node runs with
+     */
+    security::SecurityMode GetSecurityMode() const;
+
+    /**
+     * @brief Largest application payload of one DATA message, in bytes
+     *
+     * The maximum packet size less the DATA header. In authenticated mode
+     * the 4-byte tag is taken off as well.
+     */
+    size_t GetMaxDataPayloadSize() const;
+
+    /**
      * @brief Get current routing table with raw entry data
      *
      * @return std::vector<RouteEntry> Vector of routing entries
@@ -674,6 +718,8 @@ class LoraMesher {
     // Core components
     std::shared_ptr<hardware::IHardwareManager> hardware_manager_;
     std::unique_ptr<protocols::ProtocolManager> protocol_manager_;
+    /// Kept so that it reaches a protocol created after it was set
+    security::SecurityEventCallback security_event_callback_;
     std::shared_ptr<protocols::Protocol> active_protocol_;
 
     // Configuration
@@ -823,6 +869,89 @@ class LoraMesher::Builder {
     }
 
     /**
+     * @brief Turn on the authenticated mode with a 16-byte network key
+     *
+     * Every frame then carries a tag made with the key: 4 bytes, and 8 on a
+     * sync beacon. Install the same key on every node of the network. Payloads stay readable by
+     * anyone, and any holder of the key can make frames that are accepted.
+     * On a native build a store must be set with withSecurityStore(). Must
+     * follow withLoRaMeshProtocol().
+     *
+     * @param key Network key
+     * @return Builder& Reference to this builder for method chaining
+     */
+#if LORAMESHER_ENABLE_AUTHENTICATED_MODE
+    Builder& withNetworkKey(const security::Key128& key) {
+        auto protocol_config = config_.getProtocolConfig();
+        if (protocol_config.getProtocolType() ==
+            protocols::ProtocolType::kLoraMesh) {
+            auto lora_config = protocol_config.getLoRaMeshConfig();
+            lora_config.setNetworkKey(key);
+            protocol_config.setLoRaMeshConfig(lora_config);
+            config_.setProtocolConfig(protocol_config);
+        }
+        return *this;
+    }
+#else
+    template <typename Key = security::Key128>
+    Builder& withNetworkKey(const Key& /*key*/) {
+        static_assert(sizeof(Key) == 0,
+                      "withNetworkKey() needs a build with "
+                      "-DLORAMESHER_ENABLE_AUTHENTICATED_MODE=1");
+        return *this;
+    }
+#endif
+
+    /**
+     * @brief Set where the authenticated mode keeps its record across
+     * power loss
+     *
+     * The record holds the terms the node used as manager, a boot number
+     * and the count of failed tag checks. On ESP32 the default is
+     * non-volatile storage (NVS). Must follow withLoRaMeshProtocol().
+     *
+     * @param store Store of the 20-byte record
+     * @return Builder& Reference to this builder for method chaining
+     */
+    Builder& withSecurityStore(
+        std::shared_ptr<security::ISecurityStore> store) {
+        auto protocol_config = config_.getProtocolConfig();
+        if (protocol_config.getProtocolType() ==
+            protocols::ProtocolType::kLoraMesh) {
+            auto lora_config = protocol_config.getLoRaMeshConfig();
+            lora_config.setSecurityStore(std::move(store));
+            protocol_config.setLoRaMeshConfig(lora_config);
+            config_.setProtocolConfig(protocol_config);
+        }
+        return *this;
+    }
+
+    /**
+     * @brief Lets a node start when its stored security record cannot be
+     * decoded
+     *
+     * Without this call such a node does not start and Start() returns
+     * kSecurityRecordCorrupt. With it the record is replaced by one that
+     * has no term left: the node reports kSecurityRecordReplaced, works as
+     * a member, and does not take the manager role until the network key
+     * changes. Must follow withLoRaMeshProtocol().
+     *
+     * @param enabled Replace a record that cannot be decoded
+     * @return Builder& Reference to this builder for method chaining
+     */
+    Builder& withSecurityRecordRecovery(bool enabled = true) {
+        auto protocol_config = config_.getProtocolConfig();
+        if (protocol_config.getProtocolType() ==
+            protocols::ProtocolType::kLoraMesh) {
+            auto lora_config = protocol_config.getLoRaMeshConfig();
+            lora_config.setSecurityRecordRecovery(enabled);
+            protocol_config.setLoRaMeshConfig(lora_config);
+            config_.setProtocolConfig(protocol_config);
+        }
+        return *this;
+    }
+
+    /**
      * @brief Set the store that keeps the mesh state across resets
      *
      * Use an RtcStateStore to survive deep sleep and an NvsStateStore to
@@ -908,15 +1037,19 @@ class LoraMesher::Builder {
     /**
      * @brief Build the LoraMesher instance
      *
-     * @return std::unique_ptr<LoraMesher> The created instance
-     * @throws std::invalid_argument If configuration is invalid
+     * An invalid configuration gives no instance: the reasons are written
+     * to the log as an error. The caller must test the pointer before use.
+     *
+     * @return std::unique_ptr<LoraMesher> The created instance, or nullptr
+     *         when the configuration is invalid or memory ran out
      */
     [[nodiscard]] std::unique_ptr<LoraMesher> Build() {
         if (!config_.IsValid()) {
-            throw std::invalid_argument("Invalid configuration: " +
-                                        config_.Validate());
+            LOG_ERROR("Invalid configuration: %s", config_.Validate().c_str());
+            return nullptr;
         }
-        return std::unique_ptr<LoraMesher>(new LoraMesher(config_));
+        return std::unique_ptr<LoraMesher>(new (std::nothrow)
+                                               LoraMesher(config_));
     }
 
    private:

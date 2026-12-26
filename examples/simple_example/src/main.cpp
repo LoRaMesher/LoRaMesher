@@ -196,6 +196,12 @@ void ConfigureAndUseLoraMesher() {
                  .withPinConfig(pinConfig)
                  .withLoRaMeshProtocol(mesh_config)
                  .Build();
+    if (!mesher) {
+        // Build() gives no instance when a setting was refused. The log
+        // line of the library names the setting.
+        Serial.printf("LoraMesher was not built: configuration refused\n");
+        return;
+    }
 
     // Step 5: Register data callback
     mesher->SetDataCallback(OnDataReceived);
