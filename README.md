@@ -453,6 +453,7 @@ config.protocol.setShortListenWindow(false);
 
 - Works on SX1262, SX1268, SX1276 and SX1278. A radio that cannot report an arriving frame listens to whole slots, with no setting to change.
 - A node listens to whole slots while its timing is not confirmed: until its first sync beacon after joining, after a missed sync beacon, and after a deep-sleep resume until the next beacon.
+- With MCU light sleep (a prepare-sleep callback) the windows grow by the allowance of the sleep clock since the last beacon. A node whose light-sleep clock is not calibrated yet, and a network manager, listen to whole slots from a light sleep until the next beacon (for the manager, the next superframe).
 - A frame that the node would start later than its receivers wait for (more than 100 ms into the slot before the guard time) stays queued for the next slot. The log line is `TX skip: ... of the listen window`.
 - Use the same setting on all nodes of a network. A node with the option off still hears everything, and a frame it starts late can be missed by the others.
 - The saving grows with the spreading factor, since the window is a smaller part of a longer slot. By calculation, not yet measured on a board, the radio of a leaf node at SF10 with all slots in use draws 5.8 mA on average with windows and 9.9 mA without. The MCU is not part of this: it sleeps in SLEEP slots as before.
