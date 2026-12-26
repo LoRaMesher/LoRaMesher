@@ -291,8 +291,8 @@ Other changes:
   keep the flags of the project. An exception that leaves a callback of the
   application ends the program. `-DLORAMESHER_KEEP_EXCEPTIONS` in
   `build_flags` compiles the library with exceptions as before. Flash of the
-  simple example: 593,731 bytes (633,251 with exceptions) on
-  `espressif32@8.0.0`, 602,517 bytes (682,089) on `espressif32@6.5.0`.
+  simple example: 594,055 bytes (633,719 with exceptions) on
+  `espressif32@8.0.0`, 602,769 bytes (682,549) on `espressif32@6.5.0`.
 - `PKT_TX` and `PKT_RX` (INFO) keep their fields and gain `via`, `seq`,
   `slot`, `sf`, `t` and `res` at the end. They are written by the mesh
   protocol: `PKT_TX` after the radio call, `PKT_RX` after the frame is
