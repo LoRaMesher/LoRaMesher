@@ -905,6 +905,93 @@ LoRaMeshProtocol::GetInterruptTransmitStats() const {
     return stats;
 }
 
+LoRaMeshProtocol::DutyHoldStats LoRaMeshProtocol::GetDutyHoldStats() const {
+    DutyHoldStats stats;
+    stats.held_frames = duty_held_frames_.load(std::memory_order_relaxed);
+    stats.holding = duty_holding_.load(std::memory_order_relaxed);
+    stats.discovery_airtime_ms = static_cast<uint32_t>(
+        (discovery_ledger_.GetAirtimeUs(GetRTOS().getTickCount()) + 999u) /
+        1000u);
+    return stats;
+}
+
+void LoRaMeshProtocol::NoteFrameSent(size_t frame_size) {
+    const uint32_t now = GetRTOS().getTickCount();
+    const DutyCycleStatus status = hardware_->GetDutyCycleStatus();
+    if (status.window_ms == 0) {
+        // A hardware layer without a ledger
+        return;
+    }
+    // The count of the discovery frames follows the window of the ledger
+    if (discovery_ledger_.GetWindowMs() != status.window_ms) {
+        DutyCycleConfig window;
+        window.window_ms = status.window_ms;
+        discovery_ledger_.Configure(window);
+    }
+    if (sending_discovery_frame_) {
+        discovery_ledger_.Record(
+            now,
+            hardware_->getTimeOnAir(static_cast<uint8_t>(frame_size)) * 1000u);
+        return;
+    }
+
+    // Beacons, routing frames and data are never held. When they alone
+    // pass the limit the node keeps sending and says so once per window.
+    const uint32_t discovery_ms =
+        static_cast<uint32_t>(discovery_ledger_.GetAirtimeUs(now) / 1000u);
+    const uint32_t fixed_ms =
+        status.airtime_ms > discovery_ms ? status.airtime_ms - discovery_ms : 0;
+    if (fixed_ms > status.budget_ms &&
+        (!duty_warned_ || now - duty_warning_ms_ >= status.window_ms)) {
+        duty_warned_ = true;
+        duty_warning_ms_ = now;
+        LOG_WARNING(
+            "DUTY over limit: %" PRIu32 " ms on air in the last %" PRIu32
+            " s in beacons, routing and data frames, the limit of %.2f %% "
+            "allows %" PRIu32 " ms. This configuration cannot meet the limit.",
+            fixed_ms, status.window_ms / 1000u,
+            static_cast<double>(status.limit) * 100.0, status.budget_ms);
+    }
+}
+
+bool LoRaMeshProtocol::DutyLimitAllowsDiscoveryFrame(uint8_t frame_size) {
+    const uint32_t wait_ms = hardware_->GetTimeUntilFrameAllowed(frame_size);
+    bool allowed = wait_ms == 0;
+    if (!allowed) {
+        // Holding helps only while the frames that are never held leave
+        // room under the limit. When beacons, routing and data alone are
+        // past it, a held frame would wait for ever and no node could
+        // join: discovery slot frames are then sent as well.
+        const DutyCycleStatus status = hardware_->GetDutyCycleStatus();
+        const uint32_t discovery_ms = static_cast<uint32_t>(
+            discovery_ledger_.GetAirtimeUs(GetRTOS().getTickCount()) / 1000u);
+        const uint32_t fixed_ms = status.airtime_ms > discovery_ms
+                                      ? status.airtime_ms - discovery_ms
+                                      : 0;
+        allowed = fixed_ms > status.budget_ms;
+    }
+    const bool was_holding = duty_holding_.load(std::memory_order_relaxed);
+    if (!allowed) {
+        duty_held_frames_.fetch_add(1, std::memory_order_relaxed);
+        if (!was_holding) {
+            duty_holding_.store(true, std::memory_order_relaxed);
+            const DutyCycleStatus status = hardware_->GetDutyCycleStatus();
+            LOG_INFO("DUTY hold start: %" PRIu32 " of %" PRIu32
+                     " ms on air used, discovery slot frames wait, the next "
+                     "one fits in %" PRIu32 " ms",
+                     status.airtime_ms, status.budget_ms, wait_ms);
+        }
+    } else if (was_holding) {
+        duty_holding_.store(false, std::memory_order_relaxed);
+        const DutyCycleStatus status = hardware_->GetDutyCycleStatus();
+        LOG_INFO("DUTY hold end: %" PRIu32 " of %" PRIu32
+                 " ms on air used, %" PRIu32 " frames held since the start",
+                 status.airtime_ms, status.budget_ms,
+                 duty_held_frames_.load(std::memory_order_relaxed));
+    }
+    return allowed;
+}
+
 void LoRaMeshProtocol::SelectTransmitMode() {
     const TransmitMode mode = config_.getTransmitMode();
     const bool supported = hardware_->SupportsInterruptDrivenTransmit();
@@ -2145,12 +2232,19 @@ void LoRaMeshProtocol::FillSchedulePosition(
 Result LoRaMeshProtocol::SendToRadio(const BaseMessage& message,
                                      const BaseMessage* plain) {
     if (!PacketLogEnabled()) {
-        return hardware_->SendMessage(message);
+        Result sent = hardware_->SendMessage(message);
+        if (sent) {
+            NoteFrameSent(message.GetTotalSize());
+        }
+        return sent;
     }
     utils::PacketLogRecord record;
     record.time_ms = GetRTOS().getTickCount();
     FillSchedulePosition(record);
     Result result = hardware_->SendMessage(message);
+    if (result) {
+        NoteFrameSent(message.GetTotalSize());
+    }
     // The line is written after the radio call, so it adds no delay before
     // the transmission
     utils::DescribePacket(plain ? *plain : message, record);
@@ -2197,6 +2291,16 @@ Result LoRaMeshProtocol::TrySendSubslottedMessage(
 
     uint8_t msg_size = static_cast<uint8_t>(OnAirSize(*message));
     uint32_t msg_toa_ms = hardware_->getTimeOnAir(msg_size);
+
+    // A discovery slot frame that would take the node past its duty cycle
+    // limit keeps its place in the queue and is tried again in the next
+    // discovery slot. Sync beacons are sent whatever the count says.
+    const bool discovery_frame =
+        slot_type == SlotAllocation::SlotType::DISCOVERY_TX;
+    if (discovery_frame && !DutyLimitAllowsDiscoveryFrame(msg_size)) {
+        return message_queue_service_->RequeueMessageFirst(slot_type,
+                                                           std::move(message));
+    }
 
     // The subslot count depends on the time on air, so senders that share a
     // slot lay it out for the same frame: discovery slots carry frames of
@@ -2259,7 +2363,10 @@ Result LoRaMeshProtocol::TrySendSubslottedMessage(
         }
     }
 
-    return SendOrKeepQueued(slot_type, std::move(message));
+    sending_discovery_frame_ = discovery_frame;
+    Result sent = SendOrKeepQueued(slot_type, std::move(message));
+    sending_discovery_frame_ = false;
+    return sent;
 }
 
 void LoRaMeshProtocol::ProcessSlotMessages(SlotAllocation::SlotType slot_type) {

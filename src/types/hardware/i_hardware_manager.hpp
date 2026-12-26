@@ -364,7 +364,8 @@ class IHardwareManager {
     /**
      * @brief Time until a frame of @p length bytes fits the duty cycle limit
      *
-     * Informative only: SendMessage() never waits for it.
+     * SendMessage() never waits for it. The protocol asks it before it
+     * sends a frame of a discovery slot.
      *
      * @param length Frame length in bytes, as given to getTimeOnAir()
      * @return 0 if the frame fits now (also without a ledger), the wait in

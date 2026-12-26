@@ -531,6 +531,8 @@ DutyCycleStatus duty = mesher->GetDutyCycleStatus();
 // duty.budget_ms   what the limit allows in one window (36000 by default)
 // duty.duty_cycle  airtime / window (0.01 is 1 %)
 // duty.usage       airtime / budget (1.0 means the limit is reached)
+// duty.held_frames join frames that waited for a later slot because of the limit
+// duty.holding     true while join frames wait
 
 uint32_t used_ms = mesher->GetAirtimeUsedMs();
 
@@ -550,7 +552,9 @@ if (!mesher) return;  // a setting was refused, see the log
 ```
 
 What it does and does not do:
-- It **measures and reports only**. LoRaMesher does not delay or drop a frame when the limit is reached. Enforcement is a later step. Staying inside the limit is still up to the configuration (`target_duty_cycle`) and to how much the application sends.
+- It **holds back join frames** when the limit is reached. A frame of a discovery slot (join request, join answer, election claim) that does not fit the budget waits in its queue and is tried again in the next discovery slot. `duty.held_frames` counts them and `duty.holding` is true while they wait. One `DUTY hold start` and one `DUTY hold end` line are logged at INFO.
+- It **never holds** a sync beacon, a routing frame or a data frame. If those alone are past the limit the node keeps sending, join frames included, and logs one `DUTY over limit` warning per window. Staying inside the limit with them is up to the configuration (`target_duty_cycle`) and to how much the application sends.
+- The guarantee is the figure per node over the configured window, by counting. A reading over a shorter window is not covered: a node can send a whole window's budget in a burst.
 - The airtime is computed from the radio configuration and the frame length, not read from the radio.
 - The account is kept in RAM and starts empty after a reset or a wake-up from deep sleep, so a node that deep-sleeps under-reports.
 - It keeps one account for the node and does not know about sub-bands.
@@ -798,7 +802,20 @@ The figures are for 10 nodes, 3 hops deep, coding rate 4/5, and come from the co
 
 **Packet size.** A slot is as long as the largest packet, so the largest packet decides how long every node listens. That is why most presets use a small packet. A payload above the "of N bytes" of the table is refused by `Send()`: choose the preset by the largest message of the application, or raise `config.protocol.setMaxPacketSize()` and check `Estimate()` again.
 
-**Spreading factor.** A second argument of `Create(preset, spreading_factor)`, or a third of `Create(preset, radio, spreading_factor)`, selects another spreading factor (7 to 12). `LONG_RANGE` shortens its packet with every step: 39 bytes at SF9, 34 at SF10, 31 at SF11 and 30 at SF12. `HIGH_THROUGHPUT` cannot keep the 1 % duty cycle at any spreading factor above 7 and is refused there. The other presets are valid at every spreading factor with their maximum node count. With a network key the sync beacon is 36 bytes, and `HIGH_THROUGHPUT`, which sits at the duty cycle limit, goes over it: `Validate()` then names the largest node count that works (10), to set with `config.protocol.setMaxNetworkNodes()`.
+**Spreading factor.** A second argument of `Create(preset, spreading_factor)`, or a third of `Create(preset, radio, spreading_factor)`, selects another spreading factor (7 to 12). `LONG_RANGE` shortens its packet with every step: 39 bytes at SF9, 34 at SF10, 31 at SF11 and 30 at SF12. `HIGH_THROUGHPUT` cannot keep the 1 % duty cycle at any spreading factor above 7 and is refused there. The other presets are valid at every spreading factor with their maximum node count. 
+
+**With a network key.** The sync beacon is 36 bytes, every frame has a 4-byte tag, and the plan keeps a share of the duty cycle for the answers to members that renew their timing proof: one 25-byte answer per member every 9,375 slot times, or every 6,250 slot times in a superframe of at most 195 slots, counted as if the manager answered all of them. For 10 nodes, 3 hops deep:
+
+| Preset with a key | Superframe (slots) | Superframe (s) | Share kept for renewal answers | Manager TX duty cycle |
+|--------|------|------|------|------|
+| `BALANCED` | 264 (251 without a key) | 66.0 | 0.024 % | 1.00 % |
+| `BATTERY_SENSOR` | 288 (288) | 72.0 | 0.024 % | 0.42 % |
+| `LOW_LATENCY` | 118 (108) | 29.5 | 0.036 % | 1.00 % |
+| `HIGH_THROUGHPUT` | 512 (506), 9 nodes at most | 256.0 | 0.012 % | 1.01 % with 10 nodes |
+| `LONG_RANGE` | 295 (264), slot 2,100 ms | 619.5 | 0.068 % | 1.00 % |
+| `LARGE_NETWORK` | 267 (256) | 80.1 | 0.020 % | 1.00 % |
+
+The share grows with the node count and with the time on air, so with a key some presets take fewer nodes than their maximum. `Validate()` names the largest node count that works, to set with `config.protocol.setMaxNetworkNodes()`: `HIGH_THROUGHPUT` 9 at SF7 (12 without a key), `BALANCED` 27 at SF11 and 19 at SF12 (33), `LARGE_NETWORK` 40 at SF10, 27 at SF11 and 19 at SF12 (50). The other combinations keep their maximum.
 
 **Frequency and power.** The values were chosen for a 125 kHz channel centred at 869.9 MHz (`kPresetFrequencyMhz`), in the 869.7 to 870.0 MHz sub-band of the European 863 to 870 MHz band, with a 1 % duty cycle and 14 dBm (`kPresetPowerDbm`). `Create(preset)` sets both. `Create(preset, radio)` keeps the frequency and the power of the radio you pass. Between 863 and 870 MHz `Validate()` refuses a channel that does not lie inside one sub-band, a target duty cycle above that of the sub-band and a configured power above that of the sub-band. `RadioConfig` starts at 17 dBm, which `Validate()` refuses at 869.9 MHz. The power is compared as configured, without antenna gain. Other frequencies are not checked. None of this is a statement of legal compliance: the rules that apply where the network runs are your responsibility.
 

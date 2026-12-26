@@ -27,6 +27,7 @@ namespace {
 using protocols::lora_mesh::ComputeManagerTxTimeMs;
 using protocols::lora_mesh::ComputeSlotDurationMs;
 using protocols::lora_mesh::ComputeSlotPlan;
+using protocols::lora_mesh::RenewalDutyShare;
 using protocols::lora_mesh::SlotPlan;
 using protocols::lora_mesh::SlotPlanInput;
 
@@ -235,7 +236,16 @@ SlotPlan PlanFor(const RadioConfig& radio,
         [&radio](uint8_t size) { return TimeOnAirMs(radio, size); },
         frame_overhead != 0 ? wire::kAuthenticatedBeaconExtra : 0,
         frame_overhead);
-    return ComputeSlotPlan(input);
+    // With a key the answers to members that renew their timing proof
+    // have their own share of the duty cycle
+    const float renewal_share =
+        frame_overhead != 0
+            ? RenewalDutyShare(
+                  input.control_slots, slot_duration_ms,
+                  [&radio](uint8_t size) { return TimeOnAirMs(radio, size); })
+            : 0.0f;
+    return protocols::lora_mesh::ComputeSlotPlanWithRenewals(input,
+                                                             renewal_share);
 }
 
 /// True when the superframe is long enough for the planned duty cycle
@@ -307,6 +317,7 @@ NetworkFigures NetworkPresetConfig::Estimate(uint8_t node_count,
                             figures.slot_duration_ms;
     figures.max_delay_per_hop_ms = figures.superframe_ms;
     figures.manager_duty_cycle = plan.actual_tx_duty_cycle;
+    figures.renewal_duty_cycle = plan.reserved_duty_cycle;
     figures.duty_cycle_target_met =
         MeetsDutyTarget(plan, slots.target_duty_cycle);
     figures.active_band_fits = !plan.active_band_truncated;

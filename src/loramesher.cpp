@@ -486,7 +486,13 @@ DutyCycleStatus LoraMesher::GetDutyCycleStatus() const {
     if (!hardware_manager_) {
         return {};
     }
-    return hardware_manager_->GetDutyCycleStatus();
+    DutyCycleStatus status = hardware_manager_->GetDutyCycleStatus();
+    if (auto mesh_protocol = GetLoRaMeshProtocol()) {
+        const auto held = mesh_protocol->GetDutyHoldStats();
+        status.held_frames = held.held_frames;
+        status.holding = held.holding;
+    }
+    return status;
 }
 
 uint32_t LoraMesher::GetAirtimeUsedMs() const {

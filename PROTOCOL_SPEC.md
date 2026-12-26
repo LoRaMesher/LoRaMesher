@@ -1089,9 +1089,9 @@ behind the schedule its sponsor had at the proof. A recorded frame is accepted o
 
 | Network | Slot | Time between renewals | Airtime of one renewal on the last hop |
 |--------|------|------|------|
-| `BALANCED`, SF7 | 250 ms | 39 minutes (37 superframes of 251 slots) | 0.12 s |
+| `BALANCED`, SF7 | 250 ms | 39 minutes (35 superframes of 264 slots) | 0.12 s |
 | SF10, 44 slots | 900 ms | 2.3 hours (213 superframes) | 0.78 s |
-| `LONG_RANGE`, SF12 | 1,750 ms | 4.6 hours (35 superframes of 264 slots) | 2.8 s |
+| `LONG_RANGE`, SF12 | 2,100 ms | 5.5 hours (31 superframes of 295 slots) | 2.8 s |
 
 **Sleeping nodes.** A sleep clock of 3,000 ppm uses the budget up in 165 slot times. `Validate()` refuses a network key on a node that sleeps (deep sleep policy on, or a prepare-sleep callback) when the sleep clock uses the budget up in fewer than 16 of the largest superframes: `500,000 / ((sleep clock ppm + 20) × max_superframe_slots) < 16`. With 512 slots the sleep clock must be within 41 ppm, which a 32 kHz crystal is. The larger of `clock_drift_ppm` and `calibrated_drift_ppm` counts. A sleep clock that is worse than its declared figure puts the true beacon outside the budget, and the node joins again after two such beacons.
 
@@ -2062,8 +2062,21 @@ routing table frame sent `kTxStartLatencyBudgetMs` into a slot does not end
 inside it, or when `max_superframe_slots` cannot keep the Network Manager
 within `target_duty_cycle` with `max_network_nodes` nodes. The last check
 refuses `HIGH_THROUGHPUT` at every spreading factor above 7. With a network
-key the sync beacon is 36 bytes, and the check also refuses
-`HIGH_THROUGHPUT` at SF7 above 10 nodes.
+key the sync beacon is 36 bytes, every frame has a tag and the plan keeps a
+share for renewal answers (Section 5.8), and the check also refuses
+`HIGH_THROUGHPUT` at SF7 above 9 nodes, `BALANCED` above 27 nodes at SF11
+and 19 at SF12, and `LARGE_NETWORK` above 40 nodes at SF10, 27 at SF11 and
+19 at SF12. For 10 nodes, 3 hops deep, with a key:
+
+| Preset with a key | Superframe (slots) | Superframe (s) | Share kept for renewal answers | Manager TX duty cycle |
+|--------|------|------|------|------|
+| `BALANCED` | 264 (251 without a key) | 66.0 | 0.024 % | 1.00 % |
+| `BATTERY_SENSOR` | 288 (288) | 72.0 | 0.024 % | 0.42 % |
+| `LOW_LATENCY` | 118 (108) | 29.5 | 0.036 % | 1.00 % |
+| `HIGH_THROUGHPUT` | 512 (506), 9 nodes at most | 256.0 | 0.012 % | 1.01 % with 10 nodes |
+| `LONG_RANGE` | 295 (264), slot 2,100 ms | 619.5 | 0.068 % | 1.00 % |
+| `LARGE_NETWORK` | 267 (256) | 80.1 | 0.020 % | 1.00 % |
+
 
 For a frequency between 863 and 870 MHz `Validate()` also requires the channel
 (centre frequency plus and minus half the bandwidth) to lie inside one row of
@@ -2765,10 +2778,16 @@ the frame a node builds: `LargestRoutingFrameSize` takes the bytes for entries f
 `RoutingFrameEntryBytes`, the function `NetworkService::ComputeBroadcastEntryBytes` uses to build
 the frame (Section 4.6), so the plan and the sender share one size rule. A frame names a
 destination once, in a full or in a shorter refresh entry, so no frame is larger. Each data slot of
-the manager is counted with a packet of `max_packet_size`. Not counted are the frames the manager
-sends in discovery slots, the answers to nodes that join or renew their timing proof, and the claim
-of an election: they are sent only while a node asks or while no manager is known. The partition
-heal adds no frame. A forwarder sends the same three kinds of frame (a beacon of the same size, one
+the manager is counted with a packet of `max_packet_size`. The frames the manager sends in
+discovery slots are not part of `NM TX Time`. With a network key the answers to members that renew
+their timing proof come at a steady rate, so the plan keeps a share of the duty cycle for them
+(`RenewalDutyShare`): one answer of 25 bytes per member every 6,250 slot times, the shortest time
+between two renewals of an awake member, as if every member followed the manager. The superframe
+is sized with `target_duty_cycle` minus that share, and the planned duty cycle of the manager
+includes it. A member that sleeps on a clock with a larger error renews more often, and that is
+not planned. The answers to nodes that join and the claim of an election are not planned either:
+every node counts what it sends and holds these frames back when they do not fit its limit
+(Section 9.5). The partition heal adds no frame. A forwarder sends the same three kinds of frame (a beacon of the same size, one
 routing frame, its data slots), so the figure holds for every node.
 
 The TX-only metric ensures slot count scales with *transmit* time rather than total active slots,
@@ -4240,9 +4259,34 @@ nothing about it is sent, and it does not change the schedule.
   share of the window and as a share of the budget, and the time until a
   frame of a given length fits the budget (0 when it fits now, no finite
   value when the frame alone exceeds the budget).
-- **No enforcement.** The ledger measures and reports. A node that reaches
-  its limit keeps transmitting on schedule. Holding transmissions back is
-  future work (Section 10.2.2).
+- **What is held back.** A frame of a discovery slot (a join request, a
+  join answer, a forwarded join frame, an election claim) that does not
+  fit the budget stays at the head of its queue and is tried again in the
+  node's next discovery slot. It is delayed, not dropped: it leaves when
+  enough earlier airtime has left the window. A joiner whose answer waits
+  sees an unanswered request and asks again after its usual pause. On by
+  default, with the limit of the ledger.
+- **What is never held.** Sync beacons, routing frames, data frames,
+  acknowledgements and forwarded data are sent on schedule whatever the
+  account says. When these frames alone are past the budget, holding join
+  frames would keep every new node out without bringing the node under
+  the limit, so discovery slot frames are sent as well, and the node logs
+  one `DUTY over limit` warning per window: the configuration cannot meet
+  the limit.
+- **What this guarantees.** The airtime of a node inside one window, by
+  counting, stays within the limit as long as its beacons, routing frames
+  and data fit the limit by themselves. The Network Manager sizes the
+  superframe for exactly that (Section 5.8) when `target_duty_cycle` is
+  not above the limit. Both are 1 % by default.
+- **What it does not guarantee.** A reading over a window shorter than the
+  configured one: the node can send a whole window's budget in a burst.
+  A limit per sub-band. Airtime sent before a reset or a deep sleep. A
+  node whose application fills its data slots beyond the plan, or whose
+  limit is set below `target_duty_cycle`.
+- **Reported values of the hold.** `held_frames` and `holding` in
+  `DutyCycleStatus`, one `DUTY hold start` line at INFO when the first
+  frame waits and one `DUTY hold end` line when a discovery slot frame
+  fits again.
 - **Limits of the account.** It lives in RAM: it starts empty after a reset
   and after a wake-up from deep sleep. It counts one limit for the whole
   node and does not separate sub-bands. A frame that the radio reports as
@@ -4283,7 +4327,7 @@ ledger shows what a node really sent.
 
 #### 10.2.2 Regulatory Compliance
 - **Duty Cycle Configuration**: Ensure regulations compliance with configurable duty cycle limits
-- **Duty Cycle Enforcement**: the ledger of Section 9.5 only reports. A limiter that delays or refuses a frame when the budget is used up, with one account per sub-band, is not implemented
+- **Duty Cycle Enforcement**: the node holds back discovery slot frames that do not fit the budget of Section 9.5. Beacons, routing frames and data are never held. One account per sub-band is not implemented
 - **Power Output Control**: Adaptive power control to meet regional regulations
 - **Frequency Management**: Dynamic frequency selection within ISM bands
 

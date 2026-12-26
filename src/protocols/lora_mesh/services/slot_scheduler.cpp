@@ -208,7 +208,10 @@ SlotPlan SlotScheduler::ComputeBandSizes(
             input.control_slots, ctx.slots.default_data_slots);
     }
 
-    const SlotPlan plan = ComputeSlotPlan(input);
+    const SlotPlan plan = ComputeSlotPlanWithRenewals(
+        input, ctx.network_creator && host_.renewal_duty_share
+                   ? host_.renewal_duty_share(input.control_slots)
+                   : 0.0f);
 
     if (plan.active_band_truncated) {
         LOG_WARNING("Active slots %u do not fit in a superframe of %u slots",

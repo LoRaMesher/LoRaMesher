@@ -27,6 +27,7 @@
 #include "types/protocols/protocol.hpp"
 #include "types/radio/message_pool.hpp"
 #include "utils/compat/span.hpp"
+#include "utils/duty_cycle_ledger.hpp"
 #include "utils/packet_log.hpp"
 
 namespace loramesher {
@@ -580,6 +581,31 @@ class LoRaMeshProtocol : public Protocol {
     InterruptTransmitStats GetInterruptTransmitStats() const;
 
     /**
+     * @brief What the node holds back to stay within its duty cycle limit
+     */
+    struct DutyHoldStats {
+        /// Discovery slot frames that waited for a later slot since the
+        /// node started. A frame that waits through several slots counts
+        /// once per slot.
+        uint32_t held_frames = 0;
+        /// True while discovery slot frames wait
+        bool holding = false;
+        /// Time on air of the discovery slot frames sent inside the window
+        /// of the duty cycle ledger (ms)
+        uint32_t discovery_airtime_ms = 0;
+    };
+
+    /**
+     * @brief What the node holds back to stay within its duty cycle limit
+     *
+     * The limit and the time on air are those of the duty cycle ledger of
+     * the hardware layer (IHardwareManager::GetDutyCycleStatus()).
+     *
+     * @return DutyHoldStats Safe to call from any task
+     */
+    DutyHoldStats GetDutyHoldStats() const;
+
+    /**
      * @brief Whether a transmission returns while the frame is in the air
      *
      * Decided when the protocol starts, from the configured TransmitMode
@@ -1096,6 +1122,15 @@ class LoRaMeshProtocol : public Protocol {
     Result SendToRadio(const BaseMessage& message,
                        const BaseMessage* plain = nullptr);
 
+    /// Notes a frame the radio took: a discovery slot frame is added to
+    /// discovery_ledger_, and any other frame checks whether the frames
+    /// that are never held pass the duty cycle limit by themselves
+    void NoteFrameSent(size_t frame_size);
+
+    /// Whether a discovery slot frame of @p frame_size bytes fits the duty
+    /// cycle limit now. Counts the frame as held when it does not.
+    bool DutyLimitAllowsDiscoveryFrame(uint8_t frame_size);
+
     /// Extracts a queued message and sends it with guard-time + ToA check.
     /// A message that fits no slot is discarded.
     Result TrySendGuardedMessage(
@@ -1161,6 +1196,19 @@ class LoRaMeshProtocol : public Protocol {
         0;  ///< GetTimeInSlot() at slot boundary (from SlotTransitionData)
     /// Frames kept queued because a frame was still in the air
     std::atomic<uint32_t> transmits_deferred_{0};
+    /// Time on air of the discovery slot frames, in the window of the
+    /// ledger of the hardware layer. The rest of that ledger is the time
+    /// on air of the frames that are never held.
+    mutable utils::DutyCycleLedger discovery_ledger_;
+    /// Discovery slot frames that waited for a later slot
+    std::atomic<uint32_t> duty_held_frames_{0};
+    /// True while discovery slot frames wait for the duty cycle limit
+    std::atomic<bool> duty_holding_{false};
+    /// True while the frame handed to the radio is one of a discovery slot
+    bool sending_discovery_frame_ = false;
+    /// Tick of the last warning that the frames never held pass the limit
+    uint32_t duty_warning_ms_ = 0;
+    bool duty_warned_ = false;
     /// The transmit mode chosen at start, read in the slot handlers
     bool interrupt_driven_transmit_ = false;
 

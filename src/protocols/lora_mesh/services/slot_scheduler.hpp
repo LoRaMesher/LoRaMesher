@@ -101,6 +101,9 @@ class SlotScheduler {
         /// Total NM TX time (ms) for the given control/data slot counts.
         std::function<uint32_t(uint8_t control_slots, uint8_t data_slots)>
             calculate_nm_tx_time;
+        /// Share of time on air kept for the manager's renewal answers in a
+        /// network of the given size, see RenewalDutyShare(). May be empty.
+        std::function<float(uint8_t control_slots)> renewal_duty_share;
         /// Push the new total slot count to the superframe service.
         std::function<Result(uint16_t total_slots)> notify_superframe;
     };

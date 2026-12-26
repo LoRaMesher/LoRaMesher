@@ -115,6 +115,37 @@ uint32_t TimeOnAirMs(const RadioConfig& radio, uint8_t size) {
 constexpr security::Key128 kPresetTestKey = {0x00, 0x01, 0x02, 0x03, 0x04, 0x05,
                                              0x06, 0x07, 0x08, 0x09, 0x0A, 0x0B,
                                              0x0C, 0x0D, 0x0E, 0x0F};
+
+/// Presets that are valid without a key and whose node count is too large
+/// with one: the beacon of the mode is 12 bytes longer, every frame has a
+/// tag and the plan keeps a share for the answers to members that renew
+/// their timing proof. Validate() names the node count that works.
+struct KeyLimit {
+    NetworkPreset preset;
+    uint8_t spreading_factor;
+    uint8_t node_limit;
+};
+
+constexpr KeyLimit kKeyLimits[] = {
+    {NetworkPreset::HIGH_THROUGHPUT, 7, 9},
+    {NetworkPreset::BALANCED, 11, 27},
+    {NetworkPreset::BALANCED, 12, 19},
+    {NetworkPreset::LARGE_NETWORK, 10, 40},
+    {NetworkPreset::LARGE_NETWORK, 11, 27},
+    {NetworkPreset::LARGE_NETWORK, 12, 19},
+};
+
+/// Node count Validate() names for a preset with a key, 0 when the preset
+/// is as valid with a key as without one
+uint8_t KeyNodeLimit(NetworkPreset preset, uint8_t spreading_factor) {
+    for (const KeyLimit& limit : kKeyLimits) {
+        if (limit.preset == preset &&
+            limit.spreading_factor == spreading_factor) {
+            return limit.node_limit;
+        }
+    }
+    return 0;
+}
 #endif
 
 TEST(NetworkPresetTest, DocumentedFiguresMatchTheSizingCode) {
@@ -290,7 +321,19 @@ TEST(NetworkPresetTest, AuthenticatedModeCountsTheTagAndTheNetworkTime) {
                     return TimeOnAirMs(plain.radio, size);
                 },
                 wire::kAuthenticatedBeaconExtra, 4);
-            const SlotPlan plan = ComputeSlotPlan(input);
+            // With a key the plan keeps a share for the renewal answers
+            const float renewal_share = protocols::lora_mesh::RenewalDutyShare(
+                8, input.slot_duration_ms, [&plain](uint8_t size) {
+                    return TimeOnAirMs(plain.radio, size);
+                });
+            EXPECT_GT(renewal_share, 0.0f);
+            const SlotPlan plan =
+                protocols::lora_mesh::ComputeSlotPlanWithRenewals(
+                    input, renewal_share);
+            EXPECT_GT(figures.renewal_duty_cycle, 0.0f);
+            EXPECT_FLOAT_EQ(figures.renewal_duty_cycle,
+                            plan.reserved_duty_cycle);
+            EXPECT_FLOAT_EQ(plain_figures.renewal_duty_cycle, 0.0f);
             EXPECT_EQ(figures.superframe_slots, plan.total_superframe_slots);
             EXPECT_FLOAT_EQ(figures.manager_duty_cycle,
                             plan.actual_tx_duty_cycle);
@@ -299,15 +342,10 @@ TEST(NetworkPresetTest, AuthenticatedModeCountsTheTagAndTheNetworkTime) {
                 plain_figures.manager_duty_cycle * plain_figures.superframe_ms);
 
             // A preset that is valid with the mode off is valid with the
-            // mode on, but for the one whose manager is at the duty cycle
-            // limit with the 24-byte beacon: the 36-byte beacon of the mode
-            // takes it over the limit, and Validate() names the node count
-            // that works
-            const bool over_the_limit_with_a_key =
-                preset == NetworkPreset::HIGH_THROUGHPUT && sf == 7;
-            if (over_the_limit_with_a_key) {
+            // mode on, but for the ones of kKeyLimits
+            const uint8_t fitting = KeyNodeLimit(preset, sf);
+            if (fitting != 0) {
                 EXPECT_TRUE(plain.Validate().empty());
-                const uint8_t fitting = 10;
                 EXPECT_NE(
                     authenticated.Validate().find(
                         "set at most " + std::to_string(fitting) + " nodes"),
@@ -326,6 +364,57 @@ TEST(NetworkPresetTest, AuthenticatedModeCountsTheTagAndTheNetworkTime) {
 #endif  // LORAMESHER_ENABLE_AUTHENTICATED_MODE
 
 #if LORAMESHER_ENABLE_AUTHENTICATED_MODE
+/**
+ * The figures of the presets with a network key, as documented: 10 nodes,
+ * 3 hops deep, at the spreading factor of the preset. The plan keeps a
+ * share of the duty cycle for the answers to members that renew their
+ * timing proof, and the superframe is longer for it.
+ */
+TEST(NetworkPresetTest, DocumentedFiguresWithAKey) {
+    struct Keyed {
+        NetworkPreset preset;
+        uint16_t superframe_slots;
+        float renewal_percent;
+        float manager_duty_percent;
+        /// False for the preset that is at the largest superframe with 10
+        /// nodes and a key (kKeyLimits gives 9 nodes)
+        bool target_met;
+    };
+
+    const Keyed documented[] = {
+        {NetworkPreset::BALANCED, 264, 0.024F, 1.00F, true},
+        {NetworkPreset::BATTERY_SENSOR, 288, 0.024F, 0.42F, true},
+        {NetworkPreset::LOW_LATENCY, 118, 0.036F, 0.99F, true},
+        {NetworkPreset::HIGH_THROUGHPUT, 512, 0.012F, 1.01F, false},
+        {NetworkPreset::LONG_RANGE, 295, 0.068F, 1.00F, true},
+        {NetworkPreset::LARGE_NETWORK, 267, 0.020F, 1.00F, true},
+    };
+    for (const Keyed& doc : documented) {
+        SCOPED_TRACE(NetworkPresetName(doc.preset));
+        const NetworkPresetConfig plain =
+            NetworkPresetConfig::Create(doc.preset);
+        NetworkPresetConfig keyed = plain;
+        keyed.protocol.setNetworkKey(kPresetTestKey);
+        const NetworkFigures plain_figures = plain.Estimate(10, 3, 2);
+        const NetworkFigures figures = keyed.Estimate(10, 3, 2);
+        printf(
+            "[PRESET-KEY] %s slots=%u (plain %u) superframe_ms=%u "
+            "renewal_percent=%.3f manager_duty_percent=%.3f target_met=%d\n",
+            NetworkPresetName(doc.preset), figures.superframe_slots,
+            plain_figures.superframe_slots, figures.superframe_ms,
+            figures.renewal_duty_cycle * 100.0F,
+            figures.manager_duty_cycle * 100.0F,
+            figures.duty_cycle_target_met ? 1 : 0);
+        EXPECT_EQ(figures.superframe_slots, doc.superframe_slots);
+        EXPECT_NEAR(figures.renewal_duty_cycle * 100.0F, doc.renewal_percent,
+                    0.001F);
+        EXPECT_NEAR(figures.manager_duty_cycle * 100.0F,
+                    doc.manager_duty_percent, 0.006F);
+        EXPECT_GE(figures.superframe_slots, plain_figures.superframe_slots);
+        EXPECT_EQ(figures.duty_cycle_target_met, doc.target_met);
+    }
+}
+
 TEST(NetworkPresetTest, AuthenticatedModeNeedsRoomForItsBeacon) {
     // LONG_RANGE at SF12 has a 30-byte packet. With a key the library uses
     // 33 bytes, the size of the beacon of the mode.

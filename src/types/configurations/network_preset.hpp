@@ -86,7 +86,8 @@ enum class NetworkPreset : uint8_t {
      * Superframe 253.0 s (506 slots of 500 ms), up to 4.2 min per hop, 85
      * messages of 232 bytes per node and hour (475 kB per day), radio on
      * 7.7 %, duty cycle 1.00 %, up to 12 nodes (superframe 256.0 s). With a
-     * network key the sync beacon is longer and the limit is 10 nodes.
+     * network key the frames are longer, the plan keeps a share for renewal
+     * answers and the limit is 9 nodes.
      *
      * For camera traps and data loggers. Wrong for commands, for more than
      * 12 nodes and for any other spreading factor: only SF7 keeps the duty
@@ -167,8 +168,12 @@ struct NetworkFigures {
     float messages_per_hour = 0.0F;
     /// Share of slots in which an idle leaf is not asleep (0.0 to 1.0)
     float radio_on_fraction = 0.0F;
-    /// Time on air the Network Manager plans for itself (0.01 = 1 %)
+    /// Time on air the Network Manager plans for itself (0.01 = 1 %), the
+    /// share of renewal_duty_cycle included
     float manager_duty_cycle = 0.0F;
+    /// The part of manager_duty_cycle kept for the answers to members that
+    /// renew their timing proof. 0 without a network key.
+    float renewal_duty_cycle = 0.0F;
     /// True when the superframe is long enough for the target duty cycle
     bool duty_cycle_target_met = false;
     /// True when the slots of every node fit in the superframe

@@ -9,8 +9,11 @@
 #include <algorithm>
 #include <cmath>
 
+#include "security/tag_context.hpp"
+#include "security/timing_proof.hpp"
 #include "types/messages/base_header.hpp"
 #include "types/messages/base_message.hpp"
+#include "types/messages/loramesher/join_response_header.hpp"
 #include "types/messages/loramesher/routing_table_entry.hpp"
 #include "types/messages/loramesher/routing_table_header.hpp"
 #include "types/messages/loramesher/sync_beacon_header.hpp"
@@ -80,11 +83,21 @@ SlotPlan ComputeSlotPlan(const SlotPlanInput& input) {
         // long enough for the manager's transmissions to stay under it
         SlotCount duty_slots = 0;
         if (config.target_duty_cycle > 0.0f) {
-            const float required_superframe_ms =
-                static_cast<float>(plan.tx_time_ms) / config.target_duty_cycle;
-            duty_slots = CeilToSlots(
-                required_superframe_ms / static_cast<float>(slot_duration_ms),
-                ceiling);
+            // The reserved share is not available to the frames of the
+            // superframe. A reserve as large as the target leaves nothing:
+            // the superframe is then as long as it may be.
+            const float share_left =
+                config.target_duty_cycle - input.reserved_duty_cycle;
+            if (share_left > 0.0f) {
+                const float required_superframe_ms =
+                    static_cast<float>(plan.tx_time_ms) / share_left;
+                duty_slots =
+                    CeilToSlots(required_superframe_ms /
+                                    static_cast<float>(slot_duration_ms),
+                                ceiling);
+            } else {
+                duty_slots = ceiling;
+            }
         }
 
         SlotCount sleep_floor_slots =
@@ -129,6 +142,10 @@ SlotPlan ComputeSlotPlan(const SlotPlanInput& input) {
             static_cast<float>(plan.tx_time_ms) /
             (static_cast<float>(plan.total_superframe_slots) *
              static_cast<float>(input.slot_duration_ms));
+    }
+    if (input.network_creator) {
+        plan.reserved_duty_cycle = input.reserved_duty_cycle;
+        plan.actual_tx_duty_cycle += input.reserved_duty_cycle;
     }
 
     return plan;
@@ -219,6 +236,35 @@ uint32_t ComputeManagerTxTimeMs(
                                 guard_time_ms, slot_duration_ms, time_on_air);
     return time_on_air(sync_size) + time_on_air(rt_size) +
            data_slots * time_on_air(max_packet_size);
+}
+
+SlotPlan ComputeSlotPlanWithRenewals(SlotPlanInput input,
+                                     float renewal_duty_share) {
+    input.reserved_duty_cycle = renewal_duty_share *
+                                static_cast<float>(kRenewalPeriodSlots) /
+                                static_cast<float>(kRenewalLatePeriodSlots);
+    const SlotPlan late = ComputeSlotPlan(input);
+    if (renewal_duty_share <= 0.0f || !input.network_creator ||
+        late.total_superframe_slots > kRenewalTurnsMaxSuperframeSlots) {
+        return late;
+    }
+    input.reserved_duty_cycle = renewal_duty_share;
+    return ComputeSlotPlan(input);
+}
+
+float RenewalDutyShare(uint8_t node_count, uint32_t slot_duration_ms,
+                       const std::function<uint32_t(uint8_t)>& time_on_air) {
+    if (node_count <= 1 || slot_duration_ms == 0) {
+        return 0.0f;
+    }
+    // The last hop of a join answer, with its timing proof and its tag
+    const uint8_t answer_size = static_cast<uint8_t>(
+        BaseHeader::Size() + JoinResponseHeader::JoinResponseFieldsSize() +
+        security::kTimingEchoSize + security::kTagSize);
+    const float members = static_cast<float>(node_count - 1);
+    return members * static_cast<float>(time_on_air(answer_size)) /
+           (static_cast<float>(kRenewalPeriodSlots) *
+            static_cast<float>(slot_duration_ms));
 }
 
 }  // namespace lora_mesh

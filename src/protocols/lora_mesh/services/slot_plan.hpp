@@ -8,6 +8,7 @@
 #include <cstdint>
 #include <functional>
 
+#include "security/timing_bound.hpp"
 #include "types/configurations/slot_config.hpp"
 
 namespace loramesher {
@@ -32,6 +33,9 @@ struct SlotPlanInput {
     SlotCount announced_slots = 0;
     /// Time on air of the Network Manager per superframe (ms), creator only
     uint32_t nm_tx_time_ms = 0;
+    /// Share of time on air kept for frames the manager sends at a rate
+    /// that does not follow the superframe, see RenewalDutyShare()
+    float reserved_duty_cycle = 0.0f;
     /// Slot duration (ms)
     uint32_t slot_duration_ms = 0;
 };
@@ -53,7 +57,11 @@ struct SlotPlan {
     /// follows one, never fewer than it on the creator
     SlotCount slot_count = 0;
     uint32_t tx_time_ms = 0;
+    /// Planned share of time on air of the manager, the reserved share
+    /// (SlotPlanInput::reserved_duty_cycle) included
     float actual_tx_duty_cycle = 0.0f;
+    /// The reserved share the plan was made with
+    float reserved_duty_cycle = 0.0f;
     /// True when the active bands do not fit and the tail is cut off
     bool active_band_truncated = false;
 };
@@ -157,9 +165,11 @@ uint8_t LargestRoutingFrameSize(
  *
  * One sync beacon, the largest routing table frame it can send
  * (LargestRoutingFrameSize()) and one largest packet per data slot it
- * owns. Frames it sends in discovery slots, the answers to nodes that
- * join or renew their timing proof, are not planned: they are sent only
- * while a node asks.
+ * owns. Frames it sends in discovery slots are not part of this figure.
+ * The answers to members that renew their timing proof come at a steady
+ * rate and have their own share, RenewalDutyShare(). The answers to nodes
+ * that join are not planned: a node counts what it sends and holds them
+ * back when they would take it past its duty cycle limit.
  *
  * @param node_count Nodes of the network, the manager included
  * @param data_slots Data slots the manager owns
@@ -177,6 +187,63 @@ uint32_t ComputeManagerTxTimeMs(
     uint32_t guard_time_ms, uint32_t slot_duration_ms,
     const std::function<uint32_t(uint8_t)>& time_on_air,
     size_t beacon_extra = 0, size_t frame_overhead = 0);
+
+/// Shortest time between two renewals of a member that stays awake, in
+/// slot times: half of the 500,000 / ppm slot times its timing budget
+/// lasts (security::SuperframesPerRenewal), at the awake clock tolerance.
+/// A member asks between half and three quarters of the budget.
+inline constexpr uint32_t kRenewalPeriodSlots =
+    250000 / security::kAwakeClockTolerancePpm;
+
+/**
+ * @brief Share of time on air the manager's renewal answers take
+ *
+ * In authenticated mode every member asks for a new timing proof, at most
+ * once per kRenewalPeriodSlots slot times, and the node it follows answers
+ * with one frame in a discovery slot. The figure takes the manager as the
+ * node every member follows, which is the most it can have to answer. The
+ * share is the time on air of those answers over the time in which they
+ * are sent. It does not depend on the superframe length.
+ *
+ * A member that sleeps on a clock with a larger error renews more often.
+ * That is not part of this figure.
+ *
+ * @param node_count Nodes of the network, the manager included
+ * @param slot_duration_ms Slot duration (ms)
+ * @param time_on_air Time on air (ms) of a packet of the given size
+ * @return float Share of time on air, 0.01 for 1 %
+ */
+float RenewalDutyShare(uint8_t node_count, uint32_t slot_duration_ms,
+                       const std::function<uint32_t(uint8_t)>& time_on_air);
+
+/// Time between two renewals of a member that gets no turn, in slot
+/// times: three quarters of its timing budget
+inline constexpr uint32_t kRenewalLatePeriodSlots =
+    375000 / security::kAwakeClockTolerancePpm;
+
+/// Longest superframe in which members renew in turns. A round of
+/// security::kRenewalTurns turns must fit twice in half of the budget
+/// (security::RenewalTurnsFit). In a longer superframe every member asks
+/// at three quarters of its budget, kRenewalLatePeriodSlots.
+inline constexpr SlotCount kRenewalTurnsMaxSuperframeSlots =
+    kRenewalPeriodSlots / (2 * security::kRenewalTurns);
+
+/**
+ * @brief ComputeSlotPlan() with a share kept for the renewal answers
+ *
+ * The share depends on the superframe it helps to size: members of a
+ * superframe of at most kRenewalTurnsMaxSuperframeSlots slots renew from
+ * half of their budget on, members of a longer one at three quarters. The
+ * plan is made for the longer period first and, when its superframe is
+ * short enough for turns, again for the shorter one.
+ *
+ * @param input As for ComputeSlotPlan(). Its reserved_duty_cycle is set
+ *        here.
+ * @param renewal_duty_share RenewalDutyShare() of the network, 0 without
+ *        a network key
+ */
+SlotPlan ComputeSlotPlanWithRenewals(SlotPlanInput input,
+                                     float renewal_duty_share);
 
 }  // namespace lora_mesh
 }  // namespace protocols

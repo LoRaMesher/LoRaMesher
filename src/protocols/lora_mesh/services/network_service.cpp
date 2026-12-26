@@ -193,6 +193,19 @@ SlotScheduler::Host NetworkService::MakeSlotSchedulerHost() {
                                        uint8_t data_slots) {
         return CalculateNMTxTimeMs(control_slots, data_slots);
     };
+    host.renewal_duty_share = [this](uint8_t control_slots) {
+        // Only members of a network with a key renew a timing proof
+        return config_.frame_overhead != 0
+                   ? RenewalDutyShare(
+                         control_slots,
+                         superframe_service_
+                             ? superframe_service_->GetSlotDuration()
+                             : 0,
+                         [this](uint8_t size) {
+                             return CalculateTimeOnAir(size);
+                         })
+                   : 0.0f;
+    };
     host.notify_superframe = [this](uint16_t total_slots) -> Result {
         if (!superframe_service_) {
             return Result(LoraMesherErrorCode::kInvalidState,

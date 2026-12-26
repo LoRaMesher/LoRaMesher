@@ -524,8 +524,10 @@ class LoraMesher {
      * limit set with Builder::withDutyCycleLimit(), 1 % by default. The time
      * on air is computed from the radio configuration and the frame length.
      *
-     * The ledger measures and reports only. No transmission is refused or
-     * delayed when the limit is reached.
+     * A join frame (any frame of a discovery slot) that does not fit the
+     * limit waits in its queue for a later discovery slot: held_frames and
+     * holding of the status report it. Beacons, routing frames and data
+     * are never delayed or refused.
      *
      * The account is kept in RAM: it starts empty after a reset, a power
      * loss or a wake-up from deep sleep. The old edge of the window moves in
@@ -999,9 +1001,10 @@ class LoraMesher::Builder {
      * @brief Set the limit and window of the duty cycle ledger
      *
      * The ledger reports this node's time on air against the limit, see
-     * LoraMesher::GetDutyCycleStatus(). It does not hold transmissions back.
-     * Independent of the protocol's target_duty_cycle, which sizes the
-     * superframe.
+     * LoraMesher::GetDutyCycleStatus(). Join frames that do not fit the
+     * limit wait, every other frame is sent on schedule. Independent of
+     * the protocol's target_duty_cycle, which sizes the superframe: a
+     * limit below that target cannot be met.
      *
      * @param limit Share of the window the node may transmit, in (0, 1]
      *        (0.01 is 1 %, the default)
