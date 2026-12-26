@@ -459,7 +459,8 @@ class RadioLibSx126xModule : public RadioLibModuleBase<RadioLibType> {
     }
 
     // The flags are cleared by every start of receive, so they tell of a
-    // frame that began after the last one was read.
+    // frame that began after the last one was read, and stay set while a
+    // complete frame waits to be read.
     ReceiveActivity ModemReceiveActivity() override {
         const uint32_t flags = this->radio_module_->getIrqFlags();
         const uint32_t frame_flags = RADIOLIB_SX126X_IRQ_PREAMBLE_DETECTED |
@@ -503,12 +504,18 @@ class RadioLibSx127xModule : public RadioLibModuleBase<RadioLibType> {
     }
 
     // Modem status bits: signal detected (0), signal synchronised (1) and
-    // header info valid (3).
+    // header info valid (3). Interrupt flags: a valid header, and a frame
+    // that is complete and not read yet.
     ReceiveActivity ModemReceiveActivity() override {
         constexpr uint8_t kFrameBits = 0x0B;
-        return (this->radio_module_->getModemStatus() & kFrameBits) != 0
-                   ? ReceiveActivity::kFrame
-                   : ReceiveActivity::kIdle;
+        constexpr uint16_t kFrameFlags =
+            RADIOLIB_SX127X_CLEAR_IRQ_FLAG_RX_DONE |
+            RADIOLIB_SX127X_CLEAR_IRQ_FLAG_VALID_HEADER;
+        if ((this->radio_module_->getModemStatus() & kFrameBits) != 0 ||
+            (this->radio_module_->getIRQFlags() & kFrameFlags) != 0) {
+            return ReceiveActivity::kFrame;
+        }
+        return ReceiveActivity::kIdle;
     }
 };
 

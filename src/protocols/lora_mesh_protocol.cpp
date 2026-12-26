@@ -16,7 +16,6 @@
 #include "protocols/lora_mesh/routing/distance_vector_routing_table.hpp"
 #include "protocols/lora_mesh/services/slot_tx_budget.hpp"
 #include "types/messages/loramesher/join_request_header.hpp"
-#include "types/messages/loramesher/sync_beacon_header.hpp"
 #include "types/messages/message_type.hpp"
 #include "types/radio/radio_event.hpp"
 #include "types/storage/resume_snapshot_codec.hpp"
@@ -35,10 +34,10 @@ constexpr uint8_t kDiscoveryLayoutFrameSize = static_cast<uint8_t>(
     loramesher::BaseHeader::Size() +
     loramesher::JoinRequestHeader::JoinRequestFieldsSize());
 
-/// Size of a sync beacon, the frame a sync slot is laid out for
-constexpr uint8_t kSyncBeaconFrameSize =
-    static_cast<uint8_t>(loramesher::BaseHeader::Size() +
-                         loramesher::SyncBeaconHeader::SyncBeaconFieldsSize());
+/// Clock error of a light sleep timed by a sleep clock that is not
+/// calibrated: larger than any guard time, so the node listens to whole
+/// slots until its next sync beacon
+constexpr uint32_t kUnknownSleepErrorMs = 1000000;
 }  // namespace
 
 namespace loramesher {
@@ -1577,6 +1576,9 @@ Result LoRaMeshProtocol::TrySendSubslottedMessage(
     uint32_t layout_toa_ms = msg_toa_ms;
     if (slot_type == SlotAllocation::SlotType::DISCOVERY_TX) {
         layout_toa_ms = hardware_->getTimeOnAir(kDiscoveryLayoutFrameSize);
+    } else if (slot_type == SlotAllocation::SlotType::SYNC_BEACON_TX) {
+        // The listen windows of sync slots follow the same layout
+        sync_beacon_frame_size_ = msg_size;
     }
 
     auto subslot_timing = lora_mesh::SubslotScheduler::ComputeTiming(
@@ -1851,8 +1853,14 @@ void LoRaMeshProtocol::ArmListenWindow(SlotAllocation::SlotType slot_type,
     if (!schedule_age_ms) {
         return;
     }
+    // A schedule confirmed after the last light sleep carries none of its
+    // clock error
+    if (GetRTOS().getTickCount() - listen_sleep_end_ms_ >= *schedule_age_ms) {
+        listen_sleep_error_ms_ = 0;
+    }
     const uint32_t drift_ms =
-        lora_mesh::ListenDriftAllowanceMs(*schedule_age_ms);
+        lora_mesh::ListenDriftAllowanceMs(*schedule_age_ms) +
+        listen_sleep_error_ms_;
     const uint32_t detect_ms = lora_mesh::ListenDetectTimeMs(
         hardware_->getSpreadingFactor(), hardware_->getBandwidth(),
         hardware_->getPreambleLength());
@@ -1878,7 +1886,7 @@ void LoRaMeshProtocol::ArmListenWindow(SlotAllocation::SlotType slot_type,
             [[fallthrough]];
         case SlotAllocation::SlotType::SYNC_BEACON_TX:
             plan = BuildSubslotListenPlan(config_.getSyncBeaconSubslotConfig(),
-                                          kSyncBeaconFrameSize, drift_ms, 0,
+                                          sync_beacon_frame_size_, drift_ms, 0,
                                           detect_ms);
             break;
         case SlotAllocation::SlotType::DISCOVERY_RX:
@@ -2115,6 +2123,16 @@ void LoRaMeshProtocol::SleepThroughSleepRun() {
     }
     network_service_->RecordSleepForCalibration(power::SleepKind::LIGHT,
                                                 real_ms);
+    // Until the next sync beacon the clock is off by up to the allowance
+    // of a calibrated sleep clock. The error of a sleep clock that is not
+    // calibrated is not known.
+    const uint32_t sleep_error_ms =
+        sleep_clock.IsCalibrated()
+            ? config_.getDeepSleepPolicy().SleepClockAllowanceMs(real_ms, true)
+            : kUnknownSleepErrorMs;
+    listen_sleep_error_ms_ = std::min<uint32_t>(
+        kUnknownSleepErrorMs, listen_sleep_error_ms_ + sleep_error_ms);
+    listen_sleep_end_ms_ = GetRTOS().getTickCount();
     // Timers stood still while the MCU slept: let the superframe service
     // recompute its next slot boundary from the current time
     superframe_service_->NotifyWokeUp();

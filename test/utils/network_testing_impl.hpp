@@ -778,14 +778,17 @@ class VirtualNetwork {
     /**
      * @brief Whether a radio in receive mode sees a frame arriving now
      *
-     * A frame is seen from the end of its preamble until its last symbol,
+     * A frame is seen from the end of its preamble until it is delivered,
      * by a radio that was in receive mode before the preamble ended.
      *
      * @param address Receiving node
      * @param listening_since Time the radio entered receive mode
+     * @param delivered_now True if a frame was handed to the radio at the
+     *        current time: a frame that ends now is that frame
      * @return true if such a frame is on the air towards @p address
      */
-    bool IsFrameArriving(uint32_t address, uint32_t listening_since) const {
+    bool IsFrameArriving(uint32_t address, uint32_t listening_since,
+                         bool delivered_now) const {
         std::lock_guard<std::mutex> lock(pending_messages_mutex_);
         const uint32_t now = GetCurrentTime();
         const auto it = arrivals_.find(address);
@@ -794,7 +797,9 @@ class VirtualNetwork {
         }
         for (const auto& frame : it->second) {
             const uint32_t detected_at = frame.start + frame.preamble_ms;
-            if (detected_at <= now && now < frame.end &&
+            const bool on_air =
+                now < frame.end || (now == frame.end && !delivered_now);
+            if (detected_at <= now && on_air &&
                 listening_since <= detected_at) {
                 return true;
             }
@@ -1528,7 +1533,11 @@ class RadioToNetworkAdapter : public IRadioReceiver {
                     if (!reports_receive_activity_) {
                         return ReceiveActivity::kUnsupported;
                     }
-                    return network_.IsFrameArriving(address_, receive_since_ms_)
+                    const bool delivered_now =
+                        has_delivery_ &&
+                        last_delivery_ms_ == network_.GetCurrentTime();
+                    return network_.IsFrameArriving(address_, receive_since_ms_,
+                                                    delivered_now)
                                ? ReceiveActivity::kFrame
                                : ReceiveActivity::kIdle;
                 }));
@@ -1582,6 +1591,8 @@ class RadioToNetworkAdapter : public IRadioReceiver {
 
     void ReceiveMessage(const std::vector<uint8_t>& data, float rssi,
                         float snr) override {
+        last_delivery_ms_ = network_.GetCurrentTime();
+        has_delivery_ = true;
         // Queue the message to prevent race conditions with multiple simultaneous messages
         QueuedMessage msg;
         msg.data = data;
@@ -1689,6 +1700,9 @@ class RadioToNetworkAdapter : public IRadioReceiver {
     std::atomic<uint32_t> receive_total_ms_{0};
     /// False for a radio that cannot tell whether a frame is arriving
     std::atomic<bool> reports_receive_activity_{true};
+    /// Virtual time a frame was last handed to this radio
+    std::atomic<uint32_t> last_delivery_ms_{0};
+    std::atomic<bool> has_delivery_{false};  ///< last_delivery_ms_ is valid
 };
 
 }  // namespace test

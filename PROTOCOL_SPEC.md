@@ -2509,7 +2509,7 @@ routing broadcasts keep listing its neighbours with their link qualities.
 
 #### 5.8.5 Listen Windows
 
-A node in a listening slot keeps its radio in receive mode only around the offsets at which a sender of that slot may start. Outside these listen windows the radio sleeps. At the close of a window the node asks the radio whether a frame is arriving (a detected preamble or a valid header). If one is, the radio stays in receive mode until the frame has been read, or until the end of the slot when no frame is delivered. The option is on by default and is turned off with `LoRaMeshProtocolConfig::setShortListenWindow(false)`, which makes the node listen to whole slots.
+A node in a listening slot keeps its radio in receive mode only around the offsets at which a sender of that slot may start. Outside these listen windows the radio sleeps. At the close of a window the node asks the radio whether a frame is arriving (a detected preamble, a valid header, or a complete frame that is not read yet). If one is, the radio stays in receive mode until the frame has been read, or until the end of the slot when no frame is delivered. The option is on by default and is turned off with `LoRaMeshProtocolConfig::setShortListenWindow(false)`, which makes the node listen to whole slots.
 
 **Window of a slot with one sender** (RX, CONTROL_RX, and SYNC_BEACON_RX in slot 0, where the network manager sends its beacon after one guard time):
 
@@ -2517,7 +2517,7 @@ A node in a listening slot keeps its radio in receive mode only around the offse
 open  = 0
 close = guard_time + kTxStartLatencyBudgetMs + drift + detect + kListenQueryMarginMs
 detect = ceil((preamble_symbols + kDetectExtraSymbols) × symbol_time)
-drift  = ceil(kClockDriftPpm × schedule_age / 10⁶)
+drift  = ceil(kClockDriftPpm × schedule_age / 10⁶) + sleep_clock_error
 ```
 
 | Constant | Value | Meaning |
@@ -2528,7 +2528,7 @@ drift  = ceil(kClockDriftPpm × schedule_age / 10⁶)
 | `kListenQueryMarginMs` | 5 ms | Time for the query itself |
 | `kSubslotStartJitterMs` | 30 ms | Latest start of a sender that waited for its subslot |
 
-`schedule_age` is the time since the node last heard a sync beacon. For the network manager it is the time since the start of the superframe.
+`schedule_age` is the time since the node last heard a sync beacon. For the network manager it is the time since the start of the superframe. `sleep_clock_error` is the sum of the calibrated sleep-clock allowances (Section 5.8.3) of the MCU light sleeps the node has taken since then. It is 0 for a node whose MCU does not sleep.
 
 With a 50 ms guard time, 125 kHz, 8 preamble symbols and a schedule that is 10 s old (`drift` = 1 ms):
 
@@ -2540,7 +2540,7 @@ With a 50 ms guard time, 125 kHz, 8 preamble symbols and a schedule that is 10 s
 
 With a schedule that is 500 s old `drift` is 50 ms and the windows close 50 ms later.
 
-**Window of a subslotted slot** (SYNC_BEACON_RX after slot 0, SYNC_BEACON_TX of a forwarder, DISCOVERY_RX): one window per subslot start of the slot's layout (Section 5.5.3), for the frame the layout is sized for (the sync beacon, or the join request).
+**Window of a subslotted slot** (SYNC_BEACON_RX after slot 0, SYNC_BEACON_TX of a forwarder, DISCOVERY_RX): one window per subslot start of the slot's layout (Section 5.5.3), for the frame the layout is sized for (the sync beacon the node last forwarded, or the join request).
 
 ```
 open  = subslot_start − drift − side − kListenQueryMarginMs
@@ -2556,7 +2556,8 @@ The first window opens at the start of the slot. Windows that touch are joined. 
 - The option is off.
 - The radio cannot tell whether a frame is arriving. The node finds this out at its first window and stays with whole slots.
 - The node has not heard a sync beacon since it joined, missed the sync beacon of the last superframe, waits for a beacon after a deep-sleep resume, or has widened its beacon listening (Section 5.9).
-- `drift` is larger than the guard time.
+- `drift` is larger than the guard time. With the default sleep-clock allowance of a calibrated clock this is the case after more than 16 s of MCU light sleep, until the next sync beacon.
+- The MCU has light-slept since the last sync beacon (for the network manager, since the start of the superframe) on a light-sleep clock that is not calibrated. The network manager never calibrates (Section 5.8.4).
 - The windows of the slot leave less than `kRxProcessingMarginMs` of the slot to sleep in. This is the case for the discovery slot at SF7 with the default five subslots.
 - The node is not in NORMAL_OPERATION or NETWORK_MANAGER state.
 

@@ -23,6 +23,7 @@
 #include "os/task_run_gate.hpp"
 #include "types/application/application_types.hpp"
 #include "types/configurations/protocol_configuration.hpp"
+#include "types/messages/loramesher/sync_beacon_header.hpp"
 #include "types/protocols/protocol.hpp"
 #include "utils/compat/span.hpp"
 
@@ -977,6 +978,14 @@ class LoRaMeshProtocol : public Protocol {
     uint32_t listen_step_ms_ = 0;   ///< Tick time of the plan's next step
     /// Cleared when the radio answered that it cannot report arriving frames
     bool radio_reports_activity_ = true;
+    /// Size of a sync beacon, the frame a sync slot is laid out for: the
+    /// size of the beacon this node last forwarded
+    uint8_t sync_beacon_frame_size_ = static_cast<uint8_t>(
+        BaseHeader::Size() + SyncBeaconHeader::SyncBeaconFieldsSize());
+    /// Largest clock error of the light sleeps since the schedule was last
+    /// confirmed, in ms
+    uint32_t listen_sleep_error_ms_ = 0;
+    uint32_t listen_sleep_end_ms_ = 0;  ///< Tick time the last light sleep ended
 
     // Runtime role change — written by application threads, read on the
     // protocol task when draining ROLE_CHANGE_REQUEST notifications.
@@ -1007,4 +1016,4 @@ class LoRaMeshProtocol : public Protocol {
 };
 
 }  // namespace protocols
-}  // namespace loramesher
+}  // namespace loramesher
