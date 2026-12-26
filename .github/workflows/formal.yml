@@ -1,0 +1,82 @@
+name: Formal model
+
+# Runs only when the Lean model or the C++ it mirrors changes.
+on:
+  push:
+    paths:
+      - 'formal/**'
+      - 'src/**'
+      - '.github/workflows/formal.yml'
+  pull_request:
+    paths:
+      - 'formal/**'
+      - 'src/**'
+      - '.github/workflows/formal.yml'
+
+jobs:
+  # Seconds. Fails when a mirror tag names a C++ function that no longer
+  # exists, or when COVERAGE.md, coverage.json or the README block are not
+  # the ones the script writes.
+  coverage:
+    runs-on: ubuntu-24.04
+    steps:
+    - uses: actions/checkout@v7
+
+    - name: Set up Python
+      uses: actions/setup-python@v7
+      with:
+        python-version: '3.x'
+
+    - name: Check model coverage
+      run: python formal/tools/coverage.py --check
+
+    - name: Coverage summary
+      if: always()
+      run: |
+        {
+          echo "## Model coverage"
+          echo
+          sed -n '/<!-- coverage:begin/,/<!-- coverage:end/p' formal/README.md | grep -v '^<!--'
+        } >> "$GITHUB_STEP_SUMMARY"
+
+  # Minutes. A build from nothing checks every proof again. With the cache
+  # only the changed modules and the ones that import them are rebuilt.
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+    - uses: actions/checkout@v7
+
+    - name: Restore Lean toolchain
+      uses: actions/cache@v6
+      with:
+        path: ~/.elan
+        key: elan-${{ runner.os }}-${{ hashFiles('formal/lean-toolchain') }}
+
+    - name: Install elan
+      run: |
+        if [ ! -x "$HOME/.elan/bin/elan" ]; then
+          curl -sSfL https://raw.githubusercontent.com/leanprover/elan/master/elan-init.sh \
+            | sh -s -- -y --default-toolchain none
+        fi
+        echo "$HOME/.elan/bin" >> "$GITHUB_PATH"
+
+    - name: Restore build cache
+      uses: actions/cache@v6
+      with:
+        path: formal/.lake
+        key: lake-${{ runner.os }}-${{ hashFiles('formal/lean-toolchain', 'formal/lakefile.toml', 'formal/lake-manifest.json') }}-${{ hashFiles('formal/**/*.lean') }}
+        restore-keys: |
+          lake-${{ runner.os }}-${{ hashFiles('formal/lean-toolchain', 'formal/lakefile.toml', 'formal/lake-manifest.json') }}-
+
+    # The build must print no warning (a `sorry` is a warning). Each
+    # component has an Audit.lean that checks the axioms its theorems use.
+    - name: Build the model
+      working-directory: formal
+      run: |
+        set -o pipefail
+        lake build LoRaMesher 2>&1 | tee "$RUNNER_TEMP/build.log"
+        if grep -n "warning" "$RUNNER_TEMP/build.log"; then
+          echo "The build printed a warning."
+          exit 1
+        fi
