@@ -448,7 +448,7 @@ mesher->Start();  // after a deep sleep: resumes the membership
 
 ### Listen Windows (Radio Energy)
 
-A node knows when the sender of a slot starts: one guard time after the slot start, or at a subslot start. It keeps its radio in receive mode only around those offsets. When no frame has started by the close of the window the radio sleeps for the rest of the slot. When one has, the radio stays on until the frame is read. This is on by default:
+A node knows when the sender of a slot starts: one guard time after the slot start, or at a subslot start. It keeps its radio in receive mode only around those offsets. The window closes once the radio has had time to report the header of the latest frame a sender may start. When no frame has started by then the radio sleeps for the rest of the slot. When one has, the radio stays on until the frame is read. This is on by default:
 
 ```cpp
 // On by default. Off: the node listens to whole slots.
@@ -457,9 +457,9 @@ config.protocol.setShortListenWindow(false);
 
 | SF (125 kHz, 50 ms guard) | Window of an empty slot | Slot of a 51 byte packet |
 |---|---|---|
-| 7  | about 170 ms | 250 ms |
-| 10 | about 265 ms | 900 ms |
-| 12 | about 585 ms | 3300 ms |
+| 7  | about 180 ms | 250 ms |
+| 10 | about 340 ms | 900 ms |
+| 12 | about 890 ms | 3300 ms |
 
 - Works on SX1262, SX1268, SX1276 and SX1278. A radio that cannot report an arriving frame listens to whole slots, with no setting to change.
 - A node listens to whole slots while its timing is not confirmed: until its first sync beacon after joining, after a missed sync beacon, and after a deep-sleep resume until the next beacon.
@@ -468,6 +468,7 @@ config.protocol.setShortListenWindow(false);
 - A frame that the node would start later than its receivers wait for (more than one guard time and 100 ms into the slot) stays queued for the node's next slot. This is the start limit of authenticated mode, and with listen windows it also holds without a network key. The log line starts with `TX skip`.
 - Works with a network key. The windows of sync and discovery slots follow the longer frames of authenticated mode. A node whose schedule was moved by beacons since its timing proof widens its windows by that amount, and listens to whole slots when the amount passes the guard time. A frame that starts after the window is not heard, so `rx_late_start` counts fewer frames than with whole slots.
 - Use the same setting on all nodes of a network. A node with the option off still hears everything, and a frame it starts late can be missed by the others.
+- Seen on boards: 16 SX1276 boards at SF10 ran 4 hours with listen windows and 3 hours with whole slots on the same day, with the same delivery (99.5 %) and no fallback to whole slots. The largest transmit start was 72 ms into the slot against a limit of 150 ms, so a sender in the last third of its range was not seen on boards. Energy figures for listen windows are calculated, not measured.
 - The saving grows with the spreading factor, since the window is a smaller part of a longer slot. By calculation, not yet measured on a board, the radio of a leaf node at SF10 with all slots in use draws 5.7 mA on average with windows and 9.8 mA without. The MCU is not part of this: it sleeps in SLEEP slots as before.
 
 See `PROTOCOL_SPEC.md` §5.8.5 for the window formulas.

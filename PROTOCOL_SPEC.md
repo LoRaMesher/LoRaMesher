@@ -3073,7 +3073,7 @@ A node in a listening slot keeps its radio in receive mode only around the offse
 ```
 open  = 0
 close = guard_time + kStartLimitLatencyMs + drift + detect + kListenQueryMarginMs
-detect = ceil((preamble_symbols + kDetectExtraSymbols) × symbol_time)
+detect = ceil((preamble_symbols + sync_symbols + kHeaderSymbols + kHeaderReportSymbols) × symbol_time)
 drift  = ceil(kClockDriftPpm × schedule_age / 10⁶) + sleep_clock_error
 ```
 
@@ -3081,9 +3081,13 @@ drift  = ceil(kClockDriftPpm × schedule_age / 10⁶) + sleep_clock_error
 |----------|-------|---------|
 | `kStartLimitLatencyMs` | 100 ms | Latest start of a sender after its guard time. The same constant as the start limit of authenticated mode (Section 3.4.3) |
 | `kClockDriftPpm` | 100 | Allowed clock difference between a sender and a receiver (50 ppm for each against the network manager) |
-| `kDetectExtraSymbols` | 5 | Symbols after the preamble until the radio reports the frame |
+| `sync_symbols` | 4.25 | Sync word and start-of-frame delimiter after the preamble (`kSyncSymbols`). 6.25 below SF7 |
+| `kHeaderSymbols` | 8 | Symbols that carry the explicit header |
+| `kHeaderReportSymbols` | 2 | Symbols the radio may take to report the header after its last symbol |
 | `kListenQueryMarginMs` | 5 ms | Time for the query itself |
 | `kSubslotStartJitterMs` | 30 ms | Latest start of a sender that waited for its subslot |
+
+`detect` is the time from the first preamble symbol of a frame until the radio has reported its header. The query at `close` therefore comes after the radio has reported the header of a frame that started at the sender's latest start, and its answer does not depend on what the radio reports before a header.
 
 `schedule_age` is the time since the node last heard a sync beacon. For the network manager it is the time since the start of the superframe. `sleep_clock_error` is the sum of the calibrated sleep-clock allowances (Section 5.8.3) of the MCU light sleeps the node has taken since then. It is 0 for a node whose MCU does not sleep. In authenticated mode `drift` also holds the amount by which beacons have moved the node's schedule since its last timing proof (`shift`, Section 3.4.3.1), whatever the direction: a node that followed late beacons can be that far from its senders.
 
@@ -3091,9 +3095,9 @@ With a 50 ms guard time, 125 kHz, 8 preamble symbols and a schedule that is 10 s
 
 | SF | Detect | Window | Slot of a 51 byte packet | Share of the slot listened to |
 |----|--------|--------|--------------------------|-------------------------------|
-| 7  | 14 ms  | 0 to 170 ms | 250 ms  | 68 % |
-| 10 | 107 ms | 0 to 263 ms | 900 ms  | 29 % |
-| 12 | 426 ms | 0 to 582 ms | 3300 ms | 18 % |
+| 7  | 23 ms  | 0 to 179 ms | 250 ms  | 72 % |
+| 10 | 183 ms | 0 to 339 ms | 900 ms  | 38 % |
+| 12 | 730 ms | 0 to 886 ms | 3300 ms | 27 % |
 
 With a schedule that is 500 s old `drift` is 50 ms and the windows close 50 ms later.
 
@@ -3125,6 +3129,8 @@ The first window opens at the start of the slot. Windows that touch are joined. 
 In authenticated mode a node with windows does not hear a frame that starts after its window, so the start limit of the receiver (Section 3.4.3) and its counter `rx_late_start` see only frames that start inside a window, or in a slot the node listens to as a whole.
 
 A transmission returns to the protocol while the frame is on the air. The node keeps the windows of the slot waiting until the radio reports the end of the frame, also when the frame started in the slot before.
+
+**Seen on boards.** 16 boards (SX1276, SF10, 125 kHz, 900 ms slots, authenticated mode) ran 4 hours with listen windows and 3 hours with whole slots on the same day. Delivery was 99.5 % in both runs, no board fell back to whole slots, and the largest transmit start was 72 ms into the slot against a limit of 150 ms. No sender started in the last third of its allowed range in these runs, so that case is covered by tests on the host only. The radio energy figures of listen windows are calculated, not measured.
 
 All nodes of a network use the same guard time, spreading factor, bandwidth and preamble length, so sender and receiver compute the same windows. The option is set per node. A node with the option off, or with a radio that cannot answer the query, hears every frame of a network whose other nodes use windows. It does not apply the sender rule, so a frame it starts after the window of its receivers is lost to the nodes that use windows.
 

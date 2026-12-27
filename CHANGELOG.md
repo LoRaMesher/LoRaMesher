@@ -11,7 +11,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Listen windows.** A node keeps its radio in receive mode only around
   the offsets at which a sender of the slot may start, asks the radio at
   the close of the window whether a frame is arriving, and sleeps the radio
-  for the rest of the slot when none is. On by default, off with
+  for the rest of the slot when none is. A window closes after the radio
+  has reported the header of a frame that started at the sender's latest
+  start (preamble, sync word, 8 header symbols and 2 symbols for the
+  report). On by default, off with
   `LoRaMeshProtocolConfig::setShortListenWindow(false)`. A node listens to
   whole slots while its schedule is not confirmed by a sync beacon, in an
   open superframe, as a manager in the sync slots of its members, and on
