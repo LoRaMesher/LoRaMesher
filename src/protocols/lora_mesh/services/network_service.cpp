@@ -1295,13 +1295,16 @@ void NetworkService::RenewTimingBudgetIfDue() {
         return;
     }
     // The first request waits for the superframe that is this node's turn.
-    // Its repetitions follow the retry schedule.
+    // Its repetitions wait for that turn too while turns are in use, and
+    // follow the retry schedule otherwise.
     if (!timing_renewal_.pending() &&
         !security_engine_->TimingRenewalAskNow(
             slot_ms, my_control_slot_index_, superframes_since_timing_proof_)) {
         return;
     }
-    if (!timing_renewal_.RequestNow()) {
+    if (!timing_renewal_.RequestNow(security_engine_->TimingRenewalTurn(
+            slot_ms, my_control_slot_index_, beacon_node_count_,
+            superframes_since_timing_proof_))) {
         return;
     }
     const std::optional<uint32_t> challenge =

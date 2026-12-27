@@ -8,6 +8,7 @@
 #include <cstdint>
 
 #include "protocols/lora_mesh/services/subslot_scheduler.hpp"
+#include "security/timing_bound.hpp"
 
 namespace loramesher {
 namespace protocols {
@@ -20,8 +21,15 @@ namespace lora_mesh {
  * the same superframe, and all of them send in the first discovery slot
  * after the beacon that says so. The first request leaves in the
  * superframe that is the turn of the node (security::IsRenewalTurn), which
- * the caller checks. A
- * request that got no answer is repeated after a number of superframes
+ * the caller checks.
+ *
+ * A request that got no answer is repeated in a turn of the node too, as
+ * long as turns are in use (security::TimingRenewalTurn). The repetition
+ * then does not go out in the superframe in which a member with another
+ * turn sends its first request, or any other member a repetition.
+ *
+ * Without turns (from three quarters of the budget on, or a budget too
+ * short for them) a request is repeated after a number of superframes
  * that each member draws from its address and from how many requests it
  * has sent, so two requests that met on the air do not meet again every
  * time.
@@ -57,17 +65,23 @@ class TimingRenewalSchedule {
     /**
      * @brief Counts one superframe in which the renewal is due
      *
+     * @param turn What this superframe is for a repeated request. The
+     *        first request of a renewal does not depend on it.
      * @return true when a request is to be sent in this superframe
      */
-    bool RequestNow() {
+    bool RequestNow(
+        security::RenewalTurn turn = security::RenewalTurn::kNoTurns) {
         if (awake_ > 0) {
             --awake_;
         }
-        if (pending_ && wait_ > 0) {
+        if (!pending_) {
+            return true;
+        }
+        if (wait_ > 0) {
             --wait_;
             return false;
         }
-        return true;
+        return turn != security::RenewalTurn::kOther;
     }
 
     /// A request of the node at @p address went to the queue: the next one

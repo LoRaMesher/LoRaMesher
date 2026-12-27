@@ -216,6 +216,58 @@ constexpr bool TimingRenewalAskNow(const TimingState& state, uint32_t slot_ms,
             IsRenewalTurn(net_time, turn_of_node));
 }
 
+/// What a superframe is for a request that repeats one of a renewal
+enum class RenewalTurn : uint8_t {
+    kNoTurns,  ///< The node asks without turns
+    kOwn,      ///< The turn of the node
+    kOther,    ///< The turn of another node
+};
+
+/**
+ * @brief Superframes in one round of turns for repeated requests
+ *
+ * Control slot indices lie below the node count. The round is the node
+ * count rounded up to a whole number of rounds of first requests, so every
+ * index has a superframe of the round to itself, and that superframe is
+ * one of the turns the node has for its first request.
+ *
+ * @param node_count Nodes of the network, the manager included
+ */
+constexpr uint32_t RenewalRepeatRound(uint32_t node_count) {
+    return node_count <= kRenewalTurns ? kRenewalTurns
+                                       : (node_count + kRenewalTurns - 1) /
+                                             kRenewalTurns * kRenewalTurns;
+}
+
+/**
+ * @brief The turn a repeated request of a renewal has to respect
+ *
+ * Between half and three quarters of the budget a node whose budget lasts
+ * long enough for turns repeats a request only in the superframe of the
+ * round that is its own (RenewalRepeatRound). No other member sends a
+ * repetition there, and the members that send a first request there are
+ * the ones whose control slot index differs by a multiple of
+ * kRenewalTurns. Up to kRenewalTurns nodes there is none. From three
+ * quarters on, and with a budget too short for turns, there are no turns.
+ *
+ * @param net_time Network time of the beacon that started the superframe
+ * @param turn_of_node The node's number: its control slot index
+ * @param node_count Nodes of the network, the manager included
+ */
+constexpr RenewalTurn TimingRenewalTurn(const TimingState& state,
+                                        uint32_t slot_ms, uint32_t net_time,
+                                        uint32_t turn_of_node,
+                                        uint32_t node_count,
+                                        uint32_t superframes_since_proof) {
+    if (TimingRenewalDue(state, slot_ms) ||
+        !RenewalTurnsFit(state, slot_ms, superframes_since_proof)) {
+        return RenewalTurn::kNoTurns;
+    }
+    const uint32_t round = RenewalRepeatRound(node_count);
+    return net_time % round == turn_of_node % round ? RenewalTurn::kOwn
+                                                    : RenewalTurn::kOther;
+}
+
 /**
  * @brief Whether a beacon's timing is inside the budget
  *
