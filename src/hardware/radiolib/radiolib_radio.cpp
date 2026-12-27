@@ -101,7 +101,7 @@ Result RadioLibRadio::Configure(const RadioConfig& config) {
     current_config_ = config;
 
     // Suspend the processing task until we are fully configured
-    GetRTOS().SuspendTask(processing_task_);
+    SuspendEventTask();
 
     LOG_DEBUG("RadioLib configurations set");
 
@@ -310,7 +310,7 @@ Result RadioLibRadio::StartReceive() {
 
     // We might need to suspend the processing task temporarily
     if (processing_task_) {
-        GetRTOS().SuspendTask(processing_task_);
+        SuspendEventTask();
     }
 
     // SX1262 can enter a corrupt state during sleep→active transitions
@@ -338,7 +338,7 @@ Result RadioLibRadio::StartReceive() {
         current_state_ = RadioState::kReceive;
         // Resume the processing task
         if (processing_task_) {
-            GetRTOS().ResumeTask(processing_task_);
+            ResumeEventTask();
         }
         return Result::Success();
     } else {
@@ -347,7 +347,7 @@ Result RadioLibRadio::StartReceive() {
 
     // If we failed, still resume the task
     if (processing_task_) {
-        GetRTOS().ResumeTask(processing_task_);
+        ResumeEventTask();
     }
 
     return result;
@@ -374,7 +374,7 @@ Result RadioLibRadio::Sleep() {
 
     // Suspend the processing task before sleep
     if (processing_task_) {
-        GetRTOS().SuspendTask(processing_task_);
+        SuspendEventTask();
     }
 
     Result status = current_module_->Sleep();
@@ -386,7 +386,7 @@ Result RadioLibRadio::Sleep() {
 
     // If sleep failed, resume the task
     if (processing_task_) {
-        GetRTOS().ResumeTask(processing_task_);
+        ResumeEventTask();
     }
 
     return status;
@@ -844,9 +844,17 @@ void RadioLibRadio::ProcessEvents(void* parameters) {
 
     // LOG_DEBUG("Processing events for radio %p", static_cast<void*>(radio));
     while (!GetRTOS().ShouldStopOrPause() && radio->processing_task_) {
-        os::QueueResult result =
-            GetRTOS().WaitForNotify(radio->InterruptWaitMs());
-        if (result == os::QueueResult::kOk) {
+        radio->event_task_progress_.LoopPass();
+        // The wait ends at the deadline of a frame in the air, and at the
+        // watchdog interval when the task is supervised
+        const uint32_t watchdog_wait_ms =
+            radio->bounded_event_wait_.load()
+                ? TaskWatchdogConfig::kRadioEventWaitMs
+                : MAX_DELAY;
+        os::QueueResult result = GetRTOS().WaitForNotify(
+            std::min<uint32_t>(radio->InterruptWaitMs(), watchdog_wait_ms));
+        if (result == os::QueueResult::kOk &&
+            !radio->event_wait_changed_.exchange(false)) {
             radio->HandleInterrupt();
         } else {
             radio->HandleTransmitTimeout();
@@ -855,7 +863,29 @@ void RadioLibRadio::ProcessEvents(void* parameters) {
         GetRTOS().YieldTask();
     }
 
+    radio->event_task_progress_.Leave();
     LOG_DEBUG("RadioLibRadio event processing task ending");
+}
+
+void RadioLibRadio::PrepareTaskWatchdog() {
+    // A task that already waits without a timeout is woken once, so that it
+    // waits with one from now on. The call comes before the radio starts to
+    // receive, so the wake-up cannot stand for an interrupt.
+    if (!bounded_event_wait_.exchange(true) && processing_task_) {
+        event_wait_changed_.store(true);
+        GetRTOS().NotifyTask(processing_task_, 0);
+    }
+}
+
+void RadioLibRadio::SuspendEventTask() {
+    event_task_progress_.BeginHold();
+    GetRTOS().SuspendTask(processing_task_);
+    event_task_progress_.HoldSuspended(processing_task_);
+}
+
+void RadioLibRadio::ResumeEventTask() {
+    event_task_progress_.EndHold();
+    GetRTOS().ResumeTask(processing_task_);
 }
 
 void RadioLibRadio::RefreshToACache() {
