@@ -459,6 +459,61 @@ TEST_F(TaskWatchdogTest, LightSleepingMembersDoNotTrip) {
     EXPECT_TRUE(Mock()->GetWatchdogTrips().empty()) << DescribeTrips();
 }
 
+/**
+ * @brief Listen windows and the watchdog together. A member sleeps its radio
+ * after the window of every listening slot, which suspends the radio event
+ * task many times per superframe. The member's radio is in receive for less
+ * than its listening slots last, data flows, and no task trips the watchdog
+ * at the timeout the nodes report.
+ */
+TEST_F(TaskWatchdogTest, MembersWithListenWindowsDoNotTrip) {
+    NetworkSpec spec = WatchedSpec(3);
+    const auto watched_config = spec.extra_config;
+    spec.extra_config = [watched_config](LoRaMeshProtocolConfig& config) {
+        watched_config(config);
+        config.setShortListenWindow(true);
+    };
+    auto nodes = BuildNetwork(spec);
+    Mock()->SetWatchdogTimeoutMs(kStatedTimeoutMs);
+    StartAndFormNetwork(nodes);
+    ASSERT_FALSE(HasFatalFailure());
+    const uint32_t required_ms = TightenWatchdog(nodes);
+
+    using SlotType = types::protocols::lora_mesh::SlotAllocation::SlotType;
+    TestNode& member = *nodes[1];
+    uint32_t listening_slots = 0;
+    for (const auto& slot : member.protocol->GetSlotTable()) {
+        if (slot.type == SlotType::RX || slot.type == SlotType::CONTROL_RX ||
+            slot.type == SlotType::SYNC_BEACON_RX ||
+            slot.type == SlotType::SYNC_BEACON_TX ||
+            slot.type == SlotType::DISCOVERY_RX) {
+            listening_slots++;
+        }
+    }
+    ASSERT_GT(listening_slots, 0u);
+
+    constexpr uint32_t kSuperframes = 12;
+    const uint32_t receive_before_ms =
+        member.network_adapter->GetReceiveTimeMs();
+    EXPECT_TRUE(StaysHealthy(nodes, nodes.front()->address,
+                             superframe_ms_ * kSuperframes, formed_network_id_))
+        << DescribeNetwork(nodes);
+    const uint32_t receive_ms =
+        member.network_adapter->GetReceiveTimeMs() - receive_before_ms;
+    const double share =
+        static_cast<double>(receive_ms) /
+        (static_cast<double>(kSuperframes) * listening_slots *
+         GetSlotDuration(member));
+    std::cout << "[watchdog] listen windows: required timeout " << required_ms
+              << " ms, receive share of the listening slots " << share
+              << std::endl;
+    EXPECT_LT(share, 0.9) << "the member listened to whole slots";
+
+    EXPECT_EQ(ExpectDataFlows(*nodes[1], *nodes[0], 3), 3u);
+    EXPECT_EQ(ExpectDataFlows(*nodes[0], *nodes[2], 3), 3u);
+    EXPECT_TRUE(Mock()->GetWatchdogTrips().empty()) << DescribeTrips();
+}
+
 TEST_F(TaskWatchdogTest, DeepSleepingMembersDoNotTrip) {
     NetworkSpec spec = WatchedSpec(3);
     power::DeepSleepPolicy policy;
