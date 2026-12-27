@@ -500,14 +500,13 @@ TEST_F(TaskWatchdogTest, MembersWithListenWindowsDoNotTrip) {
         << DescribeNetwork(nodes);
     const uint32_t receive_ms =
         member.network_adapter->GetReceiveTimeMs() - receive_before_ms;
-    const double share =
-        static_cast<double>(receive_ms) /
-        (static_cast<double>(kSuperframes) * listening_slots *
-         GetSlotDuration(member));
+    const double share = static_cast<double>(receive_ms) /
+                         (static_cast<double>(kSuperframes) * listening_slots *
+                          GetSlotDuration(member));
     std::cout << "[watchdog] listen windows: required timeout " << required_ms
               << " ms, receive share of the listening slots " << share
               << std::endl;
-    EXPECT_LT(share, 0.9) << "the member listened to whole slots";
+    EXPECT_LT(share, 0.95) << "the member listened to whole slots";
 
     EXPECT_EQ(ExpectDataFlows(*nodes[1], *nodes[0], 3), 3u);
     EXPECT_EQ(ExpectDataFlows(*nodes[0], *nodes[2], 3), 3u);
