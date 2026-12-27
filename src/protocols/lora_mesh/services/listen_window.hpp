@@ -6,6 +6,8 @@
  * to listen around that offset. A listen plan holds the windows of one slot.
  * At the close of a window the receiver asks the radio whether a frame is
  * arriving: it stays for the frame, or sleeps until the next window opens.
+ * A window closes after the radio has reported the header of a frame that
+ * started at the latest start its sender may use.
  */
 
 #pragma once
@@ -25,9 +27,18 @@ namespace lora_mesh {
 /// against the network manager
 inline constexpr uint32_t kClockDriftPpm = 100;
 
-/// Symbols after the preamble until a radio reports an arriving frame (sync
-/// word and the start of the header)
-inline constexpr uint32_t kDetectExtraSymbols = 5;
+/// Symbols of the sync word and the start-of-frame delimiter that follow
+/// the preamble
+inline constexpr double kSyncSymbols = 4.25;
+
+/// The same below SF7
+inline constexpr double kSyncSymbolsBelowSf7 = 6.25;
+
+/// Symbols that carry the explicit header
+inline constexpr uint32_t kHeaderSymbols = 8;
+
+/// Symbols a radio may take to report a header after its last symbol
+inline constexpr uint32_t kHeaderReportSymbols = 2;
 
 /// Time for the status query at the close of a window, in ms
 inline constexpr uint32_t kListenQueryMarginMs = 5;
@@ -49,7 +60,10 @@ struct ListenWindow {
 };
 
 /**
- * @brief Time from the first preamble symbol until the radio reports a frame
+ * @brief Time from the first preamble symbol of a frame until the radio
+ *        has reported its header
+ *
+ * Preamble, sync word, header and kHeaderReportSymbols.
  *
  * @param spreading_factor LoRa spreading factor (6 to 12)
  * @param bandwidth_khz LoRa bandwidth in kHz
@@ -64,8 +78,11 @@ inline uint32_t ListenDetectTimeMs(uint8_t spreading_factor,
     }
     const double symbol_ms =
         static_cast<double>(1UL << spreading_factor) / bandwidth_khz;
+    const double sync_symbols =
+        spreading_factor < 7 ? kSyncSymbolsBelowSf7 : kSyncSymbols;
     const double detect_ms =
-        (static_cast<double>(preamble_symbols) + kDetectExtraSymbols) *
+        (static_cast<double>(preamble_symbols) + sync_symbols + kHeaderSymbols +
+         kHeaderReportSymbols) *
         symbol_ms;
     const auto whole_ms = static_cast<uint32_t>(detect_ms);
     return detect_ms > static_cast<double>(whole_ms) ? whole_ms + 1 : whole_ms;

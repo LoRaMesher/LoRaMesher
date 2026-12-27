@@ -62,6 +62,7 @@ class ListenWindowNetworkTest : public LoRaMeshTestFixture {
     void TearDown() override {
         virtual_network_.SetTransmitObserver(nullptr);
         virtual_network_.SetDropFilter(nullptr);
+        virtual_network_.SetActivityReportedFromHeaderEnd(false);
         LoRaMeshTestFixture::TearDown();
     }
 
@@ -322,6 +323,20 @@ TEST_F(ListenWindowNetworkTest, SenderAtTheLatestStartIsReceived) {
     EXPECT_TRUE(InjectAt(GuardMs(), 0xA2));
 }
 
+TEST_F(ListenWindowNetworkTest,
+       SenderAtTheLatestStartIsReceivedByARadioThatReportsTheHeader) {
+    Form(/*window_on=*/true);
+    // The member's radio sees a frame arriving from the end of its header
+    virtual_network_.SetActivityReportedFromHeaderEnd(true);
+    const uint32_t latest_ms = LatestStartMs();
+    const size_t frame_size = DataFrame(0).size();
+    ASSERT_GT(latest_ms + member_->hardware_manager->getTimeOnAir(
+                              static_cast<uint8_t>(frame_size)),
+              LatestGuardedCloseMs());
+    EXPECT_TRUE(InjectAt(latest_ms, 0xA4));
+    EXPECT_TRUE(InjectAt(GuardMs(), 0xA5));
+}
+
 TEST_F(ListenWindowNetworkTest, SenderAfterTheWindowIsMissed) {
     Form(/*window_on=*/true);
     EXPECT_FALSE(InjectAt(LatestGuardedCloseMs() + 30, 0xB1));
@@ -513,7 +528,8 @@ TEST_F(ListenWindowNetworkTest, RadioWithoutTheQueryListensToTheWholeSlot) {
 
 // --- Subslotted slots -------------------------------------------------------
 
-TEST_F(ListenWindowNetworkTest, DiscoverySlotIsListenedToAtEverySubslotStart) {
+TEST_F(ListenWindowNetworkTest,
+       DiscoverySlotIsListenedToThroughItsSubslotStarts) {
     Form(/*window_on=*/true);
     const uint16_t slot = FirstSlotOfType(*member_, SlotType::DISCOVERY_RX);
     const auto& config = LoRaMeshProtocolConfig(kMember);
@@ -537,26 +553,30 @@ TEST_F(ListenWindowNetworkTest, DiscoverySlotIsListenedToAtEverySubslotStart) {
     const uint32_t detect_ms = protocols::lora_mesh::ListenDetectTimeMs(
         kSpreadingFactor, member_->radio_config.getBandwidth(),
         member_->radio_config.getPreambleLength());
-    const uint32_t first_close_ms =
-        protocols::lora_mesh::ListenLatestStartMs(starts[0], false) +
-        GuardMs() + detect_ms + protocols::lora_mesh::kListenQueryMarginMs;
-    const uint32_t second_open_ms =
-        starts[1] - GuardMs() - protocols::lora_mesh::kListenQueryMarginMs;
-    ASSERT_LT(first_close_ms + 30, second_open_ms);
+    // The window of the first start ends after the second one opens, so
+    // the two are one window
+    const auto plan = protocols::lora_mesh::ListenPlan::Subslots(
+        SlotMs(), starts.data(), starts.size(), GuardMs(), 0, GuardMs(),
+        detect_ms);
+    ASSERT_EQ(plan.Count(), 1u);
+    EXPECT_EQ(plan.At(0).open_ms, 0u);
+    const uint32_t close_ms = plan.At(0).close_ms;
+    EXPECT_EQ(close_ms,
+              protocols::lora_mesh::ListenLatestStartMs(starts[1], true) +
+                  GuardMs() + detect_ms +
+                  protocols::lora_mesh::kListenQueryMarginMs);
+    ASSERT_LT(close_ms + 60, SlotMs());
 
     RunToSlot(slot, starts[0]);
     EXPECT_EQ(Radio(*member_), RadioState::kReceive);
-    // Between the windows the radio sleeps
-    const uint32_t gap_ms = (first_close_ms + second_open_ms) / 2;
-    RunToOffset(slot, gap_ms);
-    EXPECT_EQ(Radio(*member_), RadioState::kSleep) << "at " << gap_ms << " ms";
-    // One guard before the second start it listens again, for a joiner
-    // whose schedule is early
+    // One guard before the second start it listens, for a joiner whose
+    // schedule is early
     RunToOffset(slot, starts[1] - GuardMs() + 5);
     EXPECT_EQ(Radio(*member_), RadioState::kReceive);
     RunToOffset(slot, starts[1] + GuardMs());
     EXPECT_EQ(Radio(*member_), RadioState::kReceive);
-    RunToOffset(slot, SlotMs() - 30);
+    // After the header of a frame of the last subslot could be reported
+    RunToOffset(slot, close_ms + 40);
     EXPECT_EQ(Radio(*member_), RadioState::kSleep);
 }
 

@@ -28,16 +28,65 @@ constexpr float kBandwidthKhz = 125.0F;
 constexpr uint16_t kPreamble = 8;
 }  // namespace
 
-TEST(ListenPlanTest, DetectTimeIsThePreambleAndFiveSymbols) {
-    // Symbol time: 1.024 ms at SF7, 8.192 ms at SF10, 32.768 ms at SF12
-    EXPECT_EQ(ListenDetectTimeMs(7, kBandwidthKhz, kPreamble), 14u);
-    EXPECT_EQ(ListenDetectTimeMs(10, kBandwidthKhz, kPreamble), 107u);
-    EXPECT_EQ(ListenDetectTimeMs(12, kBandwidthKhz, kPreamble), 426u);
+TEST(ListenPlanTest, DetectTimeIsPreambleSyncWordHeaderAndReport) {
+    // 8 + 4.25 + 8 + 2 symbols. Symbol time: 1.024 ms at SF7, 8.192 ms at
+    // SF10, 32.768 ms at SF12
+    EXPECT_EQ(ListenDetectTimeMs(7, kBandwidthKhz, kPreamble), 23u);
+    EXPECT_EQ(ListenDetectTimeMs(10, kBandwidthKhz, kPreamble), 183u);
+    EXPECT_EQ(ListenDetectTimeMs(12, kBandwidthKhz, kPreamble), 730u);
     // A longer preamble takes longer to pass
-    EXPECT_EQ(ListenDetectTimeMs(10, kBandwidthKhz, 16), 173u);
+    EXPECT_EQ(ListenDetectTimeMs(10, kBandwidthKhz, 16), 248u);
     // Twice the bandwidth, half the time
-    EXPECT_EQ(ListenDetectTimeMs(10, 250.0F, kPreamble), 54u);
+    EXPECT_EQ(ListenDetectTimeMs(10, 250.0F, kPreamble), 92u);
+    // Below SF7 the sync word is two symbols longer: 24.25 x 0.512 ms
+    EXPECT_EQ(ListenDetectTimeMs(6, kBandwidthKhz, kPreamble), 13u);
     EXPECT_EQ(ListenDetectTimeMs(10, 0.0F, kPreamble), 0u);
+}
+
+TEST(ListenPlanTest, QueryComesAfterTheHeaderOfTheLatestFrame) {
+    const float bandwidths[] = {125.0F, 250.0F, 500.0F};
+    const uint16_t preambles[] = {6, 8, 16};
+    const uint32_t drifts[] = {0, 7, kGuardMs};
+    for (uint8_t sf = 6; sf <= 12; ++sf) {
+        for (const float bandwidth : bandwidths) {
+            for (const uint16_t preamble : preambles) {
+                // Preamble, sync word and the 8 symbols of the header
+                const double symbol_ms =
+                    static_cast<double>(1UL << sf) / bandwidth;
+                const double header_end_ms =
+                    (preamble + (sf < 7 ? 6.25 : 4.25) + 8.0) * symbol_ms;
+                const uint32_t detect =
+                    ListenDetectTimeMs(sf, bandwidth, preamble);
+                // The radio has at least one symbol to report the header
+                EXPECT_GE(static_cast<double>(detect),
+                          header_end_ms + symbol_ms)
+                    << "SF" << int(sf) << " " << bandwidth << " kHz";
+
+                for (const uint32_t drift : drifts) {
+                    // A slot long enough for a window at every setting
+                    const uint32_t slot_ms = 4000;
+                    const ListenPlan guarded =
+                        ListenPlan::Guarded(slot_ms, kGuardMs, drift, detect);
+                    ASSERT_EQ(guarded.Count(), 1u);
+                    EXPECT_GE(static_cast<double>(guarded.At(0).close_ms),
+                              ListenLatestStartMs(kGuardMs, false) + drift +
+                                  header_end_ms)
+                        << "SF" << int(sf) << " " << bandwidth << " kHz";
+
+                    const uint32_t starts[] = {50, 2000};
+                    const ListenPlan subslots = ListenPlan::Subslots(
+                        slot_ms, starts, 2, kGuardMs, drift, 0, detect);
+                    ASSERT_EQ(subslots.Count(), 2u);
+                    for (size_t i = 0; i < 2; ++i) {
+                        EXPECT_GE(static_cast<double>(subslots.At(i).close_ms),
+                                  ListenLatestStartMs(starts[i], i > 0) +
+                                      drift + header_end_ms)
+                            << "SF" << int(sf) << " subslot " << i;
+                    }
+                }
+            }
+        }
+    }
 }
 
 TEST(ListenPlanTest, GuardedWindowPerSpreadingFactor) {
@@ -48,7 +97,7 @@ TEST(ListenPlanTest, GuardedWindowPerSpreadingFactor) {
     };
 
     // Slot durations of a 51 byte packet with a 50 ms guard
-    const Case cases[] = {{7, 250, 169}, {10, 900, 262}, {12, 3300, 581}};
+    const Case cases[] = {{7, 250, 178}, {10, 900, 338}, {12, 3300, 885}};
     for (const auto& c : cases) {
         const ListenPlan plan = ListenPlan::Guarded(
             c.slot_ms, kGuardMs, 0,
@@ -139,7 +188,7 @@ TEST(ListenPlanTest, OneWindowPerSubslotStart) {
     EXPECT_EQ(plan.At(1).open_ms, 480 - kGuardMs - kListenQueryMarginMs);
     EXPECT_EQ(plan.At(1).close_ms, 480 + kSubslotStartJitterMs + kGuardMs +
                                        detect + kListenQueryMarginMs);
-    EXPECT_LT(plan.ListenTimeMs(), 900u * 2 / 3);
+    EXPECT_EQ(plan.ListenTimeMs(), 711u);
 }
 
 TEST(ListenPlanTest, WindowsThatTouchAreJoined) {

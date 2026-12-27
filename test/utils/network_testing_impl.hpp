@@ -432,6 +432,7 @@ class VirtualNetwork {
             msg.arrival_start = now + GetLinkDelay(source, dest_address);
             msg.delivery_time = msg.arrival_start + toa;
             msg.preamble_ms = preamble_ms;
+            msg.header_ms = HeaderTimeMs(src_config);
             msg.rssi = rssi;
             msg.snr = snr;
             arrivals.push_back(std::move(msg));
@@ -842,10 +843,31 @@ class VirtualNetwork {
     }
 
     /**
+     * @brief Duration of the explicit header of a frame (8 symbols)
+     */
+    static uint32_t HeaderTimeMs(const RadioConfig& config) {
+        const double symbol_ms =
+            static_cast<double>(1UL << config.getSpreadingFactor()) /
+            config.getBandwidth();
+        return static_cast<uint32_t>(std::ceil(8.0 * symbol_ms));
+    }
+
+    /**
+     * @brief Choose from when a radio sees a frame arriving
+     *
+     * @param from_header_end True: from the end of the header of the frame.
+     *        False: from the end of its preamble.
+     */
+    void SetActivityReportedFromHeaderEnd(bool from_header_end) {
+        activity_from_header_end_.store(from_header_end);
+    }
+
+    /**
      * @brief Whether a radio in receive mode sees a frame arriving now
      *
-     * A frame is seen from the end of its preamble until it is delivered,
-     * by a radio that was in receive mode before the preamble ended.
+     * A frame is seen from the end of its preamble, or of its header (see
+     * SetActivityReportedFromHeaderEnd), until it is delivered, by a radio
+     * that was in receive mode before the preamble ended.
      *
      * @param address Receiving node
      * @param listening_since Time the radio entered receive mode
@@ -862,11 +884,14 @@ class VirtualNetwork {
             return false;
         }
         for (const auto& frame : it->second) {
-            const uint32_t detected_at = frame.start + frame.preamble_ms;
+            const uint32_t preamble_end = frame.start + frame.preamble_ms;
+            const uint32_t reported_at =
+                preamble_end +
+                (activity_from_header_end_.load() ? frame.header_ms : 0);
             const bool on_air =
                 now < frame.end || (now == frame.end && !delivered_now);
-            if (detected_at <= now && on_air &&
-                listening_since <= detected_at) {
+            if (reported_at <= now && on_air &&
+                listening_since <= preamble_end) {
                 return true;
             }
         }
@@ -980,6 +1005,7 @@ class VirtualNetwork {
         uint32_t arrival_start = 0;  ///< transmission_start + link delay
         uint32_t delivery_time = 0;  ///< arrival_start + time_on_air
         uint32_t preamble_ms = 0;    ///< Duration of the preamble
+        uint32_t header_ms = 0;      ///< Duration of the header
         float rssi = 0.0f;
         float snr = 0.0f;
         /// Not a frame: the end of the transmission at its sender
@@ -995,6 +1021,7 @@ class VirtualNetwork {
         uint32_t start;
         uint32_t end;
         uint32_t preamble_ms = 0;  ///< Duration of the preamble
+        uint32_t header_ms = 0;    ///< Duration of the header
     };
 
     /// How long past its end an air interval is kept for overlap checks
@@ -1043,6 +1070,8 @@ class VirtualNetwork {
 
     uint32_t seed_ = kDefaultSeed;
     std::atomic<uint32_t> dropped_message_count_{0};
+    /// True: a radio sees a frame arriving from the end of its header
+    std::atomic<bool> activity_from_header_end_{false};
     std::map<uint32_t, uint32_t>
         dropped_by_dest_;  ///< Drops per destination (radio not receiving)
     mutable std::mutex dropped_by_dest_mutex_;
@@ -1168,7 +1197,7 @@ class VirtualNetwork {
             }
             arrivals_[msg.destination].push_back(
                 AirInterval{packet_id, source, msg.arrival_start,
-                            msg.delivery_time, msg.preamble_ms});
+                            msg.delivery_time, msg.preamble_ms, msg.header_ms});
             LOG_DEBUG(
                 "[%u ms] - Queued message from 0x%04X to 0x%04X for delivery "
                 "at %u ms (tx_start: %u, toa: %u)",
