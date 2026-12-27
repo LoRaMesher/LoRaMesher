@@ -2,7 +2,7 @@
 
 Written by `tools/coverage.py`. Do not edit by hand: run the script.
 
-**Model coverage: 27% of functions mirrored (276 of 1011), 1618 theorems**
+**Model coverage: 27% of functions mirrored (276 of 1040), 1618 theorems**
 
 ## What the numbers mean
 
@@ -45,11 +45,11 @@ format branch of 26 December 2026, in the C++ files that have at least one mirro
 |---|---|---|---|
 | Routing | Distance vector update, link quality, table slicing, route timeout of the earlier routing frame | Today's routing frame: the sequence of a destination, the refresh entries of 4 bytes, the feasibility rule that uses the sequence | +1201 -520 in 2 of 3 files |
 | Wire formats | Round trips and parsers of the wire version 1 frames, sync beacon fields of 14 bytes | The wire version 2 beacon bytes (`superframe_counter`, `manager_priority`, `nm_term`), the routing entry of 11 bytes, the refusal of another wire version | +1092 -267 in 17 of 27 files |
-| Slots and superframe | Slot table, one transmitter per slot, join admission, subslots, guard time, time on air | The position groups of the sync beacon, the open superframe of a manager without members, the listening of a member after missed sync beacons | +563 -274 in 6 of 7 files |
-| Protocol core (state machine, join, election) | Exits of the state machine, direct join, election timers of the earlier firmware, two networks that meet (study) | The partition heal order (two halves of one network fall back to one manager), the manager term in the beacon, the duty hold (a node that waits for duty cycle budget), the sponsored join under loss | +3733 -505 in 2 of 2 files |
+| Slots and superframe | Slot table, one transmitter per slot, join admission, subslots, guard time, time on air | The position groups of the sync beacon, the open superframe of a manager without members, the listening of a member after missed sync beacons, the listen windows inside a slot | +563 -274 in 6 of 7 files |
+| Protocol core (state machine, join, election) | Exits of the state machine, direct join, election timers of the earlier firmware, two networks that meet (study) | The partition heal order (two halves of one network fall back to one manager), the manager term in the beacon, the duty hold (a node that waits for duty cycle budget), the sponsored join under loss, the turns of the timing renewal requests | +3733 -505 in 2 of 2 files |
 | Reliability and queues | Delivery windows, retry, duplicate cache, forwarding decision | The message pool, the transmit path driven by interrupts | +294 -95 in 5 of 6 files |
 | Persistence, power, address | Snapshot codec, warm restart, deep sleep resume, address generator | The security record of a node with a key (boot number, term) | +115 -23 in 2 of 6 files |
-| Configuration | Validation of slot settings, cost study of the settings | The network presets, the settings of the mode with a network key, the task watchdog settings | +506 -218 in 2 of 2 files |
+| Configuration | Validation of slot settings, cost study of the settings | The network presets, the settings of the mode with a network key, the task watchdog settings, the listen window switch | +506 -218 in 2 of 2 files |
 | Security (frames with a network key) | See the next table | AES and CMAC themselves, unforgeability, secrecy, every probability, the wire version 2 beacon of 36 bytes, two or more managers in one execution | new since `6f8ef0a`, no mirror |
 | Tasks, radio driver, operating system layer | Nothing. Out of scope | All of it. The model has no tasks, no locks and no interrupts | not counted |
 
@@ -79,12 +79,12 @@ the design text gives for them are not Lean results.
 
 | Measure | Value |
 |---|---|
-| Function bodies found in scope | 1833 |
-| Trivial, not counted | 822 |
-| Non-trivial functions | 1011 |
-| 1. With a Lean mirror | 276 of 1011 (27 %) |
+| Function bodies found in scope | 1883 |
+| Trivial, not counted | 843 |
+| Non-trivial functions | 1040 |
+| 1. With a Lean mirror | 276 of 1040 (27 %) |
 | of which the tag itself says the mirror is partial or indirect | 29 |
-| 2. Mirrored and with at least one theorem | 234 of 276 mirrored (85 %), which is 23 % of all non-trivial functions |
+| 2. Mirrored and with at least one theorem | 234 of 276 mirrored (85 %), which is 22 % of all non-trivial functions |
 | 3. Protocol questions | 8 any size, 4 bounded, 1 examples, 1 not modelled |
 
 Also: 366 mirror tags on 296 Lean definitions, 1618 theorems and 1373 definitions in 131 Lean files.
@@ -116,17 +116,17 @@ and overloads are told apart by their order in the file.
 
 | Component (C++ side) | Non-trivial functions | Mirrored | Share | With a theorem | Trivial, skipped |
 |---|---|---|---|---|---|
-| Protocol core | 263 | 56 | 21 % | 52 | 123 |
+| Protocol core | 287 | 56 | 20 % | 52 | 125 |
 | Routing | 102 | 31 | 30 % | 14 | 36 |
-| Slots and superframe | 95 | 33 | 35 % | 26 | 41 |
+| Slots and superframe | 97 | 33 | 34 % | 26 | 42 |
 | Reliability and queues | 89 | 26 | 29 % | 23 | 19 |
 | Wire formats | 165 | 85 | 52 % | 80 | 199 |
 | Persistence, power, address | 55 | 35 | 64 % | 30 | 28 |
-| Configuration | 41 | 4 | 10 % | 3 | 156 |
-| Security (frames with a network key) | 141 | 0 | 0 % | 0 | 121 |
+| Configuration | 42 | 4 | 10 % | 3 | 160 |
+| Security (frames with a network key) | 143 | 0 | 0 % | 0 | 123 |
 | Time and air time helpers | 8 | 4 | 50 % | 4 | 0 |
-| Other protocol code and public API | 52 | 2 | 4 % | 2 | 99 |
-| **Total** | 1011 | 276 | 27 % | 234 | 822 |
+| Other protocol code and public API | 52 | 2 | 4 % | 2 | 111 |
+| **Total** | 1040 | 276 | 27 % | 234 | 843 |
 
 ## Protocol questions
 
@@ -193,7 +193,7 @@ to tens.
 
 | Function | Lines | Component |
 |---|---|---|
-| `src/protocols/lora_mesh_protocol.cpp::LoRaMeshProtocol::ProcessSlotMessages` | about 200 | Protocol core |
+| `src/protocols/lora_mesh_protocol.cpp::LoRaMeshProtocol::ProcessSlotMessages` | about 220 | Protocol core |
 | `src/protocols/lora_mesh/routing/distance_vector_routing_table.cpp::DistanceVectorRoutingTable::ApplyAdvertisedEntry` | about 140 | Routing |
 | `src/security/security_engine.cpp::SecurityEngine::OpenFinalJoinResponse` | about 140 | Security (frames with a network key) |
 | `src/protocols/lora_mesh_protocol.cpp::LoRaMeshProtocol::Configure` | about 130 | Protocol core |
@@ -201,12 +201,13 @@ to tens.
 | `src/protocols/lora_mesh/routing/distance_vector_routing_table.cpp::DistanceVectorRoutingTable::FillNextBroadcastFrame` | about 110 | Routing |
 | `src/protocols/lora_mesh/services/slot_plan.cpp::ComputeSlotPlan` | about 110 | Protocol core |
 | `src/protocols/lora_mesh_protocol.cpp::LoRaMeshProtocol::Init` | about 110 | Protocol core |
+| `src/protocols/lora_mesh_protocol.cpp::LoRaMeshProtocol::SleepThroughSleepRun` | about 110 | Protocol core |
+| `src/protocols/lora_mesh_protocol.cpp::LoRaMeshProtocol::Start` | about 110 | Protocol core |
 | `src/security/security_engine.cpp::SecurityEngine::Open` | about 110 | Security (frames with a network key) |
 | `src/security/security_engine.cpp::SecurityEngine::Seal` | about 110 | Security (frames with a network key) |
 | `src/protocols/lora_mesh/services/network_service.cpp::NetworkService::ForwardJoinResponseToSponsoredNode` | about 100 | Protocol core |
 | `src/protocols/lora_mesh/services/superframe_service.cpp::SuperframeService::UpdateTaskFunction` | about 100 | Slots and superframe |
-| `src/protocols/lora_mesh_protocol.cpp::LoRaMeshProtocol::Start` | about 100 | Protocol core |
-| `src/protocols/lora_mesh_protocol.cpp::LoRaMeshProtocol::SleepThroughSleepRun` | about 90 | Protocol core |
+| `src/protocols/lora_mesh_protocol.cpp::LoRaMeshProtocol::ArmListenWindow` | about 90 | Protocol core |
 | `src/types/configurations/network_preset.cpp::NetworkPresetConfig::Validate` | about 90 | Configuration |
 | `src/protocols/lora_mesh/routing/distance_vector_routing_table.cpp::DistanceVectorRoutingTable::FillSliceLocked` | about 80 | Routing |
 | `src/protocols/lora_mesh/services/network_service.cpp::NetworkService::ApplyResumeSnapshot` | about 80 | Protocol core |
@@ -217,36 +218,36 @@ to tens.
 | `src/security/security_engine.cpp::SecurityEngine::Restore` | about 80 | Security (frames with a network key) |
 | `src/protocols/lora_mesh/services/network_service.cpp::NetworkService::ForwardJoinRequest` | about 70 | Protocol core |
 | `src/protocols/lora_mesh/services/network_service.cpp::NetworkService::MakeReliableMessagingHost` | about 70 | Protocol core |
-| `src/protocols/lora_mesh/services/network_service.cpp::NetworkService::NextNetworkDepth` | about 70 | Protocol core |
 
 ## Per source file
 
 | File | Non-trivial functions | Mirrored | Share | With a theorem | Trivial, skipped |
 |---|---|---|---|---|---|
-| `src/protocols/lora_mesh/services/network_service.cpp` | 149 | 45 | 30 % | 41 | 47 |
-| `src/protocols/lora_mesh_protocol.cpp` | 84 | 11 | 13 % | 11 | 32 |
+| `src/protocols/lora_mesh/services/network_service.cpp` | 150 | 45 | 30 % | 41 | 47 |
+| `src/protocols/lora_mesh_protocol.cpp` | 97 | 11 | 11 % | 11 | 32 |
 | `src/protocols/lora_mesh/routing/distance_vector_routing_table.cpp` | 70 | 14 | 20 % | 8 | 12 |
 | `src/security/security_engine.cpp` | 43 | 0 | 0 % | 0 | 6 |
 | `src/protocols/lora_mesh/services/reliable_messaging.cpp` | 37 | 5 | 14 % | 5 | 8 |
-| `src/protocols/lora_mesh/services/superframe_service.cpp` | 33 | 16 | 48 % | 11 | 7 |
+| `src/protocols/lora_mesh/services/superframe_service.cpp` | 35 | 16 | 46 % | 11 | 7 |
 | `src/types/storage/resume_snapshot_codec.cpp` | 26 | 17 | 65 % | 17 | 6 |
-| `src/loramesher.cpp` | 25 | 2 | 8 % | 2 | 32 |
+| `src/loramesher.cpp` | 25 | 2 | 8 % | 2 | 33 |
 | `src/protocols/lora_mesh/services/slot_scheduler.cpp` | 23 | 6 | 26 % | 6 | 5 |
 | `src/types/protocols/lora_mesh/network_node_route.cpp` | 21 | 12 | 57 % | 3 | 12 |
-| `src/security/timing_bound.hpp` | 16 | 0 | 0 % | 0 | 1 |
+| `src/security/timing_bound.hpp` | 18 | 0 | 0 % | 0 | 1 |
 | `src/protocols/lora_mesh/services/message_queue_service.cpp` | 15 | 2 | 13 % | 2 | 3 |
 | `src/protocols/reliability/reliable_delivery.cpp` | 15 | 5 | 33 % | 4 | 1 |
 | `src/types/protocols/lora_mesh/superframe.cpp` | 14 | 4 | 29 % | 3 | 2 |
 | `src/utils/byte_operations.h` | 14 | 8 | 57 % | 8 | 6 |
 | `src/types/configurations/network_preset.cpp` | 12 | 0 | 0 % | 0 | 2 |
-| `src/types/configurations/protocol_configuration.hpp` | 12 | 3 | 25 % | 2 | 92 |
+| `src/types/configurations/protocol_configuration.hpp` | 12 | 3 | 25 % | 2 | 96 |
 | `src/security/frame_tag.cpp` | 11 | 0 | 0 % | 0 | 3 |
 | `src/types/messages/base_message.cpp` | 11 | 4 | 36 % | 4 | 13 |
+| `src/protocols/lora_mesh/services/listen_window.hpp` | 10 | 0 | 0 % | 0 | 2 |
 | `src/protocols/lora_mesh/services/message_cache.hpp` | 10 | 7 | 70 % | 6 | 4 |
 | `src/protocols/lora_mesh/services/slot_plan.cpp` | 10 | 0 | 0 % | 0 | 0 |
 | `src/types/messages/loramesher/data_message.cpp` | 10 | 5 | 50 % | 5 | 12 |
 | `src/types/messages/message_type.hpp` | 10 | 1 | 10 % | 1 | 0 |
-| `src/security/security_engine.hpp` | 9 | 0 | 0 % | 0 | 66 |
+| `src/security/security_engine.hpp` | 9 | 0 | 0 % | 0 | 68 |
 | `src/security/time_gate.cpp` | 9 | 0 | 0 % | 0 | 0 |
 | `src/types/messages/loramesher/broadcast_message.cpp` | 9 | 5 | 56 % | 5 | 2 |
 | `src/types/messages/loramesher/routing_table_message.cpp` | 9 | 6 | 67 % | 5 | 11 |
@@ -329,10 +330,11 @@ to tens.
 | `src/types/configurations/duty_cycle_config.hpp` | 1 | 0 | 0 % | 0 | 0 |
 | `src/types/configurations/pin_configuration.hpp` | 1 | 0 | 0 % | 0 | 10 |
 | `src/types/configurations/radio_configuration.hpp` | 1 | 0 | 0 % | 0 | 12 |
+| `src/types/configurations/task_watchdog_config.hpp` | 1 | 0 | 0 % | 0 | 0 |
 | `src/types/messages/loramesher/broadcast_message.hpp` | 1 | 0 | 0 % | 0 | 5 |
 | `src/types/protocols/lora_mesh/slot_allocation.hpp` | 1 | 0 | 0 % | 0 | 1 |
 | `src/types/protocols/lora_mesh/superframe.hpp` | 1 | 0 | 0 % | 0 | 2 |
-| `src/types/radio/radio.hpp` | 1 | 0 | 0 % | 0 | 14 |
+| `src/types/radio/radio.hpp` | 1 | 0 | 0 % | 0 | 19 |
 
 21 more files in scope have only trivial functions or none.
 

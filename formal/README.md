@@ -9,12 +9,12 @@ checked by the Lean kernel.
 ## Coverage
 
 <!-- coverage:begin (written by tools/coverage.py, do not edit by hand) -->
-**Model coverage: 27% of functions mirrored (276 of 1011), 1618 theorems**
+**Model coverage: 27% of functions mirrored (276 of 1040), 1618 theorems**
 
 | Measure | Value |
 |---|---|
-| Non-trivial C++ functions that have a Lean mirror | 276 of 1011 (27 %) |
-| Mirrored functions with at least one theorem about their mirror | 234 of 276 (85 % of the mirrored, 23 % of all) |
+| Non-trivial C++ functions that have a Lean mirror | 276 of 1040 (27 %) |
+| Mirrored functions with at least one theorem about their mirror | 234 of 276 (85 % of the mirrored, 22 % of all) |
 | Protocol questions of the checklist (14) | 8 any size, 4 bounded, 1 examples, 1 not modelled |
 | Theorems in the model | 1618 in 131 files |
 

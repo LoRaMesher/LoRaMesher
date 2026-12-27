@@ -38,15 +38,15 @@
   "non_trivial": "not a constructor, destructor, operator or test hook, and the body has a branch, an operator or more than one statement"
  },
  "totals": {
-  "function_bodies": 1833,
-  "trivial": 822,
-  "non_trivial": 1011,
+  "function_bodies": 1883,
+  "trivial": 843,
+  "non_trivial": 1040,
   "mirrored": 276,
   "mirrored_percent": 27,
   "mirrored_only_in_part": 29,
   "mirrored_with_theorem": 234,
   "mirrored_with_theorem_percent_of_mirrored": 85,
-  "mirrored_with_theorem_percent_of_all": 23,
+  "mirrored_with_theorem_percent_of_all": 22,
   "trivial_functions_with_a_mirror": 10,
   "mirror_tags": 366,
   "tagged_definitions": 296,
@@ -208,10 +208,10 @@
  },
  "components": {
   "Protocol core": {
-   "functions": 263,
+   "functions": 287,
    "mirrored": 56,
    "with_theorem": 52,
-   "trivial": 123
+   "trivial": 125
   },
   "Routing": {
    "functions": 102,
@@ -220,10 +220,10 @@
    "trivial": 36
   },
   "Slots and superframe": {
-   "functions": 95,
+   "functions": 97,
    "mirrored": 33,
    "with_theorem": 26,
-   "trivial": 41
+   "trivial": 42
   },
   "Reliability and queues": {
    "functions": 89,
@@ -244,16 +244,16 @@
    "trivial": 28
   },
   "Configuration": {
-   "functions": 41,
+   "functions": 42,
    "mirrored": 4,
    "with_theorem": 3,
-   "trivial": 156
+   "trivial": 160
   },
   "Security (frames with a network key)": {
-   "functions": 141,
+   "functions": 143,
    "mirrored": 0,
    "with_theorem": 0,
-   "trivial": 121
+   "trivial": 123
   },
   "Time and air time helpers": {
    "functions": 8,
@@ -265,7 +265,7 @@
    "functions": 52,
    "mirrored": 2,
    "with_theorem": 2,
-   "trivial": 99
+   "trivial": 111
   }
  },
  "files": {
@@ -273,7 +273,7 @@
    "functions": 25,
    "mirrored": 2,
    "with_theorem": 2,
-   "trivial": 32
+   "trivial": 33
   },
   "src/protocols/lora_mesh/interfaces/i_message_queue_service.hpp": {
    "functions": 0,
@@ -311,6 +311,12 @@
    "with_theorem": 0,
    "trivial": 1
   },
+  "src/protocols/lora_mesh/services/listen_window.hpp": {
+   "functions": 10,
+   "mirrored": 0,
+   "with_theorem": 0,
+   "trivial": 2
+  },
   "src/protocols/lora_mesh/services/manager_rank.hpp": {
    "functions": 2,
    "mirrored": 0,
@@ -330,7 +336,7 @@
    "trivial": 3
   },
   "src/protocols/lora_mesh/services/network_service.cpp": {
-   "functions": 149,
+   "functions": 150,
    "mirrored": 45,
    "with_theorem": 41,
    "trivial": 47
@@ -378,7 +384,7 @@
    "trivial": 0
   },
   "src/protocols/lora_mesh/services/superframe_service.cpp": {
-   "functions": 33,
+   "functions": 35,
    "mirrored": 16,
    "with_theorem": 11,
    "trivial": 7
@@ -387,7 +393,7 @@
    "functions": 0,
    "mirrored": 0,
    "with_theorem": 0,
-   "trivial": 16
+   "trivial": 17
   },
   "src/protocols/lora_mesh/services/sync_beacon_position.cpp": {
    "functions": 7,
@@ -408,7 +414,7 @@
    "trivial": 1
   },
   "src/protocols/lora_mesh_protocol.cpp": {
-   "functions": 84,
+   "functions": 97,
    "mirrored": 11,
    "with_theorem": 11,
    "trivial": 32
@@ -549,7 +555,7 @@
    "functions": 9,
    "mirrored": 0,
    "with_theorem": 0,
-   "trivial": 66
+   "trivial": 68
   },
   "src/security/security_store.cpp": {
    "functions": 5,
@@ -594,7 +600,7 @@
    "trivial": 16
   },
   "src/security/timing_bound.hpp": {
-   "functions": 16,
+   "functions": 18,
    "mirrored": 0,
    "with_theorem": 0,
    "trivial": 1
@@ -651,7 +657,7 @@
    "functions": 12,
    "mirrored": 3,
    "with_theorem": 2,
-   "trivial": 92
+   "trivial": 96
   },
   "src/types/configurations/radio_configuration.cpp": {
    "functions": 6,
@@ -671,6 +677,12 @@
    "with_theorem": 0,
    "trivial": 1
   },
+  "src/types/configurations/task_watchdog_config.hpp": {
+   "functions": 1,
+   "mirrored": 0,
+   "with_theorem": 0,
+   "trivial": 0
+  },
   "src/types/error_codes/loramesher_error_codes.hpp": {
    "functions": 0,
    "mirrored": 0,
@@ -687,7 +699,7 @@
    "functions": 0,
    "mirrored": 0,
    "with_theorem": 0,
-   "trivial": 13
+   "trivial": 19
   },
   "src/types/messages/base_header.cpp": {
    "functions": 4,
@@ -957,7 +969,7 @@
    "functions": 1,
    "mirrored": 0,
    "with_theorem": 0,
-   "trivial": 14
+   "trivial": 19
   },
   "src/types/radio/radio_event.hpp": {
    "functions": 4,
@@ -1189,7 +1201,7 @@
  "largest_unmirrored": [
   {
    "id": "src/protocols/lora_mesh_protocol.cpp::LoRaMeshProtocol::ProcessSlotMessages",
-   "lines_about": 200,
+   "lines_about": 220,
    "component": "Protocol core"
   },
   {
@@ -1228,6 +1240,16 @@
    "component": "Protocol core"
   },
   {
+   "id": "src/protocols/lora_mesh_protocol.cpp::LoRaMeshProtocol::SleepThroughSleepRun",
+   "lines_about": 110,
+   "component": "Protocol core"
+  },
+  {
+   "id": "src/protocols/lora_mesh_protocol.cpp::LoRaMeshProtocol::Start",
+   "lines_about": 110,
+   "component": "Protocol core"
+  },
+  {
    "id": "src/security/security_engine.cpp::SecurityEngine::Open",
    "lines_about": 110,
    "component": "Security (frames with a network key)"
@@ -1248,12 +1270,7 @@
    "component": "Slots and superframe"
   },
   {
-   "id": "src/protocols/lora_mesh_protocol.cpp::LoRaMeshProtocol::Start",
-   "lines_about": 100,
-   "component": "Protocol core"
-  },
-  {
-   "id": "src/protocols/lora_mesh_protocol.cpp::LoRaMeshProtocol::SleepThroughSleepRun",
+   "id": "src/protocols/lora_mesh_protocol.cpp::LoRaMeshProtocol::ArmListenWindow",
    "lines_about": 90,
    "component": "Protocol core"
   },
@@ -1323,7 +1340,17 @@
    "component": "Reliability and queues"
   },
   {
+   "id": "src/protocols/lora_mesh/services/superframe_service.cpp::SuperframeService::StartSuperframe",
+   "lines_about": 70,
+   "component": "Slots and superframe"
+  },
+  {
    "id": "src/protocols/lora_mesh_protocol.cpp::LoRaMeshProtocol::GetNextSilentWindow",
+   "lines_about": 70,
+   "component": "Protocol core"
+  },
+  {
+   "id": "src/protocols/lora_mesh_protocol.cpp::LoRaMeshProtocol::OnSlotTransition",
    "lines_about": 70,
    "component": "Protocol core"
   },
@@ -1358,12 +1385,12 @@
    "component": "Protocol core"
   },
   {
-   "id": "src/protocols/lora_mesh/services/superframe_service.cpp::SuperframeService::StartSuperframe",
+   "id": "src/protocols/lora_mesh_protocol.cpp::LoRaMeshProtocol::AdvanceListenPlan",
    "lines_about": 60,
-   "component": "Slots and superframe"
+   "component": "Protocol core"
   },
   {
-   "id": "src/protocols/lora_mesh_protocol.cpp::LoRaMeshProtocol::OnSlotTransition",
+   "id": "src/protocols/lora_mesh_protocol.cpp::LoRaMeshProtocol::ProcessRadioEvents",
    "lines_about": 60,
    "component": "Protocol core"
   },
@@ -1371,21 +1398,6 @@
    "id": "src/protocols/lora_mesh_protocol.cpp::LoRaMeshProtocol::SendOrKeepQueued",
    "lines_about": 60,
    "component": "Protocol core"
-  },
-  {
-   "id": "src/protocols/protocol_manager.cpp::ProtocolManager::CreateProtocolWithConfig",
-   "lines_about": 60,
-   "component": "Other protocol code and public API"
-  },
-  {
-   "id": "src/security/security_engine.cpp::SecurityEngine::ManagerSuperframeStart",
-   "lines_about": 60,
-   "component": "Security (frames with a network key)"
-  },
-  {
-   "id": "src/types/configurations/network_preset.cpp::NetworkPresetConfig::Estimate",
-   "lines_about": 60,
-   "component": "Configuration"
   }
  ],
  "functions": [
@@ -2081,6 +2093,66 @@
    "theorems": []
   },
   {
+   "id": "src/protocols/lora_mesh/services/listen_window.hpp::ListenDetectTimeMs",
+   "component": "Protocol core",
+   "mirrors": [],
+   "theorems": []
+  },
+  {
+   "id": "src/protocols/lora_mesh/services/listen_window.hpp::ListenDriftAllowanceMs",
+   "component": "Protocol core",
+   "mirrors": [],
+   "theorems": []
+  },
+  {
+   "id": "src/protocols/lora_mesh/services/listen_window.hpp::ListenLatestStartMs",
+   "component": "Protocol core",
+   "mirrors": [],
+   "theorems": []
+  },
+  {
+   "id": "src/protocols/lora_mesh/services/listen_window.hpp::ListenPlan::Guarded",
+   "component": "Protocol core",
+   "mirrors": [],
+   "theorems": []
+  },
+  {
+   "id": "src/protocols/lora_mesh/services/listen_window.hpp::ListenPlan::Subslots",
+   "component": "Protocol core",
+   "mirrors": [],
+   "theorems": []
+  },
+  {
+   "id": "src/protocols/lora_mesh/services/listen_window.hpp::ListenPlan::IsWholeSlot",
+   "component": "Protocol core",
+   "mirrors": [],
+   "theorems": []
+  },
+  {
+   "id": "src/protocols/lora_mesh/services/listen_window.hpp::ListenPlan::ListenTimeMs",
+   "component": "Protocol core",
+   "mirrors": [],
+   "theorems": []
+  },
+  {
+   "id": "src/protocols/lora_mesh/services/listen_window.hpp::ListenPlan::StepAt",
+   "component": "Protocol core",
+   "mirrors": [],
+   "theorems": []
+  },
+  {
+   "id": "src/protocols/lora_mesh/services/listen_window.hpp::ListenPlan::Add",
+   "component": "Protocol core",
+   "mirrors": [],
+   "theorems": []
+  },
+  {
+   "id": "src/protocols/lora_mesh/services/listen_window.hpp::ListenPlan::Finish",
+   "component": "Protocol core",
+   "mirrors": [],
+   "theorems": []
+  },
+  {
    "id": "src/protocols/lora_mesh/services/manager_rank.hpp::IsNewerManagerTerm",
    "component": "Protocol core",
    "mirrors": [],
@@ -2602,6 +2674,12 @@
   },
   {
    "id": "src/protocols/lora_mesh/services/network_service.cpp::NetworkService::ReceivedSyncBeaconWithin",
+   "component": "Protocol core",
+   "mirrors": [],
+   "theorems": []
+  },
+  {
+   "id": "src/protocols/lora_mesh/services/network_service.cpp::NetworkService::GetConfirmedScheduleAgeMs",
    "component": "Protocol core",
    "mirrors": [],
    "theorems": []
@@ -4416,6 +4494,18 @@
    ]
   },
   {
+   "id": "src/protocols/lora_mesh/services/superframe_service.cpp::SuperframeService::GetTimeSinceLastSlotMs",
+   "component": "Slots and superframe",
+   "mirrors": [],
+   "theorems": []
+  },
+  {
+   "id": "src/protocols/lora_mesh/services/superframe_service.cpp::SuperframeService::WakeUpdateTask",
+   "component": "Slots and superframe",
+   "mirrors": [],
+   "theorems": []
+  },
+  {
    "id": "src/protocols/lora_mesh/services/superframe_service.cpp::SuperframeService::NotifyUpdateTask",
    "component": "Slots and superframe",
    "mirrors": [],
@@ -4878,6 +4968,36 @@
    ]
   },
   {
+   "id": "src/protocols/lora_mesh_protocol.cpp::LoRaMeshProtocol::GetRequiredWatchdogTimeoutMs",
+   "component": "Protocol core",
+   "mirrors": [],
+   "theorems": []
+  },
+  {
+   "id": "src/protocols/lora_mesh_protocol.cpp::LoRaMeshProtocol::SetTaskWatchdogActive",
+   "component": "Protocol core",
+   "mirrors": [],
+   "theorems": []
+  },
+  {
+   "id": "src/protocols/lora_mesh_protocol.cpp::LoRaMeshProtocol::StartTaskWatchdog",
+   "component": "Protocol core",
+   "mirrors": [],
+   "theorems": []
+  },
+  {
+   "id": "src/protocols/lora_mesh_protocol.cpp::LoRaMeshProtocol::RefreshTaskWatchdog",
+   "component": "Protocol core",
+   "mirrors": [],
+   "theorems": []
+  },
+  {
+   "id": "src/protocols/lora_mesh_protocol.cpp::LoRaMeshProtocol::GetTaskHealth",
+   "component": "Protocol core",
+   "mirrors": [],
+   "theorems": []
+  },
+  {
    "id": "src/protocols/lora_mesh_protocol.cpp::LoRaMeshProtocol::RequestNodeRoleChange",
    "component": "Protocol core",
    "mirrors": [],
@@ -5004,6 +5124,54 @@
   },
   {
    "id": "src/protocols/lora_mesh_protocol.cpp::LoRaMeshProtocol::ProcessSlotMessages",
+   "component": "Protocol core",
+   "mirrors": [],
+   "theorems": []
+  },
+  {
+   "id": "src/protocols/lora_mesh_protocol.cpp::LoRaMeshProtocol::StartsAfterListenWindow",
+   "component": "Protocol core",
+   "mirrors": [],
+   "theorems": []
+  },
+  {
+   "id": "src/protocols/lora_mesh_protocol.cpp::LoRaMeshProtocol::SyncBeaconLayoutFrameSize",
+   "component": "Protocol core",
+   "mirrors": [],
+   "theorems": []
+  },
+  {
+   "id": "src/protocols/lora_mesh_protocol.cpp::LoRaMeshProtocol::BuildSubslotListenPlan",
+   "component": "Protocol core",
+   "mirrors": [],
+   "theorems": []
+  },
+  {
+   "id": "src/protocols/lora_mesh_protocol.cpp::LoRaMeshProtocol::ArmListenWindow",
+   "component": "Protocol core",
+   "mirrors": [],
+   "theorems": []
+  },
+  {
+   "id": "src/protocols/lora_mesh_protocol.cpp::LoRaMeshProtocol::DisarmListenWindow",
+   "component": "Protocol core",
+   "mirrors": [],
+   "theorems": []
+  },
+  {
+   "id": "src/protocols/lora_mesh_protocol.cpp::LoRaMeshProtocol::TimeUntilListenStep",
+   "component": "Protocol core",
+   "mirrors": [],
+   "theorems": []
+  },
+  {
+   "id": "src/protocols/lora_mesh_protocol.cpp::LoRaMeshProtocol::ServiceListenWindow",
+   "component": "Protocol core",
+   "mirrors": [],
+   "theorems": []
+  },
+  {
+   "id": "src/protocols/lora_mesh_protocol.cpp::LoRaMeshProtocol::AdvanceListenPlan",
    "component": "Protocol core",
    "mirrors": [],
    "theorems": []
@@ -6208,6 +6376,18 @@
    "theorems": []
   },
   {
+   "id": "src/security/timing_bound.hpp::RenewalRepeatRound",
+   "component": "Security (frames with a network key)",
+   "mirrors": [],
+   "theorems": []
+  },
+  {
+   "id": "src/security/timing_bound.hpp::TimingRenewalTurn",
+   "component": "Security (frames with a network key)",
+   "mirrors": [],
+   "theorems": []
+  },
+  {
    "id": "src/security/timing_bound.hpp::TimingInBudget",
    "component": "Security (frames with a network key)",
    "mirrors": [],
@@ -6530,6 +6710,12 @@
   },
   {
    "id": "src/types/configurations/slot_config.hpp::DataSlotControlIndex",
+   "component": "Configuration",
+   "mirrors": [],
+   "theorems": []
+  },
+  {
+   "id": "src/types/configurations/task_watchdog_config.hpp::TaskWatchdogConfig::RequiredTimeoutMs",
    "component": "Configuration",
    "mirrors": [],
    "theorems": []
