@@ -54,6 +54,7 @@ class MockRadio : public IRadio {
                 (override));
     MOCK_METHOD(Result, setState, (RadioState state), (override));
     MOCK_METHOD(RadioState, getState, (), (override));
+    MOCK_METHOD(ReceiveActivity, getReceiveActivity, (), (override));
     MOCK_METHOD(Result, ClearActionReceive, (), (override));
 
     // Transmission that returns while the frame is in the air

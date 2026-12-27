@@ -377,6 +377,29 @@ class IHardwareManager {
     }
 
     /**
+     * @brief Whether a frame is arriving while the radio is in receive mode
+     *
+     * Non-pure to keep test mocks minimal: a hardware manager that cannot
+     * tell reports kUnsupported.
+     *
+     * @return radio::ReceiveActivity kFrame from the preamble of a frame
+     *         until the frame was read, kIdle otherwise
+     */
+    virtual radio::ReceiveActivity GetReceiveActivity() {
+        return radio::ReceiveActivity::kUnsupported;
+    }
+
+    /**
+     * @brief Get the configured LoRa preamble length in symbols
+     *
+     * Non-pure to keep test mocks minimal: returns the LoRa default when not
+     * overridden.
+     *
+     * @return uint16_t Preamble length in symbols
+     */
+    virtual uint16_t getPreambleLength() const { return 8; }
+
+    /**
      * @brief Latency of a frame between two nodes that is safe to take off
      * a receive tick
      *

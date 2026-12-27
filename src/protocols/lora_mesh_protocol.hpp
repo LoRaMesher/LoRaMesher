@@ -14,6 +14,7 @@
 
 #include "config/task_config.hpp"
 #include "hardware/hardware_manager.hpp"
+#include "lora_mesh/services/listen_window.hpp"
 #include "lora_mesh/services/message_queue_service.hpp"
 #include "lora_mesh/services/network_service.hpp"
 #include "lora_mesh/services/subslot_scheduler.hpp"
@@ -24,6 +25,7 @@
 #include "security/security_events.hpp"
 #include "types/application/application_types.hpp"
 #include "types/configurations/protocol_configuration.hpp"
+#include "types/messages/loramesher/sync_beacon_header.hpp"
 #include "types/protocols/protocol.hpp"
 #include "types/radio/message_pool.hpp"
 #include "utils/compat/span.hpp"
@@ -898,9 +900,11 @@ class LoRaMeshProtocol : public Protocol {
      * @brief Process messages for current slot type
      * 
      * @param slot_type Type of current slot
+     * @param slot Number of the current slot
      */
     void ProcessSlotMessages(
-        types::protocols::lora_mesh::SlotAllocation::SlotType slot_type);
+        types::protocols::lora_mesh::SlotAllocation::SlotType slot_type,
+        uint16_t slot);
 
     /**
      * @brief Drain all remaining events from the radio event queue
@@ -1149,6 +1153,44 @@ class LoRaMeshProtocol : public Protocol {
     /// diverge across superframes instead of colliding every frame.
     uint16_t ComputeSubslotIdentifier(const lora_mesh::SubslotConfig& config);
 
+    /// True if a transmission that starts now is too late for the listen
+    /// windows of its receivers.
+    /// @param nominal_start_ms  Offset in the slot the sender aims for
+    /// @param waited_for_start  The sender slept until that offset
+    bool StartsAfterListenWindow(uint32_t nominal_start_ms,
+                                 bool waited_for_start) const;
+
+    /// Size on the air of a sync beacon, the frame a sync slot is laid out
+    /// for.
+    uint8_t SyncBeaconLayoutFrameSize() const;
+
+    /// Sets up the listen windows of the listening slot the radio has just
+    /// entered. Without windows the radio stays in receive for the slot.
+    void ArmListenWindow(
+        types::protocols::lora_mesh::SlotAllocation::SlotType slot_type,
+        uint16_t slot);
+
+    /// Listen plan of a slot whose senders start at subslot starts.
+    /// @param side_ms  Extra time on both sides of every start
+    lora_mesh::ListenPlan BuildSubslotListenPlan(
+        const lora_mesh::SubslotConfig& config, uint8_t layout_frame_size,
+        uint32_t drift_ms, uint32_t side_ms, uint32_t detect_ms) const;
+
+    /// Runs the step of the listen plan that is due, if any.
+    void ServiceListenWindow();
+
+    /// Puts the radio where the listen plan has it now and sets the time of
+    /// the next step. At the close of a window the radio is asked for an
+    /// arriving frame and stays in receive for it.
+    void AdvanceListenPlan();
+
+    /// Ends the listen plan of the current slot. The radio listens for the
+    /// rest of the slot.
+    void DisarmListenWindow();
+
+    /// Time until the next step of the listen plan, UINT32_MAX without one.
+    uint32_t TimeUntilListenStep() const;
+
     // Services
     std::shared_ptr<lora_mesh::MessageQueueService> message_queue_service_;
     std::shared_ptr<lora_mesh::SuperframeService> superframe_service_;
@@ -1231,6 +1273,29 @@ class LoRaMeshProtocol : public Protocol {
     bool other_kind_event_raised_ = false;
     /// Data TX slots left unused, see GetDataSlotsHeldBack()
     std::atomic<uint32_t> data_slots_held_back_{0};
+
+    // Listen windows of the current slot
+    lora_mesh::ListenPlan listen_plan_;
+    bool listen_armed_ = false;  ///< listen_plan_ drives the radio
+    uint16_t listen_slot_ = 0;   ///< Slot listen_plan_ belongs to
+    bool listen_radio_on_ =
+        false;  ///< The radio is in receive for a window of the plan
+    bool listen_hold_ =
+        false;  ///< A frame was arriving at a window close; stay for it
+    bool listen_tx_pending_ =
+        false;  ///< Own transmission started, its event not yet handled
+    bool listen_step_set_ = false;  ///< listen_step_ms_ is valid
+    uint32_t listen_step_ms_ = 0;   ///< Tick time of the plan's next step
+    /// Cleared when the radio answered that it cannot report arriving frames
+    bool radio_reports_activity_ = true;
+    /// Size on the air of the sync beacon this node last forwarded, 0
+    /// before the first one
+    uint8_t sync_beacon_frame_size_ = 0;
+    /// Largest clock error of the light sleeps since the schedule was last
+    /// confirmed, in ms
+    uint32_t listen_sleep_error_ms_ = 0;
+    uint32_t listen_sleep_end_ms_ =
+        0;  ///< Tick time the last light sleep ended
 
     // Runtime role change — written by application threads, read on the
     // protocol task when draining ROLE_CHANGE_REQUEST notifications.

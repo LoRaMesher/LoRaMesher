@@ -61,9 +61,11 @@ class AuthenticatedModeNetworkTests : public LoRaMeshTestFixture {
         stores_[address] = store;
         TestNode& node =
             CreateNode(name, address, role, PinConfig(), RadioConfig(),
-                       [key, store](LoRaMeshProtocolConfig& config) {
+                       [key, store, listen_windows = listen_windows_](
+                           LoRaMeshProtocolConfig& config) {
                            config.setNetworkKey(key);
                            config.setSecurityStore(store);
+                           config.setShortListenWindow(listen_windows);
                        });
         WatchEvents(node);
         return node;
@@ -363,6 +365,8 @@ class AuthenticatedModeNetworkTests : public LoRaMeshTestFixture {
 
     std::map<AddressType, std::shared_ptr<security::MemorySecurityStore>>
         stores_;
+    /// False for nodes that listen to whole slots
+    bool listen_windows_ = true;
     std::mutex events_mutex_;
     std::map<AddressType, std::vector<SecurityEvent>> events_;
 };
@@ -2328,11 +2332,13 @@ TEST_F(AuthenticatedModeNetworkTests, SenderLateInItsSlotKeepsTheFrameQueued) {
  * @brief Rule B7, the start limit on the receiving side. A frame that
  * starts on the air late in a data receive slot of the member is refused before
  * its tag is checked and counted as a late start. The same frame at the
- * start of the slot gets to the tag check.
+ * start of the slot gets to the tag check. The nodes listen to whole
+ * slots.
  * Lean: not modelled.
  */
 TEST_F(AuthenticatedModeNetworkTests, FrameLateInAReceiveSlotIsRefused) {
     using SlotType = types::protocols::lora_mesh::SlotAllocation::SlotType;
+    listen_windows_ = false;
     auto& manager =
         CreateAuthenticatedNode("Manager", 0x1001, NodeRole::NETWORK_MANAGER);
     auto& node = CreateAuthenticatedNode("Node", 0x1002, NodeRole::NODE_ONLY);
@@ -2383,6 +2389,66 @@ TEST_F(AuthenticatedModeNetworkTests, FrameLateInAReceiveSlotIsRefused) {
     ASSERT_EQ(node.protocol->GetCurrentSlot(), rx_slot);
     after = node.protocol->GetSecurityStats();
     EXPECT_EQ(after.rx_late_start, before.rx_late_start + 1);
+    EXPECT_EQ(after.rx_auth_failed, before.rx_auth_failed);
+}
+
+/**
+ * @brief With listen windows the radio of the member sleeps when a frame
+ * starts that late in its data receive slot: the frame reaches neither the
+ * start limit nor the tag check. The same frame at the start of the slot
+ * gets to the tag check.
+ * Lean: not modelled.
+ */
+TEST_F(AuthenticatedModeNetworkTests,
+       FrameLateInAReceiveSlotIsNotHeardWithListenWindows) {
+    using SlotType = types::protocols::lora_mesh::SlotAllocation::SlotType;
+    auto& manager =
+        CreateAuthenticatedNode("Manager", 0x1001, NodeRole::NETWORK_MANAGER);
+    auto& node = CreateAuthenticatedNode("Node", 0x1002, NodeRole::NODE_ONLY);
+    auto& forger = CreateNode("Forger", 0x1066, NodeRole::NODE_ONLY);
+    SetLinkStatus(manager, node, true);
+    SetLinkStatus(forger, node, true);
+    SetLinkStatus(forger, manager, false);
+    StartUntilManager(manager);
+    ASSERT_TRUE(StartNode(node));
+    ASSERT_TRUE(WaitUntilJoined(node, manager));
+    ExpectDelivery(node, manager);
+    ExpectDelivery(manager, node);
+    ASSERT_FALSE(HasFatalFailure());
+    // The member has heard sync beacons since its join
+    Step(GetSuperframeDuration(manager) * 3);
+
+    const int rx_slot = FirstSlotOfType(node, SlotType::RX);
+    ASSERT_GE(rx_slot, 0) << "the member has no data receive slot";
+    auto data = DataMessage::Create(node.address, manager.address,
+                                    manager.address, {0x0D, 0x0E});
+    ASSERT_TRUE(data.has_value());
+    const std::vector<uint8_t> frame =
+        WithWrongTag(*data->ToBaseMessage().Serialize());
+    const uint32_t airtime =
+        GetTimeOnAirOverhead(static_cast<uint8_t>(frame.size()));
+    const uint32_t guard_ms = GetGuardTime(node);
+    const uint32_t slot_ms = node.protocol->GetSlotDuration();
+    const uint32_t late_ms = 2 * guard_ms + 100 + 100;
+    ASSERT_LT(late_ms + airtime + 40, slot_ms) << "the slot is too short";
+
+    ASSERT_TRUE(WaitForSlotStart(node, rx_slot));
+    security::SecurityStats before = node.protocol->GetSecurityStats();
+    Step(12);
+    virtual_network_.TransmitMessage(forger.address, frame);
+    Step(airtime + 12);
+    ASSERT_EQ(node.protocol->GetCurrentSlot(), rx_slot);
+    security::SecurityStats after = node.protocol->GetSecurityStats();
+    EXPECT_EQ(after.rx_auth_failed, before.rx_auth_failed + 1);
+
+    ASSERT_TRUE(WaitForSlotStart(node, rx_slot));
+    before = node.protocol->GetSecurityStats();
+    Step(late_ms);
+    virtual_network_.TransmitMessage(forger.address, frame);
+    Step(airtime + 12);
+    ASSERT_EQ(node.protocol->GetCurrentSlot(), rx_slot);
+    after = node.protocol->GetSecurityStats();
+    EXPECT_EQ(after.rx_late_start, before.rx_late_start);
     EXPECT_EQ(after.rx_auth_failed, before.rx_auth_failed);
 }
 

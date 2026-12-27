@@ -422,6 +422,28 @@ class LoRaMeshProtocolConfig : public BaseProtocolConfig {
     }
 
     /**
+     * @brief Whether the node listens only around the transmit starts of a
+     *        slot
+     *
+     * @return bool True (the default) if listening slots use listen windows
+     */
+    bool getShortListenWindow() const { return short_listen_window_; }
+
+    /**
+     * @brief Listen only around the transmit starts of a slot, or to whole
+     *        slots
+     *
+     * With listen windows the radio sleeps for the rest of a slot in which
+     * no frame started, and a sender that is too late for the window keeps
+     * its frame for a later slot. Use the same setting on all nodes of a
+     * network. A radio that cannot report an arriving frame listens to
+     * whole slots whatever this setting is.
+     *
+     * @param enabled False to listen to whole slots
+     */
+    void setShortListenWindow(bool enabled) { short_listen_window_ = enabled; }
+
+    /**
      * @brief Get the wake-up guard time subtracted from sleep duration
      *
      * @return uint32_t Wake-up guard time in milliseconds
@@ -1038,6 +1060,8 @@ class LoRaMeshProtocolConfig : public BaseProtocolConfig {
     uint32_t guard_time_ms_ = 50;  ///< TX guard time for RX readiness in ms
     uint32_t wake_up_guard_ms_ =
         20;  ///< Guard time before slot boundary for MCU wake-up
+    /// Listening slots use listen windows around the transmit starts
+    bool short_listen_window_ = true;
     /// When true, RTENTRY log lines include capability/data-slot fields.
     bool log_routing_capabilities_ = false;
     /// Messages and radio events come from a pool allocated at start

@@ -185,6 +185,12 @@ class HardwareManager : public IHardwareManager {
 
     float getBandwidth() const override { return radio_config_.getBandwidth(); }
 
+    uint16_t getPreambleLength() const override {
+        return radio_config_.getPreambleLength();
+    }
+
+    radio::ReceiveActivity GetReceiveActivity() override;
+
     /**
      * @brief Update the pin configuration
      * 

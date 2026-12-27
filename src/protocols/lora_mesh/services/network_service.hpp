@@ -514,6 +514,20 @@ class NetworkService : public INetworkService {
     }
 
     /**
+     * @brief Time since the sync beacon this node's schedule comes from
+     *
+     * The manager's schedule is the reference, so its age is the time since
+     * the superframe started: that is when its members last took its time.
+     *
+     * @return The age in ms. No value while the schedule is not confirmed:
+     *         outside normal operation, after a resume, before the first
+     *         sync beacon after a join, after a missed sync beacon, while
+     *         the node listens in more slots to find one and in an open
+     *         superframe
+     */
+    std::optional<uint32_t> GetConfirmedScheduleAgeMs() const;
+
+    /**
      * @brief True from a join until the nodes around the new member listen
      *        to its data slots
      *

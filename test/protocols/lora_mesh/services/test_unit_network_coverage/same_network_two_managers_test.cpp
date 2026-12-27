@@ -437,6 +437,22 @@ TEST_F(SameNetworkTwoManagersTest,
     EXPECT_EQ(SleepSlots(*manager), asleep);
 }
 
+TEST_F(SameNetworkTwoManagersTest, OpenSuperframeHasNoListenWindows) {
+    auto manager = MakeNode(kHighManager, NodeRole::AUTO);
+    BecomeManager(*manager);
+    StartSuperframes(*manager, 1);
+    EXPECT_TRUE(manager->service->GetConfirmedScheduleAgeMs().has_value());
+
+    Deliver(*manager, RoutingTableOf(kMember, kLowManager));
+    StartSuperframes(*manager, 1);
+    ASSERT_EQ(manager->service->GetOpenSuperframes(), 1u);
+    EXPECT_FALSE(manager->service->GetConfirmedScheduleAgeMs().has_value())
+        << "a node listens to whole slots in its open superframe";
+
+    StartSuperframes(*manager, 1);
+    EXPECT_TRUE(manager->service->GetConfirmedScheduleAgeMs().has_value());
+}
+
 TEST_F(SameNetworkTwoManagersTest, OpenSuperframesKeepAPause) {
     auto member = MakeNode(kMember, NodeRole::NODE_ONLY);
     BecomeMember(*member, 0xBEEF, kLowManager, 5);

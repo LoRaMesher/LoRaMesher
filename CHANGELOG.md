@@ -7,6 +7,27 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- **Listen windows.** A node keeps its radio in receive mode only around
+  the offsets at which a sender of the slot may start, asks the radio at
+  the close of the window whether a frame is arriving, and sleeps the radio
+  for the rest of the slot when none is. On by default, off with
+  `LoRaMeshProtocolConfig::setShortListenWindow(false)`. A node listens to
+  whole slots while its schedule is not confirmed by a sync beacon, in an
+  open superframe, as a manager in the sync slots of its members, and on
+  a radio that cannot answer the query (PROTOCOL_SPEC Section 5.8.5).
+  With the option on, a frame that would start later than one guard time
+  and `kStartLimitLatencyMs` into its slot stays queued for the node's
+  next slot, with or without a network key (`TX skip`). In authenticated
+  mode a frame that starts after the window of its receiver is not heard,
+  so `rx_late_start` counts fewer frames than with whole slots.
+- `IRadio::getReceiveActivity()` and
+  `IHardwareManager::GetReceiveActivity()`: whether a frame is arriving.
+  Implemented for SX126x and SX127x. The default answer is
+  `ReceiveActivity::kUnsupported`.
+- `NetworkService::GetConfirmedScheduleAgeMs()`: time since the sync
+  beacon that confirms the node's schedule.
+
 ## [3.0.0] - 2026-12-24
 
 ### BREAKING

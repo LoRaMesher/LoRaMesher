@@ -1904,7 +1904,7 @@ Why 60 ms and what a later start does. On 16 boards the 99th percentile of the s
 | SF10, 51 byte packets | 900 ms | 49 bytes, 739 ms | 91 ms | frame skipped, sent one superframe later |
 | SF12, 51 byte packets | 3300 ms | 50 bytes, 2957 ms | 273 ms | frame sent |
 
-The start limit of authenticated mode (Section 3.4.3) is a separate number and stays at 100 ms (`kStartLimitLatencyMs`): with a key a frame of any type that the node reaches more than 100 ms after its slot start waits for the node's next slot.
+The start limit of authenticated mode (Section 3.4.3) is a separate number and stays at 100 ms (`kStartLimitLatencyMs`): with a key a frame of any type that the node reaches more than 100 ms after its slot start waits for the node's next slot. Listen windows (Section 5.8.5) apply the same limit without a key.
 
 A smaller frame is sent from a later start, since the check uses the size of the frame at hand. The cost of the tail is therefore one routing frame of one node delayed by one superframe, about once in a hundred control slots or less by the measured percentiles.
 
@@ -2771,6 +2771,8 @@ The per-message check of §5.7.7 is unchanged, so a frame that starts on time en
 | DISCOVERY_RX | Listen for discovery; fallback TX if queued | Active (Medium Power) |
 | SLEEP | Radio power down | Sleep (Minimal Power) |
 
+In the RX slot types the radio is in receive mode only inside the listen windows of the slot (Section 5.8.5).
+
 #### 5.8.2 Power-Optimized Slot Allocation Formula
 
 For N-node network (1 manager + N-1 regular nodes):
@@ -3052,6 +3054,70 @@ managers hear no beacon and never calibrate.
 
 Neighbours do not see the sleep: the node misses no active slot, keeps its control slot, and its
 routing broadcasts keep listing its neighbours with their link qualities.
+
+#### 5.8.5 Listen Windows
+
+A node in a listening slot keeps its radio in receive mode only around the offsets at which a sender of that slot may start. Outside these listen windows the radio sleeps. At the close of a window the node asks the radio whether a frame is arriving (a detected preamble, a valid header, or a complete frame that is not read yet). If one is, the radio stays in receive mode until the frame has been read, or until the end of the slot when no frame is delivered. The option is on by default and is turned off with `LoRaMeshProtocolConfig::setShortListenWindow(false)`, which makes the node listen to whole slots.
+
+**Window of a slot with one sender** (RX, CONTROL_RX, and SYNC_BEACON_RX in slot 0, where the network manager sends its beacon after one guard time):
+
+```
+open  = 0
+close = guard_time + kStartLimitLatencyMs + drift + detect + kListenQueryMarginMs
+detect = ceil((preamble_symbols + kDetectExtraSymbols) × symbol_time)
+drift  = ceil(kClockDriftPpm × schedule_age / 10⁶) + sleep_clock_error
+```
+
+| Constant | Value | Meaning |
+|----------|-------|---------|
+| `kStartLimitLatencyMs` | 100 ms | Latest start of a sender after its guard time. The same constant as the start limit of authenticated mode (Section 3.4.3) |
+| `kClockDriftPpm` | 100 | Allowed clock difference between a sender and a receiver (50 ppm for each against the network manager) |
+| `kDetectExtraSymbols` | 5 | Symbols after the preamble until the radio reports the frame |
+| `kListenQueryMarginMs` | 5 ms | Time for the query itself |
+| `kSubslotStartJitterMs` | 30 ms | Latest start of a sender that waited for its subslot |
+
+`schedule_age` is the time since the node last heard a sync beacon. For the network manager it is the time since the start of the superframe. `sleep_clock_error` is the sum of the calibrated sleep-clock allowances (Section 5.8.3) of the MCU light sleeps the node has taken since then. It is 0 for a node whose MCU does not sleep. In authenticated mode `drift` also holds the amount by which beacons have moved the node's schedule since its last timing proof (`shift`, Section 3.4.3.1), whatever the direction: a node that followed late beacons can be that far from its senders.
+
+With a 50 ms guard time, 125 kHz, 8 preamble symbols and a schedule that is 10 s old (`drift` = 1 ms):
+
+| SF | Detect | Window | Slot of a 51 byte packet | Share of the slot listened to |
+|----|--------|--------|--------------------------|-------------------------------|
+| 7  | 14 ms  | 0 to 170 ms | 250 ms  | 68 % |
+| 10 | 107 ms | 0 to 263 ms | 900 ms  | 29 % |
+| 12 | 426 ms | 0 to 582 ms | 3300 ms | 18 % |
+
+With a schedule that is 500 s old `drift` is 50 ms and the windows close 50 ms later.
+
+**Window of a subslotted slot** (SYNC_BEACON_RX after slot 0, SYNC_BEACON_TX of a forwarder, DISCOVERY_RX): one window per subslot start of the slot's layout (Section 5.5.3), for the frame the layout is sized for: the sync beacon, or the largest join frame. Both are longer in authenticated mode, and the layout and the windows use the longer size there. A layer has several sync slots (Section 5.5.3). A node listens through the windows of every sync slot of the layer before it, because the forwarder of a beacon uses one of them in each superframe.
+
+```
+open  = subslot_start − drift − side − kListenQueryMarginMs
+close = subslot_start + late + drift + side + detect + kListenQueryMarginMs
+late  = kStartLimitLatencyMs for the first subslot, kSubslotStartJitterMs for the others
+side  = guard_time in DISCOVERY_RX (a joining node took its timing from one beacon), 0 otherwise
+```
+
+The first window opens at the start of the slot. Windows that touch are joined. A forwarder in its SYNC_BEACON_TX slot listens through the windows before and after its own transmission.
+
+**Whole-slot listening.** The node listens to the whole slot when any of these holds:
+
+- The option is off.
+- The radio cannot tell whether a frame is arriving. The node finds this out at its first window and stays with whole slots.
+- The node has not heard a sync beacon since it joined, missed the sync beacon of the last superframe, waits for a beacon after a deep-sleep resume, or has widened its beacon listening (Section 5.9).
+- `drift` is larger than the guard time. With the default sleep-clock allowance of a calibrated clock this is the case after more than 16 s of MCU light sleep, until the next sync beacon.
+- The MCU has light-slept since the last sync beacon (for the network manager, since the start of the superframe) on a light-sleep clock that is not calibrated. The network manager never calibrates (Section 5.8.4).
+- The windows of the slot leave less than `kRxProcessingMarginMs` of the slot to sleep in. This is the case for the discovery slot at SF7 with the default five subslots.
+- The node is not in NORMAL_OPERATION or NETWORK_MANAGER state.
+- The node is in an open superframe (Section 5.9.1). This holds for every listening slot of that superframe.
+- The node is the network manager and the slot is a sync slot after slot 0. A beacon forwarded there under another manager of its network follows the time of that manager.
+
+**Sender rule.** With the option on, a sender does not start a frame later than its receivers wait for it. In a slot with one sender, a frame that would start more than one guard time and `kStartLimitLatencyMs` into the slot is not transmitted and keeps its place in the queue for the node's next slot of that type. This is the start limit of authenticated mode (Section 3.4.3), applied to every guarded slot type and with or without a network key. The node logs `TX skip: N ms into the slot, limit N ms`. In a subslotted slot, a frame that would start more than `kSubslotStartJitterMs` after its subslot start (or `kStartLimitLatencyMs` after the first one) stays queued in the same way, and the node logs `TX skip: in_slot=N is past the latest start N of the listen window`. A frame that waits for another reason (the duty cycle limit, a frame of the slot before that is still on the air, the check before every transmission in Section 5.7.7) was not started and changes nothing for its receivers. With the option on and a schedule confirmed as above, the radio of a node also sleeps in its own TX and CONTROL_TX slots until it transmits.
+
+In authenticated mode a node with windows does not hear a frame that starts after its window, so the start limit of the receiver (Section 3.4.3) and its counter `rx_late_start` see only frames that start inside a window, or in a slot the node listens to as a whole.
+
+A transmission returns to the protocol while the frame is on the air. The node keeps the windows of the slot waiting until the radio reports the end of the frame, also when the frame started in the slot before.
+
+All nodes of a network use the same guard time, spreading factor, bandwidth and preamble length, so sender and receiver compute the same windows. The option is set per node. A node with the option off, or with a radio that cannot answer the query, hears every frame of a network whose other nodes use windows. It does not apply the sender rule, so a frame it starts after the window of its receivers is lost to the nodes that use windows.
 
 ### 5.9 Network Manager Election Sequence
 

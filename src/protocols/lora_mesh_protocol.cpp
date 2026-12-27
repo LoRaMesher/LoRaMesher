@@ -7,6 +7,7 @@
 #include "lora_mesh_protocol.hpp"
 
 #include <algorithm>
+#include <array>
 #include <cstdlib>
 #include <limits>
 #include <string>
@@ -46,6 +47,11 @@ constexpr uint8_t kDiscoveryLayoutFrameSizeAuthenticated = static_cast<uint8_t>(
 
 /// Superframes in a row with frames of the other kind before the event
 constexpr uint8_t kOtherKindSuperframes = 3;
+
+/// Clock error of a light sleep timed by a sleep clock that is not
+/// calibrated: larger than any guard time, so the node listens to whole
+/// slots until its next sync beacon
+constexpr uint32_t kUnknownSleepErrorMs = 1000000;
 }  // namespace
 
 namespace loramesher {
@@ -1696,6 +1702,10 @@ void LoRaMeshProtocol::ProtocolTaskFunction(void* parameters) {
             break;
         }
 
+        // Wake for the next step of the current slot's listen plan
+        protocol->ServiceListenWindow();
+        timeout_ms = std::min(timeout_ms, protocol->TimeUntilListenStep());
+
         auto state = protocol->network_service_->GetState();
 
         // Set state-specific timeouts for discovery and joining
@@ -1950,8 +1960,14 @@ void LoRaMeshProtocol::ProcessRadioEvents() {
                 // so a later transmission in the same slot is still caught.
                 // Sleeping after the first packet drops any neighbour whose
                 // packet arrives later in the window.
-                SetRadioStateAfterEvent(
-                    "Failed to keep radio in receive during listening slot");
+                if (listen_armed_) {
+                    listen_hold_ = false;
+                    AdvanceListenPlan();
+                } else {
+                    SetRadioStateAfterEvent(
+                        "Failed to keep radio in receive during listening "
+                        "slot");
+                }
                 break;
             }
             case radio::RadioEventType::kTransmitted:
@@ -1960,9 +1976,16 @@ void LoRaMeshProtocol::ProcessRadioEvents() {
                 // return to RX to catch later transmissions in the slot.
                 // A transmission the radio never reported leaves the radio
                 // in the same state. The radio counts it.
-                SetRadioStateAfterEvent(
-                    "Failed to set radio to receive after TX in listening "
-                    "slot");
+                if (listen_armed_) {
+                    // The listen plan decides between receive and sleep
+                    listen_tx_pending_ = false;
+                    listen_radio_on_ = false;
+                    AdvanceListenPlan();
+                } else {
+                    SetRadioStateAfterEvent(
+                        "Failed to set radio to receive after TX in "
+                        "listening slot");
+                }
                 LOG_DEBUG("Processed radio event for transmitted message");
                 break;
             default:
@@ -1991,6 +2014,10 @@ void LoRaMeshProtocol::OnSlotTransition(uint16_t current_slot,
     // Reset per-slot radio-window flags at every slot transition
     in_subslotted_slot_ = false;
     in_rx_slot_ = false;
+    listen_armed_ = false;
+    listen_step_set_ = false;
+    listen_hold_ = false;
+    listen_tx_pending_ = false;
 
     // Finalize NM election once counter-claim window has closed
     if (network_service_->GetState() ==
@@ -2047,7 +2074,7 @@ void LoRaMeshProtocol::OnSlotTransition(uint16_t current_slot,
     }
 
     // Process messages based on slot type
-    ProcessSlotMessages(slot_type);
+    ProcessSlotMessages(slot_type, current_slot);
 }
 
 void LoRaMeshProtocol::OnStateChange(
@@ -2158,12 +2185,15 @@ Result LoRaMeshProtocol::TrySendGuardedMessage(
         GetRTOS().delay(wait_ms);
     }
 
-    if (security_engine_ &&
-        (slot_type == SlotAllocation::SlotType::TX ||
-         slot_type == SlotAllocation::SlotType::CONTROL_TX)) {
-        // A receiver refuses a frame that starts later in the slot than
-        // its start limit. A frame this node gets to that late waits for
-        // the node's next slot and keeps its place in the queue.
+    const bool start_limit_of_receiver =
+        security_engine_ && (slot_type == SlotAllocation::SlotType::TX ||
+                             slot_type == SlotAllocation::SlotType::CONTROL_TX);
+    if (start_limit_of_receiver || config_.getShortListenWindow()) {
+        // In authenticated mode a receiver refuses a frame that starts
+        // later in the slot than its start limit, and a receiver with
+        // listen windows has left receive mode by then. Both use the same
+        // limit. A frame this node gets to that late waits for the node's
+        // next slot and keeps its place in the queue.
         const uint32_t limit_ms = lora_mesh::SenderStartLimitMs(
             guard_time_ms, superframe_service_->GetSlotDuration());
         const uint32_t time_in_slot = superframe_service_->GetTimeInSlot();
@@ -2171,7 +2201,9 @@ Result LoRaMeshProtocol::TrySendGuardedMessage(
             LOG_WARNING("TX skip: %" PRIu32 " ms into the slot, limit %" PRIu32
                         " ms",
                         time_in_slot, limit_ms);
-            security_engine_->CountTxLateStart();
+            if (security_engine_) {
+                security_engine_->CountTxLateStart();
+            }
             Result requeue_result = message_queue_service_->RequeueMessageFirst(
                 slot_type, std::move(message));
             if (!requeue_result) {
@@ -2235,6 +2267,8 @@ Result LoRaMeshProtocol::SendToRadio(const BaseMessage& message,
         Result sent = hardware_->SendMessage(message);
         if (sent) {
             NoteFrameSent(message.GetTotalSize());
+            // The listen plan waits for the end of this transmission
+            listen_tx_pending_ = listen_armed_;
         }
         return sent;
     }
@@ -2244,6 +2278,7 @@ Result LoRaMeshProtocol::SendToRadio(const BaseMessage& message,
     Result result = hardware_->SendMessage(message);
     if (result) {
         NoteFrameSent(message.GetTotalSize());
+        listen_tx_pending_ = listen_armed_;
     }
     // The line is written after the radio call, so it adds no delay before
     // the transmission
@@ -2311,6 +2346,9 @@ Result LoRaMeshProtocol::TrySendSubslottedMessage(
         layout_toa_ms = hardware_->getTimeOnAir(
             security_engine_ ? kDiscoveryLayoutFrameSizeAuthenticated
                              : kDiscoveryLayoutFrameSize);
+    } else if (slot_type == SlotAllocation::SlotType::SYNC_BEACON_TX) {
+        // The listen windows of sync slots follow the same layout
+        sync_beacon_frame_size_ = msg_size;
     }
 
     auto subslot_timing = lora_mesh::SubslotScheduler::ComputeTiming(
@@ -2332,7 +2370,9 @@ Result LoRaMeshProtocol::TrySendSubslottedMessage(
                                                           std::move(message));
         }
 
-        if (CanFitInSlot(msg_size, subslot_delay)) {
+        if (!StartsAfterListenWindow(subslot_timing.tx_start_offset_ms,
+                                     subslot_timing.assigned_subslot > 0) &&
+            CanFitInSlot(msg_size, subslot_delay)) {
             use_subslot = true;
             if (subslot_delay > 0) {
                 LOG_DEBUG("Waiting %" PRIu32 " ms for subslot %d",
@@ -2347,7 +2387,8 @@ Result LoRaMeshProtocol::TrySendSubslottedMessage(
         // every other one, so sender and receiver name the same slot
         const uint32_t guard_time_ms =
             security_engine_ ? config_.getGuardTime() : 0;
-        if (!CanFitInSlot(msg_size, guard_time_ms)) {
+        if (StartsAfterListenWindow(config.guard_time_ms, false) ||
+            !CanFitInSlot(msg_size, guard_time_ms)) {
             Result requeue_result = message_queue_service_->RequeueMessage(
                 slot_type, std::move(message));
             if (!requeue_result) {
@@ -2369,7 +2410,8 @@ Result LoRaMeshProtocol::TrySendSubslottedMessage(
     return sent;
 }
 
-void LoRaMeshProtocol::ProcessSlotMessages(SlotAllocation::SlotType slot_type) {
+void LoRaMeshProtocol::ProcessSlotMessages(SlotAllocation::SlotType slot_type,
+                                           uint16_t slot) {
     Result result;
 
     // Handle wake-up callback when transitioning from SLEEP to an active slot
@@ -2423,6 +2465,18 @@ void LoRaMeshProtocol::ProcessSlotMessages(SlotAllocation::SlotType slot_type) {
             [[fallthrough]];
         }
         case SlotAllocation::SlotType::TX: {
+            // Nobody sends to a member or a manager in its own slot. A
+            // frame of the slot before that is still in the air is left
+            // alone.
+            if (config_.getShortListenWindow() && radio_reports_activity_ &&
+                network_service_->GetConfirmedScheduleAgeMs() &&
+                !(interrupt_driven_transmit_ && hardware_->IsTransmitting())) {
+                result = hardware_->setState(radio::RadioState::kSleep);
+                if (!result) {
+                    LOG_WARNING("Failed to set radio to sleep: %s",
+                                result.GetErrorMessage().c_str());
+                }
+            }
             if (slot_type == SlotAllocation::SlotType::TX &&
                 !network_service_->MayTransmitInDataSlots()) {
                 // Queued messages wait for the next superframe
@@ -2498,6 +2552,7 @@ void LoRaMeshProtocol::ProcessSlotMessages(SlotAllocation::SlotType slot_type) {
                         result.GetErrorMessage().c_str());
                 }
                 in_subslotted_slot_ = true;
+                ArmListenWindow(slot_type, slot);
                 // The position of this superframe names one slot of the
                 // layer and a subslot in it. In the other slots of the
                 // layer the beacon stays queued.
@@ -2528,6 +2583,7 @@ void LoRaMeshProtocol::ProcessSlotMessages(SlotAllocation::SlotType slot_type) {
                           result.GetErrorMessage().c_str());
             }
             in_subslotted_slot_ = true;
+            ArmListenWindow(slot_type, slot);
 
             // Fallback TX: join responses are queued as DISCOVERY_TX but the
             // joining node has no DISCOVERY_TX slot yet.
@@ -2557,6 +2613,7 @@ void LoRaMeshProtocol::ProcessSlotMessages(SlotAllocation::SlotType slot_type) {
             // this slot). Keep the radio in RX for the whole slot instead of
             // sleeping after the first packet.
             in_rx_slot_ = true;
+            ArmListenWindow(slot_type, slot);
             break;
 
         case SlotAllocation::SlotType::SLEEP:
@@ -2569,6 +2626,235 @@ void LoRaMeshProtocol::ProcessSlotMessages(SlotAllocation::SlotType slot_type) {
             }
             SleepThroughSleepRun();
             break;
+    }
+}
+
+bool LoRaMeshProtocol::StartsAfterListenWindow(uint32_t nominal_start_ms,
+                                               bool waited_for_start) const {
+    if (!config_.getShortListenWindow() || !superframe_service_) {
+        return false;
+    }
+    const uint32_t time_in_slot = superframe_service_->GetTimeInSlot();
+    const uint32_t latest_ms =
+        lora_mesh::ListenLatestStartMs(nominal_start_ms, waited_for_start);
+    if (time_in_slot <= latest_ms) {
+        return false;
+    }
+    LOG_WARNING("TX skip: in_slot=%" PRIu32 " is past the latest start %" PRIu32
+                " of the listen window",
+                time_in_slot, latest_ms);
+    return true;
+}
+
+uint8_t LoRaMeshProtocol::SyncBeaconLayoutFrameSize() const {
+    if (sync_beacon_frame_size_ != 0) {
+        return sync_beacon_frame_size_;
+    }
+    const size_t size =
+        BaseHeader::Size() + SyncBeaconHeader::SyncBeaconFieldsSize() +
+        FrameOverhead() +
+        (security_engine_ ? security::kBeaconTagSize - security::kTagSize : 0);
+    return static_cast<uint8_t>(size);
+}
+
+lora_mesh::ListenPlan LoRaMeshProtocol::BuildSubslotListenPlan(
+    const lora_mesh::SubslotConfig& config, uint8_t layout_frame_size,
+    uint32_t drift_ms, uint32_t side_ms, uint32_t detect_ms) const {
+    const uint32_t slot_ms = superframe_service_->GetSlotDuration();
+    const uint32_t layout_toa_ms = hardware_->getTimeOnAir(layout_frame_size);
+
+    // Identifier k is assigned subslot k while k is a usable subslot
+    std::array<uint32_t, lora_mesh::kMaxListenWindows> starts{};
+    size_t count = 0;
+    for (uint16_t k = 0; k < config.num_subslots; ++k) {
+        const auto timing = lora_mesh::SubslotScheduler::ComputeTiming(
+            slot_ms, config, k, layout_toa_ms, layout_toa_ms);
+        if (!timing.is_valid || count == starts.size()) {
+            return {};
+        }
+        if (timing.assigned_subslot != k) {
+            break;
+        }
+        starts[count++] = timing.tx_start_offset_ms;
+    }
+    return lora_mesh::ListenPlan::Subslots(slot_ms, starts.data(), count,
+                                           config.guard_time_ms, drift_ms,
+                                           side_ms, detect_ms);
+}
+
+void LoRaMeshProtocol::ArmListenWindow(SlotAllocation::SlotType slot_type,
+                                       uint16_t slot) {
+    if (!config_.getShortListenWindow() || !radio_reports_activity_) {
+        return;
+    }
+    const auto schedule_age_ms = network_service_->GetConfirmedScheduleAgeMs();
+    if (!schedule_age_ms) {
+        return;
+    }
+    // A schedule confirmed after the last light sleep carries none of its
+    // clock error
+    if (GetRTOS().getTickCount() - listen_sleep_end_ms_ >= *schedule_age_ms) {
+        listen_sleep_error_ms_ = 0;
+    }
+    uint32_t drift_ms = lora_mesh::ListenDriftAllowanceMs(*schedule_age_ms) +
+                        listen_sleep_error_ms_;
+    if (security_engine_) {
+        // In authenticated mode beacons may have moved the schedule since
+        // the node's timing proof. The node can be off by that much
+        // against a sender.
+        const int64_t shift_ms = security_engine_->timing().shift_ms;
+        drift_ms += static_cast<uint32_t>(std::min<int64_t>(
+            shift_ms < 0 ? -shift_ms : shift_ms, kUnknownSleepErrorMs));
+    }
+    const uint32_t detect_ms = lora_mesh::ListenDetectTimeMs(
+        hardware_->getSpreadingFactor(), hardware_->getBandwidth(),
+        hardware_->getPreambleLength());
+    const uint32_t guard_ms = config_.getGuardTime();
+
+    lora_mesh::ListenPlan plan;
+    switch (slot_type) {
+        case SlotAllocation::SlotType::RX:
+        case SlotAllocation::SlotType::CONTROL_RX:
+            plan = lora_mesh::ListenPlan::Guarded(
+                superframe_service_->GetSlotDuration(), guard_ms, drift_ms,
+                detect_ms);
+            break;
+        case SlotAllocation::SlotType::SYNC_BEACON_RX:
+            // The manager sends its beacon in slot 0 after one guard time;
+            // forwarders send in the subslots of the later sync slots
+            if (slot == 0) {
+                plan = lora_mesh::ListenPlan::Guarded(
+                    superframe_service_->GetSlotDuration(), guard_ms, drift_ms,
+                    detect_ms);
+                break;
+            }
+            // A manager listens in the rest of the sync band for a beacon
+            // forwarded under another manager of its network. That half
+            // of the network keeps its own time: whole slots.
+            if (network_service_->GetState() ==
+                lora_mesh::INetworkService::ProtocolState::NETWORK_MANAGER) {
+                return;
+            }
+            [[fallthrough]];
+        case SlotAllocation::SlotType::SYNC_BEACON_TX:
+            plan = BuildSubslotListenPlan(config_.getSyncBeaconSubslotConfig(),
+                                          SyncBeaconLayoutFrameSize(), drift_ms,
+                                          0, detect_ms);
+            break;
+        case SlotAllocation::SlotType::DISCOVERY_RX:
+            // A joiner has its timing from a single beacon: one guard time
+            // more on both sides of every start
+            plan = BuildSubslotListenPlan(
+                config_.getDiscoverySubslotConfig(),
+                security_engine_ ? kDiscoveryLayoutFrameSizeAuthenticated
+                                 : kDiscoveryLayoutFrameSize,
+                drift_ms, guard_ms, detect_ms);
+            break;
+        default:
+            return;
+    }
+    if (plan.IsWholeSlot()) {
+        return;
+    }
+    if (hardware_->GetReceiveActivity() ==
+        radio::ReceiveActivity::kUnsupported) {
+        LOG_INFO(
+            "Radio does not report arriving frames: listening to whole "
+            "slots");
+        radio_reports_activity_ = false;
+        return;
+    }
+
+    listen_plan_ = plan;
+    listen_slot_ = slot;
+    listen_armed_ = true;
+    listen_radio_on_ = true;
+    listen_hold_ = false;
+    listen_tx_pending_ = false;
+    AdvanceListenPlan();
+}
+
+void LoRaMeshProtocol::DisarmListenWindow() {
+    listen_armed_ = false;
+    listen_step_set_ = false;
+    Result result = hardware_->setState(radio::RadioState::kReceive);
+    if (!result) {
+        LOG_WARNING("Failed to set radio to receive: %s",
+                    result.GetErrorMessage().c_str());
+    }
+}
+
+uint32_t LoRaMeshProtocol::TimeUntilListenStep() const {
+    if (!listen_armed_ || !listen_step_set_) {
+        return std::numeric_limits<uint32_t>::max();
+    }
+    const uint32_t now = GetRTOS().getTickCount();
+    return utils::TimeReached(now, listen_step_ms_) ? 0 : listen_step_ms_ - now;
+}
+
+void LoRaMeshProtocol::ServiceListenWindow() {
+    if (!listen_armed_ || !listen_step_set_ ||
+        !utils::TimeReached(GetRTOS().getTickCount(), listen_step_ms_)) {
+        return;
+    }
+    listen_step_set_ = false;
+    AdvanceListenPlan();
+}
+
+void LoRaMeshProtocol::AdvanceListenPlan() {
+    if (!listen_armed_) {
+        return;
+    }
+    const auto state = network_service_->GetState();
+    const bool in_network =
+        state == lora_mesh::INetworkService::ProtocolState::NORMAL_OPERATION ||
+        state == lora_mesh::INetworkService::ProtocolState::NETWORK_MANAGER;
+    if (!in_network || superframe_service_->GetCurrentSlot() != listen_slot_) {
+        DisarmListenWindow();
+        return;
+    }
+    // An own transmission or an arriving frame ends with a radio event,
+    // which calls this function again
+    if (interrupt_driven_transmit_ && hardware_->IsTransmitting()) {
+        listen_tx_pending_ = true;
+    }
+    if (listen_tx_pending_ || listen_hold_) {
+        listen_step_set_ = false;
+        return;
+    }
+
+    const uint32_t time_in_slot = superframe_service_->GetTimeInSlot();
+    const auto step = listen_plan_.StepAt(time_in_slot);
+    Result result = Result::Success();
+    if (step.listen) {
+        result = hardware_->setState(radio::RadioState::kReceive);
+        listen_radio_on_ = true;
+    } else {
+        if (listen_radio_on_) {
+            const auto activity = hardware_->GetReceiveActivity();
+            if (activity == radio::ReceiveActivity::kUnsupported) {
+                radio_reports_activity_ = false;
+                DisarmListenWindow();
+                return;
+            }
+            if (activity == radio::ReceiveActivity::kFrame) {
+                listen_hold_ = true;
+                listen_step_set_ = false;
+                return;
+            }
+        }
+        result = hardware_->setState(radio::RadioState::kSleep);
+        listen_radio_on_ = false;
+    }
+    if (!result) {
+        LOG_WARNING("Failed to set radio state for the listen window: %s",
+                    result.GetErrorMessage().c_str());
+    }
+
+    listen_step_set_ = step.has_next;
+    if (step.has_next) {
+        listen_step_ms_ =
+            GetRTOS().getTickCount() + (step.next_ms - time_in_slot);
     }
 }
 
@@ -2701,6 +2987,16 @@ void LoRaMeshProtocol::SleepThroughSleepRun() {
     }
     network_service_->RecordSleepForCalibration(power::SleepKind::LIGHT,
                                                 real_ms);
+    // Until the next sync beacon the clock is off by up to the allowance
+    // of a calibrated sleep clock. The error of a sleep clock that is not
+    // calibrated is not known.
+    const uint32_t sleep_error_ms =
+        sleep_clock.IsCalibrated()
+            ? config_.getDeepSleepPolicy().SleepClockAllowanceMs(real_ms, true)
+            : kUnknownSleepErrorMs;
+    listen_sleep_error_ms_ = std::min<uint32_t>(
+        kUnknownSleepErrorMs, listen_sleep_error_ms_ + sleep_error_ms);
+    listen_sleep_end_ms_ = GetRTOS().getTickCount();
     // Timers stood still while the MCU slept: let the superframe service
     // recompute its next slot boundary from the current time
     superframe_service_->NotifyWokeUp();

@@ -67,6 +67,7 @@ class MockRadio : public IRadio {
         std::function<void(RadioEventPtr)> callback) override;
     Result setState(RadioState state) override;
     RadioState getState() override;
+    ReceiveActivity getReceiveActivity() override;
     Result ClearActionReceive() override;
     Result StartSend(const uint8_t* data, size_t len) override;
     bool SupportsStartSend() override;

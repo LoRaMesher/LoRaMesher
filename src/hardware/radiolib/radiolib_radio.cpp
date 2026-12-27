@@ -397,6 +397,17 @@ RadioState RadioLibRadio::getState() {
     return current_state_;
 }
 
+ReceiveActivity RadioLibRadio::getReceiveActivity() {
+    std::lock_guard<std::mutex> lock(radio_mutex_);
+    if (!current_module_) {
+        return ReceiveActivity::kUnsupported;
+    }
+    if (current_state_ != RadioState::kReceive) {
+        return ReceiveActivity::kIdle;
+    }
+    return current_module_->getReceiveActivity();
+}
+
 float RadioLibRadio::getRSSI() {
     std::lock_guard<std::mutex> lock(radio_mutex_);
     if (!current_module_) {

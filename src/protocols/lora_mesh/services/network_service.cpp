@@ -1520,6 +1520,26 @@ bool NetworkService::ReceivedSyncBeaconWithin(uint32_t window_ms) const {
     return GetRTOS().getTickCount() - *last_sync_beacon_received_ <= window_ms;
 }
 
+std::optional<uint32_t> NetworkService::GetConfirmedScheduleAgeMs() const {
+    if (open_superframe_) {
+        // The slots this node sleeps in are listened to for frames of
+        // senders that keep another time
+        return std::nullopt;
+    }
+    if (state_ == ProtocolState::NETWORK_MANAGER) {
+        if (!superframe_service_) {
+            return std::nullopt;
+        }
+        return superframe_service_->GetTimeSinceSuperframeStart();
+    }
+    if (state_ != ProtocolState::NORMAL_OPERATION || awaiting_resync_ ||
+        listening_widened_ || no_received_sync_beacon_count_ > 0 ||
+        beacons_since_join_ == 0 || !last_sync_beacon_received_) {
+        return std::nullopt;
+    }
+    return GetRTOS().getTickCount() - *last_sync_beacon_received_;
+}
+
 uint32_t NetworkService::GetManagerResumeDelayRemaining() const {
     if (!manager_resume_deadline_ms_) {
         return 0;

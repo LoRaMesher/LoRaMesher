@@ -38,6 +38,7 @@ You can join LoRaMesher's and LoRaChat's developers and users on **[Discord](htt
   - [Timing-Aware Sending (TDMA)](#timing-aware-sending-tdma)
   - [Silent Windows (Second Radio)](#silent-windows-second-radio)
   - [Restarts: OTA Updates and Deep Sleep](#restarts-ota-updates-and-deep-sleep)
+  - [Listen Windows (Radio Energy)](#listen-windows-radio-energy)
   - [Diagnostics & Advanced](#diagnostics--advanced)
   - [Deployment Tips](#deployment-tips)
 - [Configuration](#configuration)
@@ -64,6 +65,7 @@ You can join LoRaMesher's and LoRaChat's developers and users on **[Discord](htt
 
 - **Mesh routing** — distance-vector protocol with automatic route discovery and maintenance
 - **TDMA superframe** — deterministic slot scheduling; nodes sleep when not transmitting
+- **Short listen windows**: a node listens to the start of a slot and sleeps its radio when no frame arrives (on by default, see [Listen Windows](#listen-windows-radio-energy))
 - **Auto join / network formation** — nodes discover nearby networks or create a new one
 - **Network manager election** — distributed NM election with configurable priority (see the [`AUTO` role warning](#use-one-network_manager-and-node_only-everywhere-else) before relying on it)
 - **Warm restart** — keep the network id, member slots and sequence numbers across OTA reboots and deep sleep (`SaveState()`)
@@ -443,6 +445,32 @@ mesher->Start();  // after a deep sleep: resumes the membership
 - Deep sleep pays off only for long SLEEP runs (low duty cycles); a single light sleep per run
   already saves most of the energy. See `PROTOCOL_SPEC.md` §5.8.4 and
   `examples/battery_optimized_example` (`ENABLE_DEEP_SLEEP`).
+
+### Listen Windows (Radio Energy)
+
+A node knows when the sender of a slot starts: one guard time after the slot start, or at a subslot start. It keeps its radio in receive mode only around those offsets. When no frame has started by the close of the window the radio sleeps for the rest of the slot. When one has, the radio stays on until the frame is read. This is on by default:
+
+```cpp
+// On by default. Off: the node listens to whole slots.
+config.protocol.setShortListenWindow(false);
+```
+
+| SF (125 kHz, 50 ms guard) | Window of an empty slot | Slot of a 51 byte packet |
+|---|---|---|
+| 7  | about 170 ms | 250 ms |
+| 10 | about 265 ms | 900 ms |
+| 12 | about 585 ms | 3300 ms |
+
+- Works on SX1262, SX1268, SX1276 and SX1278. A radio that cannot report an arriving frame listens to whole slots, with no setting to change.
+- A node listens to whole slots while its timing is not confirmed: until its first sync beacon after joining, after a missed sync beacon, and after a deep-sleep resume until the next beacon.
+- With MCU light sleep (a prepare-sleep callback) the windows grow by the allowance of the sleep clock since the last beacon. A node whose light-sleep clock is not calibrated yet, and a network manager, listen to whole slots from a light sleep until the next beacon (for the manager, the next superframe).
+- A network manager listens to the whole sync slots of its members, where a beacon of another manager of its network would arrive. A node also listens to whole slots in an open superframe, at most one superframe in 16.
+- A frame that the node would start later than its receivers wait for (more than one guard time and 100 ms into the slot) stays queued for the node's next slot. This is the start limit of authenticated mode, and with listen windows it also holds without a network key. The log line starts with `TX skip`.
+- Works with a network key. The windows of sync and discovery slots follow the longer frames of authenticated mode. A node whose schedule was moved by beacons since its timing proof widens its windows by that amount, and listens to whole slots when the amount passes the guard time. A frame that starts after the window is not heard, so `rx_late_start` counts fewer frames than with whole slots.
+- Use the same setting on all nodes of a network. A node with the option off still hears everything, and a frame it starts late can be missed by the others.
+- The saving grows with the spreading factor, since the window is a smaller part of a longer slot. By calculation, not yet measured on a board, the radio of a leaf node at SF10 with all slots in use draws 5.7 mA on average with windows and 9.8 mA without. The MCU is not part of this: it sleeps in SLEEP slots as before.
+
+See `PROTOCOL_SPEC.md` §5.8.5 for the window formulas.
 
 ### Diagnostics & Advanced
 
