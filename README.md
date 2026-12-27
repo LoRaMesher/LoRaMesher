@@ -717,7 +717,7 @@ auto mesher = LoraMesher::Builder()
 What it does:
 - Each task subscribes to the task watchdog and feeds it once per pass of its own loop, never from a timer. A task that stops looping (blocked on a lock, stuck in a callback) is reported by ESP-IDF when the timeout expires.
 - With the switch on, the radio event task wakes at least once per second also when no interrupt arrives.
-- A task leaves the watchdog before a block that is legitimately long and subscribes again afterwards: the protocol task and the superframe task while the protocol is paused or stopped, the radio event task while the radio sleeps (it is suspended then), and all three while the MCU is in light sleep or goes to deep sleep. The radio event task is therefore supervised only while the node listens.
+- A task leaves the watchdog before a block that is legitimately long and subscribes again afterwards: the protocol task and the superframe task while the protocol is paused or stopped, the radio event task while the radio sleeps (it is suspended then), and all three while the MCU is in light sleep or goes to deep sleep. The radio event task is therefore supervised only while the node listens. With listen windows that is the window of a listening slot: for the rest of the slot the radio sleeps and its task is out of the watchdog.
 - Frames on the air and the behaviour of the protocol are the same with the switch on or off.
 
 The timeout:

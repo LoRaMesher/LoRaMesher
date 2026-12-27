@@ -4293,7 +4293,10 @@ most. An open superframe has the same slots. The node does not change the timeou
 platform's watchdog. `Start()` fails with the needed value when the stated timeout is
 shorter, and a member that joins a network with longer slots takes its tasks out of the
 watchdog and reports it. A task leaves the watchdog while the protocol is paused or
-stopped, while the radio sleeps (radio event task) and while the processor sleeps.
+stopped, while the radio sleeps (radio event task) and while the processor sleeps. With
+listen windows (Section 5.8.5) the radio sleeps after the window of a listening slot, so
+the radio event task is supervised during the windows only. The close of a window is
+decided by the clock of the protocol task, never by a wake-up of the radio event task.
 
 A watchdog restart is a processor reset. The protocol has no frame for it and the other
 nodes see a node that went silent and joins again (Section 6). A node with a network key
