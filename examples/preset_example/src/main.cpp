@@ -66,9 +66,20 @@ std::unique_ptr<LoraMesher> mesher = nullptr;
 /// Time between two readings (ms)
 constexpr uint32_t kReportIntervalMs = 15UL * 60UL * 1000UL;
 
+/// Size of one reading on the air: a temperature in tenths of a degree
+/// Celsius as a signed 16-bit number, low byte first
+constexpr size_t kReadingSize = 2;
+
 void OnDataReceived(AddressType source, const std::vector<uint8_t>& data) {
-    PRINTF("Received %u bytes from 0x%x\n", static_cast<unsigned>(data.size()),
-           source);
+    if (data.size() != kReadingSize) {
+        PRINTF("Received %u bytes from 0x%x\n",
+               static_cast<unsigned>(data.size()), source);
+        return;
+    }
+    const int16_t tenths = static_cast<int16_t>(
+        static_cast<uint16_t>(data[0]) | (static_cast<uint16_t>(data[1]) << 8));
+    PRINTF("Reading from 0x%x: %d.%d C\n", source, tenths / 10,
+           tenths < 0 ? -(tenths % 10) : tenths % 10);
 }
 
 /** @brief Prints what the preset gives a network of the given size */
@@ -148,9 +159,13 @@ void SendReading() {
         PRINTF("Not ready to send: %s\n", ready.GetErrorMessage().c_str());
         return;
     }
-    const std::string reading = "temperature=21.5";
-    Result result = mesher->Send(
-        manager, std::vector<uint8_t>(reading.begin(), reading.end()));
+    // 21.5 degrees Celsius. A reading goes on the air as a number, which
+    // takes 2 bytes where the same value as text would take many more.
+    const int16_t tenths = 215;
+    const std::vector<uint8_t> reading = {
+        static_cast<uint8_t>(tenths & 0xFF),
+        static_cast<uint8_t>((static_cast<uint16_t>(tenths) >> 8) & 0xFF)};
+    Result result = mesher->Send(manager, reading);
     if (!result) {
         PRINTF("Failed to send: %s\n", result.GetErrorMessage().c_str());
     }
