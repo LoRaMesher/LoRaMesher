@@ -56,4 +56,9 @@
 #endif
 #endif
 //#define LOGGER_DISABLE_COLORS   // Disable color output
-#define LOGGER_BUFFER_SIZE 128  // Adjust buffer size for your needs
+// Size in bytes of the buffer that formats one log line. A longer line is
+// cut. Packet and routing lines have buffers of their own. Set another size
+// with -DLOGGER_BUFFER_SIZE=<bytes> in the build flags.
+#ifndef LOGGER_BUFFER_SIZE
+#define LOGGER_BUFFER_SIZE 128
+#endif
