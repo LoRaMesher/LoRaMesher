@@ -89,6 +89,7 @@ void Logger::WriteLocked(LogLevel level, const char* message) {
     // Gives the semaphore back on every way out of this function
     struct SemaphoreRelease {
         Logger& logger;
+
         ~SemaphoreRelease() {
             GetRTOS().GiveSystemSemaphore(logger.logger_semaphore_);
         }
