@@ -7,51 +7,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-### Added
-- **Listen windows.** A node keeps its radio in receive mode only around
-  the offsets at which a sender of the slot may start, asks the radio at
-  the close of the window whether a frame is arriving, and sleeps the radio
-  for the rest of the slot when none is. A window closes after the radio
-  has reported the header of a frame that started at the sender's latest
-  start (preamble, sync word, 8 header symbols and 2 symbols for the
-  report). On by default, off with
-  `LoRaMeshProtocolConfig::setShortListenWindow(false)`. A node listens to
-  whole slots while its schedule is not confirmed by a sync beacon, in an
-  open superframe, as a manager in the sync slots of its members, and on
-  a radio that cannot answer the query (PROTOCOL_SPEC Section 5.8.5).
-  With the option on, a frame that would start later than one guard time
-  and `kStartLimitLatencyMs` into its slot stays queued for the node's
-  next slot, with or without a network key (`TX skip`). In authenticated
-  mode a frame that starts after the window of its receiver is not heard,
-  so `rx_late_start` counts fewer frames than with whole slots.
-- `IRadio::getReceiveActivity()` and
-  `IHardwareManager::GetReceiveActivity()`: whether a frame is arriving.
-  Implemented for SX126x and SX127x. The default answer is
-  `ReceiveActivity::kUnsupported`.
-- `NetworkService::GetConfirmedScheduleAgeMs()`: time since the sync
-  beacon that confirms the node's schedule.
-
-### Fixed
-- A member that repeats a timing renewal request no longer sends it in the
-  superframe in which another member sends its first request. Members ask
-  by turns, one superframe in every 16 by control slot index, and a
-  repeated request went out four to seven superframes after the one
-  before, which is the turn of a member that joined later. On 16 boards
-  one member that lost an answer on a weak link met the requests of three
-  others, and one of those then needed two more requests. Between half and
-  three quarters of the budget a member now repeats only in its own turn,
-  so 16 superframes after the request before. Above 16 nodes the repeat
-  uses a round as long as the node count rounded up to a multiple of 16
-  (32 superframes for 17 to 32 nodes), in which every control slot index
-  has a superframe to itself, so two members that share a turn for the
-  first request repeat in different superframes. From three quarters of
-  the budget on, and in networks that use no turns (a superframe of more
-  than 195 slots, a sleep clock), a request is repeated after four to
-  seven superframes as before. A member whose requests are never answered
-  sends at least 13 of them before its budget ends with a superframe of
-  39 to 43 slots, at least 6 with 118 slots and at least 3 with 195 slots.
-
-## [3.0.0] - 2026-12-24
+## [3.0.0] - 2026-12-28
 
 ### BREAKING
 - **The sync beacon is 3 bytes longer and has wire version 2.** After
@@ -418,6 +374,28 @@ Other changes:
   build with `LOGGER_DISABLE_COLORS`, which had no line end.
 
 ### Added
+- **Listen windows.** A node keeps its radio in receive mode only around
+  the offsets at which a sender of the slot may start, asks the radio at
+  the close of the window whether a frame is arriving, and sleeps the radio
+  for the rest of the slot when none is. A window closes after the radio
+  has reported the header of a frame that started at the sender's latest
+  start (preamble, sync word, 8 header symbols and 2 symbols for the
+  report). On by default, off with
+  `LoRaMeshProtocolConfig::setShortListenWindow(false)`. A node listens to
+  whole slots while its schedule is not confirmed by a sync beacon, in an
+  open superframe, as a manager in the sync slots of its members, and on
+  a radio that cannot answer the query (PROTOCOL_SPEC Section 5.8.5).
+  With the option on, a frame that would start later than one guard time
+  and `kStartLimitLatencyMs` into its slot stays queued for the node's
+  next slot, with or without a network key (`TX skip`). In authenticated
+  mode a frame that starts after the window of its receiver is not heard,
+  so `rx_late_start` counts fewer frames than with whole slots.
+- `IRadio::getReceiveActivity()` and
+  `IHardwareManager::GetReceiveActivity()`: whether a frame is arriving.
+  Implemented for SX126x and SX127x. The default answer is
+  `ReceiveActivity::kUnsupported`.
+- `NetworkService::GetConfirmedScheduleAgeMs()`: time since the sync
+  beacon that confirms the node's schedule.
 - **Room for the bulk transfer of release 3.1.** The message types `0x51` to `0x54` (`0xD9` to `0xDC` with a network key) are reserved for session offer, session answer, bulk data and bulk acknowledge. This release sends none of them. A node that receives one drops it at the radio, counts it in `ProtectedFrameDrops::reserved_type` and does not forward it. Bit `0x02` of the capabilities byte is `NodeCapabilities::BULK_TRANSFER`: no node of this release announces it, and every node passes the capabilities byte of another node on unchanged. PROTOCOL_SPEC.md, Section 3.1.3, has the rule a 3.1 node follows towards a 3.0.0 node.
 - Two halves of one network heal. A network that splits elects a second
   manager in the half that lost the first one. When the halves hear each
@@ -712,6 +690,24 @@ Other changes:
   to the frame.
 
 ### Fixed
+- A member that repeats a timing renewal request no longer sends it in the
+  superframe in which another member sends its first request. Members ask
+  by turns, one superframe in every 16 by control slot index, and a
+  repeated request went out four to seven superframes after the one
+  before, which is the turn of a member that joined later. On 16 boards
+  one member that lost an answer on a weak link met the requests of three
+  others, and one of those then needed two more requests. Between half and
+  three quarters of the budget a member now repeats only in its own turn,
+  so 16 superframes after the request before. Above 16 nodes the repeat
+  uses a round as long as the node count rounded up to a multiple of 16
+  (32 superframes for 17 to 32 nodes), in which every control slot index
+  has a superframe to itself, so two members that share a turn for the
+  first request repeat in different superframes. From three quarters of
+  the budget on, and in networks that use no turns (a superframe of more
+  than 195 slots, a sleep clock), a request is repeated after four to
+  seven superframes as before. A member whose requests are never answered
+  sends at least 13 of them before its budget ends with a superframe of
+  39 to 43 slots, at least 6 with 118 slots and at least 3 with 195 slots.
 - A reliable message whose 8-bit sequence came round is no longer
   acknowledged and then dropped as a duplicate. This happened to a group
   member after the sender had sent 225 to 256 acknowledged messages to other
@@ -1013,6 +1009,13 @@ Other changes:
   only when DEBUG is on. They used to allocate at every level.
 
 ### Internal
+- A model of the protocol in Lean 4 is in `formal/`, one folder per
+  component. Each definition mirrors a C++ function and each property is a
+  theorem checked by Lean. The `Formal model` workflow builds the model and
+  checks its coverage figures on every change to `formal/` or `src/`.
+  `formal/README.md` and `formal/COVERAGE.md` say what the model has and
+  what it does not have. A theorem is a statement about the model, and the
+  model does not have every part of this release.
 - `DistanceVectorRoutingTable::ProcessRoutingTableMessage` and `UpdateRoute`
   are split into named steps that share one implementation of the route
   update rules. A replay test pins the state and the log of the routing table

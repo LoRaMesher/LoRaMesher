@@ -91,6 +91,16 @@ summary, see [CHANGELOG.md](CHANGELOG.md).
   that leaves one of your callbacks ends the program. Catch it inside the
   callback, or add `-DLORAMESHER_KEEP_EXCEPTIONS` to `build_flags`. See the
   README section "Building without C++ exceptions".
+- Listen windows are on by default. A node keeps its radio in receive mode
+  at the start of a slot and sleeps the radio when no frame arrives, and a
+  frame it would start more than one guard time and 100 ms into its slot
+  stays queued for its next slot (`TX skip` in the log). Use one setting on
+  all nodes of a network. `config.protocol.setShortListenWindow(false)`
+  brings back whole slots. See the README section "Listen Windows".
+- Every node counts its time on air against a limit, 1 % of one hour by
+  default. Join frames wait in their queue while the node is at the limit.
+  Sync beacons, routing frames and data are never held. Set the limit of
+  your sub-band with `Builder::withDutyCycleLimit()`.
 - The upgrade window also covers the reliable prefix: a 2.0.0 node misreads
   a 3.0.0 reliable message, as it misreads the beacon.
 

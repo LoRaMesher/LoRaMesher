@@ -4465,6 +4465,13 @@ ledger shows what a node really sent.
 - Develop adaptive timing correction algorithms
 - Study impact of propagation delay on superframe synchronization
 
+#### 10.1.3 Requests in the First Discovery Slot
+**Known limit of 3.0.0**: A join request through a sponsor and a timing renewal request both use the first discovery slot of the superframe, and the answer or the forward of a sponsor uses the next one. The slot is fixed and not drawn at random (Section 6.3.3), and the first retry of a join waits at most one drawn superframe. A node that joins through a sponsor can therefore lose a try while the manager answers a renewal of the timing proof (Section 3.4.3.1). Each such collision delays the join by 2 to 4 superframes.
+
+**Planned for 3.1**:
+- Spread these requests and their answers over the discovery slots with a random draw
+- Spread the first retries over more superframes
+
 ### 10.2 Implementation and Testing Requirements
 
 #### 10.2.1 Critical Testing Needs

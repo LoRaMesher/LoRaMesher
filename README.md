@@ -469,7 +469,7 @@ config.protocol.setShortListenWindow(false);
 - Works with a network key. The windows of sync and discovery slots follow the longer frames of authenticated mode. A node whose schedule was moved by beacons since its timing proof widens its windows by that amount, and listens to whole slots when the amount passes the guard time. A frame that starts after the window is not heard, so `rx_late_start` counts fewer frames than with whole slots.
 - Use the same setting on all nodes of a network. A node with the option off still hears everything, and a frame it starts late can be missed by the others.
 - Seen on boards: 16 SX1276 boards at SF10 ran 4 hours with listen windows and 3 hours with whole slots on the same day, with the same delivery (99.5 %) and no fallback to whole slots. The largest transmit start was 72 ms into the slot against a limit of 150 ms, so a sender in the last third of its range was not seen on boards. Energy figures for listen windows are calculated, not measured.
-- The saving grows with the spreading factor, since the window is a smaller part of a longer slot. By calculation, not yet measured on a board, the radio of a leaf node at SF10 with all slots in use draws 5.7 mA on average with windows and 9.8 mA without. The MCU is not part of this: it sleeps in SLEEP slots as before.
+- The saving grows with the spreading factor, since the window is a smaller part of a longer slot. By calculation, not yet measured on a board, the radio of a leaf node at SF10 with all slots in use draws 6.3 mA on average with windows and 9.8 mA without, 35 % less. The MCU is not part of this: it sleeps in SLEEP slots as before.
 
 See `PROTOCOL_SPEC.md` §5.8.5 for the window formulas.
 
