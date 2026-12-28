@@ -86,20 +86,15 @@ void Logger::WriteLocked(LogLevel level, const char* message) {
         return;
     }
 
-#if LORAMESHER_HAS_EXCEPTIONS
-    // A handler supplied by the application may throw: the semaphore is
-    // given back on that path too.
-    try {
-        LogMessage(level, message);
-    } catch (...) {
-        GetRTOS().GiveSystemSemaphore(logger_semaphore_);
-        return;
-    }
-#else
-    LogMessage(level, message);
-#endif
+    // Gives the semaphore back on every way out of this function
+    struct SemaphoreRelease {
+        Logger& logger;
+        ~SemaphoreRelease() {
+            GetRTOS().GiveSystemSemaphore(logger.logger_semaphore_);
+        }
+    } release{*this};
 
-    GetRTOS().GiveSystemSemaphore(logger_semaphore_);
+    LogMessage(level, message);
 }
 
 void Logger::EnsureSemaphoreInitialized() {

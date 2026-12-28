@@ -89,8 +89,7 @@ summary, see [CHANGELOG.md](CHANGELOG.md).
   `std::bad_cast`, use `tryGetLoRaMeshConfig()` to test the type. On ESP32
   the library sources are compiled with `-fno-exceptions`, so an exception
   that leaves one of your callbacks ends the program. Catch it inside the
-  callback, or add `-DLORAMESHER_KEEP_EXCEPTIONS` to `build_flags`. See the
-  README section "Building without C++ exceptions".
+  callback. See the README section "Building without C++ exceptions".
 - Listen windows are on by default. A node keeps its radio in receive mode
   at the start of a slot and sleeps the radio when no frame arrives, and a
   frame it would start more than one guard time and 100 ms into its slot

@@ -57,13 +57,10 @@ jobs:
           pio run -e ttgo-lora32-v1
 
     # The examples above build the library without C++ exceptions, its
-    # default on ESP32. These two steps build every source without them, the
-    # default of ESP-IDF, and the library with them.
+    # default on ESP32. This step builds every source without them, the
+    # default of ESP-IDF.
     - name: Build ESP32 without exceptions
       run: pio run -e esp32_no_exceptions
-
-    - name: Build ESP32 with exceptions in the library
-      run: pio run -e esp32_exceptions
 
     # The step above already points the example at this checkout
     - name: Build the simple example with the task watchdog switch on

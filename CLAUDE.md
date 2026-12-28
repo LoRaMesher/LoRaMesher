@@ -97,8 +97,7 @@ errors in Arduino/RadioLib-specific code paths.
 
 The library has no `throw`, `try` or `catch` of its own and must keep compiling with
 `-fno-exceptions`, the default of ESP-IDF. Report an error with a `Result`, an empty
-`std::optional` or a null pointer. The one guarded exception is the logger, which
-shields itself from a throwing log handler under `#if LORAMESHER_HAS_EXCEPTIONS`.
+`std::optional` or a null pointer.
 
 ```bash
 pio run -e esp32_no_exceptions                                # library and simple example, ESP32

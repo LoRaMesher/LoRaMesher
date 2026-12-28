@@ -97,14 +97,8 @@ set_platform_cpp_standard(global_env, current_platform)
 # On ESP32 the sources of the library are compiled with -fno-exceptions: the
 # library has no throw site, and without the flag the compiler adds unwind
 # tables for all of its code. The sources of the project and of the other
-# libraries keep their flags. -DLORAMESHER_KEEP_EXCEPTIONS in the build flags
-# of the project leaves the flag out.
-def keeps_exceptions(environment):
-    defines = environment.Flatten(environment.get("CPPDEFINES", []))
-    return any(str(d).split("=")[0] == "LORAMESHER_KEEP_EXCEPTIONS" for d in defines)
-
-library_without_exceptions = (
-    current_platform == "espressif32" and not keeps_exceptions(env))
+# libraries keep their flags.
+library_without_exceptions = current_platform == "espressif32"
 if library_without_exceptions:
     env.Append(CXXFLAGS=["-fno-exceptions"])
     print("LoRaMesher: library compiled with -fno-exceptions")

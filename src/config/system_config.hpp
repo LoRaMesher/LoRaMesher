@@ -15,9 +15,8 @@
 // #define DEBUG  // Uncomment to enable debug functionality
 
 // 1 when the compiler has C++ exceptions enabled, 0 when the build uses
-// -fno-exceptions. The library never throws. It only uses this to guard the
-// one place that shields itself from a throwing application callback, and the
-// host test doubles.
+// -fno-exceptions. The library never throws and has no try or catch. Only
+// the host test doubles use this.
 #ifndef LORAMESHER_HAS_EXCEPTIONS
 #if defined(__cpp_exceptions) || defined(__EXCEPTIONS)
 #define LORAMESHER_HAS_EXCEPTIONS 1
