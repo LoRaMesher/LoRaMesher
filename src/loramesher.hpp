@@ -884,8 +884,9 @@ class LoraMesher::Builder {
      * @brief Turn on the authenticated mode with a 16-byte network key
      *
      * Every frame then carries a tag made with the key: 4 bytes, and 8 on a
-     * sync beacon. Install the same key on every node of the network. Payloads stay readable by
-     * anyone, and any holder of the key can make frames that are accepted.
+     * sync beacon, and the content of the frame is encrypted with the key.
+     * Install the same key on every node of the network. Any holder of the
+     * key can read the frames and make frames that are accepted.
      * On a native build a store must be set with withSecurityStore(). Must
      * follow withLoRaMeshProtocol().
      *
