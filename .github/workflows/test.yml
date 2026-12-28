@@ -29,9 +29,18 @@ jobs:
         python -m pip install --upgrade pip
         pip install platformio==6.1.19
 
+    # The Arduino sketch, built as a PlatformIO project with this checkout
+    # as its library
+    - name: Build the Arduino sketch
+      run: |
+        pio ci examples/SimpleMesh --board ttgo-lora32-v1 \
+          --project-option "platform=espressif32@8.0.0" \
+          --project-option "lib_deps=symlink://$PWD"
+
+    # Every folder of examples/ that has a platformio.ini
     - name: Build ESP32 Examples
       run: |
-        for example in simple_example reliable_example group_example gateway_uplink preset_example; do
+        for example in simple_example reliable_example group_example gateway_uplink preset_example queued_receive_example battery_optimized_example network_key_example; do
           (
             cd "examples/$example"
             sed -i 's|https://github.com/LoRaMesher/LoRaMesher[^[:space:]]*|symlink://../../|' platformio.ini
