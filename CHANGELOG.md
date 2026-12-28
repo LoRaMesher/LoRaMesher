@@ -501,7 +501,7 @@ Other changes:
   limit (1 % by default). `LoraMesher::GetDutyCycleStatus()`,
   `GetAirtimeUsedMs()` and `GetTimeUntilFrameAllowed()` read it, and
   `Builder::withDutyCycleLimit()` sets the limit and the window. The ledger
-  reports only: no transmission is delayed or refused. It uses about 300 bytes
+  reports. Join frames wait at the limit (see Changed), no other transmission is delayed or refused. It uses about 300 bytes
   of RAM and no heap. `airtime::CalculateTimeOnAirUs()` gives the time on air
   in microseconds. See `PROTOCOL_SPEC.md` §9.5.
 - Task health and task watchdog. `LoraMesher::GetTaskHealth()` reports a

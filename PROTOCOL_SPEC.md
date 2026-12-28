@@ -1,7 +1,7 @@
 # LoRaMesher Protocol Specification
 
-**Version**: 2.0
-**Last Updated**: 2026-10-06
+**Version**: 3.0
+**Last Updated**: 2026-12-28
 **Protocol Type**: Distance-Vector Mesh Routing with Power-Aware TDMA and Sponsor-Based Joining
 
 This document provides the complete technical specification for the LoRaMesher protocol, a distance-vector routing protocol designed for LoRa mesh networks with TDMA coordination. Unimplemented and disabled features are described in [Section 10](#10-future-work-and-research-directions).
@@ -1213,7 +1213,7 @@ A node that finds a resume snapshot at boot and cannot erase it does not resume 
 - The tag of a sync beacon has 8 bytes, because a forged beacon is not bound to a slot. One forged beacon is accepted with a chance of 1 in 18 billion billion per attempt. At the same 691,200 tries per day that is 4 in 100,000 billion per day and about 1 in 73 billion per year.
 - One beacon with a valid tag, the network id of the network and a network time far ahead empties the network: members that hear it leave to join again, the manager yields, and with a time near the end of the term range nodes report that no term is left. The beacon can be sent again for as long as the key is in use. Sources of such a beacon are a node that holds the key, a recording from another network with the same key whose 16-bit id happens to match, and a recording of the node's own earlier terms after its store was erased (Section 3.4.8). Only a key change ends it.
 - Recorded beacons of networks that are gone can delay a node that looks for a network. Each recorded network id costs the node one join round. With recordings of more than 4 network ids under the same key, sent in turn just before each beacon of the live network, the list of paused networks overflows and the live network may not be asked. A node that may become manager then creates its own network after 3 counted rounds, and the two networks stay apart until a restart.
-- The mode has run in host tests only, where a frame has no latency between the task and the radio. The latency of real radios is not measured (Section 3.4.3.1). Until it is, a guard time at the default of 50 ms or above is required, and a board whose latency per frame is above half the guard time makes its nodes join again after each join.
+- The mode has run in host tests, where a frame has no latency between the task and the radio, and on one testbed of 16 SX1276 boards at SF10 with a guard time of 50 ms. The latency of other radios and settings is not measured (Section 3.4.3.1). Until it is, a guard time at the default of 50 ms or above is required, and a board whose latency per frame is above half the guard time makes its nodes join again after each join.
 - A frame that is received at the very end of a slot and handled after the change into a data or control receive slot is judged by the start limit of the new slot and can be refused although it was in time. Beacons and final join answers have no start limit.
 - Jamming and traffic analysis (when a transmitter sends and how much) are outside the protection.
 - A relay that repeats a frame inside its own slot is not prevented. In a data or control slot the repeat must start within the limit of Section 3.4.4 (256 ms after a proof with a 50 ms guard time). A receiver that cannot hear the sender then takes the frame as heard directly, which can give it a neighbour and routes that do not exist. A late copy of a beacon that a node followed and forwarded has gone out before an earlier copy corrects the node.
