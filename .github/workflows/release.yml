@@ -20,10 +20,18 @@ jobs:
     steps:
     - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
-    - name: Extract changelog section for tag
+    # Short notes in docs/releases/<tag>.md are used when the file exists.
+    # Without that file the notes are the section of the tag in CHANGELOG.md.
+    - name: Release notes for tag
       run: |
         set -euo pipefail
         VERSION="${GITHUB_REF_NAME#v}"
+        if [ -s "docs/releases/${GITHUB_REF_NAME}.md" ]; then
+          cp "docs/releases/${GITHUB_REF_NAME}.md" RELEASE_NOTES.md
+          echo "----- Release notes for $GITHUB_REF_NAME (docs/releases) -----"
+          cat RELEASE_NOTES.md
+          exit 0
+        fi
         awk -v v="$VERSION" '
           $0 ~ "^## \\[" v "\\]"        { flag = 1; next }
           flag && /^## \[/              { exit }
