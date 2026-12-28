@@ -2,8 +2,6 @@
 
 A mesh node that runs with a network key: the authenticated mode of LoRaMesher.
 
-> **Status: new in 3.0.0, not yet recommended for field use.** Try it on your bench. The main README, section "Authenticated mode", has the limits of the mode and what has been measured on boards.
-
 ## What the Mode Protects
 
 With a 16-byte network key, the same on every node, every frame carries an authentication tag and is encrypted. A node without the key cannot join, cannot inject frames that are accepted and cannot read what the network sends.

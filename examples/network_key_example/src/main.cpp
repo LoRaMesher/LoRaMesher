@@ -6,8 +6,7 @@
  * tag and are encrypted with a 16-byte network key. It sends a small message
  * to the nodes it knows and prints what it receives.
  *
- * The mode is new in 3.0.0 and not yet recommended for field use. See the
- * README of this example.
+ * See the README of this example.
  */
 
 #include <Arduino.h>

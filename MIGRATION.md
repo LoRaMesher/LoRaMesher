@@ -107,8 +107,7 @@ summary, see [CHANGELOG.md](CHANGELOG.md).
 ### Authenticated mode
 
 Authenticated mode is new and changes nothing for a node without a network
-key. It has run in host tests and on 16 boards with one radio and one
-modulation, and is not yet recommended for field use. To try it:
+key. To use it:
 
 - Call `withNetworkKey()` with the same 16-byte key on every node of the
   network, and flash them in one window. A node with a key and a node

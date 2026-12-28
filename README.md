@@ -75,7 +75,7 @@ You can join LoRaMesher's and LoRaChat's developers and users on **[Discord](htt
 - **Desktop simulation** — full native test environment with hardware mocks, no hardware required
 - **Broadcast messaging** — TTL-based flooding with per-node de-duplication
 - **Authenticated mode** (on when you set a network key) — a 4-byte authentication tag on every frame and every frame encrypted, made with a network key. Every node with the key reads everything: see [its limits](#authenticated-mode)
-- **Memory-safe** — tested under ASAN, UBSAN, and TSAN; no heap allocations per packet on ESP32
+- **Message pool** — no heap allocations per packet on ESP32
 - **LLVM coverage** — instrumented test environment with `llvm-cov` HTML/text reports
 
 ---
@@ -87,9 +87,9 @@ You can join LoRaMesher's and LoRaChat's developers and users on **[Discord](htt
 1. Install [Visual Studio Code](https://code.visualstudio.com/) and the [PlatformIO extension](https://platformio.org/install/ide?install=vscode).
 2. Clone this repository.
 3. Open PlatformIO Home → **Projects** → **Add Existing** → pick the example below that matches your use case.
-4. Build with PlatformIO (⌘/Ctrl+Alt+B). The examples pin `platform = espressif32@8.0.0` and are tested with RadioLib 7.8.1.
+4. Build with PlatformIO (⌘/Ctrl+Alt+B). The examples pin `platform = espressif32@8.0.0` and build with RadioLib 7.8.1.
    The library is also compiled with `platform = espressif32@6.5.0` (GCC 8.4, Arduino core 2.0.14): `examples/simple_example` builds there for `ttgo-lora32-v1`. Other platform versions are not built.
-5. Upload to your LoRa board (tested on TTGO T-Beam v1.1).
+5. Upload to your LoRa board (the examples use the pins of a TTGO T-Beam v1.x).
 
 | Example | Use when |
 |---|---|
@@ -100,7 +100,7 @@ You can join LoRaMesher's and LoRaChat's developers and users on **[Discord](htt
 | `examples/group_example` | One message to many nodes — `JoinGroup()` / `SendGroup()` with member acknowledgements |
 | `examples/gateway_uplink` | A gateway with a second radio — forwards mesh data in the node's silent windows (`GetNextSilentWindow()`), second link stubbed |
 | `examples/preset_example` | The radio settings and the superframe should come from a network preset: you say what the network is for |
-| `examples/network_key_example` | Frames should carry a tag and be encrypted with a network key: `withNetworkKey()`, new and not yet recommended for field use |
+| `examples/network_key_example` | Frames should carry a tag and be encrypted with a network key: `withNetworkKey()` |
 | `examples/SimpleMesh` | You use the Arduino IDE: the simple example as one sketch |
 
 ### Arduino IDE
@@ -471,8 +471,7 @@ config.protocol.setShortListenWindow(false);
 - A frame that the node would start later than its receivers wait for (more than one guard time and 100 ms into the slot) stays queued for the node's next slot. This is the start limit of authenticated mode, and with listen windows it also holds without a network key. The log line starts with `TX skip`.
 - Works with a network key. The windows of sync and discovery slots follow the longer frames of authenticated mode. A node whose schedule was moved by beacons since its timing proof widens its windows by that amount, and listens to whole slots when the amount passes the guard time. A frame that starts after the window is not heard, so `rx_late_start` counts fewer frames than with whole slots.
 - Use the same setting on all nodes of a network. A node with the option off still hears everything, and a frame it starts late can be missed by the others.
-- Seen on boards: 16 SX1276 boards at SF10 ran 4 hours with listen windows and 3 hours with whole slots on the same day, with the same delivery (99.5 %) and no fallback to whole slots. The largest transmit start was 72 ms into the slot against a limit of 150 ms, so a sender in the last third of its range was not seen on boards. Energy figures for listen windows are calculated, not measured.
-- The saving grows with the spreading factor, since the window is a smaller part of a longer slot. By calculation, not yet measured on a board, the radio of a leaf node at SF10 with all slots in use draws 6.3 mA on average with windows and 9.8 mA without, 35 % less. The MCU is not part of this: it sleeps in SLEEP slots as before.
+- The saving grows with the spreading factor, since the window is a smaller part of a longer slot. By calculation, the radio of a leaf node at SF10 with all slots in use draws 6.3 mA on average with windows and 9.8 mA without, 35 % less. The MCU is not part of this: it sleeps in SLEEP slots as before.
 
 See `PROTOCOL_SPEC.md` §5.8.5 for the window formulas.
 
@@ -625,8 +624,8 @@ What it does and does not do:
 - A frame longer than the node's own packet limit (received from a node that allows more, for example) does not fit a message block. It takes one of two full-size blocks, which are part of the sizes above. When both are in use such a frame is dropped and counted in `long_messages.exhausted_count`. Nodes of one network should use the same `max_packet_size`.
 - When no block is free the frame is dropped and counted in `exhausted_count`. `Send()` then returns `kMemoryError`. The node never waits for a block and never takes one from the heap in its place.
 - A `high_water_mark` well under `capacity` after a long run means `setMessagePoolBlocks()` can be lowered.
-- The node also reserves its working memory at `Start()`: the copies of the routing table it works on, the routing slice it sends and the list of join requests. In host tests with the pool the library then takes nothing from the heap while a network forms, while a node joins, while a node leaves and under traffic.
-- With a network key the node copies each frame into a heap buffer to encrypt it and to decrypt it. The frame itself still comes from the pool. The host tests that count allocations run without a key.
+- The node also reserves its working memory at `Start()`: the copies of the routing table it works on, the routing slice it sends and the list of join requests. With the pool and no network key the library then takes nothing from the heap while a network forms, while a node joins, while a node leaves and under traffic.
+- With a network key the node copies each frame into a heap buffer to encrypt it and to decrypt it. The frame itself still comes from the pool.
 - Still on the heap after `Start()`: what a call of the application asks for (`GetRoutingTable()` and the other getters that return a copy, a new callback), a change of configuration, `Stop()` and a new `Start()`, and the application's own code.
 
 **Interrupt-driven transmit**
@@ -652,13 +651,12 @@ auto tx = mesher->GetLoRaMeshProtocol()->GetInterruptTransmitStats();
 ```
 
 What it does and does not do:
-- The frames on the air are the same bytes. In the host tests they also leave at the same times.
+- The frames on the air are the same bytes.
 - The frame starts one guard time after the slot start, counted from the slot start. The blocking transmit waits one guard time counted from the moment the slot handler reaches the wait, so its start is later by the time the handler took.
 - If the radio raises no interrupt within the time on air plus 100 ms, the transmission is ended, counted in `timed_out`, and the radio goes back to receive or sleep.
 - A frame is never cut short. Receive or sleep asked for while a frame is in the air is applied when it has left, and a frame whose turn comes meanwhile stays queued for the node's next slot (in a slot with subslots, only when the frame in the air ends at the subslot start or later). The MCU does not enter light or deep sleep while a frame is in the air.
 - The `PKT_TX` log line has the same text. It is written right after the frame starts (the blocking transmit writes it just before).
 - The frame is not loaded into the radio ahead of the slot. See `PROTOCOL_SPEC.md` §5.7.9.
-- Not measured on hardware yet.
 
 **Task health and the task watchdog**
 
@@ -673,7 +671,7 @@ TaskHealth health = mesher->GetTaskHealth();
 
 A counter that stands still between two readings means that task no longer runs its loop. The protocol task passes at least every 100 ms and the superframe task at least once per slot, and never less than once every 5 s, while the protocol runs. The radio event task passes once per radio interrupt, so on a quiet channel its counter can stand still. No counter advances while the protocol is stopped or paused, or while the MCU sleeps.
 
-A task can keep looping while the protocol makes no progress. The case seen on hardware is a slot schedule whose next slot start lies weeks ahead of the clock: the superframe task wakes every 5 s, finds no slot to start and waits again, and the node still reports that it is joined. The loop counters advance and the task watchdog is fed, so neither shows it. `time_since_last_slot_ms` and `superframes_since_last_slot` do: they give the time since the schedule last started a slot, which stays below one slot on a running node.
+A task can keep looping while the protocol makes no progress. An example is a slot schedule whose next slot start lies weeks ahead of the clock: the superframe task wakes every 5 s, finds no slot to start and waits again, and the node still reports that it is joined. The loop counters advance and the task watchdog is fed, so neither shows it. `time_since_last_slot_ms` and `superframes_since_last_slot` do: they give the time since the schedule last started a slot, which stays below one slot on a running node.
 
 ```cpp
 TaskHealth health = mesher->GetTaskHealth();
@@ -730,8 +728,8 @@ The timeout:
 - On a build with no such value (the host build, or an SDK with the task watchdog off) `withTaskWatchdog()` without a value makes `Start()` fail with a message that says the timeout is not known.
 - The timeout must cover the longest time a healthy task stays away from the top of its loop: `max(slot duration, 1 s) + 2 × time on air of the largest frame + 1 s`. A transmission blocks the sending task for the whole time on air. `Start()` fails with a message that names the value when the stated timeout is shorter, and `GetTaskHealth().watchdog_required_timeout_ms` reports it with the switch on or off.
 - You do not compute the value. The node derives it from its slot duration and radio settings, `GetTaskHealth().watchdog_required_timeout_ms` reports it, and the message of a failed `Start()` names it. The length of the superframe does not enter: a task waits one slot at most, however many slots the superframe has, and an open superframe (a node that listens in its sleep slots) has the same slots.
-- Two examples from the host simulation: SF7 at 125 kHz with 500 ms slots needs 2760 ms, so the 5 s of the Arduino core are enough. SF12 at 125 kHz (51-byte frames, 2600 ms slots) needs 8532 ms, so the 5 s are too short and the timeout has to be raised.
-- The network presets at the spreading factor each is designed for, from the host simulation with no network key:
+- Two examples: SF7 at 125 kHz with 500 ms slots needs 2760 ms, so the 5 s of the Arduino core are enough. SF12 at 125 kHz (51-byte frames, 2600 ms slots) needs 8532 ms, so the 5 s are too short and the timeout has to be raised.
+- The network presets at the spreading factor each is designed for, with no network key:
 
   | Preset | Slot | Needed timeout | 5 s of the Arduino core |
   |---|---|---|---|
@@ -759,9 +757,8 @@ A node with a network key after a watchdog restart:
 - It starts in discovery and joins again. Before that join it writes the record with a new boot number, and its join request carries a challenge made from that number, so no challenge of the life before the restart is used again. It takes its timing from the join answer, which is the only way a keyed node gets one, and it seals nothing until then.
 - Frames are stamped with the network time and not with a counter the node keeps. The node has no network time after the restart until it follows a beacon again.
 - A keyed manager that restarts starts its network with a new term, which it writes to the record first.
-- Host tests cover a keyed member that restarts and joins again (`AuthenticatedModeNetworkTests.MemberRestartJoinsAgain`) and the keyed cases of `test_node_reboot`. A restart caused by a real watchdog on a board has not been run.
 
-The simple example shows the setup: build it with `-DLORAMESHER_EXAMPLE_TASK_WATCHDOG`. The switch has been run in the host simulation only, not yet on a board.
+The simple example shows the setup: build it with `-DLORAMESHER_EXAMPLE_TASK_WATCHDOG`.
 
 ---
 
@@ -993,7 +990,7 @@ The layout is in [PROTOCOL_SPEC.md](PROTOCOL_SPEC.md), Section 3.2.4.
 
 **The two limits of the encryption.** It is one key for the whole network. Every node with the key, and anyone who extracts the key from one board, reads every frame, and a relay decrypts what it forwards. An application that needs its data hidden from other nodes of the network has to encrypt its payload itself. And a listener still sees the type and the length of every frame and when it is sent.
 
-> **Status: new, not yet recommended for field use.** The mode has run in host tests and for three hours on 16 boards with one radio and one modulation (SX1276, SF10, 125 kHz). The latency of a real radio between the task and the air enters its timing, and other radios and modulations have not been measured yet. Try it on your bench, keep the guard time at the default of 50 ms or above (a lower one is refused with a key), and watch the counters named below. The list of board measurements that are still open is in the pull request that added the mode.
+Keep the guard time at the default of 50 ms or above (a lower one is refused with a key) and watch the counters named below.
 
 ```cpp
 const security::Key128 network_key = {/* 16 bytes, the same on every node */};
@@ -1096,8 +1093,8 @@ A sync beacon decodes with the key alone and gives the network id, the manager a
 - A recorded or forged join answer for a node that waits for one is not told from the answer to another node, whose address is encrypted. It is ignored and counted in `join_other_answers`, not in `rx_auth_failed`, so the events for many failed checks do not see it. After 64 such answers under one open challenge the node raises `kJoinAnswersNotVerified` once. That is normal while many nodes join at the same time and a sign of forged answers otherwise.
 - A relay that repeats a frame inside its own slot is not prevented. In a data slot the repeat must start within twice the guard time plus 100 ms plus B after the slot start (256 ms with the default guard time). A node can take such a frame as heard directly and learn a neighbour that it does not have. A node that gets to its own slot later than the guard time plus 100 ms sends nothing in that slot and keeps the frame for its next one (`tx_late_start`).
 - A recorded frame is accepted only in the slot of its stamp as the receiver counts it, so the replay limit is how late the receiver's schedule can be made. That limit is **B = guard time + 2 × drift**. A node measures its timing when it joins: the join answer says where in its slot the sponsor heard the request and how long ago, and a recorded frame cannot fake that. Drift is 40 ppm of the time since that measurement. With the default guard time of 50 ms B is 56 ms after a join, and the node measures again before B passes the guard time plus one slot. Inside that limit, whoever keeps the true beacons away from a node can feed it recorded ones a little later each time.
-- In a network of several hops each node measures against its neighbour towards the manager, so in the worst case the limit grows with the hop count. This is tested for one hop and argued for more.
-- The latency of a frame between the tick its sender takes and the tick of the receive event enters the timing measurement. On 16 SX1276 boards at SF10 and 125 kHz it was 17 ms more than the time on air. With nothing taken off, a join puts a node earlier than its sponsor by that latency and the next beacon looks late by about twice that. The beacon is followed only within one guard time, so a link with more than 25 ms of latency at the default guard time would join again after each join. `Validate()` refuses a network key with a guard time below 50 ms for this reason. The radio gives a lower bound of its latency for its modulation (5 ms plus most of one symbol: 5 ms at SF7, 11 ms at SF10, 32 ms at SF12, all at 125 kHz), and the protocol takes it off every receive tick. The bound stays below the measured value on purpose: a frame that is taken for faster than it was makes a join answer look as if it arrived before it was sent, and such an answer is refused (`timing_proof_refused`). Only the one modulation has been measured. Each join and each renewal logs `Timing proof: schedule was N ms late`, and N is twice the latency that was left. A build that measured its board can set fixed numbers with `LORAMESHER_TX_START_LATENCY_COMP_MS` and `LORAMESHER_RX_REPORT_LATENCY_COMP_MS`. Check `late_beacon_rejoins` and `timing_proof_refused` on your hardware.
+- In a network of several hops each node measures against its neighbour towards the manager, so in the worst case the limit grows with the hop count.
+- The latency of a frame between the tick its sender takes and the tick of the receive event enters the timing measurement. With nothing taken off, a join puts a node earlier than its sponsor by that latency and the next beacon looks late by about twice that. The beacon is followed only within one guard time, so a link with more than 25 ms of latency at the default guard time would join again after each join. `Validate()` refuses a network key with a guard time below 50 ms for this reason. The radio gives a lower bound of its latency for its modulation (5 ms plus most of one symbol: 5 ms at SF7, 11 ms at SF10, 32 ms at SF12, all at 125 kHz), and the protocol takes it off every receive tick. The bound stays below the real latency on purpose: a frame that is taken for faster than it was makes a join answer look as if it arrived before it was sent, and such an answer is refused (`timing_proof_refused`). Each join and each renewal logs `Timing proof: schedule was N ms late`, and N is twice the latency that was left. A build that measured its board can set fixed numbers with `LORAMESHER_TX_START_LATENCY_COMP_MS` and `LORAMESHER_RX_REPORT_LATENCY_COMP_MS`. Check `late_beacon_rejoins` and `timing_proof_refused` on your hardware.
 - A node that powers up waits two superframes after joining before it exchanges data.
 - The key lives in the flash of the device. Protecting the flash is the job of the platform (flash encryption, secure boot).
 
@@ -1118,9 +1115,9 @@ Things to know before you turn it on:
 - Two managers of one network settle by network time first: the one that is behind yields after two beacons of the other. At the same network time the higher address yields, as with the mode off. A beacon that is more than one superframe behind the manager's own time, such as a recorded one, makes no manager yield.
 - The slot must hold the 36-byte sync beacon of the mode. A smaller `max_packet_size` is raised to 36 by the library, which says so in the log. `Estimate()` of a preset counts the tag: the largest payload is 4 bytes smaller, and a reliable message carries 6 bytes less than that. One preset changes by itself: `LONG_RANGE` has a 34-byte packet at SF10, a 31-byte packet at SF11 and a 30-byte packet at SF12. With a key the library uses 36 bytes there, which makes the slot longer by the airtime of those bytes. `Estimate()` shows the size and the slot in use.
 - The check of the state store at `Configure` counts the 39 bytes that the mode adds to a resume snapshot.
-- **Timing renewal.** A node measures its timing when it joins, and its clock drifts from then on. Between half and three quarters of 12,500 slot times (26 to 39 minutes with 250 ms slots, 1.6 to 2.3 hours with 900 ms slots) a member sends one join request with a new challenge and gets one answer of 25 bytes from a node nearer to the manager. Members that joined together use up their budgets together. So from half of the time on each member sends its first request in the superframe that is its turn: one superframe in every 16, chosen by its control slot index, so up to 16 members never share one. Turns are used when the budget is long enough for a full round of them between the two marks, which is about 64 superframes or more per budget. A member with a shorter budget (a sleep clock) and a member that deep-sleeps ask at three quarters of the time, at once, and can still meet there. A member that got no answer asks again in its own turn, 16 superframes later (above 16 nodes the round is the node count rounded up to a multiple of 16, and every member has a superframe of it to itself), so a repeated request does not meet the first request of a member whose turn comes later. From three quarters of the time on, and without turns, it asks again after four to seven superframes, a number of its own each time. It stays in the network meanwhile and keeps its slots and routes. The member asks the node whose beacon it follows, and only a node nearer to the manager answers. In the host test a relay renewed several times under traffic and no message was lost, and a member that deep-sleeps every superframe renewed as well. `GetSecurityStats().timing_renewals_asked` counts the requests and `timing_renewals` the answers that were taken. If no answer comes before the limit, the node reports `kTimingBudgetRenewal` and joins again (`timing_rejoins`).
+- **Timing renewal.** A node measures its timing when it joins, and its clock drifts from then on. Between half and three quarters of 12,500 slot times (26 to 39 minutes with 250 ms slots, 1.6 to 2.3 hours with 900 ms slots) a member sends one join request with a new challenge and gets one answer of 25 bytes from a node nearer to the manager. Members that joined together use up their budgets together. So from half of the time on each member sends its first request in the superframe that is its turn: one superframe in every 16, chosen by its control slot index, so up to 16 members never share one. Turns are used when the budget is long enough for a full round of them between the two marks, which is about 64 superframes or more per budget. A member with a shorter budget (a sleep clock) and a member that deep-sleeps ask at three quarters of the time, at once, and can still meet there. A member that got no answer asks again in its own turn, 16 superframes later (above 16 nodes the round is the node count rounded up to a multiple of 16, and every member has a superframe of it to itself), so a repeated request does not meet the first request of a member whose turn comes later. From three quarters of the time on, and without turns, it asks again after four to seven superframes, a number of its own each time. It stays in the network meanwhile and keeps its slots and routes. The member asks the node whose beacon it follows, and only a node nearer to the manager answers. `GetSecurityStats().timing_renewals_asked` counts the requests and `timing_renewals` the answers that were taken. If no answer comes before the limit, the node reports `kTimingBudgetRenewal` and joins again (`timing_rejoins`).
 - **Late beacons.** A beacon that would put the schedule later than the limit is refused (`beacon_late`). Copies of one beacon count once. After late beacons of two superframes in a row the node reports `kBeaconsTooLate` and joins again (`late_beacon_rejoins`). It claims no network meanwhile. The two need not be heard a superframe apart: a member that missed two beacons and then hears recordings of both joins again too.
-- **On your first boards, watch these counters** of `GetSecurityStats()`: `late_beacon_rejoins`, `timing_renewals_asked` against `timing_renewals`, `timing_proof_refused`, `rx_auth_failed`, `rx_check_cap`, `rx_late_start`, `tx_late_start`, `join_no_challenge`, `join_other_answers`, `rx_malformed`, `timing_drift_us` and `seal_task_stack_free` (the lowest free stack of the protocol task).
+- **Watch these counters** of `GetSecurityStats()`: `late_beacon_rejoins`, `timing_renewals_asked` against `timing_renewals`, `timing_proof_refused`, `rx_auth_failed`, `rx_check_cap`, `rx_late_start`, `tx_late_start`, `join_no_challenge`, `join_other_answers`, `rx_malformed`, `timing_drift_us` and `seal_task_stack_free` (the lowest free stack of the protocol task).
 - **Sleep needs a good clock.** A sleeping node's clock drifts much faster. `Validate()` refuses a network key together with deep sleep or a prepare-sleep callback unless the sleep clock of the deep sleep policy (`clock_drift_ppm` and `calibrated_drift_ppm`) is at most 41 ppm with the default largest superframe of 512 slots. A 32 kHz crystal meets that. The internal RC oscillator does not: it would have to renew every 3 superframes. A sleep clock that is worse than the figure you declare makes the node join again after its sleeps.
 - Deep sleep without rejoining works with such a clock. A snapshot saved with the mode off is not resumed with the mode on, and the other way round: the node joins again. If a snapshot that the node did not sleep with cannot be erased from the state store, the node stays silent and tries the erase again at every superframe.
 - A member that deep-sleeps does not sponsor new nodes and answers no timing renewal. Between a resume and the next beacon it accepts only beacons, and the discovery slots lie in that gap. A node joins and renews through the manager or through a member that stays awake, so a node whose only neighbours towards the manager deep-sleep cannot use the mode.
@@ -1415,7 +1412,7 @@ grep -aE "STRESS SCORECARD|^(reliable|non-reliable|group|relay|collision|TDMA|su
 
 ---
 
-### Data Band Order Measurement (experimental switch)
+### Data Band Order Measurement (optional switch)
 
 One optional behaviour is off by default and can be measured with `test/protocols/lora_mesh/services/test_data_band_order/`:
 

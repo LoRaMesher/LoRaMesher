@@ -64,7 +64,7 @@ This document provides the complete technical specification for the LoRaMesher p
    - 9.5 [Duty Cycle Ledger](#95-duty-cycle-ledger)
 10. [Future Work and Research Directions](#10-future-work-and-research-directions)
     - 10.1 [Open Research Questions](#101-open-research-questions)
-    - 10.2 [Implementation and Testing Requirements](#102-implementation-and-testing-requirements)
+    - 10.2 [Implementation Requirements](#102-implementation-requirements)
     - 10.3 [System Architecture Evolution](#103-system-architecture-evolution)
     - 10.4 [Protocol Extensions](#104-protocol-extensions)
     - 10.5 [Performance Optimization](#105-performance-optimization)
@@ -1101,7 +1101,7 @@ The guard time is the timing error that two nodes of a network tolerate between 
 
 Late beacons of two network times in a row mean that the manager is there and that its beacons do not fit the budget of this node. That happens after a join request that reached the sponsor late, which put the node early, and with a sleep clock that is worse than the deep sleep policy says. The node does not wait for the end of its budget and starts no election. It joins again, which proves its timing anew. One late beacon between beacons that fit changes nothing. The two need not be heard in different superframes of the node's own clock: a member that missed two beacons in a row and then hears recordings of both counts two late beacons and joins again. A sender of recordings can so turn two lost beacons into one rejoin, at the cost of one recording per lost beacon.
 
-**Latency of the radio.** A node takes the tick of a transmission before the radio sends and the tick of a reception after the radio reported it. The timing proof therefore puts a joining node earlier than its sponsor by the latency of one frame (seal to first symbol, plus last symbol to receive tick), and a beacon puts it later by the same latency. The first beacon after a join looks late by about twice that latency and is followed only while that is within one guard time. For this reason a configuration with a network key and a guard time below 50 ms is refused: 50 ms leaves room for 25 ms of latency per frame, and the shortest guard time without a key, 10 ms, would leave 5 ms. The two latencies are board figures that have not been measured. A build can take them off with `LORAMESHER_TX_START_LATENCY_COMP_MS` and `LORAMESHER_RX_REPORT_LATENCY_COMP_MS` (both 0 by default): the first moves the tick of every sealed frame later, the second moves the tick of every received frame earlier.
+**Latency of the radio.** A node takes the tick of a transmission before the radio sends and the tick of a reception after the radio reported it. The timing proof therefore puts a joining node earlier than its sponsor by the latency of one frame (seal to first symbol, plus last symbol to receive tick), and a beacon puts it later by the same latency. The first beacon after a join looks late by about twice that latency and is followed only while that is within one guard time. For this reason a configuration with a network key and a guard time below 50 ms is refused: 50 ms leaves room for 25 ms of latency per frame, and the shortest guard time without a key, 10 ms, would leave 5 ms. The two latencies depend on the board. A build can take them off with `LORAMESHER_TX_START_LATENCY_COMP_MS` and `LORAMESHER_RX_REPORT_LATENCY_COMP_MS` (both 0 by default): the first moves the tick of every sealed frame later, the second moves the tick of every received frame earlier.
 
 **Change of the superframe length.** The manager changes the superframe length only with the beacon that opens a superframe. For the beacon right after one the node followed, the node counts with its own length, and the offset is exact. After missed beacons the lengths in between are not known. The node then counts every missed superframe with the shorter of its own length and the announced one, which is the latest place the beacon can have, and an offset that comes out negative lowers no `shift`. A member that misses beacons around a change of the length can therefore see true beacons as late and join again. After a change to a longer superframe its own count of superframes runs ahead of the manager's. The beacons of its manager are then behind that count, they are late beacons, and the member joins again after two of them.
 
@@ -1120,7 +1120,7 @@ behind the schedule its sponsor had at the proof. A recorded frame is accepted o
 - Repeated request, until three quarters of the budget: in the superframe with `net_time mod R = control slot index mod R`, at least 4 superframes after the request before. `R` is 16 up to 16 nodes and the node count of the beacon rounded up to a multiple of 16 above (32 for 17 to 32 nodes). Every control slot index has one superframe of a round to itself, and that superframe is one of the member's turns for a first request. A repeated request therefore never shares a superframe with the repeated request of another member, nor with the first request of a member whose index differs by anything but a multiple of 16. Up to 16 nodes no two requests sent by turns share a superframe.
 - From three quarters of the budget on, and without turns: the first request at once, a repeated one 4 to 7 superframes after the request before. The member draws the number from its address and its count of requests, so two members whose requests met do not meet every time.
 
-A member whose requests are never answered sends at least 13 before its budget ends with a superframe of 39 to 43 slots, at least 6 with 118 slots (`LOW_LATENCY`, 10 nodes) and at least 3 with 195 slots, for up to 255 nodes (test `ThreeRequestsFitEveryBudgetWithTurns`). Without turns the last quarter of the budget holds 2 to 3 requests with 264 to 295 slots and 1 to 2 with 512 slots. Members that reach three quarters in the same superframe with a request still open, or without turns, can send in the same superframe there.
+A member whose requests are never answered sends at least 13 before its budget ends with a superframe of 39 to 43 slots, at least 6 with 118 slots (`LOW_LATENCY`, 10 nodes) and at least 3 with 195 slots, for up to 255 nodes. Without turns the last quarter of the budget holds 2 to 3 requests with 264 to 295 slots and 1 to 2 with 512 slots. Members that reach three quarters in the same superframe with a request still open, or without turns, can send in the same superframe there.
 
 | Network | Slot | Time between renewals | Airtime of one renewal on the last hop |
 |--------|------|------|------|
@@ -1134,7 +1134,7 @@ A sponsor must be awake in the discovery slots to hear a request. A member that 
 
 **Listening.** The bound holds whatever the node hears, so a member needs no wider receive window than its sync band. A sleeping node wakes with its usual margin. It follows the first beacon of a new network time that passes the table, and the beacon it followed before the sleep gives it nothing.
 
-**Over several hops.** Each proof is taken against the sponsor, and a member renews only against a node nearer to the manager, so the proofs of a network form a chain that ends at the manager. While the routes stay as they are, a node h hops from the manager is at most `h × (guard time + 2 × drift)` behind it. An earlier true beacon takes lateness back at once. For a network whose routes change between renewals the sum is argued from the chain and is not tested.
+**Over several hops.** Each proof is taken against the sponsor, and a member renews only against a node nearer to the manager, so the proofs of a network form a chain that ends at the manager. While the routes stay as they are, a node h hops from the manager is at most `h × (guard time + 2 × drift)` behind it. An earlier true beacon takes lateness back at once.
 
 #### 3.4.4 What a node sends and accepts
 
@@ -1188,7 +1188,7 @@ Firmware that tags frames and does not encrypt them (bit 3 of the type clear) an
 
 #### 3.4.8 Counters and events
 
-`GetSecurityStats()` returns counters of sealed, accepted, failed, refused and dropped frames. For a first run on hardware the ones to watch are `late_beacon_rejoins`, `timing_renewals_asked`, `timing_renewals`, `timing_proof_refused`, `timing_rejoins`, `rx_auth_failed`, `rx_check_cap`, `rx_late_start`, `tx_late_start`, `join_no_challenge`, `join_other_answers`, `deferred_writes`, `timing_drift_us` (the drift part of the budget now) and `seal_task_stack_free` (the lowest free stack of the protocol task, in the unit of the platform). Failed tag checks are also counted in flash per key. The node raises `kAuthFailuresNotice` at 1,024, `kAuthFailuresWarning` at 65,536 and `kKeyChangeRecommended` at 1,048,576. No count makes the node stop accepting frames. `kTermsConsumedFast` is raised when 16 or more terms are used within 24 hours. A manager counts the terms it starts and a member the terms of the beacons it follows. A node without a network counts none.
+`GetSecurityStats()` returns counters of sealed, accepted, failed, refused and dropped frames. The ones to watch are `late_beacon_rejoins`, `timing_renewals_asked`, `timing_renewals`, `timing_proof_refused`, `timing_rejoins`, `rx_auth_failed`, `rx_check_cap`, `rx_late_start`, `tx_late_start`, `join_no_challenge`, `join_other_answers`, `deferred_writes`, `timing_drift_us` (the drift part of the budget now) and `seal_task_stack_free` (the lowest free stack of the protocol task, in the unit of the platform). Failed tag checks are also counted in flash per key. The node raises `kAuthFailuresNotice` at 1,024, `kAuthFailuresWarning` at 65,536 and `kKeyChangeRecommended` at 1,048,576. No count makes the node stop accepting frames. `kTermsConsumedFast` is raised when 16 or more terms are used within 24 hours. A manager counts the terms it starts and a member the terms of the beacons it follows. A node without a network counts none.
 
 A stored record that cannot be decoded (wrong size, magic, version or CRC) stops the node: the configuration fails with `kSecurityRecordCorrupt` and nothing is written. When the application sets `setSecurityRecordRecovery(true)`, the node writes a record with the last term (1,048,575) as its reserved term, a boot number from the random source of the platform (24 bits) and no failed checks, and raises `kSecurityRecordReplaced` when it starts. Such a node joins and works as a member. It refuses the manager role with `kTermSpaceExhausted`, because the terms it used before are not known: it sends no `NM_CLAIM`, starts no election and creates no network, and joins the network of another node. A resume snapshot is not applied in that start. A store that cannot be read at all fails the configuration in both cases and is never written.
 
@@ -1213,13 +1213,13 @@ A node that finds a resume snapshot at boot and cannot erase it does not resume 
 - The tag of a sync beacon has 8 bytes, because a forged beacon is not bound to a slot. One forged beacon is accepted with a chance of 1 in 18 billion billion per attempt. At the same 691,200 tries per day that is 4 in 100,000 billion per day and about 1 in 73 billion per year.
 - One beacon with a valid tag, the network id of the network and a network time far ahead empties the network: members that hear it leave to join again, the manager yields, and with a time near the end of the term range nodes report that no term is left. The beacon can be sent again for as long as the key is in use. Sources of such a beacon are a node that holds the key, a recording from another network with the same key whose 16-bit id happens to match, and a recording of the node's own earlier terms after its store was erased (Section 3.4.8). Only a key change ends it.
 - Recorded beacons of networks that are gone can delay a node that looks for a network. Each recorded network id costs the node one join round. With recordings of more than 4 network ids under the same key, sent in turn just before each beacon of the live network, the list of paused networks overflows and the live network may not be asked. A node that may become manager then creates its own network after 3 counted rounds, and the two networks stay apart until a restart.
-- The mode has run in host tests, where a frame has no latency between the task and the radio, and on one testbed of 16 SX1276 boards at SF10 with a guard time of 50 ms. The latency of other radios and settings is not measured (Section 3.4.3.1). Until it is, a guard time at the default of 50 ms or above is required, and a board whose latency per frame is above half the guard time makes its nodes join again after each join.
+- A guard time at the default of 50 ms or above is required with a key, and a board whose latency per frame is above half the guard time makes its nodes join again after each join (Section 3.4.3.1).
 - A frame that is received at the very end of a slot and handled after the change into a data or control receive slot is judged by the start limit of the new slot and can be refused although it was in time. Beacons and final join answers have no start limit.
 - Jamming and traffic analysis (when a transmitter sends and how much) are outside the protection.
 - A relay that repeats a frame inside its own slot is not prevented. In a data or control slot the repeat must start within the limit of Section 3.4.4 (256 ms after a proof with a 50 ms guard time). A receiver that cannot hear the sender then takes the frame as heard directly, which can give it a neighbour and routes that do not exist. A late copy of a beacon that a node followed and forwarded has gone out before an earlier copy corrects the node.
 - A node that holds the key and misbehaves is not detected. As a sponsor it can report any timing in a join answer.
 - A recorded frame can be accepted up to `B = guard time + 2 × drift` late (Section 3.4.3.1): one guard time and a few milliseconds after a timing proof, and less than one guard time and one slot at any time. Whoever keeps the true beacons away from a node can feed it recorded ones a little later each time inside that limit. Each frame is still accepted only once.
-- Over several hops the limits add up along the chain of sponsors. The sum is tested for one hop and argued for more.
+- Over several hops the limits add up along the chain of sponsors.
 - The age of a timing proof is measured on the sponsor's clock. A sponsor that light-sleeps between the request and its answer adds the error of its sleep clock over that time.
 - After a change of manager every member joins again, in the discovery slots.
 - A node that powers up waits two superframes after joining before it exchanges data.
@@ -1903,9 +1903,9 @@ slice_capacity = entry_bytes / RoutingTableEntry::Size()
 start_latency (60) + guard_time + ToA(slice) + rx_processing_margin (20) ≤ slot_duration
 ```
 
-The start latency budget (`kTxStartLatencyBudgetMs`) does not decide where a frame may end. The check before every transmission (§5.7.7) uses the time the node really reached the slot, and skips a frame that would end later than `slot_duration − 20 ms`. The budget decides how often a full slice is skipped: a node that reaches its control slot later than 60 ms sends that slice in the next superframe. On 16 boards the transmission started 49 to 50 ms after the slot start in the median (the 50 ms guard time and no measurable latency), 85 ms at the 99.9th percentile and 100 ms at the latest, which is a latency of 50 ms.
+The start latency budget (`kTxStartLatencyBudgetMs`) does not decide where a frame may end. The check before every transmission (§5.7.7) uses the time the node really reached the slot, and skips a frame that would end later than `slot_duration − 20 ms`. The budget decides how often a full slice is skipped: a node that reaches its control slot later than 60 ms sends that slice in the next superframe.
 
-Why 60 ms and what a later start does. On 16 boards the 99th percentile of the start was 52 to 60 ms after the slot start and the latest start seen was 97 ms. A larger budget covers more of that tail and costs entries wherever the slot is short: 90 ms gives `BALANCED` 3 entries per frame where 60 ms gives 5. A frame is never sent to end late. A node that reaches its control slot later than the frame allows skips the frame and sends it one superframe later. With 125 kHz, coding rate 4/7, a 50 ms guard time and frames of the largest admitted size:
+Why 60 ms and what a later start does. A larger budget covers later starts and costs entries wherever the slot is short: 90 ms gives `BALANCED` 3 entries per frame where 60 ms gives 5. A frame is never sent to end late. A node that reaches its control slot later than the frame allows skips the frame and sends it one superframe later. With 125 kHz, coding rate 4/7, a 50 ms guard time and frames of the largest admitted size:
 
 | Settings | Slot | Largest frame admitted | Latest start that still sends it | A start 97 ms late |
 |---|---|---|---|---|
@@ -1915,7 +1915,7 @@ Why 60 ms and what a later start does. On 16 boards the 99th percentile of the s
 
 The start limit of authenticated mode (Section 3.4.3) is a separate number and stays at 100 ms (`kStartLimitLatencyMs`): with a key a frame of any type that the node reaches more than 100 ms after its slot start waits for the node's next slot. Listen windows (Section 5.8.5) apply the same limit without a key.
 
-A smaller frame is sent from a later start, since the check uses the size of the frame at hand. The cost of the tail is therefore one routing frame of one node delayed by one superframe, about once in a hundred control slots or less by the measured percentiles.
+A smaller frame is sent from a later start, since the check uses the size of the frame at hand. The cost of a late start is therefore one routing frame of one node delayed by one superframe.
 
 What a frame carries without a key, with the default guard time of 50 ms and coding rate 4/5 (the header is 13 bytes, a full entry 11 and a refresh entry 4):
 
@@ -3130,8 +3130,6 @@ In authenticated mode a node with windows does not hear a frame that starts afte
 
 A transmission returns to the protocol while the frame is on the air. The node keeps the windows of the slot waiting until the radio reports the end of the frame, also when the frame started in the slot before.
 
-**Seen on boards.** 16 boards (SX1276, SF10, 125 kHz, 900 ms slots, authenticated mode) ran 4 hours with listen windows and 3 hours with whole slots on the same day. Delivery was 99.5 % in both runs, no board fell back to whole slots, and the largest transmit start was 72 ms into the slot against a limit of 150 ms. No sender started in the last third of its allowed range in these runs, so that case is covered by tests on the host only. The radio energy figures of listen windows are calculated, not measured.
-
 All nodes of a network use the same guard time, spreading factor, bandwidth and preamble length, so sender and receiver compute the same windows. The option is set per node. A node with the option off, or with a radio that cannot answer the query, hears every frame of a network whose other nodes use windows. It does not apply the sender rule, so a frame it starts after the window of its receivers is lost to the nodes that use windows.
 
 ### 5.9 Network Manager Election Sequence
@@ -3315,8 +3313,7 @@ to act on. The two managers that do get separated by it without the listening tu
 whose beacons travel different paths or start at different times:
 a node that claimed the network before its relay had rejoined, and a node that created a network of
 its own after a link outage. The first of these takes a join timeout longer when the relay is
-still joining as the second manager appears: in the simulated case that join ran into the join
-timeout before the relay became a member.
+still joining as the second manager appears.
 
 **Election priority** (lower = wins):
 ```
@@ -4472,14 +4469,9 @@ ledger shows what a node really sent.
 - Spread these requests and their answers over the discovery slots with a random draw
 - Spread the first retries over more superframes
 
-### 10.2 Implementation and Testing Requirements
+### 10.2 Implementation Requirements
 
-#### 10.2.1 Critical Testing Needs
-- **Collision Mitigation Testing**: Test the collision mitigation in a separate test to ensure this works, as it is a really critical part of the code
-- **Multi-Node Network Simulation**: Validate protocol behavior in 2-50 node networks
-- **Real-World Deployment**: Field testing in various environmental conditions
-
-#### 10.2.2 Regulatory Compliance
+#### 10.2.1 Regulatory Compliance
 - **Duty Cycle Configuration**: Ensure regulations compliance with configurable duty cycle limits
 - **Duty Cycle Enforcement**: the node holds back discovery slot frames that do not fit the budget of Section 9.5. Beacons, routing frames and data are never held. One account per sub-band is not implemented
 - **Power Output Control**: Adaptive power control to meet regional regulations

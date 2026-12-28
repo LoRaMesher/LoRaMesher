@@ -118,11 +118,10 @@ inline uint32_t DemodulatorReportLatencyUs(uint8_t spreading_factor,
 }
 
 /// Part of the latency of a frame that is taken off whatever the
-/// modulation, in microseconds. Half of what boards showed (10 ms on
-/// SX1276 with an ESP32 from the tick the sender takes to the first symbol
-/// plus from the receive interrupt to the tick of the receive event): a
-/// frame must never be taken for faster than it was, so the value stays
-/// below the latency of a board that is quicker than the measured ones.
+/// modulation, in microseconds. It stands for the time from the tick the
+/// sender takes to the first symbol plus the time from the receive
+/// interrupt to the tick of the receive event. A frame must never be taken
+/// for faster than it was, so the value stays below the latency of a board.
 inline constexpr uint32_t kFrameFixedLatencyUs = 5000;
 
 /**
@@ -131,7 +130,7 @@ inline constexpr uint32_t kFrameFixedLatencyUs = 5000;
  *
  * Counted from the tick the sender takes to the tick of the receive
  * event, beyond the time on air. Below the true latency by design: 5 ms
- * at SF7, 11 ms at SF10 (17 ms measured) and 32 ms at SF12, all at
+ * at SF7, 11 ms at SF10 and 32 ms at SF12, all at
  * 125 kHz.
  *
  * @param spreading_factor Spreading factor (5-12)

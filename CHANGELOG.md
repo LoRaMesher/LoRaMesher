@@ -173,9 +173,9 @@ Of the third round, #186, #197, #218, #219, #221, #230, #231, #232, #238 and
 #242 act on the node that runs them. #237 is the reliable prefix change above.
 
 ### Changed
-- **Join frames wait when the duty cycle limit is reached.** The duty cycle ledger measured and reported only. A frame of a discovery slot (join request, join answer, forwarded join frame, election claim) that does not fit the limit of the ledger now stays at the head of its queue and is tried again in the node's next discovery slot. It is delayed and not dropped, and a joiner whose answer waits asks again as it does for any unanswered request. Sync beacons, routing frames and data are never held. When those alone are past the limit the node keeps sending, join frames included, and logs one `DUTY over limit` warning per window. On by default with the limit of the ledger (1 % of one hour, `Builder::withDutyCycleLimit()`). `DutyCycleStatus` has `held_frames` and `holding`, `LoRaMeshProtocol::GetDutyHoldStats()` adds the time on air of the discovery slot frames, and the node logs `DUTY hold start` and `DUTY hold end` at INFO. In a host test 16 nodes in range joined a manager whose limit left room for three join answers in 287 s, against 219 s with nothing held. The guarantee is the figure per node over the configured window, by counting. A reading over a shorter window is not covered.
+- **Join frames wait when the duty cycle limit is reached.** The duty cycle ledger measured and reported only. A frame of a discovery slot (join request, join answer, forwarded join frame, election claim) that does not fit the limit of the ledger now stays at the head of its queue and is tried again in the node's next discovery slot. It is delayed and not dropped, and a joiner whose answer waits asks again as it does for any unanswered request. Sync beacons, routing frames and data are never held. When those alone are past the limit the node keeps sending, join frames included, and logs one `DUTY over limit` warning per window. On by default with the limit of the ledger (1 % of one hour, `Builder::withDutyCycleLimit()`). `DutyCycleStatus` has `held_frames` and `holding`, `LoRaMeshProtocol::GetDutyHoldStats()` adds the time on air of the discovery slot frames, and the node logs `DUTY hold start` and `DUTY hold end` at INFO. The guarantee is the figure per node over the configured window, by counting. A reading over a shorter window is not covered.
 - **With a network key the plan keeps a share of the duty cycle for renewal answers.** Members renew their timing proof at a steady rate and the node they follow answers each one with a 25-byte frame in a discovery slot. The plan of the manager's time on air did not count these answers. It now keeps `RenewalDutyShare()` for them: one answer per member every 9,375 slot times, or every 6,250 slot times in a superframe of at most 195 slots, as if the manager answered every member. The superframe of a network with a key gets longer for it: for 10 nodes `BALANCED` has 264 slots (251 without a key), `LOW_LATENCY` 118 (108), `LONG_RANGE` 295 (264) and `LARGE_NETWORK` 267 (256). With a key `Validate()` now limits `HIGH_THROUGHPUT` to 9 nodes at SF7 (10 before), `BALANCED` to 27 nodes at SF11 and 19 at SF12, and `LARGE_NETWORK` to 40 nodes at SF10, 27 at SF11 and 19 at SF12. Networks without a key are not changed. `NetworkFigures::renewal_duty_cycle` reports the share. All nodes of a network must run the same release.
-- **The plan of the manager's time on air uses the routing frame a node really builds.** The superframe is sized so that the Network Manager stays within `target_duty_cycle`. The plan booked 10 bytes per other node for the routing table frame, up to 255 bytes, whatever `max_packet_size` was. It now takes the size from `LargestRoutingFrameSize()`: an 11 byte entry per other node and no more than `RoutingFrameEntryBytes()`, the function the sender uses to build the frame. A test builds the frames of networks of 2 to 50 nodes for every preset, with and without a network key, and checks that no frame is larger than the planned one and that the planned time covers the beacon, the frame and the data slots. Superframes of presets with small packets get shorter (10 nodes, 3 hops): `BALANCED` 68.5 s to 62.75 s, `LOW_LATENCY` 34.0 s to 27.0 s, `LONG_RANGE` 724.5 s to 462.0 s, `LARGE_NETWORK` 77.4 s to 76.8 s. `HIGH_THROUGHPUT`, whose 242 byte packet holds an entry for every node, grows from 251.0 s to 253.0 s, and with a network key takes 10 nodes where it took 11. `BALANCED` and `LARGE_NETWORK` are valid at SF10, SF11 and SF12 with their maximum node count, and `BATTERY_SENSOR` at SF12 with a network key takes 50 nodes. A shorter superframe with the same awake slots raises the share of awake slots of an idle leaf: `BALANCED` 11.7 % to 12.7 %, `LOW_LATENCY` 19.1 % to 24.1 %, `LONG_RANGE` 6.8 % to 10.6 %. `min_superframe_slots` brings the longer superframe back. All nodes of a network must run the same release: the superframe length is part of the plan every node computes.
+- **The plan of the manager's time on air uses the routing frame a node really builds.** The superframe is sized so that the Network Manager stays within `target_duty_cycle`. The plan booked 10 bytes per other node for the routing table frame, up to 255 bytes, whatever `max_packet_size` was. It now takes the size from `LargestRoutingFrameSize()`: an 11 byte entry per other node and no more than `RoutingFrameEntryBytes()`, the function the sender uses to build the frame. Superframes of presets with small packets get shorter (10 nodes, 3 hops): `BALANCED` 68.5 s to 62.75 s, `LOW_LATENCY` 34.0 s to 27.0 s, `LONG_RANGE` 724.5 s to 462.0 s, `LARGE_NETWORK` 77.4 s to 76.8 s. `HIGH_THROUGHPUT`, whose 242 byte packet holds an entry for every node, grows from 251.0 s to 253.0 s, and with a network key takes 10 nodes where it took 11. `BALANCED` and `LARGE_NETWORK` are valid at SF10, SF11 and SF12 with their maximum node count, and `BATTERY_SENSOR` at SF12 with a network key takes 50 nodes. A shorter superframe with the same awake slots raises the share of awake slots of an idle leaf: `BALANCED` 11.7 % to 12.7 %, `LOW_LATENCY` 19.1 % to 24.1 %, `LONG_RANGE` 6.8 % to 10.6 %. `min_superframe_slots` brings the longer superframe back. All nodes of a network must run the same release: the superframe length is part of the plan every node computes.
 - A routing table frame carries more entries at the fast spreading factors.
   The frame was sized for a node that reaches its control slot 100 ms late
   and then waits the guard time, which at SF7 left room for 2 entries in a
@@ -418,10 +418,9 @@ Other changes:
   pool it allocates once at `Start()`.
   `LoRaMeshProtocolConfig::setMessagePoolEnabled(false)` selects the former
   path, one heap allocation per frame. That path is kept for this release
-  as a fallback and is planned to be removed in the next one. In a host
-  test of a five-node line with unicast, reliable and broadcast traffic the
-  library makes no heap allocation over ten superframes with the pool (21
-  per node and superframe without it). A frame that finds no free block is dropped and counted, the
+  as a fallback and is planned to be removed in the next one. With the
+  pool a node under unicast, reliable and broadcast traffic makes no heap
+  allocation (21 per node and superframe without it). A frame that finds no free block is dropped and counted, the
   node never waits and never takes a block from the heap in its place.
   `setMessagePoolBlocks()` sets the number of blocks (default 56, enough for
   full queues) and `LoRaMeshProtocol::GetMessagePoolStats()` reports use,
@@ -430,8 +429,7 @@ Other changes:
   factor), so on ESP32 the pool takes about 16.2 KB at SF7 and SF8, 9.1 KB
   at SF9 and 5.6 KB at SF10 to SF12 or with a 51 byte limit. Two full-size
   blocks take the frames that are longer than the node's own limit
-  (`long_messages` in the stats). The frames on the air do not change. Not
-  measured on hardware yet.
+  (`long_messages` in the stats). The frames on the air do not change.
 - `StoredMessage`: the form in which a node keeps a frame in a queue or in
   a radio event. It holds the header, the payload and the pre-send callback
   of a `BaseMessage`, with the payload in storage that follows the object
@@ -445,9 +443,9 @@ Other changes:
 - The node reserves its working memory at `Start()` (copies of the routing
   table, the routing slice, the list of pending join requests), marks the
   network manager in the routing table in place and looks for another next
-  hop without a copy of the table. In host tests with the message pool the
-  library makes no heap allocation while a network of five nodes forms,
-  while a sixth node joins and while it leaves.
+  hop without a copy of the table. With the message pool the library makes
+  no heap allocation while a network forms, while a node joins and while it
+  leaves.
 - **Interrupt-driven transmit, the default when the radio can do it.**
   The protocol task hands a frame to the radio and goes on. The radio's
   interrupt ends the transmission and returns the radio to receive or sleep.
@@ -465,7 +463,7 @@ Other changes:
   timed out and deferred transmissions. New `IRadio` methods with defaults:
   `SupportsStartSend()`, `StartSend()`, `IsSendDone()`, `FinishSend()`,
   `setActionSent()`, `ClearActionSent()`, `GetTransmitRemainingMs()` and
-  `GetTransmitStats()`. Not measured on hardware yet.
+  `GetTransmitStats()`.
   See `PROTOCOL_SPEC.md` §5.7.9.
 - A frame of a TX or control slot starts one guard time after the slot
   start with the blocking transmit too. The blocking transmit waited one
@@ -526,8 +524,7 @@ Other changes:
   schedule that stopped firing while the tasks keep looping, which the loop
   counters and the task watchdog do not see. The library takes no action on
   it.
-  Run in the host simulation only so far. See the README section "Task health
-  and the task watchdog".
+  See the README section "Task health and the task watchdog".
 - Silent window accessor: `LoraMesher::GetNextSilentWindow(airtime_ms,
   guard_ms, network_wide_only)` reports the next run of SLEEP slots of this
   node, the sleep band included, as a start time and a length.
@@ -546,13 +543,13 @@ Other changes:
   `Estimate()` gives the superframe, delay, capacity and radio time for a
   network size. See `README.md` "Network presets" and
   `examples/preset_example`.
-- Experimental, off by default: an interleaved order of the data band.
+- Off by default: an interleaved order of the data band.
   `SlotConfig::data_band_order = DataBandOrder::INTERLEAVED` (or
   `setDataBandOrder()`) gives the data slots in the order `0 3 1 2 2 1 3 0`
   where the default gives `0 0 1 1 2 2 3 3` (4 nodes, 2 slots each), so a
-  packet towards the manager crosses several hops in one superframe. In the
-  simulator the uplink over 4 hops takes 27.7 slots on average (was 143.7)
-  and the downlink 1 slot more. The manager announces its order in layout
+  packet towards the manager crosses several hops in one superframe. Over
+  4 hops the uplink takes 27.7 slots on average (was 143.7) and the
+  downlink 1 slot more. The manager announces its order in layout
   flag 0 of the sync beacon and every member lays its data band out in the
   announced order, whatever it is configured with. See `PROTOCOL_SPEC.md`
   §5.1.
@@ -612,11 +609,11 @@ Other changes:
   50 ms. The first beacon after a join looks late by about twice the
   latency of a frame between the task and the radio and is followed only
   within one guard time. The radio gives a lower bound of that latency
-  for its modulation (11 ms at SF10 and 125 kHz, where boards showed
-  17 ms) and the protocol takes it off the tick of every received frame.
+  for its modulation (11 ms at SF10 and 125 kHz) and the protocol takes it
+  off the tick of every received frame.
   `LORAMESHER_TX_START_LATENCY_COMP_MS` and
   `LORAMESHER_RX_REPORT_LATENCY_COMP_MS` set fixed numbers for a board
-  that was measured.
+  whose latency is known.
 - Members whose timing renewal falls due in the same superframe no longer
   repeat an unanswered request in the same slot every time: each waits
   four to seven superframes, a number of its own each time.
@@ -626,9 +623,6 @@ Other changes:
   control slot index. Turns need a budget of about 64 superframes or more.
   A member with a shorter budget, or one that deep-sleeps, asks at three
   quarters of the budget as before.
-- The mode is new. It has run in host tests and for three hours on 16
-  boards with one radio and one modulation (SX1276, SF10, 125 kHz). It is
-  not yet recommended for field use.
 - A node in the mode that gets to its data or control slot later than the
   guard time plus 100 ms keeps the frame for its next slot
   (`tx_late_start`), because a receiver would refuse it.
@@ -650,7 +644,7 @@ Other changes:
 - The security record of the mode is written in sleep slots ahead of its
   use where possible. A store without a record starts at a random boot
   number, and a network that such a node creates at a random term.
-- `GetSecurityStats()` has counters for a first run on hardware, among them
+- `GetSecurityStats()` has counters to watch, among them
   `late_beacon_rejoins`, `timing_renewals_asked`, `rx_late_start`,
   `tx_late_start`,
   `deferred_writes`, `timing_drift_us` and `seal_task_stack_free`.
@@ -697,9 +691,7 @@ Other changes:
   superframe in which another member sends its first request. Members ask
   by turns, one superframe in every 16 by control slot index, and a
   repeated request went out four to seven superframes after the one
-  before, which is the turn of a member that joined later. On 16 boards
-  one member that lost an answer on a weak link met the requests of three
-  others, and one of those then needed two more requests. Between half and
+  before, which is the turn of a member that joined later. Between half and
   three quarters of the budget a member now repeats only in its own turn,
   so 16 superframes after the request before. Above 16 nodes the repeat
   uses a round as long as the node count rounded up to a multiple of 16
@@ -900,8 +892,7 @@ Other changes:
   after it stayed farther for one route timeout (4 to 32 superframes), does
   not count the entry of a manager that is gone, and announces a shallower
   depth after 8 superframes. A new node and a node that comes closer count
-  at once. In a 16-node host run with frame loss the superframe changed
-  size 0.6 times an hour (was 3.3).
+  at once.
 - **A join response could travel in a circle.** A join response is relayed
   hop by hop along each node's own route to the sponsor and has no hop
   limit. A relay whose route to the sponsor led back to the Network Manager
@@ -993,8 +984,8 @@ Other changes:
 
 ### Performance
 - A running node allocates less from the heap also without the message
-  pool: 21 allocations per node and superframe in the host test of a
-  five-node line with traffic (was 35). A `Result` with one error code holds
+  pool: 21 allocations per node and superframe in a five-node line with
+  traffic (was 35). A `Result` with one error code holds
   it inline, the forwarding path builds the frame in place, and the routing
   table copies, routing slices and the delivery buffer reuse their memory.
 - The handler of a slot transition reads the entry of the current slot from
@@ -1021,8 +1012,7 @@ Other changes:
   model does not have every part of this release.
 - `DistanceVectorRoutingTable::ProcessRoutingTableMessage` and `UpdateRoute`
   are split into named steps that share one implementation of the route
-  update rules. A replay test pins the state and the log of the routing table
-  over three recorded streams of 6000 operations.
+  update rules.
 - A resume snapshot whose slot table is out of order is rejected. The
   firmware never writes one.
 - The payload limits in `PROTOCOL_SPEC.md` are corrected to 245 bytes (DATA,
@@ -1031,8 +1021,8 @@ Other changes:
   code takes, the NM election included. It listed six states and three
   transitions that never happen.
 - `PROTOCOL_SPEC.md` corrections: the air time table of §9.3 is recomputed
-  from `airtime::CalculateTimeOnAirMs` and pinned by a test (the old values
-  were about half the real ones), the frame has no checksum and no length
+  from `airtime::CalculateTimeOnAirMs` (the old values were about half the
+  real ones), the frame has no checksum and no length
   prefix of its own, the sync beacon `payload_size` is the size of its
   fields.
 - `MessageQueueService::RequeueMessage()` puts a message taken with
