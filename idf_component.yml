@@ -6,3 +6,29 @@ dependencies:
     public: true
     git: https://github.com/jgromes/RadioLib.git
     version: 7.7.1
+files:
+  exclude:
+    - "docs/**/*"
+    - "test/**/*"
+    - "formal/**/*"
+    - "experiments/**/*"
+    - "todos/**/*"
+    - "lib/**/*"
+    - "tools/testdata/**/*"
+    - "tools/test_lm_trace.py"
+    - "tools/check_log_analyzer.js"
+    - "scripts/lmtest.sh"
+    - "scripts/check_warnings.sh"
+    - "scripts/run_clang_tidy.sh"
+    - "scripts/run_coverage.sh"
+    - "scripts/clang-tidy-ci.yaml"
+    - "CLAUDE.md"
+    - "CONTRIBUTOR_GUIDE.md"
+    - "IMPLEMENTATION_STATUS.md"
+    - ".github/**/*"
+    - ".githooks/**/*"
+    - ".vscode/**/*"
+    - ".clang-tidy"
+    - "log_analyzer.html"
+    - "sample_log.txt"
+    - "lsan.supp"
