@@ -98,8 +98,11 @@ void OnWakeUp(PowerState previous_state) {
 // ============================================================================
 
 void OnDataReceived(AddressType source, const std::vector<uint8_t>& data) {
-    Serial.printf("Received %u bytes from 0x%x\n",
-                  static_cast<unsigned>(data.size()), source);
+    // The nodes of this example send text, so the payload prints as text
+    Serial.printf("Received from 0x%x (%u bytes): %.*s\n", source,
+                  static_cast<unsigned>(data.size()),
+                  static_cast<int>(data.size()),
+                  reinterpret_cast<const char*>(data.data()));
 }
 
 // ============================================================================
@@ -223,15 +226,6 @@ void configureLoraMesher() {
         // line of the library names the setting.
         Serial.printf("LoraMesher was not built: configuration refused\n");
         return;
-    }
-
-    // An invalid configuration gives no instance. Build() wrote the reason
-    // to the log.
-    if (!mesher) {
-        Serial.printf("Invalid LoraMesher configuration\n");
-        while (true) {
-            delay(1000);
-        }
     }
 
     // 5. Set data callback

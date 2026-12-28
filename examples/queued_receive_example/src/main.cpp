@@ -91,8 +91,12 @@ void ReceiveTask(void* /*pvParameters*/) {
                                                             MAX_DELAY);
 
         if (result == os::QueueResult::kOk && msg != nullptr) {
-            Serial.printf("App received %u bytes from 0x%x\n",
-                          static_cast<unsigned>(msg->data.size()), msg->source);
+            // The nodes of this example send text, so the payload prints
+            // as text
+            Serial.printf("App received from 0x%x (%u bytes): %.*s\n",
+                          msg->source, static_cast<unsigned>(msg->data.size()),
+                          static_cast<int>(msg->data.size()),
+                          reinterpret_cast<const char*>(msg->data.data()));
 
             // --- Your application logic here ---
             // e.g. parse message, update state, trigger display refresh
@@ -147,15 +151,6 @@ void ConfigureAndStart() {
         // line of the library names the setting.
         Serial.printf("LoraMesher was not built: configuration refused\n");
         return;
-    }
-
-    // An invalid configuration gives no instance. Build() wrote the reason
-    // to the log.
-    if (!mesher) {
-        Serial.printf("Invalid LoraMesher configuration\n");
-        while (true) {
-            delay(1000);
-        }
     }
 
     // Step 4: Register data callback — only enqueues, never processes

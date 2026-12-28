@@ -78,6 +78,10 @@ void OnDataReceived(AddressType source, const std::vector<uint8_t>& data) {
         Serial.printf("%02X ", data[i]);
     }
     Serial.println(data.empty() ? "(no data)" : "");
+
+    // The nodes of this example send text, so the same bytes print as text
+    Serial.printf("Text: %.*s\n", static_cast<int>(data.size()),
+                  reinterpret_cast<const char*>(data.data()));
 }
 
 // =============================================================================
@@ -188,15 +192,6 @@ void ConfigureAndUseLoraMesher() {
         // line of the library names the setting.
         Serial.printf("LoraMesher was not built: configuration refused\n");
         return;
-    }
-
-    // An invalid configuration gives no instance. Build() wrote the reason
-    // to the log.
-    if (!mesher) {
-        Serial.printf("Invalid LoraMesher configuration\n");
-        while (true) {
-            delay(1000);
-        }
     }
 
     // Step 5: Register data callback
