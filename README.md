@@ -99,6 +99,9 @@ You can join LoRaMesher's and LoRaChat's developers and users on **[Discord](htt
 | `examples/reliable_example` | Messages must be acknowledged — `SendReliable()` with delivery outcomes |
 | `examples/group_example` | One message to many nodes — `JoinGroup()` / `SendGroup()` with member acknowledgements |
 | `examples/gateway_uplink` | A gateway with a second radio — forwards mesh data in the node's silent windows (`GetNextSilentWindow()`), second link stubbed |
+| `examples/preset_example` | The radio settings and the superframe should come from a network preset: you say what the network is for |
+| `examples/network_key_example` | Frames should carry a tag and be encrypted with a network key: `withNetworkKey()`, new and not yet recommended for field use |
+| `examples/SimpleMesh` | You use the Arduino IDE: the simple example as one sketch |
 
 ### Arduino IDE
 
@@ -1022,6 +1025,8 @@ mesher->SetSecurityEventCallback(
 security::SecurityStats stats = mesher->GetSecurityStats();
 size_t max_payload = mesher->GetMaxDataPayloadSize();   // 4 bytes less than with the mode off
 ```
+
+See `examples/network_key_example` for a complete node with a key.
 
 **Options.** The mode has one switch and four options. Each is there for a reason:
 

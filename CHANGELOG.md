@@ -688,6 +688,9 @@ Other changes:
   sender and every receiver of one transmission write the same `fid`, so the
   lines of several captures pair without comparing clocks. Nothing is added
   to the frame.
+- `examples/network_key_example`: a node with a network key. It shows where the
+  key comes from, the one call that turns the mode on and what a node with
+  the wrong key prints.
 
 ### Fixed
 - A member that repeats a timing renewal request no longer sends it in the

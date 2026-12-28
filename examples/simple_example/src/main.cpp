@@ -236,6 +236,9 @@ void ConfigureAndUseLoraMesher() {
                  .withRadioConfig(radioConfig)
                  .withPinConfig(pinConfig)
                  .withLoRaMeshProtocol(mesh_config)
+                 // The duty cycle limit is 1 % by default. A network in a
+                 // 10 % sub-band sets it with:
+                 // .withDutyCycleLimit(0.10f)
                  .Build();
     if (!mesher) {
         // Build() gives no instance when a setting was refused. The log
