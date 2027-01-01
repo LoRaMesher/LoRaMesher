@@ -93,7 +93,8 @@ You can join LoRaMesher's and LoRaChat's developers and users on **[Discord](htt
 
 | Example | Use when |
 |---|---|
-| `examples/simple_example` | First time with the library — minimal Builder + callback flow |
+| `examples/simple_example` | First time with the library — the smallest node: join, send, receive |
+| `examples/sensor_network_example` | A small complete application: sensors that report to one board, an alarm with acknowledgement, and how often a network can send |
 | `examples/queued_receive_example` | RX should be handled in a separate FreeRTOS task instead of inside the callback |
 | `examples/battery_optimized_example` | Battery-powered nodes that sleep between TDMA slots |
 | `examples/reliable_example` | Messages must be acknowledged — `SendReliable()` with delivery outcomes |
@@ -757,8 +758,6 @@ A node with a network key after a watchdog restart:
 - It starts in discovery and joins again. Before that join it writes the record with a new boot number, and its join request carries a challenge made from that number, so no challenge of the life before the restart is used again. It takes its timing from the join answer, which is the only way a keyed node gets one, and it seals nothing until then.
 - Frames are stamped with the network time and not with a counter the node keeps. The node has no network time after the restart until it follows a beacon again.
 - A keyed manager that restarts starts its network with a new term, which it writes to the record first.
-
-The simple example shows the setup: build it with `-DLORAMESHER_EXAMPLE_TASK_WATCHDOG`.
 
 ---
 

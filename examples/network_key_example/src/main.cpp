@@ -123,7 +123,6 @@ void SendHello() {
     }
 }
 
-#ifdef ARDUINO
 void setup() {
     Serial.begin(115200);
     ConfigureAndStart();
@@ -149,4 +148,3 @@ void loop() {
 
     SendHello();
 }
-#endif

@@ -186,7 +186,6 @@ void ConfigureAndStart() {
 // Arduino Entry Points
 // =============================================================================
 
-#ifdef ARDUINO
 void setup() {
     Serial.begin(115200);
     ConfigureAndStart();
@@ -210,4 +209,3 @@ void loop() {
     uint32_t wait_ms = mesher->GetTimeUntilNextDataSlot();
     delay(wait_ms > 0 ? wait_ms : 10000);
 }
-#endif

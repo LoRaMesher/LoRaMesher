@@ -40,7 +40,7 @@ jobs:
     # Every folder of examples/ that has a platformio.ini
     - name: Build ESP32 Examples
       run: |
-        for example in simple_example reliable_example group_example gateway_uplink preset_example queued_receive_example battery_optimized_example network_key_example; do
+        for example in simple_example sensor_network_example reliable_example group_example gateway_uplink preset_example queued_receive_example battery_optimized_example network_key_example; do
           (
             cd "examples/$example"
             sed -i 's|https://github.com/LoRaMesher/LoRaMesher[^[:space:]]*|symlink://../../|' platformio.ini
@@ -61,12 +61,6 @@ jobs:
     # default of ESP-IDF.
     - name: Build ESP32 without exceptions
       run: pio run -e esp32_no_exceptions
-
-    # The step above already points the example at this checkout
-    - name: Build the simple example with the task watchdog switch on
-      run: |
-        cd examples/simple_example
-        PLATFORMIO_BUILD_FLAGS="-DLORAMESHER_EXAMPLE_TASK_WATCHDOG" pio run -e ttgo-lora32-v1
 
   # The suites run in 4 jobs. scripts/lmtest.sh lists them, longest first,
   # and shard k takes every fourth one, so a new suite needs no change here.

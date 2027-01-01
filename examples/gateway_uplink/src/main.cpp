@@ -13,6 +13,8 @@
  * the example needs no hardware beyond the LoRa boards.
  */
 
+#include <Arduino.h>
+
 #include <algorithm>
 #include <array>
 #include <cstring>
@@ -305,7 +307,6 @@ void ConfigureAndUseLoraMesher() {
 // Arduino Entry Points
 // =============================================================================
 
-#ifdef ARDUINO
 void setup() {
     Serial.begin(115200);
     ConfigureAndUseLoraMesher();
@@ -325,4 +326,3 @@ void loop() {
     }
     delay(kReadingIntervalMs);
 }
-#endif

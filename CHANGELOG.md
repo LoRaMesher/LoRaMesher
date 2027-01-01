@@ -88,7 +88,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **The default log level is WARNING (was DEBUG).** A project that relied on
   INFO or DEBUG lines without setting a level now sees warnings and errors
   only. Add `-DLORAMESHER_LOG_LEVEL=1` (INFO) or `=0` (DEBUG) to `build_flags`
-  to get them back. The examples set INFO in their `platformio.ini`. The
+  to get them back. The examples set INFO in their `platformio.ini`, except
+  `simple_example`, which has the line commented out. The
   periodic `STACK[...]` line has its own switch,
   `LORAMESHER_LOG_STACK_MONITOR`. `Logger::Debug`, `Info`, `Warning` and
   `Error` are variadic functions checked as `printf` formats (were
@@ -283,11 +284,14 @@ Other changes:
 - A route is kept alive only by its own next hop. A route to a node that left
   times out after `route_timeout_ms`, and a longer path through the same next
   hop is taken up only after that timeout. See `PROTOCOL_SPEC.md` §4.
+- `simple_example` and the `SimpleMesh` sketch are the smallest node: join,
+  send to everyone, receive. The network manager is chosen with one constant.
+- The examples are Arduino programs only: the `#ifdef ARDUINO` guards and the
+  `test_native` environments are gone.
 - The examples print with `Serial.printf` and no longer include `<iostream>`.
   Together with the other changes of this release, `simple_example` for
-  `ttgo-lora32-v1` uses 571,183 bytes of flash (was 794,200) and 24,368
-  bytes of static RAM (was 31,504).
-  The printed text is the same, and counts are always printed in decimal.
+  `ttgo-lora32-v1` uses 586,543 bytes of flash (was 794,200) and 24,664
+  bytes of static RAM (was 31,504). Counts are always printed in decimal.
 - The slot table dump (`SlotTable[...]`, DEBUG) is written as one log line
   per row (was one multi-line message).
 - **`CreateFromSerialized` of every message type checks the lengths.** It
@@ -333,7 +337,8 @@ Other changes:
 - On ESP32 with PlatformIO the sources of the library are compiled with
   `-fno-exceptions`, with nothing to set. The sketch and the other libraries
   keep the flags of the project. An exception that leaves a callback of the
-  application ends the program. Flash of the simple example: 594,055 bytes
+  application ends the program. Flash of the simple example, measured
+  before it was shortened: 594,055 bytes
   (633,719 with exceptions) on `espressif32@8.0.0`, 602,769 bytes (682,549)
   on `espressif32@6.5.0`.
 - `PKT_TX` and `PKT_RX` (INFO) keep their fields and gain `via`, `seq`,
@@ -681,6 +686,8 @@ Other changes:
   sender and every receiver of one transmission write the same `fid`, so the
   lines of several captures pair without comparing clocks. Nothing is added
   to the frame.
+- `examples/sensor_network_example`: a small complete application. Its README
+  says how often a network can send.
 - `examples/network_key_example`: a node with a network key. It shows where the
   key comes from, the one call that turns the mode on and what a node with
   the wrong key prints.

@@ -231,7 +231,6 @@ void ConfigureAndUseLoraMesher() {
 // Arduino Entry Points
 // =============================================================================
 
-#ifdef ARDUINO
 void setup() {
     Serial.begin(115200);
     ConfigureAndUseLoraMesher();
@@ -247,4 +246,3 @@ void loop() {
     }
     delay(kPollIntervalMs);
 }
-#endif

@@ -75,9 +75,6 @@ pio run -e ttgo-lora32-v1 --target upload
 
 # Monitor serial output
 pio device monitor -b 115200
-
-# Build for native (desktop) to verify compilation
-pio run -e test_native
 ```
 
 ### Using PlatformIO IDE

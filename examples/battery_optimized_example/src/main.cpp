@@ -257,7 +257,6 @@ void configureLoraMesher() {
 // Arduino Entry Points
 // ============================================================================
 
-#ifdef ARDUINO
 void setup() {
     Serial.begin(115200);
     esp_log_level_set("*", ESP_LOG_INFO);
@@ -294,4 +293,3 @@ void loop() {
     const size_t routes = mesher->GetRoutingTable().size();
     next_send_ms = millis() + kSendIntervalPerRouteMs * (routes ? routes : 1);
 }
-#endif

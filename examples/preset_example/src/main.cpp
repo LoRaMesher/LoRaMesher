@@ -8,18 +8,11 @@
  * network must use the same preset and the same spreading factor.
  */
 
-#include <cstdio>
+#include <Arduino.h>
 
 #include "loramesher.hpp"
 
 using namespace loramesher;
-
-// The example also runs on a desktop, where it prints to the standard output
-#ifdef ARDUINO
-#define PRINTF(...) Serial.printf(__VA_ARGS__)
-#else
-#define PRINTF(...) std::printf(__VA_ARGS__)
-#endif
 
 // =============================================================================
 // What the network is for
@@ -72,21 +65,21 @@ constexpr size_t kReadingSize = 2;
 
 void OnDataReceived(AddressType source, const std::vector<uint8_t>& data) {
     if (data.size() != kReadingSize) {
-        PRINTF("Received %u bytes from 0x%x\n",
-               static_cast<unsigned>(data.size()), source);
+        Serial.printf("Received %u bytes from 0x%x\n",
+                      static_cast<unsigned>(data.size()), source);
         return;
     }
     const int16_t tenths = static_cast<int16_t>(
         static_cast<uint16_t>(data[0]) | (static_cast<uint16_t>(data[1]) << 8));
-    PRINTF("Reading from 0x%x: %d.%d C\n", source, tenths / 10,
-           tenths < 0 ? -(tenths % 10) : tenths % 10);
+    Serial.printf("Reading from 0x%x: %d.%d C\n", source, tenths / 10,
+                  tenths < 0 ? -(tenths % 10) : tenths % 10);
 }
 
 /** @brief Prints what the preset gives a network of the given size */
 void PrintFigures(const NetworkPresetConfig& config, uint8_t node_count,
                   uint8_t network_depth) {
     const NetworkFigures figures = config.Estimate(node_count, network_depth);
-    PRINTF(
+    Serial.printf(
         "With %u nodes, %u hops deep: superframe %.1f s (%u slots of %u ms), "
         "up to %.1f s per hop, %.0f messages of %u bytes per node and hour, "
         "radio on %.1f %%, manager duty cycle %.2f %%\n",
@@ -111,13 +104,14 @@ void ConfigureAndUseLoraMesher() {
         NETWORK_PRESET, board_radio, NETWORK_SPREADING_FACTOR);
     const std::string error = config.Validate();
     if (!error.empty()) {
-        PRINTF("Preset %s cannot be used: %s\n",
-               NetworkPresetName(NETWORK_PRESET), error.c_str());
+        Serial.printf("Preset %s cannot be used: %s\n",
+                      NetworkPresetName(NETWORK_PRESET), error.c_str());
         return;
     }
-    PRINTF("Preset %s at SF%u, %.0f kHz, up to %u nodes\n",
-           NetworkPresetName(NETWORK_PRESET), config.radio.getSpreadingFactor(),
-           config.radio.getBandwidth(), config.protocol.getMaxNetworkNodes());
+    Serial.printf(
+        "Preset %s at SF%u, %.0f kHz, up to %u nodes\n",
+        NetworkPresetName(NETWORK_PRESET), config.radio.getSpreadingFactor(),
+        config.radio.getBandwidth(), config.protocol.getMaxNetworkNodes());
     PrintFigures(config, 10, 3);
 
     // Step 3: What belongs to this node: its role
@@ -136,15 +130,15 @@ void ConfigureAndUseLoraMesher() {
     if (!mesher) {
         // Build() gives no instance when a setting was refused. The log
         // line of the library names the setting.
-        PRINTF("LoraMesher was not built: configuration refused\n");
+        Serial.printf("LoraMesher was not built: configuration refused\n");
         return;
     }
     mesher->SetDataCallback(OnDataReceived);
 
     Result start_result = mesher->Start();
     if (!start_result) {
-        PRINTF("Failed to start LoraMesher: %s\n",
-               start_result.GetErrorMessage().c_str());
+        Serial.printf("Failed to start LoraMesher: %s\n",
+                      start_result.GetErrorMessage().c_str());
     }
 }
 
@@ -156,7 +150,8 @@ void SendReading() {
     }
     Result ready = mesher->IsReadyToSend(manager);
     if (!ready) {
-        PRINTF("Not ready to send: %s\n", ready.GetErrorMessage().c_str());
+        Serial.printf("Not ready to send: %s\n",
+                      ready.GetErrorMessage().c_str());
         return;
     }
     // 21.5 degrees Celsius. A reading goes on the air as a number, which
@@ -167,11 +162,10 @@ void SendReading() {
         static_cast<uint8_t>((static_cast<uint16_t>(tenths) >> 8) & 0xFF)};
     Result result = mesher->Send(manager, reading);
     if (!result) {
-        PRINTF("Failed to send: %s\n", result.GetErrorMessage().c_str());
+        Serial.printf("Failed to send: %s\n", result.GetErrorMessage().c_str());
     }
 }
 
-#ifdef ARDUINO
 void setup() {
     Serial.begin(115200);
     ConfigureAndUseLoraMesher();
@@ -183,11 +177,3 @@ void loop() {
     }
     delay(kReportIntervalMs);
 }
-#endif
-
-#ifndef ARDUINO
-int main() {
-    ConfigureAndUseLoraMesher();
-    return 0;
-}
-#endif
