@@ -14,6 +14,7 @@
 #include "protocols/lora_mesh/services/network_service.hpp"
 #include "protocols/lora_mesh/services/superframe_service.hpp"
 #include "types/messages/loramesher/ack_payload.hpp"
+#include "types/messages/loramesher/broadcast_message.hpp"
 #include "types/messages/loramesher/data_message.hpp"
 #include "types/messages/loramesher/join_request_message.hpp"
 #include "types/messages/loramesher/join_response_message.hpp"
@@ -59,6 +60,7 @@ class NetworkServiceResumeTest : public ::testing::Test {
 
     void TearDown() override {
         nodes_.clear();
+        mock_->ResetNodeClocks();
         mock_->setTimeMode(os::RTOSMock::TimeMode::kRealTime);
     }
 
@@ -79,8 +81,8 @@ class NetworkServiceResumeTest : public ::testing::Test {
         cfg.node_role = role;
         cfg.max_hops = 5;
         cfg.max_packet_size = 255;
-        cfg.default_data_slots = 2;
-        cfg.max_network_nodes = kMaxNodes;
+        cfg.slots.default_data_slots = 2;
+        cfg.slots.max_network_nodes = kMaxNodes;
         EXPECT_TRUE(node->service->Configure(cfg));
         nodes_.push_back(std::move(node));
         return *nodes_.back();
@@ -201,6 +203,26 @@ TEST_F(NetworkServiceResumeTest, ResumedMemberMatchesTheOriginal) {
     EXPECT_EQ(storage::ResumeSnapshotCodec::Encode(*recaptured), blob);
 }
 
+TEST_F(NetworkServiceResumeTest, ResumedMemberKeepsItsStreamEpoch) {
+    Node& original = MakeJoinedMember();
+    auto snapshot = original.service->CaptureResumeSnapshot();
+    ASSERT_TRUE(snapshot.has_value());
+    FillTiming(*snapshot, *original.superframe);
+    EXPECT_EQ(snapshot->network.stream_epoch,
+              original.service->CaptureSnapshot().stream_epoch);
+    snapshot->network.stream_epoch = 0x99;
+
+    // Its sequence streams continue, so their epoch stays
+    Node& resumed = MakeNode(kMember);
+    ASSERT_TRUE(resumed.service->ApplyResumeSnapshot(*snapshot));
+    EXPECT_EQ(resumed.service->CaptureSnapshot().stream_epoch, 0x99);
+
+    // A node that cannot resume starts its streams anew, with the next epoch
+    Node& restarted = MakeNode(kMember);
+    ASSERT_TRUE(restarted.service->ApplySnapshot(snapshot->network));
+    EXPECT_EQ(restarted.service->CaptureSnapshot().stream_epoch, 0x9A);
+}
+
 TEST_F(NetworkServiceResumeTest, SnapshotHoldsMembershipAndLinkHistory) {
     Node& member = MakeJoinedMember();
     auto snapshot = member.service->CaptureResumeSnapshot();
@@ -280,6 +302,124 @@ TEST_F(NetworkServiceResumeTest, UnusableSnapshotChangesNothing) {
     EXPECT_TRUE(refused(kMember, NodeRole::NODE_ONLY, bad_streams));
 }
 
+TEST_F(NetworkServiceResumeTest, SnapshotWithAnUnusableControlSlotIsRefused) {
+    using Check = NetworkService::RangeCheckFailure;
+    Node& member = MakeJoinedMember();
+    auto snapshot = member.service->CaptureResumeSnapshot();
+    ASSERT_TRUE(snapshot.has_value());
+    FillTiming(*snapshot, *member.superframe);
+
+    // The manager's index, the first index beyond the control band, a
+    // larger one, and "unassigned"
+    for (const int index : {0, int{kMaxNodes}, 254, 0xFF}) {
+        storage::ResumeSnapshot candidate = *snapshot;
+        candidate.member.control_slot_index = static_cast<uint8_t>(index);
+        Node& node = MakeNode(kMember);
+
+        EXPECT_FALSE(node.service->IsResumeSnapshotUsable(candidate))
+            << "index " << index;
+        EXPECT_FALSE(node.service->ApplyResumeSnapshot(candidate))
+            << "index " << index;
+        EXPECT_EQ(node.service->GetState(), ProtocolState::INITIALIZING);
+        EXPECT_EQ(node.service->GetMyControlSlotIndex(), 0xFF);
+        EXPECT_EQ(node.service->GetRoutingTable()->GetSize(), 0u);
+        EXPECT_EQ(node.service->GetNetworkId(), 0u);
+        EXPECT_EQ(
+            node.service->GetRangeCheckFailureCount(Check::kResumeSnapshot),
+            2u);
+    }
+
+    // The last index of the control band is one a member can hold
+    storage::ResumeSnapshot last_index = *snapshot;
+    last_index.member.control_slot_index = kMaxNodes - 1;
+    Node& node = MakeNode(kMember);
+    EXPECT_TRUE(node.service->IsResumeSnapshotUsable(last_index));
+    EXPECT_TRUE(node.service->ApplyResumeSnapshot(last_index));
+    EXPECT_EQ(node.service->GetMyControlSlotIndex(), kMaxNodes - 1);
+    EXPECT_EQ(node.service->GetRangeCheckFailureCount(Check::kResumeSnapshot),
+              0u);
+}
+
+TEST_F(NetworkServiceResumeTest,
+       SnapshotWithSlotsOutsideItsSuperframeIsRefused) {
+    Node& member = MakeJoinedMember();
+    auto snapshot = member.service->CaptureResumeSnapshot();
+    ASSERT_TRUE(snapshot.has_value());
+    FillTiming(*snapshot, *member.superframe);
+    ASSERT_EQ(snapshot->schedule.slots.size(), snapshot->timing.total_slots);
+
+    // One slot more than the superframe the schedule was saved with
+    storage::ResumeSnapshot candidate = *snapshot;
+    candidate.schedule.slots.emplace_back(
+        static_cast<uint16_t>(candidate.schedule.slots.size()),
+        SlotAllocation::SlotType::SLEEP, 0);
+    Node& node = MakeNode(kMember);
+
+    EXPECT_FALSE(node.service->ApplyResumeSnapshot(candidate));
+    EXPECT_EQ(node.service->GetState(), ProtocolState::INITIALIZING);
+    EXPECT_TRUE(node.service->GetSlotTable().empty());
+}
+
+TEST_F(NetworkServiceResumeTest,
+       SnapshotWithMoreSlotsThanItsAnnouncedSuperframeIsRefused) {
+    Node& member = MakeJoinedMember();
+    auto snapshot = member.service->CaptureResumeSnapshot();
+    ASSERT_TRUE(snapshot.has_value());
+    FillTiming(*snapshot, *member.superframe);
+    ASSERT_EQ(snapshot->schedule.slots.size(), 20u);
+    ASSERT_EQ(snapshot->member.slots_per_superframe, 20u);
+
+    // The table holds 20 slots, the announced superframe 5
+    storage::ResumeSnapshot candidate = *snapshot;
+    candidate.member.slots_per_superframe = 5;
+    Node& node = MakeNode(kMember);
+
+    EXPECT_FALSE(node.service->IsResumeSnapshotUsable(candidate));
+    EXPECT_FALSE(node.service->ApplyResumeSnapshot(candidate));
+    EXPECT_EQ(node.service->GetState(), ProtocolState::INITIALIZING);
+    EXPECT_TRUE(node.service->GetSlotTable().empty());
+
+    // A table that waits for its rebuild is laid out again before it is
+    // used, and a member that holds no announced size takes it from the
+    // next sync beacon
+    storage::ResumeSnapshot waiting = candidate;
+    waiting.schedule.rebuild_pending = true;
+    EXPECT_TRUE(node.service->IsResumeSnapshotUsable(waiting));
+    storage::ResumeSnapshot unannounced = candidate;
+    unannounced.member.slots_per_superframe = 0;
+    EXPECT_TRUE(node.service->IsResumeSnapshotUsable(unannounced));
+}
+
+TEST_F(NetworkServiceResumeTest,
+       SlotTableStaysInsideTheSuperframeAfterAResumeAndABeacon) {
+    Node& member = MakeJoinedMember();
+    auto snapshot = member.service->CaptureResumeSnapshot();
+    ASSERT_TRUE(snapshot.has_value());
+    FillTiming(*snapshot, *member.superframe);
+    storage::ResumeSnapshot candidate = *snapshot;
+    candidate.member.slots_per_superframe = 5;
+
+    mock_->advanceTime(25000);
+    Node& node = MakeNode(kMember);
+    if (node.service->ApplyResumeSnapshot(candidate)) {
+        ASSERT_TRUE(node.superframe->ResumeAt(
+            candidate.member.last_sync_beacon_ms, 20, 1000, 0));
+    }
+
+    // The manager announces the size the node holds, with another slot
+    // duration
+    mock_->advanceTime(15000);
+    auto beacon = SyncBeaconMessage::CreateOriginal(
+        0xFFFF, kManager, kNetworkId, 5, 930, kManager, 0, 1, 3);
+    ASSERT_TRUE(beacon.has_value());
+    node.service->ProcessReceivedMessage(beacon->ToBaseMessage(),
+                                         GetRTOS().getTickCount());
+
+    EXPECT_LE(node.service->GetSlotTable().size(),
+              node.superframe->GetTotalSlots())
+        << "the slot table is longer than the superframe";
+}
+
 TEST_F(NetworkServiceResumeTest, DeepSleepNeedsASettledMember) {
     Node& fresh = MakeNode(0x2007);
     EXPECT_STREQ(fresh.service->GetDeepSleepBlocker(),
@@ -288,16 +428,46 @@ TEST_F(NetworkServiceResumeTest, DeepSleepNeedsASettledMember) {
     Node& member = MakeSettledMember();
     EXPECT_EQ(member.service->GetDeepSleepBlocker(), nullptr);
 
-    // A superframe without a beacon
+    // A superframe that ends without a beacon: the member has to settle
+    // again before it may deep-sleep
+    ASSERT_TRUE(member.service->HandleSuperframeStart());
+    ASSERT_EQ(member.service->GetMissedSyncBeaconCount(), 0u);
+    mock_->advanceTime(20000);
     ASSERT_TRUE(member.service->HandleSuperframeStart());
     ASSERT_GT(member.service->GetMissedSyncBeaconCount(), 0u);
-    EXPECT_STREQ(member.service->GetDeepSleepBlocker(), "missed sync beacons");
+    EXPECT_STREQ(member.service->GetDeepSleepBlocker(),
+                 "settling after joining");
 
-    mock_->advanceTime(1000);
-    ASSERT_TRUE(member.service->ProcessReceivedMessage(
-        Beacon(), GetRTOS().getTickCount()));
-    mock_->advanceTime(19000);
+    for (int i = 0; i < 3; ++i) {
+        mock_->advanceTime(1000);
+        ASSERT_TRUE(member.service->ProcessReceivedMessage(
+            Beacon(), GetRTOS().getTickCount()));
+        mock_->advanceTime(19000);
+        ASSERT_TRUE(member.service->HandleSuperframeStart());
+    }
+    EXPECT_EQ(member.service->GetMissedSyncBeaconCount(), 0u);
     EXPECT_EQ(member.service->GetDeepSleepBlocker(), nullptr);
+}
+
+TEST_F(NetworkServiceResumeTest, FrameFromNonUnicastSourceKeepsStateEncodable) {
+    const std::vector<uint8_t> payload = {0x01, 0x02};
+    for (AddressType source :
+         {AddressType{0x8001}, AddressType{0x0000}, kBroadcastAddress}) {
+        SCOPED_TRACE(testing::Message() << "source 0x" << std::hex << source);
+        Node& member = MakeSettledMember();
+        auto broadcast = BroadcastMessage::Create(source, 1, 7, payload);
+        ASSERT_TRUE(broadcast.has_value());
+        EXPECT_FALSE(member.service->ProcessReceivedMessage(
+            broadcast->ToBaseMessage(), GetRTOS().getTickCount()));
+
+        EXPECT_EQ(member.service->GetDeepSleepBlocker(), nullptr);
+        auto snapshot = member.service->CaptureResumeSnapshot();
+        ASSERT_TRUE(snapshot.has_value());
+        FillTiming(*snapshot, *member.superframe);
+        EXPECT_TRUE(
+            storage::ResumeSnapshotCodec::Encode(*snapshot).has_value());
+        nodes_.clear();
+    }
 }
 
 TEST_F(NetworkServiceResumeTest, PendingScheduleChangeSurvivesTheSleep) {
@@ -427,6 +597,31 @@ TEST_F(NetworkServiceResumeTest, SponsorStaysAwakeWhileRelayingAJoin) {
     // Released once the superframe after it is over
     mock_->advanceTime(25000);
     EXPECT_EQ(member.service->GetSleepHold(), nullptr);
+}
+
+TEST_F(NetworkServiceResumeTest, RelayHoldStaysOverAfterHalfTheTickRange) {
+    Node& member = MakeSettledMember();
+    constexpr AddressType kJoiner = 0x2009;
+    auto request =
+        JoinRequestMessage::Create(kManager, kJoiner, 2, {}, kMember, kMember);
+    ASSERT_TRUE(request.has_value());
+    ASSERT_TRUE(
+        member.service->ProcessReceivedMessage(request->ToBaseMessage(), 0));
+    ASSERT_STREQ(member.service->GetSleepHold(), "relaying a join");
+
+    // The joiner never joins. The hold ends, and superframes keep starting.
+    mock_->advanceTime(45000);
+    ASSERT_TRUE(member.service->HandleSuperframeStart());
+    ASSERT_EQ(member.service->GetSleepHold(), nullptr);
+
+    // 24.86 days and 49.7 days after the hold ended
+    for (int i = 0; i < 2; ++i) {
+        mock_->ContinueTickCountFrom(mock_->getTickCount() + 0x80000000u -
+                                     1000u);
+        EXPECT_EQ(member.service->GetSleepHold(), nullptr)
+            << "the ended hold is back after " << (i + 1)
+            << " half tick ranges";
+    }
 }
 
 TEST_F(NetworkServiceResumeTest, RelayHoldEndsWhenTheJoinerIsReachable) {
@@ -580,6 +775,10 @@ TEST_F(NetworkServiceResumeTest, BeaconJustBeforeTheSuperframeStartIsNotAMiss) {
 
 TEST_F(NetworkServiceResumeTest, SuperframeWithoutItsBeaconIsAMiss) {
     Node& member = MakeSettledMember();
+    // The beacon of a superframe is missed once that superframe has ended
+    ASSERT_TRUE(member.service->HandleSuperframeStart());
+    EXPECT_EQ(member.service->GetMissedSyncBeaconCount(), 0u);
+    mock_->advanceTime(20000);
     ASSERT_TRUE(member.service->HandleSuperframeStart());
     EXPECT_EQ(member.service->GetMissedSyncBeaconCount(), 1u);
     mock_->advanceTime(20000);
@@ -683,8 +882,8 @@ TEST_F(NetworkServiceResumeTest, RouteOutlivesOneMissedSuperframe) {
     NetworkService manager(kManager, queue, superframe, nullptr);
     INetworkService::NetworkConfig cfg;
     cfg.node_address = kManager;
-    cfg.default_data_slots = 2;
-    cfg.max_network_nodes = kMaxNodes;
+    cfg.slots.default_data_slots = 2;
+    cfg.slots.max_network_nodes = kMaxNodes;
     ASSERT_TRUE(manager.Configure(cfg));
     ASSERT_TRUE(manager.UpdateRouteEntry(kMember, kMember, 1, 200, 2, 0));
 

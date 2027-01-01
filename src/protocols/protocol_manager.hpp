@@ -20,7 +20,6 @@ namespace protocols {
 
 // Forward declarations
 class LoRaMeshProtocol;
-class PingPongProtocol;
 
 /**
  * @brief Manager class for protocol instantiation and lifecycle
@@ -133,7 +132,17 @@ class ProtocolManager {
     */
     Result StopAllProtocols();
 
+    /**
+     * @brief Result of the last protocol configuration that failed
+     *
+     * Success when none failed.
+     */
+    const Result& GetLastError() const { return last_error_; }
+
    private:
+    /// Why the last CreateProtocolWithConfig() returned nullptr
+    Result last_error_;
+
     /**
      * @brief Map of created protocol instances by type
      */

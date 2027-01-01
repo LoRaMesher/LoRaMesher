@@ -14,7 +14,8 @@
  * Uses os::RTOS::instance() for cross-platform compatibility.
  */
 
-#include <iostream>
+#include <Arduino.h>
+
 #include <vector>
 
 #include "loramesher.hpp"
@@ -53,8 +54,13 @@ using namespace loramesher;
 #define LORA_CRC true             // Enable CRC checking
 #define LORA_PREAMBLE_LENGTH 8U   // Preamble symbols
 
-// The node with this address is the Network Manager; all others only join
-#define NODE_MANAGER_ADDRESS 0x3ADF
+// Set to true on ONE board of the network, the Network Manager, and to false
+// on all the others, which join its network
+constexpr bool kIsNetworkManager = true;
+
+/// Time between two messages of this node. The README of
+/// sensor_network_example says how often a network can send.
+constexpr uint32_t kSendIntervalMs = 60000;
 
 // =============================================================================
 // Application message struct stored in the queue (pointer-based)
@@ -90,8 +96,12 @@ void ReceiveTask(void* /*pvParameters*/) {
                                                             MAX_DELAY);
 
         if (result == os::QueueResult::kOk && msg != nullptr) {
-            std::cout << "App received " << msg->data.size() << " bytes from 0x"
-                      << std::hex << msg->source << std::dec << std::endl;
+            // The nodes of this example send text, so the payload prints
+            // as text
+            Serial.printf("App received from 0x%x (%u bytes): %.*s\n",
+                          msg->source, static_cast<unsigned>(msg->data.size()),
+                          static_cast<int>(msg->data.size()),
+                          reinterpret_cast<const char*>(msg->data.data()));
 
             // --- Your application logic here ---
             // e.g. parse message, update state, trigger display refresh
@@ -130,7 +140,10 @@ void ConfigureAndStart() {
     // RadioConfig radioConfig(RadioType::kSx1262, 868.0F, 7U, 125.0, 7U, 14, 20U, true, 8U);
     // radioConfig.setTcxoVoltage(1.8F);
     LoRaMeshProtocolConfig mesh_config;
-    if (LoraMesher::GenerateAddressFromHardware() == NODE_MANAGER_ADDRESS) {
+    // Short messages give each node its turn to send more often. The same
+    // value on every node.
+    mesh_config.setMaxPacketSize(32);
+    if (kIsNetworkManager) {
         mesh_config.setNodeRole(NodeRole::NETWORK_MANAGER);
     } else {
         mesh_config.setNodeRole(NodeRole::NODE_ONLY);
@@ -141,6 +154,12 @@ void ConfigureAndStart() {
                  .withPinConfig(pinConfig)
                  .withLoRaMeshProtocol(mesh_config)
                  .Build();
+    if (!mesher) {
+        // Build() gives no instance when a setting was refused. The log
+        // line of the library names the setting.
+        Serial.printf("LoraMesher was not built: configuration refused\n");
+        return;
+    }
 
     // Step 4: Register data callback — only enqueues, never processes
     //
@@ -155,48 +174,53 @@ void ConfigureAndStart() {
             if (result != os::QueueResult::kOk) {
                 // Queue full — drop and free rather than block the mesher task
                 delete msg;
-                std::cerr << "Receive queue full, dropping packet" << std::endl;
+                Serial.printf("Receive queue full, dropping packet\n");
             }
         });
 
     // Step 5: Start LoRaMesher — creates its own background tasks internally
     Result init_result = mesher->Start();
     if (!init_result) {
-        std::cerr << "Failed to start LoraMesher: "
-                  << init_result.GetErrorMessage() << std::endl;
+        Serial.printf("Failed to start LoraMesher: %s\n",
+                      init_result.GetErrorMessage().c_str());
         return;
     }
 
-    std::cout << "LoRaMesher started. Node address: 0x" << std::hex
-              << mesher->GetNodeAddress() << std::dec << std::endl;
+    Serial.printf("LoRaMesher started. Node address: 0x%x\n",
+                  mesher->GetNodeAddress());
 }
 
 // =============================================================================
 // Arduino Entry Points
 // =============================================================================
 
-#ifdef ARDUINO
 void setup() {
     Serial.begin(115200);
     ConfigureAndStart();
 }
 
 void loop() {
-    // Application main loop — freely runs here while LoRaMesher
-    // handles the radio in background and ReceiveTask handles messages.
+    // Application main loop: runs freely here while LoRaMesher handles the
+    // radio in the background and ReceiveTask handles the messages.
+    delay(kSendIntervalMs);
 
-    auto routes = mesher->GetRoutingTable();
-    if (!routes.empty()) {
-        AddressType dest = routes[0].destination;
-        if (dest != mesher->GetNodeAddress()) {
-            std::string hello = "Hello!";
-            mesher->Send(dest,
-                         std::vector<uint8_t>(hello.begin(), hello.end()));
-        }
+    // This node also passes on the messages of others. Let those go first.
+    if (!mesher || mesher->GetTxQueueSize() > 0) {
+        return;
     }
 
-    // Use GetTimeUntilNextDataSlot to avoid sending before the TX window
-    uint32_t wait_ms = mesher->GetTimeUntilNextDataSlot();
-    delay(wait_ms > 0 ? wait_ms : 10000);
+    for (const auto& route : mesher->GetRoutingTable()) {
+        if (route.destination == mesher->GetNodeAddress()) {
+            continue;
+        }
+        const std::string hello = "Hello!";
+        Result sent =
+            mesher->Send(route.destination,
+                         std::vector<uint8_t>(hello.begin(), hello.end()));
+        if (!sent) {
+            Serial.printf("Not sent to 0x%x: %s\n", route.destination,
+                          sent.GetErrorMessage().c_str());
+        }
+        return;
+    }
 }
-#endif

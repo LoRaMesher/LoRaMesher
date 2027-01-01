@@ -1,5 +1,4 @@
 #include "loramesher_configuration.hpp"
-#include <stdexcept>
 #include <string>
 
 namespace loramesher {
@@ -15,33 +14,20 @@ Config::Config(const PinConfig& pins, const RadioConfig& radio,
       enableDeepSleep_(enableDeepSleep) {}
 
 void Config::setPinConfig(const PinConfig& config) {
-    if (!config.IsValid()) {
-        throw std::invalid_argument("Invalid pin configuration: " +
-                                    config.Validate());
-    }
     pinConfig_ = config;
 }
 
 void Config::setRadioConfig(const RadioConfig& config) {
-    if (!config.IsValid()) {
-        throw std::invalid_argument("Invalid radio configuration: " +
-                                    config.Validate());
-    }
     radioConfig_ = config;
 }
 
 void Config::setProtocolConfig(const ProtocolConfig& config) {
-    if (!config.IsValid()) {
-        throw std::invalid_argument("Invalid protocol configuration: " +
-                                    config.Validate());
-    }
+    // Stored as given. IsValid() and Validate() report what is wrong, and
+    // the builder gives no instance for an invalid configuration.
     protocolConfig_ = config;
 }
 
 void Config::setSleepDuration(uint32_t duration) {
-    if (duration == 0) {
-        throw std::invalid_argument("Sleep duration must be greater than 0");
-    }
     sleepDuration_ = duration;
 }
 
@@ -55,7 +41,8 @@ Config Config::CreateDefault() {
 
 bool Config::IsValid() const {
     return pinConfig_.IsValid() && radioConfig_.IsValid() &&
-           protocolConfig_.IsValid() && sleepDuration_ > 0;
+           protocolConfig_.IsValid() && dutyCycleConfig_.IsValid() &&
+           sleepDuration_ > 0;
 }
 
 std::string Config::Validate() const {
@@ -69,10 +56,21 @@ std::string Config::Validate() const {
     if (!protocolConfig_.IsValid()) {
         errors += "Protocol config errors: " + protocolConfig_.Validate();
     }
+    if (!dutyCycleConfig_.IsValid()) {
+        errors += "Duty cycle window or limit out of range. ";
+    }
     if (sleepDuration_ == 0) {
         errors += "Invalid sleep duration. ";
     }
     return errors;
+}
+
+Result Config::Check() const {
+    if (IsValid()) {
+        return Result::Success();
+    }
+    return Result(LoraMesherErrorCode::kInvalidParameter,
+                  "Invalid configuration: " + Validate());
 }
 
 }  // namespace loramesher

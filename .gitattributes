@@ -1,0 +1,2 @@
+*.sh text eol=lf
+lsan.supp text eol=lf

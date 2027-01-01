@@ -33,15 +33,34 @@ class IMessageQueueService {
      */
     virtual Result AddMessageToQueue(
         loramesher::types::protocols::lora_mesh::SlotAllocation::SlotType type,
-        std::unique_ptr<BaseMessage> message) = 0;
+        MessagePtr message) = 0;
+
+    /**
+     * @brief Store a message so it can be added to the queue
+     *
+     * A queue service with a message pool stores the message in the pool,
+     * every other one on the heap.
+     *
+     * @param message Message to store
+     * @return MessagePtr Owner of the stored message, empty when the pool has
+     *         no free block
+     */
+    virtual MessagePtr NewMessage(BaseMessage&& message) {
+        return NewHeapMessage(std::move(message));
+    }
+
+    /// @copydoc NewMessage(BaseMessage&&)
+    MessagePtr NewMessage(const BaseMessage& message) {
+        return NewMessage(BaseMessage(message));
+    }
 
     /**
      * @brief Extract the first message of a specific type from the queue
      * 
      * @param type Message type to retrieve
-     * @return std::unique_ptr<BaseMessage> The extracted message, or nullptr if none found
+     * @return MessagePtr The extracted message, or nullptr if none found
      */
-    virtual std::unique_ptr<BaseMessage> ExtractMessageOfType(
+    virtual MessagePtr ExtractMessageOfType(
         loramesher::types::protocols::lora_mesh::SlotAllocation::SlotType
             type) = 0;
 
@@ -92,6 +111,12 @@ class IMessageQueueService {
      * @return true if a message was removed, false if none found
      */
     virtual bool RemoveMessage(MessageType type) = 0;
+
+    /**
+     * @brief Largest number of messages each queue holds
+     * @return size_t The limit, or 0 when a queue has no limit
+     */
+    virtual size_t GetMaxQueueSize() const { return 0; }
 };
 
 }  // namespace protocols

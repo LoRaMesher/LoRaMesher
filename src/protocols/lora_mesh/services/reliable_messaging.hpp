@@ -65,13 +65,15 @@ class ReliableMessaging {
         std::function<uint32_t()> now_ms;  ///< Monotonic millisecond clock
         /// Serialize+enqueue a BaseMessage onto a TX slot queue.
         std::function<Result(
-            types::protocols::lora_mesh::SlotAllocation::SlotType,
-            std::unique_ptr<BaseMessage>)>
+            types::protocols::lora_mesh::SlotAllocation::SlotType, MessagePtr)>
             enqueue;
+        /// Store a message for the queue. Empty: the heap is used. Returns
+        /// an empty pointer when the message pool has no free block.
+        std::function<MessagePtr(BaseMessage&&)> new_message;
         /// Routing next-hop toward a destination (0 if none).
         std::function<AddressType(AddressType)> find_next_hop;
-        /// Forward an ACK DataMessage toward its destination.
-        std::function<Result(const DataMessage&)> forward_data_message;
+        /// Forward a received ACK frame toward its destination.
+        std::function<Result(const BaseMessage&)> forward_data_frame;
         /// Deliver a received payload addressed to @p dest (this node or a
         /// group) to the app. The component passes the message's remaining
         /// TTL; the coordinator converts it to a hop count.
@@ -112,6 +114,9 @@ class ReliableMessaging {
     Result JoinGroup(AddressType group);
     Result LeaveGroup(AddressType group);
     bool IsMemberOfGroup(AddressType group) const;
+
+    /** @brief Whether this node is a member of at least one group */
+    bool HasJoinedAGroup() const;
     std::vector<AddressType> GetGroups() const;
 
     // --- Group send / receive ---
@@ -137,13 +142,15 @@ class ReliableMessaging {
     uint32_t MaxReliableTimeout() const;
 
     /// Track a reliable unicast send; returns the message id (or {0,0} on error).
+    /// A @p timeout_override_ms above kMaxDelayMs is capped to it.
     reliability::MessageId SendReliable(AddressType destination,
                                         const std::vector<uint8_t>& data,
                                         uint8_t max_retries,
                                         uint32_t timeout_override_ms);
 
     /// Track a reliable group send with an acknowledgement-collection window.
-    /// A @p window_ms of 0 uses ComputeGroupWindow().
+    /// A @p window_ms of 0 uses ComputeGroupWindow(); one above kMaxDelayMs
+    /// is capped to it.
     reliability::MessageId SendGroupReliable(AddressType group,
                                              std::span<const uint8_t> data,
                                              uint8_t max_retries,
@@ -189,7 +196,8 @@ class ReliableMessaging {
     /**
      * @brief Restore state stored by CaptureResumeState()
      *
-     * Replaces the sequence streams and the delivered-message windows. The
+     * Replaces the sequence streams, their epoch and the delivered-message
+     * windows. The
      * open reliable messages are continued with ResumeOpenMessages() or
      * ended with AbandonOpenMessages().
      *
@@ -224,12 +232,22 @@ class ReliableMessaging {
      *
      * @param source Sender of the message
      * @param kind Sender stream the message belongs to
-     * @param msg_seq Message sequence from the reliable framing prefix
-     * @param send_ts Send timestamp from the reliable framing prefix
+     * @param prefix Reliable framing prefix of the message
      * @return true if the message has not been delivered before
      */
     bool AcceptReliable(AddressType source, reliability::StreamKind kind,
-                        uint8_t msg_seq, uint32_t send_ts);
+                        const reliability::ReliablePrefix& prefix);
+
+    /**
+     * @brief Set the stream epoch sent with every reliable message
+     *
+     * The epoch names one run of the sequence streams. It changes when the
+     * streams start anew and stays when they continue.
+     */
+    void SetStreamEpoch(uint8_t epoch);
+
+    /// Stream epoch sent with every reliable message.
+    uint8_t GetStreamEpoch() const;
 
    private:
     /// Outcomes produced while the mutex is held, reported after release.
@@ -248,8 +266,11 @@ class ReliableMessaging {
     void DispatchOutcomes(const OutcomeBatch& batch);
     bool IsMemberOfGroupLocked(AddressType group) const;
 
-    Result ForwardGroupMessage(const GroupMessage& original);
+    Result ForwardGroupFrame(const BaseMessage& received);
     Result SendReliableAttempt(const reliability::AttemptRequest& request);
+
+    /// Stores a message for the queue with the host's allocator
+    MessagePtr NewMessage(BaseMessage&& message) const;
     /// Fold an acknowledgement's round-trip sample into @p peer's estimate.
     void RecordRttSample(AddressType peer, uint32_t echo_ts);
     uint32_t SuperframeOrDefault() const;
@@ -260,9 +281,13 @@ class ReliableMessaging {
     void ReportEnded(const storage::PendingReliable& pending);
     void CloseExpiredGroupWindows();
     reliability::Host BuildReliableHost();
+    /// Host clock in milliseconds (0 without a clock).
+    uint32_t NowMs() const;
 
     static constexpr uint8_t kDefaultTTL = 10;
     static constexpr uint32_t kTimeoutFloorMs = 500;
+    /// Longest delay (ms) a deadline on the wrapping tick counter can hold.
+    static constexpr uint32_t kMaxDelayMs = INT32_MAX;
     /// Retransmit timeouts never exceed this many superframes per hop limit.
     static constexpr uint32_t kMaxTimeoutSuperframesPerHop = 4;
 
@@ -308,6 +333,8 @@ class ReliableMessaging {
     uint8_t RandomSeq() const;
 
     std::array<SeqStream, kMaxSeqStreams> seq_streams_{};
+    /// Epoch of the sequence streams, sent in every reliable prefix.
+    uint8_t stream_epoch_ = 0;
     uint8_t group_next_seq_ = 0;
     bool group_stream_started_ = false;
 

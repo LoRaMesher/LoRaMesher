@@ -1,6 +1,7 @@
 // src/hardware/hardware_manager.hpp
 #pragma once
 
+#include <array>
 #include <memory>
 
 #include "config/system_config.hpp"
@@ -9,8 +10,10 @@
 #include "types/configurations/radio_configuration.hpp"
 #include "types/error_codes/result.hpp"
 #include "types/hardware/i_hardware_manager.hpp"
+#include "types/radio/message_pool.hpp"
 #include "types/radio/radio.hpp"
 #include "types/radio/radio_event.hpp"
+#include "utils/duty_cycle_ledger.hpp"
 
 namespace loramesher {
 namespace hardware {
@@ -29,10 +32,12 @@ class HardwareManager : public IHardwareManager {
      * 
      * @param pin_config Pin configuration for the radio module
      * @param radio_config Radio configuration parameters
+     * @param duty_cycle_config Window and limit of the duty cycle ledger
      */
     explicit HardwareManager(
         const PinConfig& pin_config = PinConfig::CreateDefault(),
-        const RadioConfig& radio_config = RadioConfig::CreateDefaultSx1276());
+        const RadioConfig& radio_config = RadioConfig::CreateDefaultSx1276(),
+        const DutyCycleConfig& duty_cycle_config = DutyCycleConfig{});
 
     /**
      * @brief Destroy the Hardware Manager object
@@ -106,6 +111,53 @@ class HardwareManager : public IHardwareManager {
      */
     uint32_t getTimeOnAir(uint8_t length) override;
 
+    uint32_t getFrameLatencyMs() override;
+
+    void SetAcceptProtectedFrames(bool accept) override;
+
+    radio::ProtectedFrameDrops GetProtectedFrameDrops() const override;
+
+    /**
+     * @brief Read the duty cycle ledger
+     *
+     * The ledger holds the time on air of every frame SendMessage() handed
+     * to the radio successfully, computed from the radio configuration.
+     *
+     * @return DutyCycleStatus Airtime used in the sliding window and its
+     *         share of the configured limit
+     */
+    DutyCycleStatus GetDutyCycleStatus() override;
+
+    /**
+     * @brief Time until a frame of @p length bytes fits the duty cycle limit
+     *
+     * @param length Frame length in bytes
+     * @return 0 if the frame fits now, the wait in milliseconds otherwise,
+     *         UINT32_MAX if the frame alone exceeds the budget of a window
+     */
+    uint32_t GetTimeUntilFrameAllowed(uint8_t length) override;
+
+    /**
+     * @brief Set the window and limit of the duty cycle ledger
+     *
+     * Clears the recorded airtime.
+     *
+     * @param config New window and limit
+     * @return Result Success, or kInvalidParameter (ledger unchanged) when
+     *         the settings are out of range
+     */
+    Result ConfigureDutyCycle(const DutyCycleConfig& config);
+
+    /**
+     * @brief Time on air of a frame with the current radio configuration
+     *
+     * Computed from the configuration alone, without reading the radio.
+     *
+     * @param length Frame length in bytes
+     * @return uint32_t Time on air in microseconds, rounded up
+     */
+    uint32_t GetFrameAirtimeUs(uint8_t length) const;
+
     /**
      * @brief Check if HAL is initialized
      * 
@@ -133,6 +185,38 @@ class HardwareManager : public IHardwareManager {
 
     float getBandwidth() const override { return radio_config_.getBandwidth(); }
 
+    uint16_t getPreambleLength() const override {
+        return radio_config_.getPreambleLength();
+    }
+
+    radio::ReceiveActivity GetReceiveActivity() override;
+
+    /**
+     * @brief Make the radio's event task able to feed the task watchdog
+     *
+     * Called before Initialize(), the radio is told when it is created.
+     */
+    void PrepareTaskWatchdog() override {
+        task_watchdog_prepared_ = true;
+        if (radio_) {
+            radio_->PrepareTaskWatchdog();
+        }
+    }
+
+    void SetTaskWatchdogEnabled(bool enabled) override {
+        if (radio_) {
+            radio_->SetTaskWatchdogEnabled(enabled);
+        }
+    }
+
+    uint32_t GetRadioTaskLoopCount() const override {
+        return radio_ ? radio_->GetEventTaskLoopCount() : 0;
+    }
+
+    bool IsRadioTaskWatched() const override {
+        return radio_ && radio_->IsEventTaskWatched();
+    }
+
     /**
      * @brief Update the pin configuration
      * 
@@ -154,6 +238,28 @@ class HardwareManager : public IHardwareManager {
      */
     void SetLocalAddress(AddressType address) override;
 
+    void SetMessagePool(std::shared_ptr<MessagePool> pool) override;
+
+    void SetInterruptDrivenTransmit(bool enabled) override {
+        interrupt_driven_transmit_ = enabled;
+    }
+
+    bool SupportsInterruptDrivenTransmit() override {
+        return radio_ && radio_->SupportsStartSend();
+    }
+
+    bool IsTransmitting() override {
+        return radio_ && radio_->IsTransmitting();
+    }
+
+    uint32_t GetTransmitRemainingMs() override {
+        return radio_ ? radio_->GetTransmitRemainingMs() : 0;
+    }
+
+    radio::TransmitStats GetTransmitStats() const override {
+        return radio_ ? radio_->GetTransmitStats() : radio::TransmitStats{};
+    }
+
     /**
      * @brief Update the radio configuration
      * 
@@ -166,9 +272,9 @@ class HardwareManager : public IHardwareManager {
     HardwareManager(const HardwareManager&) = delete;
     HardwareManager& operator=(const HardwareManager&) = delete;
 
-    // Allow moving
-    HardwareManager(HardwareManager&&) = default;
-    HardwareManager& operator=(HardwareManager&&) = default;
+    // The duty cycle ledger holds a mutex
+    HardwareManager(HardwareManager&&) = delete;
+    HardwareManager& operator=(HardwareManager&&) = delete;
 
    private:
     /**
@@ -192,6 +298,15 @@ class HardwareManager : public IHardwareManager {
      */
     Result ValidateConfiguration() const;
 
+    /**
+     * @brief Starts the transmission of a message and returns while it is
+     *        in the air
+     *
+     * @param message Message to send
+     * @return Result Success if the transmission started
+     */
+    Result StartMessage(const BaseMessage& message);
+
     // Hardware components
     std::unique_ptr<hal::IHal> hal_;  ///< Pointer to HAL interface
     std::unique_ptr<radio::IRadio>
@@ -204,11 +319,25 @@ class HardwareManager : public IHardwareManager {
     // State
     bool is_initialized_ = false;  ///< Whether hardware is initialized
     bool is_running_ = false;      ///< Whether hardware is running
+    /// Whether the radio's event task has to be able to feed the watchdog
+    bool task_watchdog_prepared_ = false;
     AddressType local_address_{
         0};  ///< Pending address for radio initialization
 
     // Callback
     EventCallback event_callback_ = nullptr;  ///< Callback for radio events
+
+    /// Pool of the node, nullptr while messages and events use the heap
+    std::shared_ptr<MessagePool> message_pool_;
+    /// True when SendMessage() returns while the frame is in the air
+    bool interrupt_driven_transmit_ = false;
+
+    /// Serialized frame handed to the radio
+    std::array<uint8_t, BaseHeader::Size() + BaseMessage::kMaxPayloadSize>
+        tx_buffer_{};
+
+    /// Time on air of the frames this node sent, in a sliding window
+    utils::DutyCycleLedger duty_cycle_ledger_;
 };
 
 }  // namespace hardware

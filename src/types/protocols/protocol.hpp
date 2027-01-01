@@ -17,9 +17,9 @@ namespace protocols {
 * @brief Enumeration of supported protocol types
 */
 enum class ProtocolType {
-    kPingPong,       ///< Simple ping-pong protocol
-    kLoraMesh,       ///< LoRa mesh networking protocol
-    kCustomProtocol  ///< User-defined custom protocol
+    // Value 0 is reserved.
+    kLoraMesh = 1,       ///< LoRa mesh networking protocol
+    kCustomProtocol = 2  ///< User-defined custom protocol
 };
 
 /**

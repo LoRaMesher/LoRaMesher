@@ -2,6 +2,7 @@
 #pragma once
 
 #include <functional>
+#include <memory>
 #include <vector>
 
 #include "radio_event.hpp"
@@ -11,7 +12,35 @@
 #include "types/messages/base_header.hpp"
 
 namespace loramesher {
+
+class MessagePool;
+
 namespace radio {
+
+/**
+ * @brief Frames a radio dropped before they reached the protocol, by the
+ * protected bit of their type byte
+ */
+struct ProtectedFrameDrops {
+    /// Protected frames dropped while such frames are not accepted
+    uint32_t refused = 0;
+    /// Protected frames of a wrong length or with a reserved bit, dropped
+    /// while such frames are accepted
+    uint32_t malformed = 0;
+    /// Frames of a type reserved for a later release
+    /// (message_type::IsReservedBulkType), plain or with a tag. They are
+    /// not part of the two counts above.
+    uint32_t reserved_type = 0;
+};
+
+/**
+ * @brief Counters of the transmissions started with IRadio::StartSend()
+ */
+struct TransmitStats {
+    uint32_t started = 0;    ///< Transmissions started
+    uint32_t completed = 0;  ///< Ended by the interrupt of the radio
+    uint32_t timed_out = 0;  ///< Ended by the timeout, no interrupt came
+};
 
 /**
  * @brief Interface for radio implementations
@@ -156,6 +185,139 @@ class IRadio {
     virtual void SetLocalAddress(AddressType address) { (void)address; }
 
     /**
+     * @brief Give the radio the pool its received frames and events come from
+     *
+     * A radio without a pool takes them from the heap.
+     *
+     * @param pool Pool of the node, nullptr to use the heap
+     */
+    virtual void SetMessagePool(std::shared_ptr<MessagePool> pool) {
+        (void)pool;
+    }
+
+    /**
+     * @brief Start a transmission and return while the frame is in the air
+     *
+     * The frame is copied to the radio before the call returns. The end of
+     * the transmission is reported later: a radio module raises the action
+     * set with setActionSent(), a complete radio delivers a kTransmitted
+     * event to its event callback, or a kTransmittedTimeout event when the
+     * interrupt of the radio did not come in time.
+     *
+     * @param data Frame to send
+     * @param len Length of the frame in bytes
+     * @return Result Success when the transmission started, kBusyError while
+     *         another one is in the air, kNotImplemented for a radio that
+     *         can only send with Send()
+     */
+    virtual Result StartSend(const uint8_t* data, size_t len) {
+        (void)data;
+        (void)len;
+        return Result::Error(LoraMesherErrorCode::kNotImplemented);
+    }
+
+    /**
+     * @brief Whether the radio can send with StartSend() and report the end
+     *        of the frame with an interrupt
+     *
+     * False for a radio that can only send with Send(), and for a radio
+     * module whose interrupt line is not connected.
+     *
+     * @return bool True if StartSend() can be used
+     */
+    virtual bool SupportsStartSend() { return false; }
+
+    /**
+     * @brief Whether the frame started with StartSend() has left the radio
+     *
+     * Reads the interrupt flags of the radio.
+     *
+     * @return bool True if the radio reports the end of the frame, or
+     *         cannot tell
+     */
+    virtual bool IsSendDone() { return true; }
+
+    /**
+     * @brief Leave the transmit mode after a transmission started with
+     *        StartSend()
+     *
+     * Clears the interrupt flags of the radio and puts it in standby.
+     *
+     * @return Result Success if the radio is in standby
+     */
+    virtual Result FinishSend() { return Result::Success(); }
+
+    /**
+     * @brief Set the function the radio module calls from its interrupt when
+     *        a frame has left
+     *
+     * @param callback Interrupt handler
+     * @return Result Success if the action was set
+     */
+    virtual Result setActionSent(void (*callback)(void)) {
+        (void)callback;
+        return Result::Success();
+    }
+
+    /**
+     * @brief Remove the action set with setActionSent()
+     *
+     * @return Result Success if the action was removed
+     */
+    virtual Result ClearActionSent() { return Result::Success(); }
+
+    /**
+     * @brief Time until the frame started with StartSend() has left the air
+     *
+     * From the time on air of the frame, not from the radio.
+     *
+     * @return uint32_t Milliseconds left, 0 with no frame in the air or
+     *         with one that should have ended
+     */
+    virtual uint32_t GetTransmitRemainingMs() { return 0; }
+
+    /**
+     * @brief Counters of the transmissions started with StartSend()
+     *
+     * @return TransmitStats Started, completed and timed out transmissions
+     */
+    virtual TransmitStats GetTransmitStats() const { return {}; }
+
+    /**
+     * @brief Make the radio's event task able to feed the task watchdog
+     *
+     * From this call on the event task wakes at regular intervals, also
+     * when no interrupt arrives. Called before the radio starts to receive.
+     * A radio without an event task ignores the call.
+     */
+    virtual void PrepareTaskWatchdog() {}
+
+    /**
+     * @brief Put the radio's event task under the task watchdog, or take it
+     * out
+     *
+     * Takes effect at the event task's next loop pass. A radio without an
+     * event task ignores the call.
+     *
+     * @param enabled Whether the event task is to be watched
+     */
+    virtual void SetTaskWatchdogEnabled(bool enabled) { (void)enabled; }
+
+    /**
+     * @brief Loop passes of the radio's event task so far
+     *
+     * @return uint32_t Count that wraps at 2^32, 0 for a radio without an
+     *         event task
+     */
+    virtual uint32_t GetEventTaskLoopCount() const { return 0; }
+
+    /**
+     * @brief Whether the event task was under the task watchdog at its last
+     * loop pass
+     */
+    virtual bool IsEventTaskWatched() const { return false; }
+
+    /**
    * @brief Sets the callback function for packet reception
    * 
    * @param callback Function pointer to the callback that will be executed when a packet is received.
@@ -172,7 +334,7 @@ class IRadio {
      * @return Result Success if action was set successfully
      */
     virtual Result setActionReceive(
-        std::function<void(std::unique_ptr<RadioEvent>)> callback) = 0;
+        std::function<void(RadioEventPtr)> callback) = 0;
 
     /**
      * @brief Clear the action receive. At this moment receiving will be disabled
@@ -271,6 +433,28 @@ class IRadio {
     virtual uint32_t getTimeOnAir(uint8_t length) = 0;
 
     /**
+     * @brief Latency of a frame between two nodes with this radio that is
+     * safe to take off a receive tick, in milliseconds
+     *
+     * A lower bound of the time from the tick the sender takes before a
+     * transmission to the first symbol, plus from the last symbol to the
+     * tick of the receive event. 0 for a radio that reports a frame at
+     * its end, such as a simulated one.
+     */
+    virtual uint32_t getFrameLatencyMs() { return 0; }
+
+    /**
+     * @brief Whether received frames with an authentication tag are passed on
+     *
+     * Off by default: such a frame is dropped at the type check and counted.
+     */
+    virtual void SetAcceptProtectedFrames(bool /*accept*/) {}
+
+    /// Frames dropped on reception because of the protected bit, see
+    /// ProtectedFrameDrops
+    virtual ProtectedFrameDrops GetProtectedFrameDrops() const { return {}; }
+
+    /**
      * @brief Read the received data from the radio
      * 
      * @param data Buffer to store received data
@@ -297,6 +481,19 @@ class IRadio {
      * @return RadioState Current state of the radio
      */
     virtual RadioState getState() = 0;
+
+    /**
+     * @brief Whether a frame is arriving while the radio is in receive mode
+     *
+     * Non-pure: a radio that cannot tell reports kUnsupported, and its user
+     * then listens without this information.
+     *
+     * @return ReceiveActivity kFrame from the preamble of a frame until the
+     *         frame was read, kIdle otherwise
+     */
+    virtual ReceiveActivity getReceiveActivity() {
+        return ReceiveActivity::kUnsupported;
+    }
 };
 
 }  // namespace radio

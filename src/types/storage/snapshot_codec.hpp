@@ -30,9 +30,10 @@ namespace storage {
  * | 10     | 1     | Last sequence number                       |
  * | 11     | 1     | Network depth                              |
  * | 12     | 4     | Superframe duration (ms)                   |
- * | 16     | 1     | Reservation count N                        |
- * | 17     | 3 * N | Reservations: address (2), control slot (1)|
- * | 17+3N  | 4     | CRC-32 of all previous bytes               |
+ * | 16     | 1     | Stream epoch of the reliable messages      |
+ * | 17     | 1     | Reservation count N                        |
+ * | 18     | 3 * N | Reservations: address (2), control slot (1)|
+ * | 18+3N  | 4     | CRC-32 of all previous bytes               |
  *
  * Decode() rejects any blob that is truncated, corrupted, of another format
  * version, or whose content is inconsistent, so a stale or foreign blob always
@@ -42,8 +43,8 @@ class SnapshotCodec {
    public:
     /// Magic "LMS1" read as a little-endian 32-bit value
     static constexpr uint32_t kMagic = 0x31534D4C;
-    static constexpr uint8_t kFormatVersion = 1;
-    static constexpr size_t kHeaderSize = 17;
+    static constexpr uint8_t kFormatVersion = 2;
+    static constexpr size_t kHeaderSize = 18;
     static constexpr size_t kReservationSize = 3;
     static constexpr size_t kCrcSize = 4;
     /// Largest reservation count (control slot indices 1..254)

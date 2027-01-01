@@ -55,6 +55,13 @@ class IStateStore {
      * store (RAM or RTC memory, not flash).
      */
     virtual bool AllowsFrequentWrites() const { return true; }
+
+    /**
+     * @brief Largest blob Save() accepts, in bytes
+     *
+     * SIZE_MAX for a store without a fixed limit.
+     */
+    virtual size_t Capacity() const { return SIZE_MAX; }
 };
 
 }  // namespace storage

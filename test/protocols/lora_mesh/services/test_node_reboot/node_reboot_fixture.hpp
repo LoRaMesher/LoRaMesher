@@ -25,6 +25,8 @@
 #include "../test_routing/routing_test_fixture.hpp"
 #include "os/rtos_mock.hpp"
 #include "protocols/lora_mesh/services/network_service.hpp"
+#include "security/build_options.hpp"
+#include "security/memory_security_store.hpp"
 #include "types/storage/memory_state_store.hpp"
 
 namespace loramesher {
@@ -46,8 +48,41 @@ class LimitedStateStore : public storage::MemoryStateStore {
                           "State does not fit in the store");
         }
         last_saved_size_ = data.size();
-        return MemoryStateStore::Save(data);
+        Result saved = MemoryStateStore::Save(data);
+        if (saved && saves_fail_after_writing_) {
+            ++failed_saves_;
+            return Result(LoraMesherErrorCode::kHardwareError,
+                          "State write reported an error");
+        }
+        return saved;
     }
+
+    void Clear() override {
+        if (!clears_refused_) {
+            MemoryStateStore::Clear();
+        }
+    }
+
+    /// Make Save() write the blob and then report an error
+    void FailSavesAfterWriting(bool fail) { saves_fail_after_writing_ = fail; }
+
+    /// Make Clear() leave the blob in the store
+    void RefuseClears(bool refuse) { clears_refused_ = refuse; }
+
+    /// Number of Save() calls that wrote the blob and reported an error
+    size_t GetFailedSaves() const { return failed_saves_; }
+
+    std::optional<std::vector<uint8_t>> Load() override {
+        if (loads_refused_) {
+            return std::nullopt;
+        }
+        return MemoryStateStore::Load();
+    }
+
+    /// Make Load() return nothing while the blob stays in the store, as RTC
+    /// memory does after a reset that is neither a software reset nor a
+    /// deep-sleep wake-up
+    void RefuseLoads(bool refuse) { loads_refused_ = refuse; }
 
     /// Refuse every blob larger than @p capacity bytes from now on
     void SetCapacity(size_t capacity) { capacity_ = capacity; }
@@ -68,6 +103,10 @@ class LimitedStateStore : public storage::MemoryStateStore {
     std::atomic<size_t> last_saved_size_{0};
     std::atomic<size_t> last_rejected_size_{0};
     std::atomic<size_t> rejected_saves_{0};
+    std::atomic<bool> loads_refused_{false};
+    std::atomic<bool> saves_fail_after_writing_{false};
+    std::atomic<bool> clears_refused_{false};
+    std::atomic<size_t> failed_saves_{0};
 };
 
 class NodeRebootFixture : public RoutingTestFixture {
@@ -96,6 +135,14 @@ class NodeRebootFixture : public RoutingTestFixture {
         bool member_light_sleep = false;
         /// Error of the members' light-sleep clock (parts per million)
         int32_t member_light_sleep_clock_ppm = 0;
+        /// Data band order the manager is configured with
+        DataBandOrder manager_data_band_order = DataBandOrder::ASCENDING;
+        /// Data band order the members are configured with
+        DataBandOrder member_data_band_order = DataBandOrder::ASCENDING;
+        /// Every node runs in authenticated mode with one network key
+        bool authenticated = false;
+        /// Applied last to the protocol configuration of every node
+        std::function<void(LoRaMeshProtocolConfig&)> extra_config;
     };
 
    protected:
@@ -122,6 +169,12 @@ class NodeRebootFixture : public RoutingTestFixture {
             if (spec.with_store) {
                 stores_[address] = std::make_shared<LimitedStateStore>();
             }
+#if LORAMESHER_ENABLE_AUTHENTICATED_MODE
+            if (spec.authenticated) {
+                security_stores_[address] =
+                    std::make_shared<security::MemorySecurityStore>();
+            }
+#endif
             TestNode& node =
                 CreateNode("Node" + std::to_string(i), address, role,
                            PinConfig(), RadioConfig(), MakeCustomizer(address));
@@ -182,6 +235,9 @@ class NodeRebootFixture : public RoutingTestFixture {
         AddressType address) {
         return [this, address](LoRaMeshProtocolConfig& config) {
             config.setTargetDutyCycle(spec_.target_duty_cycle);
+            config.setDataBandOrder(address == kBaseAddress
+                                        ? spec_.manager_data_band_order
+                                        : spec_.member_data_band_order);
             if (address != kBaseAddress && spec_.member_deep_sleep) {
                 config.setDeepSleepPolicy(*spec_.member_deep_sleep);
             }
@@ -202,6 +258,16 @@ class NodeRebootFixture : public RoutingTestFixture {
             auto it = stores_.find(address);
             if (it != stores_.end()) {
                 config.setStateStore(it->second);
+            }
+#if LORAMESHER_ENABLE_AUTHENTICATED_MODE
+            auto security_it = security_stores_.find(address);
+            if (security_it != security_stores_.end()) {
+                config.setNetworkKey(kTestNetworkKey);
+                config.setSecurityStore(security_it->second);
+            }
+#endif
+            if (spec_.extra_config) {
+                spec_.extra_config(config);
             }
         };
     }
@@ -365,6 +431,10 @@ class NodeRebootFixture : public RoutingTestFixture {
                           << result.GetErrorMessage();
             return;
         }
+        if (member_awake_clock_ppm_ != 0) {
+            node.protocol->GetNetworkServiceForTest()
+                ->SetAwakeClockTolerancePpm(member_awake_clock_ppm_);
+        }
         if (node.protocol->GetState() == ProtocolState::NORMAL_OPERATION) {
             ++resumed_boots_[node.address];
         } else {
@@ -497,10 +567,10 @@ class NodeRebootFixture : public RoutingTestFixture {
                 return node->name + " is in another network";
             }
             // Members must follow the manager's current superframe: the
-            // counter is 1 from each superframe start until its beacon arrives
+            // counter is 0 unless a superframe ended without its beacon
             const uint8_t missed = node->protocol->GetNetworkServiceForTest()
                                        ->GetMissedSyncBeaconCount();
-            if (node != manager_node && missed > 1) {
+            if (node != manager_node && missed > 0) {
                 return node->name + " missed " + std::to_string(missed) +
                        " sync beacons";
             }
@@ -680,6 +750,16 @@ class NodeRebootFixture : public RoutingTestFixture {
 
     NetworkSpec spec_;
     std::map<AddressType, std::shared_ptr<LimitedStateStore>> stores_;
+    /// Flash record of the authenticated mode of every node, kept across
+    /// its reboots
+#if LORAMESHER_ENABLE_AUTHENTICATED_MODE
+    std::map<AddressType, std::shared_ptr<security::MemorySecurityStore>>
+        security_stores_;
+    /// Network key of the nodes in authenticated mode
+    static constexpr security::Key128 kTestNetworkKey = {
+        0x00, 0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07,
+        0x08, 0x09, 0x0A, 0x0B, 0x0C, 0x0D, 0x0E, 0x0F};
+#endif
     uint32_t superframe_ms_ = 0;
     uint32_t discovery_timeout_ms_ = 0;
     uint16_t formed_network_id_ = 0;
@@ -698,6 +778,9 @@ class NodeRebootFixture : public RoutingTestFixture {
     std::optional<uint32_t> next_wake_delay_ms_;
     /// Error of the sleep clock per deep sleep (see WakeFromDeepSleep())
     uint32_t sleep_clock_error_ms_ = 0;
+    /// When not 0, the rate at which a member that wakes takes two awake
+    /// clocks to drift apart: a short timing budget in authenticated mode
+    uint32_t member_awake_clock_ppm_ = 0;
     std::map<AddressType, int64_t> sleep_clock_offsets_us_;
     /// Error of every node's sleep clock, in parts per million
     int32_t sleep_clock_ppm_ = 0;

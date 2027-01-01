@@ -4,8 +4,10 @@
  */
 
 #include <gtest/gtest.h>
+#include <atomic>
 #include <chrono>
 #include <memory>
+#include <set>
 #include <thread>
 
 #include "config/task_config.hpp"
@@ -378,21 +380,49 @@ TEST_F(SuperframeServiceSynchronizeWithTest, SynchronizeWithVeryLargeSlot) {
         << "SynchronizeWith should have failed with very large slot";
 }
 
+/// Counts the error lines of the log
+class ErrorCountingLogHandler : public LogHandler {
+   public:
+    explicit ErrorCountingLogHandler(std::atomic<int>& errors)
+        : errors_(errors) {}
+
+    void Write(LogLevel level, const char* /*node_addr*/,
+               const char* /*message*/) override {
+        if (level == LogLevel::kError) {
+            errors_.fetch_add(1);
+        }
+    }
+
+    void Flush() override {}
+
+   private:
+    std::atomic<int>& errors_;
+};
+
 /**
- * @brief Test synchronization with time underflow condition
+ * @brief A superframe start whose tick is smaller than the time into the
+ * superframe is taken like any other: a node that has been up for less
+ * than one superframe gets such a start when it is told a slot late in the
+ * superframe. No error is logged and the slot is the one that was named.
  */
-TEST_F(SuperframeServiceSynchronizeWithTest, SynchronizeWithTimeUnderflow) {
+TEST_F(SuperframeServiceSynchronizeWithTest, StartTickBelowTheTimeIntoIt) {
     ASSERT_TRUE(service_->StartSuperframe().IsSuccess());
 
-    // Test with time that would cause underflow
-    // Slot 5 with start time 400ms: 5 * 100 = 500ms elapsed, but start time is only 400ms
+    // Slot 5 of 100 ms slots lies 500 ms into the superframe, and the
+    // superframe started at tick 400
     uint32_t external_slot_start_time = 400;
     uint16_t external_slot = 5;
 
+    std::atomic<int> errors{0};
+    std::unique_ptr<LogHandler> previous =
+        LOG.SetHandler(std::make_unique<ErrorCountingLogHandler>(errors));
     auto result =
         service_->SynchronizeWith(external_slot_start_time, external_slot);
-    EXPECT_TRUE(result.IsSuccess())
-        << "SynchronizeWith should have failed with underflow condition";
+    LOG.SetHandler(std::move(previous));
+
+    EXPECT_TRUE(result.IsSuccess());
+    EXPECT_TRUE(service_->IsSynchronized());
+    EXPECT_EQ(errors.load(), 0);
 }
 
 /**
@@ -1117,16 +1147,19 @@ TEST(SuperframeServiceGetCurrentSlotTest, ReturnsZeroBeforeStart) {
  * @brief GetCurrentSlot() returns 0 when current time is before superframe start.
  *
  * We set superframe_start_time_ to a future value by calling SynchronizeWith
- * with a very large future slot start time.
+ * with a slot start time half a superframe ahead.
  */
 TEST_F(SuperframeServiceSynchronizeWithTest,
        GetCurrentSlotBeforeStartTimeReturnsZero) {
     ASSERT_TRUE(service_->StartSuperframe().IsSuccess());
 
-    // Synchronize with a far-future time so superframe_start_time_ > tick count
-    service_->SynchronizeWith(0xFFFFFFF0u, 0u);
+    // Synchronize with a future time so the superframe has not started yet
+    const uint32_t future_start =
+        GetRTOS().getTickCount() + service_->GetSuperframeDuration() / 2;
+    service_->SynchronizeWith(future_start, 0u);
+    ASSERT_EQ(service_->GetSlotStartTime(0), future_start);
 
-    // GetCurrentSlot should return 0 because current_time < superframe_start_time_
+    // GetCurrentSlot should return 0 because the start lies ahead
     uint16_t slot = service_->GetCurrentSlot();
     EXPECT_EQ(slot, 0u);
 }
@@ -1318,6 +1351,60 @@ TEST_F(SuperframeServiceLifecycleTest,
         service_->GetTotalSlots() * service_->GetSlotDuration() * 3;
     EXPECT_GE(timeout, expected_base);
     EXPECT_LE(timeout, expected_base + 1000u);
+}
+
+/**
+ * @brief Every discovery start draws its own jitter, within the configured
+ * range, so one node does not repeat the same timeout at every start.
+ */
+TEST_F(SuperframeServiceLifecycleTest,
+       DiscoveryTimeoutChangesBetweenDiscoveryStarts) {
+    ASSERT_TRUE(service_->StartSuperframe().IsSuccess());
+    service_->SetNodeAddress(0x1234);
+
+    std::set<uint32_t> timeouts;
+    for (int start = 0; start < 8; ++start) {
+        ASSERT_TRUE(service_->StartSuperframeDiscovery().IsSuccess());
+        const uint32_t base =
+            service_->GetTotalSlots() * service_->GetSlotDuration() * 3;
+        const uint32_t timeout = service_->GetDiscoveryTimeout();
+        EXPECT_GE(timeout, base);
+        EXPECT_LE(timeout, base + service_->GetDiscoveryJitter());
+        timeouts.insert(timeout);
+    }
+    EXPECT_GT(timeouts.size(), 1u) << "all 8 discovery starts gave the timeout "
+                                   << *timeouts.begin() << " ms";
+}
+
+/**
+ * @brief The jitter does not collapse for small or neighbouring addresses.
+ */
+TEST_F(SuperframeServiceLifecycleTest,
+       DiscoveryTimeoutDiffersBetweenLowAddresses) {
+    ASSERT_TRUE(service_->StartSuperframe().IsSuccess());
+
+    std::set<uint32_t> timeouts;
+    for (uint16_t address = 1; address <= 8; ++address) {
+        service_->SetNodeAddress(address);
+        ASSERT_TRUE(service_->StartSuperframeDiscovery().IsSuccess());
+        timeouts.insert(service_->GetDiscoveryTimeout());
+    }
+    EXPECT_GT(timeouts.size(), 1u) << "addresses 1 to 8 all got the timeout "
+                                   << *timeouts.begin() << " ms";
+}
+
+/**
+ * @brief Within one discovery every call returns the same timeout.
+ */
+TEST_F(SuperframeServiceLifecycleTest,
+       DiscoveryTimeoutIsStableWithinOneDiscovery) {
+    ASSERT_TRUE(service_->StartSuperframe().IsSuccess());
+    ASSERT_TRUE(service_->StartSuperframeDiscovery().IsSuccess());
+
+    const uint32_t first = service_->GetDiscoveryTimeout();
+    for (int call = 0; call < 20; ++call) {
+        EXPECT_EQ(service_->GetDiscoveryTimeout(), first);
+    }
 }
 
 // =============================================================================

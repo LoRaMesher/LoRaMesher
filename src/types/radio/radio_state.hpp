@@ -18,5 +18,16 @@ enum class RadioState {
     kError      ///< Radio is in an error state
 };
 
+/**
+ * @brief What a radio in receive mode reports about the channel
+ *
+ * The first value is the answer of a radio that cannot tell.
+ */
+enum class ReceiveActivity : unsigned char {
+    kUnsupported = 0,  ///< The radio cannot report whether a frame is arriving
+    kIdle,             ///< No frame is arriving
+    kFrame             ///< A preamble or a frame is being received
+};
+
 }  // namespace radio
 }  // namespace loramesher

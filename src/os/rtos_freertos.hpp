@@ -5,6 +5,7 @@
 #pragma once
 
 #include "config/system_config.hpp"
+#include "os/tick_conversion.hpp"
 
 #ifdef LORAMESHER_BUILD_ARDUINO
 
@@ -15,6 +16,7 @@
 #ifdef ARDUINO_ARCH_ESP32
 #include <driver/uart.h>
 #include <esp_sleep.h>
+#include <esp_task_wdt.h>
 #include <esp_timer.h>
 #if __has_include(<esp_rtc_time.h>)
 #include <esp_rtc_time.h>
@@ -75,6 +77,7 @@ class RTOSFreeRTOS : public RTOS {
         if (taskData) {
             delete taskData;
         }
+        RTOS::instance().WatchdogUnsubscribe(nullptr);
         vTaskDelete(nullptr);
     }
 
@@ -106,6 +109,7 @@ class RTOSFreeRTOS : public RTOS {
     }
 
     void DeleteTask(TaskHandle_t taskHandle) override {
+        WatchdogUnsubscribe(taskHandle);
         vTaskDelete(taskHandle);
     }
 
@@ -296,12 +300,15 @@ class RTOSFreeRTOS : public RTOS {
     }
 
     QueueResult WaitForNotify(uint32_t timeout) override {
-        if (timeout == MAX_DELAY) {
-            timeout = portMAX_DELAY;
-        }
+        // The timeout is in milliseconds, the RTOS waits in ticks
+        const TickType_t ticks_to_wait =
+            timeout == MAX_DELAY ? portMAX_DELAY
+                                 : static_cast<TickType_t>(MsToTicksRoundedUp(
+                                       timeout, configTICK_RATE_HZ));
 
         // Wait for notification from ISR
-        BaseType_t response = xTaskNotifyWait(pdTRUE, pdFALSE, NULL, timeout);
+        BaseType_t response =
+            xTaskNotifyWait(pdTRUE, pdFALSE, NULL, ticks_to_wait);
         if (response == pdPASS) {
             return QueueResult::kOk;
         } else {
@@ -401,22 +408,21 @@ class RTOSFreeRTOS : public RTOS {
     }
 
     /**
-     * @brief Creates a system-level binary semaphore (identical to CreateBinarySemaphore on ESP32)
+     * @brief Creates a system-level lock as a FreeRTOS mutex
      *
-     * On real hardware, system and application semaphores are identical.
-     * The distinction only matters in desktop mock for virtual time handling.
+     * The mutex has priority inheritance: while a low-priority task holds it,
+     * that task runs at the priority of the highest task waiting for it. It
+     * is created available, and the task that takes it must be the one that
+     * gives it back. It must not be used from an interrupt handler.
      *
      * @return Handle to the created system semaphore
      */
     SemaphoreHandle_t CreateSystemSemaphore() override {
-        SemaphoreHandle_t semaphore = CreateBinarySemaphore();
-
-        GiveSystemSemaphore(semaphore);
-        return semaphore;
+        return xSemaphoreCreateMutex();
     }
 
     /**
-     * @brief Takes a system semaphore (identical to TakeSemaphore on ESP32)
+     * @brief Takes a system semaphore
      *
      * @param semaphore Handle to the system semaphore
      * @param timeout Maximum time to wait in milliseconds
@@ -428,7 +434,9 @@ class RTOSFreeRTOS : public RTOS {
     }
 
     /**
-     * @brief Gives a system semaphore (identical to GiveSemaphore on ESP32)
+     * @brief Gives a system semaphore
+     *
+     * Called by the task that took it.
      *
      * @param semaphore Handle to the system semaphore
      * @return true if successful, false otherwise
@@ -438,7 +446,7 @@ class RTOSFreeRTOS : public RTOS {
     }
 
     /**
-     * @brief Deletes a system semaphore (identical to DeleteSemaphore on ESP32)
+     * @brief Deletes a system semaphore
      *
      * @param semaphore Handle to the system semaphore to delete
      */
@@ -486,7 +494,130 @@ class RTOSFreeRTOS : public RTOS {
         return current_node_address_;
     }
 
+#ifdef ARDUINO_ARCH_ESP32
+    bool WatchdogSubscribe(TaskHandle_t task = nullptr) override {
+        if (!task) {
+            task = xTaskGetCurrentTaskHandle();
+        }
+        bool known = false;
+        bool add = false;
+        portENTER_CRITICAL(&watchdog_lock_);
+        TaskHandle_t* entry = FindWatchedTask(task);
+        if (entry) {
+            known = true;
+        } else if ((entry = FindWatchedTask(nullptr)) != nullptr) {
+            *entry = task;
+            known = true;
+            add = !watchdog_paused_;
+        }
+        portEXIT_CRITICAL(&watchdog_lock_);
+        if (!known) {
+            return false;
+        }
+        if (!add) {
+            return true;
+        }
+        // ESP_ERR_INVALID_ARG: the application subscribed this task itself
+        const esp_err_t err = esp_task_wdt_add(task);
+        bool remove = false;
+        portENTER_CRITICAL(&watchdog_lock_);
+        entry = FindWatchedTask(task);
+        if (err != ESP_OK && err != ESP_ERR_INVALID_ARG) {
+            if (entry) {
+                *entry = nullptr;
+            }
+        } else if (watchdog_paused_ || !entry) {
+            // Paused or unsubscribed while this call was adding the task
+            remove = true;
+        }
+        portEXIT_CRITICAL(&watchdog_lock_);
+        if (remove) {
+            esp_task_wdt_delete(task);
+        }
+        return err == ESP_OK || err == ESP_ERR_INVALID_ARG;
+    }
+
+    void WatchdogUnsubscribe(TaskHandle_t task = nullptr) override {
+        if (!task) {
+            task = xTaskGetCurrentTaskHandle();
+        }
+        bool remove = false;
+        portENTER_CRITICAL(&watchdog_lock_);
+        if (TaskHandle_t* entry = FindWatchedTask(task)) {
+            *entry = nullptr;
+            remove = !watchdog_paused_;
+        }
+        portEXIT_CRITICAL(&watchdog_lock_);
+        if (remove) {
+            esp_task_wdt_delete(task);
+        }
+    }
+
+    void WatchdogFeed() override { esp_task_wdt_reset(); }
+
+    void WatchdogPauseAll() override { SetWatchdogPaused(true); }
+
+    void WatchdogResumeAll() override { SetWatchdogPaused(false); }
+
+    uint32_t GetWatchdogTimeoutMs() override {
+#if defined(CONFIG_ESP_TASK_WDT_TIMEOUT_S) && \
+    (defined(CONFIG_ESP_TASK_WDT_EN) || defined(CONFIG_ESP_TASK_WDT))
+        return static_cast<uint32_t>(CONFIG_ESP_TASK_WDT_TIMEOUT_S) * 1000U;
+#else
+        return 0;
+#endif
+    }
+#endif  // ARDUINO_ARCH_ESP32
+
    private:
+#ifdef ARDUINO_ARCH_ESP32
+    /// Library tasks that can be under the task watchdog at the same time
+    static constexpr size_t kMaxWatchedTasks = 8;
+
+    /**
+     * @brief Entry of a task in the watched list; nullptr finds a free entry
+     *
+     * Called with watchdog_lock_ held.
+     */
+    TaskHandle_t* FindWatchedTask(TaskHandle_t task) {
+        for (TaskHandle_t& entry : watched_tasks_) {
+            if (entry == task) {
+                return &entry;
+            }
+        }
+        return nullptr;
+    }
+
+    /**
+     * @brief Take every listed task out of the task watchdog, or put every
+     * listed task back
+     */
+    void SetWatchdogPaused(bool paused) {
+        TaskHandle_t tasks[kMaxWatchedTasks];
+        portENTER_CRITICAL(&watchdog_lock_);
+        const bool changed = watchdog_paused_ != paused;
+        watchdog_paused_ = paused;
+        for (size_t i = 0; i < kMaxWatchedTasks; ++i) {
+            tasks[i] = changed ? watched_tasks_[i] : nullptr;
+        }
+        portEXIT_CRITICAL(&watchdog_lock_);
+        for (TaskHandle_t task : tasks) {
+            if (!task) {
+                continue;
+            }
+            if (paused) {
+                esp_task_wdt_delete(task);
+            } else {
+                esp_task_wdt_add(task);
+            }
+        }
+    }
+
+    portMUX_TYPE watchdog_lock_ = portMUX_INITIALIZER_UNLOCKED;
+    TaskHandle_t watched_tasks_[kMaxWatchedTasks] = {};
+    bool watchdog_paused_ = false;
+#endif  // ARDUINO_ARCH_ESP32
+
     /**
      * @brief Milliseconds since boot from a clock that runs during light sleep
      *

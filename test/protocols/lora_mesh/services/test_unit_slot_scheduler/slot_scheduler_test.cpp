@@ -9,11 +9,14 @@
 
 #include <algorithm>
 #include <atomic>
+#include <cstring>
 #include <memory>
 #include <thread>
 #include <vector>
 
 #include "protocols/lora_mesh/services/slot_scheduler.hpp"
+#include "utils/alloc_counter.hpp"
+#include "utils/logger.hpp"
 
 namespace loramesher {
 namespace protocols {
@@ -63,12 +66,12 @@ class SlotSchedulerTest : public ::testing::Test {
         ctx.beacon_node_count = 1;
         ctx.my_control_slot_index = 0;
         ctx.no_received_sync_beacon_count = 0;
-        ctx.max_network_nodes = 20;
-        ctx.max_data_slots = 10;
-        ctx.default_data_slots = 2;
-        ctx.target_duty_cycle = 0.01f;
-        ctx.min_sleep_fraction = 0.30f;
-        ctx.churn_margin_slots = 2;
+        ctx.slots.max_network_nodes = 20;
+        ctx.slots.max_data_slots = 10;
+        ctx.slots.default_data_slots = 2;
+        ctx.slots.target_duty_cycle = 0.01f;
+        ctx.slots.min_sleep_fraction = 0.30f;
+        ctx.slots.churn_margin_slots = 2;
         return ctx;
     }
 
@@ -99,7 +102,7 @@ TEST_F(SlotSchedulerTest, UpdateSlotTableProducesValidSuperframe) {
     EXPECT_TRUE(scheduler_->UpdateSlotTableIfDirty(ctx, true).IsSuccess());
 
     EXPECT_EQ(notify_count_, 1);
-    EXPECT_GE(scheduler_->GetSlotCount(), kMinSlots);
+    EXPECT_GE(scheduler_->GetSlotCount(), kMinSuperframeSlots);
     EXPECT_EQ(scheduler_->GetSlotCount(), last_notified_slots_);
     EXPECT_GE(scheduler_->GetAllocatedControlSlots(), 1u);
 
@@ -127,6 +130,34 @@ TEST_F(SlotSchedulerTest, DeepNetworkDepthDoesNotWrapBandSizes) {
     ASSERT_GT(table.size(), 128u);
     EXPECT_EQ(table[128].type, SlotType::CONTROL_TX);
     EXPECT_GT(count(SlotType::DISCOVERY_RX), 0);
+}
+
+TEST_F(SlotSchedulerTest, DutyCycleGrowsTheSuperframeBeyond255Slots) {
+    // 3 s on air at 1 % with 1 s slots needs 300 slots.
+    nm_tx_time_ms_ = 3000;
+    SlotScheduler::Context ctx = NmContext();
+
+    EXPECT_TRUE(scheduler_->UpdateSlotTableIfDirty(ctx, true).IsSuccess());
+
+    EXPECT_EQ(scheduler_->GetSlotCount(), 300u);
+    EXPECT_EQ(last_notified_slots_, 300u);
+    auto table = scheduler_->GetSlotTable();
+    ASSERT_EQ(table.size(), 300u);
+    EXPECT_EQ(table.back().type, SlotType::DISCOVERY_RX);
+    EXPECT_EQ(table.back().slot_number, 299u);
+}
+
+TEST_F(SlotSchedulerTest, AnnouncedSuperframeBeyondTheTableIsCutToTheTable) {
+    SlotScheduler::Context ctx = NmContext();
+    ctx.network_manager = 2;
+    ctx.in_network_manager_state = false;
+    ctx.network_creator = false;
+    ctx.number_of_slots_per_superframe = 0xFFFF;
+
+    EXPECT_TRUE(scheduler_->UpdateSlotTableIfDirty(ctx, true).IsSuccess());
+
+    EXPECT_EQ(scheduler_->GetSlotCount(), kMaxSuperframeSlots);
+    EXPECT_EQ(scheduler_->GetSlotTable().size(), kMaxSuperframeSlots);
 }
 
 TEST_F(SlotSchedulerTest, DirtyGatingSkipsRebuildWhenClean) {
@@ -240,9 +271,9 @@ struct SchedulerRig {
         ctx.number_of_slots_per_superframe = kFrameSlots;
         ctx.beacon_node_count = kControlSlots;
         ctx.my_control_slot_index = index;
-        ctx.max_network_nodes = 50;
-        ctx.max_data_slots = 100;
-        ctx.default_data_slots = kDataSlots;
+        ctx.slots.max_network_nodes = 50;
+        ctx.slots.max_data_slots = 100;
+        ctx.slots.default_data_slots = kDataSlots;
         return ctx;
     }
 
@@ -417,6 +448,22 @@ TEST(SlotSchedulerAlignmentTest, DuplicateIndexPrefersMostRecentlySeen) {
     }
 }
 
+TEST(SlotSchedulerAlignmentTest, SharedIndexGoesToLastHeardAcrossTickWrap) {
+    // Two neighbours hold control index 1. One was heard 256 ms before the
+    // tick counter wrapped, the other 256 ms after it.
+    SchedulerRig b(kNodeB, 2, 1);
+    b.AddNode(kNm, 0, 1, /*is_manager=*/true);
+    b.AddNode(kNodeA, 1, 1).last_seen = 0xFFFFFF00u;
+    b.AddNode(0x1005, 1, 1).last_seen = 0x00000100u;
+
+    auto table = b.Build(kNm);
+    constexpr size_t d = SchedulerRig::kDataSlots;
+    for (size_t j = 0; j < d; j++) {
+        EXPECT_EQ(table[SchedulerRig::kDataStart + d + j].target_address,
+                  0x1005);
+    }
+}
+
 TEST(SlotSchedulerAlignmentTest, NodeHeardDirectlyKeepsItsRxSlotsWhenRerouted) {
     // A judged A unreachable directly (A may not hear B) and routes it through
     // others, but B still hears A: B must keep listening in A's data slots
@@ -463,7 +510,7 @@ TEST(SlotSchedulerAlignmentTest, IndexBeyondDataBudgetGetsNoDataSlots) {
     SchedulerRig b(kNodeB, /*control_index=*/2, 1);
     b.AddNode(kNm, 0, 1, /*is_manager=*/true);
     SlotScheduler::Context ctx = b.Context(kNm);
-    ctx.max_data_slots = 4;
+    ctx.slots.max_data_slots = 4;
 
     ASSERT_TRUE(b.scheduler->UpdateSlotTableIfDirty(ctx, true).IsSuccess());
     for (const auto& slot : b.scheduler->GetSlotTable()) {
@@ -471,9 +518,64 @@ TEST(SlotSchedulerAlignmentTest, IndexBeyondDataBudgetGetsNoDataSlots) {
     }
 }
 
+/// Slots in which two tables both transmit data
+size_t SharedTxSlots(std::span<const SlotAllocation> first,
+                     std::span<const SlotAllocation> second) {
+    size_t shared = 0;
+    for (size_t i = 0; i < first.size() && i < second.size(); i++) {
+        if (first[i].type == SlotType::TX && second[i].type == SlotType::TX) {
+            shared++;
+        }
+    }
+    return shared;
+}
+
+std::vector<SlotAllocation> BuildWithCount(SchedulerRig& rig, uint8_t count,
+                                           DataBandOrder order) {
+    SlotScheduler::Context ctx = rig.Context(kNm);
+    ctx.beacon_node_count = count;
+    ctx.slots.data_band_order = order;
+    EXPECT_TRUE(rig.scheduler->UpdateSlotTableIfDirty(ctx, true).IsSuccess());
+    return rig.scheduler->GetSlotTable();
+}
+
+// The control band has one slot per announced node, so the data band of a
+// member that holds an older node count starts one slot earlier. Its data
+// slots then fall on slots of other nodes, in the ascending order and in
+// the interleaved order alike. The table alone cannot tell: the member
+// keeps its data slots unused while the count may be out of date (see
+// NetworkService::MayTransmitInDataSlots()).
+// Lean: risk_interleaved_stale_count_collision,
+// Slots.fragile_stale_count_data_collision
+TEST(SlotSchedulerAlignmentTest, StaleNodeCountSharesTxSlotsInBothOrders) {
+    for (DataBandOrder order :
+         {DataBandOrder::ASCENDING, DataBandOrder::INTERLEAVED}) {
+        SCOPED_TRACE(order == DataBandOrder::ASCENDING ? "ascending"
+                                                       : "interleaved");
+        size_t shared_with_stale = 0;
+        size_t shared_when_current = 0;
+        for (uint8_t other = 0; other < 4; other++) {
+            if (other == 2) {
+                continue;
+            }
+            SchedulerRig stale(0x1010, /*control_index=*/2, /*hops_to_nm=*/1);
+            SchedulerRig current(0x1010, /*control_index=*/2, /*hops_to_nm=*/1);
+            SchedulerRig peer(static_cast<AddressType>(0x1020 + other), other,
+                              /*hops_to_nm=*/1);
+            const auto peer_table = BuildWithCount(peer, 4, order);
+            shared_with_stale +=
+                SharedTxSlots(BuildWithCount(stale, 3, order), peer_table);
+            shared_when_current +=
+                SharedTxSlots(BuildWithCount(current, 4, order), peer_table);
+        }
+        EXPECT_EQ(shared_when_current, 0u);
+        EXPECT_GE(shared_with_stale, 1u);
+    }
+}
+
 TEST_F(SlotSchedulerTest, NmDataBandIsControlSlotsTimesDataSlots) {
     SlotScheduler::Context ctx = NmContext();
-    ctx.max_data_slots = 100;
+    ctx.slots.max_data_slots = 100;
     for (uint8_t index = 1; index <= 3; index++) {
         NetworkNodeRoute node(static_cast<AddressType>(0x10 + index), 0, false,
                               0, 2, /*hops=*/1);
@@ -491,8 +593,8 @@ TEST_F(SlotSchedulerTest, NmDataBandIsControlSlotsTimesDataSlots) {
         tx += slot.type == SlotType::TX;
         rx += slot.type == SlotType::RX;
     }
-    EXPECT_EQ(tx, ctx.default_data_slots);
-    EXPECT_EQ(rx, 3u * ctx.default_data_slots);
+    EXPECT_EQ(tx, ctx.slots.default_data_slots);
+    EXPECT_EQ(rx, 3u * ctx.slots.default_data_slots);
 }
 
 /**
@@ -545,6 +647,96 @@ TEST_F(SlotSchedulerTest, SnapshotIsConsistentDuringConcurrentRebuilds) {
     writer.join();
 
     EXPECT_EQ(torn, 0u);
+}
+
+/// Log handler that records the shape of what it is given, and the heap
+/// allocations made around the slot table dump, without allocating itself.
+class LineShapeHandler : public LogHandler {
+   public:
+    void Write(LogLevel /*level*/, const char* /*node_addr*/,
+               const char* message) override {
+        const size_t length = std::strlen(message);
+        ++lines_;
+        longest_ = std::max(longest_, length);
+        if (std::strchr(message, '\n') != nullptr) {
+            ++lines_with_newline_;
+        }
+        if (std::strncmp(message, "SlotTable[", 10) == 0) {
+            ++table_headers_;
+            in_table_ = true;
+            allocations_before_table_ = allocations_at_last_line_;
+        } else if (in_table_ && length > 2 && message[2] == '|') {
+            ++table_rows_;
+        } else if (in_table_ && std::strncmp(message, "  ", 2) == 0) {
+            ++table_detail_lines_;
+        } else {
+            if (in_table_) {
+                allocations_after_table_ = test::t_allocation_count;
+            }
+            in_table_ = false;
+        }
+        allocations_at_last_line_ = test::t_allocation_count;
+    }
+
+    void Flush() override {}
+
+    size_t lines_ = 0;
+    size_t longest_ = 0;
+    size_t lines_with_newline_ = 0;
+    size_t table_headers_ = 0;
+    size_t table_rows_ = 0;
+    size_t table_detail_lines_ = 0;
+    /// Allocation count at the line written before the table header.
+    size_t allocations_before_table_ = 0;
+    /// Allocation count at the first line written after the table.
+    size_t allocations_after_table_ = 0;
+
+   private:
+    bool in_table_ = false;
+    size_t allocations_at_last_line_ = 0;
+};
+
+/**
+ * @brief The slot table dump is one log line per row, each within the logger
+ * line length, no heap block is allocated between the line before the dump
+ * and the line after it, and a run-time level above DEBUG leaves it out.
+ */
+TEST_F(SlotSchedulerTest, SlotTableDumpIsLineByLineAndDoesNotAllocate) {
+    SlotScheduler::Context ctx = NmContext();
+    for (AddressType address = 2; address <= 9; ++address) {
+        NetworkNodeRoute node(address, address, /*hops=*/1, /*quality=*/200,
+                              /*time=*/0);
+        node.routing_entry.allocated_data_slots = 2;
+        nodes_.push_back(node);
+    }
+    ctx.beacon_node_count = static_cast<uint8_t>(nodes_.size() + 1);
+
+    auto handler = std::make_unique<LineShapeHandler>();
+    auto* shape = handler.get();
+    std::unique_ptr<LogHandler> previous = LOG.SetHandler(std::move(handler));
+
+    LOG.SetLogLevel(LogLevel::kInfo);
+    EXPECT_TRUE(MakeScheduler()->UpdateSlotTableIfDirty(ctx, true).IsSuccess());
+    const size_t headers_at_info = shape->table_headers_;
+    const size_t lines_at_info = shape->lines_;
+
+    LOG.SetLogLevel(LogLevel::kDebug);
+    auto scheduler = MakeScheduler();
+    EXPECT_TRUE(scheduler->UpdateSlotTableIfDirty(ctx, true).IsSuccess());
+    const uint16_t slot_count = scheduler->GetSlotCount();
+
+    // The handler stays alive until its counters have been read.
+    std::unique_ptr<LogHandler> recording = LOG.SetHandler(std::move(previous));
+
+    EXPECT_EQ(headers_at_info, 0u);
+    EXPECT_GE(lines_at_info, 1u);
+    EXPECT_EQ(shape->table_headers_, 1u);
+    EXPECT_EQ(shape->table_rows_, (slot_count + 19u) / 20u);
+    EXPECT_GE(shape->table_detail_lines_, 1u);
+    EXPECT_EQ(shape->lines_with_newline_, 0u);
+    EXPECT_LT(shape->longest_, static_cast<size_t>(LOGGER_BUFFER_SIZE));
+    EXPECT_EQ(shape->allocations_after_table_,
+              shape->allocations_before_table_);
 }
 
 }  // namespace

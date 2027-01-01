@@ -377,7 +377,7 @@
 //         auto& network_nodes = node->protocol->GetNetworkNodes();
 //         auto config = node->protocol->GetServiceConfiguration();
 
-//         EXPECT_LE(network_nodes.size(), config.network_config.max_network_nodes)
+//         EXPECT_LE(network_nodes.size(), config.network_config.slots.max_network_nodes)
 //             << "Routing table exceeded maximum size limit";
 //     }
 // }

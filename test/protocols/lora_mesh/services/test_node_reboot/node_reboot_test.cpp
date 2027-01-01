@@ -279,6 +279,33 @@ TEST_F(NodeRebootTest, SnapshotIsConsumedByTheBoot) {
     EXPECT_NE(NetworkIdOf(manager), formed_network_id_);
 }
 
+TEST_F(NodeRebootTest, SnapshotRefusedAtOneBootIsNotUsedByTheNext) {
+    NetworkSpec spec;
+    spec.member_role = NodeRole::NODE_ONLY;
+    auto nodes = BuildNetwork(spec);
+    ASSERT_NO_FATAL_FAILURE(StartAndFormNetwork(nodes));
+    TestNode& manager = *nodes.front();
+    auto& store = *stores_.at(manager.address);
+
+    // A reset after which the store hands out nothing
+    ASSERT_TRUE(SaveNodeState(manager));
+    store.RefuseLoads(true);
+    ASSERT_NO_FATAL_FAILURE(RebootNode(manager, superframe_ms_ * 2, false));
+    store.RefuseLoads(false);
+    EXPECT_FALSE(store.Load().has_value());
+    ASSERT_TRUE(
+        WaitForHealthyNetwork(nodes, manager.address, RecoveryBudgetMs(nodes)))
+        << DescribeNetwork(nodes);
+    EXPECT_NE(NetworkIdOf(manager), formed_network_id_);
+
+    // A later reset without saving must not bring the old snapshot back
+    ASSERT_NO_FATAL_FAILURE(RebootNode(manager, superframe_ms_ * 2, false));
+    ASSERT_TRUE(
+        WaitForHealthyNetwork(nodes, manager.address, RecoveryBudgetMs(nodes)))
+        << DescribeNetwork(nodes);
+    EXPECT_NE(NetworkIdOf(manager), formed_network_id_);
+}
+
 TEST_F(NodeRebootTest, CorruptedSnapshotFallsBackToColdStart) {
     NetworkSpec spec;
     spec.member_role = NodeRole::NODE_ONLY;
@@ -450,9 +477,12 @@ TEST_F(NodeRebootTest, VanishedMemberReservationExpires) {
         << "The vanished member's slot is held while it may still return";
 
     // Once the member would have timed out of the routing table, its slot is
-    // released and the control band shrinks
+    // released and the control band shrinks. The other member still
+    // advertises it for a while, so the manager lists it once more, and the
+    // slot of a node that leaves the routing table is held for one more
+    // node timeout.
     const uint32_t release_budget =
-        manager_service->GetConfig().node_timeout_ms * 2;
+        manager_service->GetConfig().node_timeout_ms * 3;
     EXPECT_TRUE(AdvanceTime(release_budget, release_budget, kStepMs, 0, [&]() {
         return manager_service->GetAllocatedControlSlots() < band;
     }));
@@ -506,13 +536,14 @@ namespace test {
 namespace {
 
 /// Long outages that split AUTO members into partitions which each elect
-/// a manager under the same network id. Healing them needs the network
-/// merge, which is disabled (see docs/todo_network_merge.md).
+/// a manager under the same network id. Nothing reconciles the two managers
+/// yet, so the cases are skipped.
 class PartitionHealTest : public NodeRebootFixture,
                           public ::testing::WithParamInterface<bool> {};
 
 TEST_P(PartitionHealTest, RelayOutageHealsToSingleManager) {
-    GTEST_SKIP() << "Network merge disabled — see docs/todo_network_merge.md";
+    GTEST_SKIP() << "Two managers of one network id are not reconciled "
+                    "after a long outage";
     NetworkSpec spec;
     spec.with_store = GetParam();
     auto nodes = BuildNetwork(spec);
@@ -525,7 +556,8 @@ TEST_P(PartitionHealTest, RelayOutageHealsToSingleManager) {
 }
 
 TEST_P(PartitionHealTest, StarCenterOutageHealsToSingleManager) {
-    GTEST_SKIP() << "Network merge disabled — see docs/todo_network_merge.md";
+    GTEST_SKIP() << "Two managers of one network id are not reconciled "
+                    "after a long outage";
     NetworkSpec spec;
     spec.topology = Topology::kStar;
     spec.node_count = 5;

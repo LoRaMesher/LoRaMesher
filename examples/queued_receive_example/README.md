@@ -62,6 +62,8 @@ If using a different board, update the pin definitions in `main.cpp`:
 | AU915 | 915-928 MHz | 915.0 MHz |
 | AS923 | 920-923 MHz | 920.0 MHz |
 
+Set `kIsNetworkManager` to `true` on the one board that manages the network and to `false` on all the others.
+
 ## Building and Uploading
 
 ### Using PlatformIO CLI
@@ -75,9 +77,6 @@ pio run -e ttgo-lora32-v1 --target upload
 
 # Monitor serial output
 pio device monitor -b 115200
-
-# Build for native (desktop) to verify compilation
-pio run -e test_native
 ```
 
 ### Using PlatformIO IDE
@@ -98,7 +97,7 @@ LoRaMesher started. Node address: 0x82df
 ### Receiving a Message
 
 ```
-App received 16 bytes from 0x3adf
+App received 6 bytes from 0x3adf
 ```
 
 ### Queue Full (burst scenario)
@@ -117,8 +116,7 @@ Replace the stub in `ReceiveTask`:
 if (result == os::QueueResult::kOk && msg != nullptr) {
     // Convert payload to string
     std::string text(msg->data.begin(), msg->data.end());
-    std::cout << "From 0x" << std::hex << msg->source
-              << ": " << text << std::endl;
+    Serial.printf("From 0x%x: %s\n", msg->source, text.c_str());
 
     // Respond to the sender
     std::string reply = "ACK";

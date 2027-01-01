@@ -40,6 +40,9 @@ class RadioConfig {
      * @param crc CRC enabled (default: true)
      * @param preamble_length Length of LoRa transmission preamble in symbols. 
      * The actual preamble length is 4.25 symbols longer than the set number. (default: 8U)
+     *
+     * The values are stored as given. IsValid() and Validate() report a value
+     * that is out of range.
      */
     explicit RadioConfig(RadioType type = RadioType::kSx1276,
                          float frequency = 869.900F,
@@ -162,9 +165,12 @@ class RadioConfig {
 
     /**
      * @brief Set the operating frequency
-     * 
-     * @param frequency New frequency in MHz
-     * @throw std::invalid_argument if frequency is outside valid range
+     *
+     * Like every setter of this class it stores the value as given. A value
+     * out of range is reported by IsValid() and Validate(), and
+     * LoraMesher::Builder::Build() refuses a configuration that holds one.
+     *
+     * @param frequency New frequency in MHz (137 to 1020)
      */
     void setFrequency(float frequency);
 
@@ -172,7 +178,6 @@ class RadioConfig {
      * @brief Set the spreading factor
      * 
      * @param sf New spreading factor value (6-12)
-     * @throw std::invalid_argument if spreading factor is outside valid range
      */
     void setSpreadingFactor(uint8_t sf);
 
@@ -180,7 +185,6 @@ class RadioConfig {
      * @brief Set the signal bandwidth
      * 
      * @param bandwidth New bandwidth in kHz
-     * @throw std::invalid_argument if bandwidth is invalid
      */
     void setBandwidth(float bandwidth);
 
@@ -188,7 +192,6 @@ class RadioConfig {
      * @brief Set the coding rate
      * 
      * @param codingRate New coding rate value
-     * @throw std::invalid_argument if coding rate is invalid
      */
     void setCodingRate(uint8_t codingRate);
 
@@ -196,7 +199,6 @@ class RadioConfig {
      * @brief Set the transmission power
      * 
      * @param power New power value in dBm
-     * @throw std::invalid_argument if power is outside valid range
      */
     void setPower(int8_t power);
 
@@ -232,7 +234,6 @@ class RadioConfig {
      * sets the appropriate OCP limit based on the TX power and radio type.
      *
      * @param current_limit_ma Current limit in mA (0.0 for auto, or 45-240)
-     * @throw std::invalid_argument if value is outside valid range
      */
     void setCurrentLimit(float current_limit_ma);
 
@@ -270,7 +271,6 @@ class RadioConfig {
      * Set to 0.0 for boards with an external crystal.
      *
      * @param voltage TCXO voltage in volts (0.0–3.3)
-     * @throw std::invalid_argument if voltage is outside valid range
      */
     void setTcxoVoltage(float voltage);
 
@@ -290,6 +290,18 @@ class RadioConfig {
     static constexpr float kAutoCurrentLimit = 0.0F;
 
    private:
+    /// True when the current limit is auto or inside the manual range
+    bool IsCurrentLimitInRange() const;
+
+    /// True when the TCXO voltage is inside its range
+    bool IsTcxoVoltageInRange() const;
+
+    static constexpr int8_t kMaxPower = 20;  ///< Maximum power in dBm
+    static constexpr float kMinCurrentLimitMa =
+        45.0F;  ///< Minimum manual OCP limit
+    static constexpr float kMaxCurrentLimitMa =
+        240.0F;  ///< Maximum manual OCP limit
+    static constexpr float kMaxTcxoVoltage = 3.3F;  ///< Maximum TCXO voltage
     static constexpr float kMinFrequency = 137.0F;  ///< Minimum valid frequency
     static constexpr float kMaxFrequency =
         1020.0F;  ///< Maximum valid frequency

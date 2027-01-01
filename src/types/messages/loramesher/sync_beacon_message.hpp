@@ -38,7 +38,7 @@ class SyncBeaconMessage : public IConvertibleToBaseMessage {
      */
     static std::optional<SyncBeaconMessage> CreateOriginal(
         AddressType dest, AddressType src, uint16_t network_id,
-        uint8_t total_slots, uint16_t slot_duration_ms,
+        uint16_t total_slots, uint16_t slot_duration_ms,
         AddressType network_manager, uint32_t guard_time_ms, uint8_t max_hops,
         uint8_t node_count = 1);
 
@@ -60,7 +60,7 @@ class SyncBeaconMessage : public IConvertibleToBaseMessage {
      */
     static std::optional<SyncBeaconMessage> CreateForwarded(
         AddressType dest, AddressType src, uint16_t network_id,
-        uint8_t total_slots, uint16_t slot_duration_ms,
+        uint16_t total_slots, uint16_t slot_duration_ms,
         AddressType network_manager, uint8_t hop_count,
         uint32_t propagation_delay_ms, uint32_t guard_time_ms,
         uint8_t max_hops);
@@ -90,7 +90,7 @@ class SyncBeaconMessage : public IConvertibleToBaseMessage {
 
     // Core synchronization field getters (optimized)
     uint16_t GetNetworkId() const;
-    uint8_t GetTotalSlots() const;
+    uint16_t GetTotalSlots() const;
     uint16_t GetSlotDuration() const;
     AddressType GetNetworkManager() const;
 
@@ -99,6 +99,21 @@ class SyncBeaconMessage : public IConvertibleToBaseMessage {
     uint32_t GetPropagationDelay() const;
     uint8_t GetMaxHops() const;
     uint8_t GetNodeCount() const;
+
+    /// Superframe counter of the manager, copied by every forwarder
+    uint8_t GetSuperframeCounter() const;
+
+    /// Sets the superframe counter (the manager, once per superframe)
+    void SetSuperframeCounter(uint8_t superframe_counter);
+
+    /// Election priority of the manager (lower wins)
+    uint8_t GetManagerPriority() const;
+
+    /// Term of the manager (0: no term)
+    uint8_t GetManagerTerm() const;
+
+    /// Sets the election priority and the term of the manager
+    void SetManagerRank(uint8_t manager_priority, uint8_t nm_term);
 
     /**
      * @brief Updates the propagation delay field
@@ -110,8 +125,23 @@ class SyncBeaconMessage : public IConvertibleToBaseMessage {
      */
     void UpdatePropagationDelay(uint32_t propagation_delay_ms);
 
+    /**
+     * @brief Selects the versioned layout and sets its two leading bytes
+     *
+     * @param ver_flags Wire version in bits 7 to 5, layout flags in bits 4 to 0
+     * @param config_hash Hash of the shared configuration
+     */
+    void SetVersioned(uint8_t ver_flags, uint8_t config_hash);
+
+    /**
+     * @brief Adds the network time of the authenticated mode
+     *
+     * @param net_time term << 12 | superframe number
+     */
+    void SetNetTime(uint32_t net_time);
+
     // Calculated/derived field getters
-    uint16_t GetSuperframeDuration() const;
+    uint32_t GetSuperframeDuration() const;
 
     /**
      * @brief Gets the source address (current transmitter)

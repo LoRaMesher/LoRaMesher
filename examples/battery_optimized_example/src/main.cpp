@@ -19,8 +19,6 @@
 
 #include <Arduino.h>
 
-#include <iostream>
-
 #include "initDevices.h"
 #include "loramesher.hpp"
 
@@ -47,8 +45,9 @@ using namespace loramesher;
 #define LORA_CRC true
 #define LORA_PREAMBLE_LENGTH 8U
 
-// Network configuration
-#define NODE_MANAGER_ADDRESS 0x3ADF
+// Set to true on ONE board of the network, the Network Manager, and to false
+// on all the others, which join its network
+constexpr bool kIsNetworkManager = true;
 
 // Members deep-sleep through SLEEP runs of 30 s or more (low duty cycles)
 #ifndef ENABLE_DEEP_SLEEP
@@ -100,8 +99,11 @@ void OnWakeUp(PowerState previous_state) {
 // ============================================================================
 
 void OnDataReceived(AddressType source, const std::vector<uint8_t>& data) {
-    std::cout << "Received " << data.size() << " bytes from 0x" << std::hex
-              << source << std::dec << std::endl;
+    // The nodes of this example send text, so the payload prints as text
+    Serial.printf("Received from 0x%x (%u bytes): %.*s\n", source,
+                  static_cast<unsigned>(data.size()),
+                  static_cast<int>(data.size()),
+                  reinterpret_cast<const char*>(data.data()));
 }
 
 // ============================================================================
@@ -117,28 +119,27 @@ void OnDataReceived(AddressType source, const std::vector<uint8_t>& data) {
 void restartPreservingMeshState() {
     Result result = mesher->SaveState();
     if (!result) {
-        std::cerr << "Mesh state not saved: " << result.GetErrorMessage()
-                  << std::endl;
+        Serial.printf("Mesh state not saved: %s\n",
+                      result.GetErrorMessage().c_str());
     }
     esp_restart();
 }
 
 void printRoutingTable() {
     auto routes = mesher->GetRoutingTable();
-    std::cout << "Routes: " << routes.size() << std::endl;
+    Serial.printf("Routes: %u\n", static_cast<unsigned>(routes.size()));
     for (const auto& route : routes) {
-        std::cout << "  0x" << std::hex << route.destination << " via 0x"
-                  << route.next_hop << std::dec << " ("
-                  << static_cast<int>(route.hop_count) << " hops)" << std::endl;
+        Serial.printf("  0x%x via 0x%x (%u hops)\n", route.destination,
+                      route.next_hop, route.hop_count);
     }
 }
 
 void printNetworkStatus() {
     auto status = mesher->GetNetworkStatus();
-    std::cout << "Network: nodes=" << status.connected_nodes << ", manager=0x"
-              << std::hex << status.network_manager << std::dec
-              << ", sync=" << (status.is_synchronized ? "yes" : "no")
-              << std::endl;
+    Serial.printf("Network: nodes=%u, manager=0x%x, sync=%s\n",
+                  static_cast<unsigned>(status.connected_nodes),
+                  status.network_manager,
+                  status.is_synchronized ? "yes" : "no");
 }
 
 /**
@@ -162,8 +163,8 @@ bool sendTestMessage() {
 
     Result ready = mesher->IsReadyToSend(dest);
     if (!ready) {
-        std::cerr << "Not ready to send to 0x" << std::hex << dest << std::dec
-                  << ": " << ready.GetErrorMessage() << std::endl;
+        Serial.printf("Not ready to send to 0x%x: %s\n", dest,
+                      ready.GetErrorMessage().c_str());
         return ready.getErrorCode() == LoraMesherErrorCode::kInvalidState;
     }
 
@@ -172,10 +173,10 @@ bool sendTestMessage() {
         mesher->Send(dest, std::vector<uint8_t>(msg.begin(), msg.end()));
 
     if (result) {
-        std::cout << "Sent to 0x" << std::hex << dest << std::dec << std::endl;
+        Serial.printf("Sent to 0x%x\n", dest);
         message_counter++;
     } else {
-        std::cerr << "Send failed: " << result.GetErrorMessage() << std::endl;
+        Serial.printf("Send failed: %s\n", result.GetErrorMessage().c_str());
     }
     return false;
 }
@@ -195,10 +196,9 @@ void configureLoraMesher() {
                              LORA_CRC, LORA_PREAMBLE_LENGTH);
 
     // 3. Mesh protocol configuration
-    AddressType my_address = LoraMesher::GenerateAddressFromHardware();
     LoRaMeshProtocolConfig mesh_config(0, 60000, 180000, 10);
 
-    if (my_address == NODE_MANAGER_ADDRESS) {
+    if (kIsNetworkManager) {
         mesh_config.setNodeRole(NodeRole::NETWORK_MANAGER);
     } else {
         mesh_config.setNodeRole(NodeRole::NODE_ONLY);
@@ -212,7 +212,7 @@ void configureLoraMesher() {
         .withLoRaMeshProtocol(mesh_config)
         .withPrepareSleepCallback(OnSleep)
         .withWakeUpCallback(OnWakeUp);
-    if (ENABLE_DEEP_SLEEP && my_address != NODE_MANAGER_ADDRESS) {
+    if (ENABLE_DEEP_SLEEP && !kIsNetworkManager) {
         // RTC memory survives deep sleep and takes a save before every sleep
         builder.withStateStore(std::make_shared<storage::RtcStateStore>())
             .withDeepSleep();
@@ -221,6 +221,12 @@ void configureLoraMesher() {
         builder.withStateStore(std::make_shared<storage::NvsStateStore>());
     }
     mesher = builder.Build();
+    if (!mesher) {
+        // Build() gives no instance when a setting was refused. The log
+        // line of the library names the setting.
+        Serial.printf("LoraMesher was not built: configuration refused\n");
+        return;
+    }
 
     // 5. Set data callback
     mesher->SetDataCallback(OnDataReceived);
@@ -228,8 +234,8 @@ void configureLoraMesher() {
     // 6. Start the mesh
     Result result = mesher->Start();
     if (!result) {
-        std::cerr << "Failed to start: " << result.GetErrorMessage()
-                  << std::endl;
+        Serial.printf("Failed to start: %s\n",
+                      result.GetErrorMessage().c_str());
         return;
     }
 
@@ -240,9 +246,8 @@ void configureLoraMesher() {
                                             AddressType next_hop,
                                             uint8_t hops) {
             if (updated) {
-                std::cout << "Route: 0x" << std::hex << dest << " via 0x"
-                          << next_hop << std::dec << " ("
-                          << static_cast<int>(hops) << " hops)" << std::endl;
+                Serial.printf("Route: 0x%x via 0x%x (%u hops)\n", dest,
+                              next_hop, hops);
             }
         });
     }
@@ -252,7 +257,6 @@ void configureLoraMesher() {
 // Arduino Entry Points
 // ============================================================================
 
-#ifdef ARDUINO
 void setup() {
     Serial.begin(115200);
     esp_log_level_set("*", ESP_LOG_INFO);
@@ -277,6 +281,12 @@ void loop() {
         return;
     }
 
+    // This node also passes on the messages of others. Let those go first.
+    if (mesher->GetTxQueueSize() > 0) {
+        delay(kWaitStepMs);
+        return;
+    }
+
     // A deep-sleeping member is awake for a few seconds per superframe: it
     // sends once per wake, as soon as the beacon confirms its schedule
     if (sendTestMessage()) {
@@ -289,4 +299,3 @@ void loop() {
     const size_t routes = mesher->GetRoutingTable().size();
     next_send_ms = millis() + kSendIntervalPerRouteMs * (routes ? routes : 1);
 }
-#endif

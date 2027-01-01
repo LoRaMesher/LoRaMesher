@@ -51,7 +51,9 @@ TEST_F(RoutingTableEntryTest, ConstructorDefaultCaps) {
 }
 
 TEST_F(RoutingTableEntryTest, SizeConstant) {
-    EXPECT_EQ(RoutingTableEntry::Size(), 10u);  // 2 + 1 + 1 + 1 + 1 + 1 + 1 + 2
+    // 2 + 1 + 1 + 1 + 1 + 1 + 1 + 2 + 1
+    EXPECT_EQ(RoutingTableEntry::Size(), 11u);
+    EXPECT_EQ(RoutingRefreshEntry::Size(), 4u);  // 2 + 1 + 1
 }
 
 TEST_F(RoutingTableEntryTest, SerializeDeserializeRoundTrip) {
@@ -59,11 +61,14 @@ TEST_F(RoutingTableEntryTest, SerializeDeserializeRoundTrip) {
                                kCtrlSlot);
     original.reception_quality = 42;
     original.next_hop = 0x5678;
+    original.sequence = 0xA7;
 
     std::vector<uint8_t> buf(RoutingTableEntry::Size());
     utils::ByteSerializer ser(buf);
     Result result = original.Serialize(ser);
     ASSERT_TRUE(result.IsSuccess());
+    // The sequence is the last byte of the entry
+    EXPECT_EQ(buf.back(), 0xA7);
 
     utils::ByteDeserializer deser(buf);
     auto deserialized = RoutingTableEntry::Deserialize(deser);
@@ -77,6 +82,26 @@ TEST_F(RoutingTableEntryTest, SerializeDeserializeRoundTrip) {
     EXPECT_EQ(deserialized->control_slot_index, kCtrlSlot);
     EXPECT_EQ(deserialized->reception_quality, 42u);
     EXPECT_EQ(deserialized->next_hop, 0x5678u);
+    EXPECT_EQ(deserialized->sequence, 0xA7u);
+}
+
+TEST_F(RoutingTableEntryTest, RefreshEntryRoundTrip) {
+    RoutingRefreshEntry original;
+    original.destination = 0x1234;
+    original.sequence = 0x9C;
+    original.hop_count = 3;
+
+    std::vector<uint8_t> buf(RoutingRefreshEntry::Size());
+    utils::ByteSerializer ser(buf);
+    original.Serialize(ser);
+    EXPECT_EQ(buf, (std::vector<uint8_t>{0x34, 0x12, 0x9C, 0x03}));
+
+    utils::ByteDeserializer deser(buf);
+    auto deserialized = RoutingRefreshEntry::Deserialize(deser);
+    ASSERT_TRUE(deserialized.has_value());
+    EXPECT_EQ(deserialized->destination, 0x1234);
+    EXPECT_EQ(deserialized->sequence, 0x9C);
+    EXPECT_EQ(deserialized->hop_count, 3);
 }
 
 TEST_F(RoutingTableEntryTest, DeserializeInsufficientData) {

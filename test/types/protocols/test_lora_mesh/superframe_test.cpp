@@ -157,6 +157,25 @@ TEST_F(SuperframeTest, IsNewSuperframe) {
 }
 
 /**
+ * @brief Test slot and superframe lookup across the 32-bit tick counter wrap
+ */
+TEST_F(SuperframeTest, TickCounterWrapAfterSuperframeStart) {
+    // 10 slots of 100 ms, started 150 ms before the counter wraps to zero
+    const uint32_t start = 0u - 150u;
+    Superframe superframe(10, 6, 2, 2, 100, start);
+
+    EXPECT_EQ(superframe.GetCurrentSlot(start - 1), 0);
+    EXPECT_EQ(superframe.GetCurrentSlot(start + 149), 1);
+    EXPECT_EQ(superframe.GetCurrentSlot(0), 1);
+    EXPECT_EQ(superframe.GetCurrentSlot(100), 2);
+    EXPECT_EQ(superframe.GetCurrentSlot(849), 9);
+
+    EXPECT_FALSE(superframe.IsNewSuperframe(start - 1));
+    EXPECT_FALSE(superframe.IsNewSuperframe(849));
+    EXPECT_TRUE(superframe.IsNewSuperframe(850));
+}
+
+/**
  * @brief Test AdvanceToNextSuperframe
  */
 TEST_F(SuperframeTest, AdvanceToNextSuperframe) {

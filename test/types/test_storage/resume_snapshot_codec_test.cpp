@@ -5,6 +5,8 @@
 
 #include <gtest/gtest.h>
 
+#include <utility>
+
 #include "types/storage/resume_snapshot_codec.hpp"
 #include "types/storage/snapshot_codec.hpp"
 
@@ -20,10 +22,10 @@ constexpr AddressType kManager = 0x1000;
 /// Offset of the first route record
 constexpr size_t kScheduleSlots = 3;
 constexpr size_t kRoutesOffset =
-    4 + 1 + 1 + 21 + 30 + 31 + 2 + 2 + kScheduleSlots * 5 + 4 + 1;
+    4 + 1 + 1 + 22 + 30 + 32 + 2 + 2 + kScheduleSlots * 5 + 4 + 1;
 /// Size of everything but the route, stream and open message records
 constexpr size_t kFixedSize =
-    4 + 1 + 1 + 21 + 30 + 31 + 2 + 2 + 4 + 1 + 1 + 1 + 1 + 1 + 4;
+    4 + 1 + 1 + 22 + 30 + 32 + 2 + 2 + 4 + 1 + 1 + 1 + 1 + 1 + 4;
 constexpr AddressType kGroup = 0x8001;
 /// Open messages of MakeSnapshot(): a unicast with 3 bytes of payload and a
 /// group message with 2 bytes and two responders
@@ -153,10 +155,11 @@ ResumeSnapshot MakeSnapshot() {
                        MakeMultiHopRoute()};
     snapshot.sequence_streams = {{kManager, 17}, {0x3003, 0}};
     snapshot.group_next_sequence = 200;
-    snapshot.delivery_streams = {{kManager, false, 9, 0x80000001u, 0xDEAD},
-                                 {kManager, true, 250, 0x3u, 7},
+    snapshot.delivery_streams = {{kManager, false, 9, 0x80000001u, 0xDEAD, 3},
+                                 {kManager, true, 250, 0x3u, 7, 255},
                                  {0x3003, false, 0, 0x1u, 0}};
-    snapshot.seen_messages = {{0x3003, 5}, {kManager, 255}, {0x3003, 6}};
+    snapshot.seen_messages = {
+        {0x3003, 5, 0x00000700u}, {kManager, 255, 0xFFFFFFF0u}, {0x3003, 6}};
     snapshot.pending_reliable = {MakePendingUnicast(), MakePendingGroup()};
     return snapshot;
 }
@@ -252,14 +255,41 @@ TEST(ResumeSnapshotCodecTest, SnapshotRoundTrips) {
     ExpectSameSnapshot(*decoded, snapshot);
 }
 
+TEST(ResumeSnapshotCodecTest, SuperframeAbove255SlotsRoundTrips) {
+    ResumeSnapshot snapshot = MakeSnapshot();
+    snapshot.timing.total_slots = 300;
+    snapshot.member.slots_per_superframe = 300;
+    snapshot.network.superframe_duration_ms =
+        300 * snapshot.timing.slot_duration_ms;
+    const auto blob = EncodeOrFail(snapshot);
+
+    auto decoded = ResumeSnapshotCodec::Decode(blob);
+    ASSERT_TRUE(decoded.has_value());
+    EXPECT_EQ(decoded->member.slots_per_superframe, 300u);
+    ExpectSameSnapshot(*decoded, snapshot);
+}
+
+TEST(ResumeSnapshotCodecTest, SuperframeBeyondTheSlotTableIsRejected) {
+    ResumeSnapshot snapshot = MakeSnapshot();
+    snapshot.member.slots_per_superframe = ResumeSnapshotCodec::kMaxSlots + 1;
+    EXPECT_FALSE(ResumeSnapshotCodec::IsValid(snapshot));
+
+    snapshot = MakeSnapshot();
+    snapshot.timing.total_slots = ResumeSnapshotCodec::kMaxSlots + 1;
+    snapshot.network.superframe_duration_ms =
+        static_cast<uint32_t>(snapshot.timing.total_slots) *
+        snapshot.timing.slot_duration_ms;
+    EXPECT_FALSE(ResumeSnapshotCodec::IsValid(snapshot));
+}
+
 TEST(ResumeSnapshotCodecTest, OnlyRoutesWithHistoryCarryStatistics) {
     const ResumeSnapshot snapshot = MakeSnapshot();
     const auto blob = EncodeOrFail(snapshot);
 
     // Own entry and multi-hop route: plain records; the neighbour carries its
     // link statistics and round-trip time
-    const size_t expected = kFixedSize + kScheduleSlots * 5 + 3 * 22 + 33 + 8 +
-                            2 * 3 + 3 * 12 + 3 * 3 + kPendingSize;
+    const size_t expected = kFixedSize + kScheduleSlots * 5 + 2 * 23 + 21 + 33 +
+                            8 + 2 * 3 + 3 * 13 + 3 * 7 + kPendingSize;
     EXPECT_EQ(blob.size(), expected);
     EXPECT_EQ(ResumeSnapshotCodec::EncodedSize(snapshot), expected);
 }
@@ -350,7 +380,7 @@ TEST(ResumeSnapshotCodecTest, ImpossibleReceptionWindowIsRejected) {
     auto blob = EncodeOrFail(MakeSnapshot());
     // Window position of the neighbour: after the own entry and the
     // neighbour's record, at offset 31 of its statistics
-    const size_t position = kRoutesOffset + 22 + 22 + 31;
+    const size_t position = kRoutesOffset + 23 + 21 + 31;
     ASSERT_EQ(blob[position], 9u);
     blob[position] = 16;
     FixCrc(blob);
@@ -366,6 +396,20 @@ TEST(ResumeSnapshotCodecTest, InvalidContentIsNotEncoded) {
     };
 
     EXPECT_TRUE(ResumeSnapshotCodec::IsValid(MakeSnapshot()));
+    // A member holds a control slot index of its own
+    EXPECT_TRUE(
+        rejects([](ResumeSnapshot& s) { s.member.control_slot_index = 0; }));
+    EXPECT_TRUE(
+        rejects([](ResumeSnapshot& s) { s.member.control_slot_index = 0xFF; }));
+    // The slot table lies inside the superframe it was saved with
+    EXPECT_TRUE(rejects([](ResumeSnapshot& s) {
+        s.timing.total_slots = 2;
+        s.network.superframe_duration_ms = 2 * 1000;
+    }));
+    EXPECT_FALSE(rejects([](ResumeSnapshot& s) {
+        s.timing.total_slots = 3;
+        s.network.superframe_duration_ms = 3 * 1000;
+    }));
     EXPECT_TRUE(rejects(
         [](ResumeSnapshot& s) { s.network.was_network_manager = true; }));
     EXPECT_TRUE(rejects([](ResumeSnapshot& s) { s.network.node_address = 0; }));
@@ -410,6 +454,11 @@ TEST(ResumeSnapshotCodecTest, InvalidContentIsNotEncoded) {
             static_cast<types::protocols::lora_mesh::SlotAllocation::SlotType>(
                 0);
     }));
+    EXPECT_TRUE(rejects(
+        [](ResumeSnapshot& s) { s.schedule.slots.back().slot_number = 1; }));
+    EXPECT_TRUE(rejects([](ResumeSnapshot& s) {
+        s.schedule.slots.erase(s.schedule.slots.begin());
+    }));
     EXPECT_TRUE(rejects([](ResumeSnapshot& s) {
         s.schedule.slots.resize(ResumeSnapshotCodec::kMaxSlots + 1,
                                 s.schedule.slots.front());
@@ -427,12 +476,62 @@ TEST(ResumeSnapshotCodecTest, InvalidContentIsNotEncoded) {
     }));
 }
 
+TEST(ResumeSnapshotCodecTest, DeliveryStreamEpochIsItsLastByte) {
+    const ResumeSnapshot snapshot = MakeSnapshot();
+    const auto blob = EncodeOrFail(snapshot);
+    // The delivery stream records end before the seen messages (1 + 3 * 7),
+    // the open messages and the CRC
+    const size_t first_delivery =
+        blob.size() - 4 - (1 + kPendingSize) - 1 - 3 * 7 - 3 * 13;
+    EXPECT_EQ(blob[first_delivery + 12], 3u);
+    EXPECT_EQ(blob[first_delivery + 13 + 12], 255u);
+    EXPECT_EQ(blob[first_delivery + 2 * 13 + 12], 0u);
+
+    auto decoded = ResumeSnapshotCodec::Decode(blob);
+    ASSERT_TRUE(decoded.has_value());
+    ASSERT_EQ(decoded->delivery_streams.size(), 3u);
+    EXPECT_EQ(decoded->delivery_streams[0].epoch, 3u);
+    EXPECT_EQ(decoded->delivery_streams[1].epoch, 255u);
+    EXPECT_EQ(decoded->delivery_streams[2].epoch, 0u);
+}
+
+TEST(ResumeSnapshotCodecTest, SenderStreamEpochRoundTrips) {
+    ResumeSnapshot snapshot = MakeSnapshot();
+    snapshot.network.stream_epoch = 0xC3;
+    auto decoded = ResumeSnapshotCodec::Decode(EncodeOrFail(snapshot));
+    ASSERT_TRUE(decoded.has_value());
+    EXPECT_EQ(decoded->network.stream_epoch, 0xC3);
+}
+
+TEST(ResumeSnapshotCodecTest, SeenMessageKeepsTheTimeItWasRecorded) {
+    const ResumeSnapshot snapshot = MakeSnapshot();
+    const auto blob = EncodeOrFail(snapshot);
+    // The seen messages end before the open messages and the CRC
+    const size_t first_seen = blob.size() - 4 - (1 + kPendingSize) - 3 * 7;
+    ASSERT_EQ(blob[first_seen - 1], 3u);
+    // Source 0x3003, sequence 5, recorded at tick 0x00000700
+    EXPECT_EQ(blob[first_seen], 0x03);
+    EXPECT_EQ(blob[first_seen + 1], 0x30);
+    EXPECT_EQ(blob[first_seen + 2], 5u);
+    EXPECT_EQ(blob[first_seen + 3], 0x00);
+    EXPECT_EQ(blob[first_seen + 4], 0x07);
+    EXPECT_EQ(blob[first_seen + 5], 0x00);
+    EXPECT_EQ(blob[first_seen + 6], 0x00);
+
+    auto decoded = ResumeSnapshotCodec::Decode(blob);
+    ASSERT_TRUE(decoded.has_value());
+    ASSERT_EQ(decoded->seen_messages.size(), 3u);
+    EXPECT_EQ(decoded->seen_messages[0].recorded_ms, 0x00000700u);
+    EXPECT_EQ(decoded->seen_messages[1].recorded_ms, 0xFFFFFFF0u);
+    EXPECT_EQ(decoded->seen_messages[2].recorded_ms, 0u);
+}
+
 TEST(ResumeSnapshotCodecTest, UnknownDeliveryStreamKindIsRejected) {
     auto blob = EncodeOrFail(MakeSnapshot());
     // Kind byte of the first delivery stream: its records end before the
-    // seen messages (1 + 3 * 3), the open messages and the CRC
+    // seen messages (1 + 3 * 7), the open messages and the CRC
     const size_t first_delivery =
-        blob.size() - 4 - (1 + kPendingSize) - 1 - 3 * 3 - 3 * 12;
+        blob.size() - 4 - (1 + kPendingSize) - 1 - 3 * 7 - 3 * 13;
     ASSERT_EQ(blob[first_delivery + 2], 0u);
     blob[first_delivery + 2] = 2;
     FixCrc(blob);
@@ -440,7 +539,7 @@ TEST(ResumeSnapshotCodecTest, UnknownDeliveryStreamKindIsRejected) {
 }
 
 TEST(ResumeSnapshotCodecTest, OtherFormatVersionIsRejected) {
-    for (const uint8_t version : {1, 2, 3, 5}) {
+    for (const uint8_t version : {1, 2, 3, 4, 5}) {
         auto blob = EncodeOrFail(MakeSnapshot());
         blob[4] = version;
         FixCrc(blob);
@@ -450,9 +549,10 @@ TEST(ResumeSnapshotCodecTest, OtherFormatVersionIsRejected) {
 }
 
 TEST(ResumeSnapshotCodecTest, ImplausibleSleepClockErrorIsRejected) {
-    // Light-sleep clock error: after the member's manager (2), five 1-byte
+    // Light-sleep clock error: after the member's manager (2), the slot
+    // count (2), four 1-byte
     // and three 4-byte fields; the deep-sleep one follows its samples byte
-    const size_t light_ppm_offset = 4 + 1 + 1 + 21 + 30 + 2 + 5 + 12;
+    const size_t light_ppm_offset = 4 + 1 + 1 + 22 + 30 + 2 + 2 + 4 + 12;
     for (const size_t ppm_offset : {light_ppm_offset, light_ppm_offset + 5}) {
         SCOPED_TRACE(ppm_offset);
         auto blob = EncodeOrFail(MakeSnapshot());
@@ -468,7 +568,7 @@ TEST(ResumeSnapshotCodecTest, ImplausibleSleepClockErrorIsRejected) {
 TEST(ResumeSnapshotCodecTest, CraftedBlobWithValidCrcIsChecked) {
     // A blob with a recomputed CRC still goes through the content rules
     auto blob = EncodeOrFail(MakeSnapshot());
-    const size_t manager_offset = 4 + 1 + 1 + 21 + 30;
+    const size_t manager_offset = 4 + 1 + 1 + 22 + 30;
     ASSERT_EQ(blob[manager_offset], kManager & 0xFF);
     blob[manager_offset] = kNode & 0xFF;
     blob[manager_offset + 1] = kNode >> 8;
@@ -528,7 +628,7 @@ TEST(ResumeSnapshotCodecTest, FullUnicastTableRoundTripsInRtcMemoryBudget) {
         snapshot.pending_reliable.push_back(pending);
     }
     const auto blob = EncodeOrFail(snapshot);
-    EXPECT_EQ(blob.size(), without + 8 * (29 + 246));
+    EXPECT_EQ(blob.size(), without + 8 * (29 + 245));
     EXPECT_LE(blob.size(), 4096u);
 
     auto decoded = ResumeSnapshotCodec::Decode(blob);
@@ -552,7 +652,7 @@ TEST(ResumeSnapshotCodecTest, FullGroupTableRoundTripsBeyondRtcMemoryBudget) {
     }
     // The codec holds it. A 4 KB store refuses it and the node stays awake
     const auto blob = EncodeOrFail(snapshot);
-    EXPECT_EQ(blob.size(), without + 8 * (29 + 246 + 5 + 2 * 254));
+    EXPECT_EQ(blob.size(), without + 8 * (29 + 245 + 5 + 2 * 254));
     EXPECT_GT(blob.size(), 4096u);
 
     auto decoded = ResumeSnapshotCodec::Decode(blob);
@@ -656,6 +756,74 @@ TEST(ResumeSnapshotCodecTest, CraftedOpenMessageIsChecked) {
     EXPECT_FALSE(ResumeSnapshotCodec::Decode(crafted).has_value());
 }
 
+/**
+ * A snapshot of a node in authenticated mode carries 39 more bytes and the
+ * format version 7. Without that state the bytes and the version 6 are as
+ * before. Lean: cost_snapshot_bytes.
+ */
+TEST(ResumeSnapshotCodecTest, SecurityStateAdds39BytesAndItsOwnVersion) {
+    constexpr size_t kVersionOffset = 4;
+    ResumeSnapshot snapshot = MakeSnapshot();
+    const auto plain = EncodeOrFail(snapshot);
+    EXPECT_EQ(plain[kVersionOffset], ResumeSnapshotCodec::kFormatVersion);
+    EXPECT_EQ(ResumeSnapshotCodec::kFormatVersion, 8);
+
+    snapshot.security.resize(ResumeSnapshot::kSecurityStateSize);
+    for (size_t i = 0; i < snapshot.security.size(); ++i) {
+        snapshot.security[i] = static_cast<uint8_t>(0xA0 + i);
+    }
+    const auto blob = EncodeOrFail(snapshot);
+    EXPECT_EQ(blob.size(), plain.size() + 39);
+    EXPECT_EQ(ResumeSnapshotCodec::EncodedSize(snapshot), blob.size());
+    EXPECT_EQ(blob[kVersionOffset],
+              ResumeSnapshotCodec::kFormatVersionAuthenticated);
+    EXPECT_EQ(ResumeSnapshotCodec::kFormatVersionAuthenticated, 9);
+
+    auto decoded = ResumeSnapshotCodec::Decode(blob);
+    ASSERT_TRUE(decoded.has_value());
+    ExpectSameSnapshot(*decoded, snapshot);
+    EXPECT_EQ(decoded->security, snapshot.security);
+
+    auto decoded_plain = ResumeSnapshotCodec::Decode(plain);
+    ASSERT_TRUE(decoded_plain.has_value());
+    EXPECT_TRUE(decoded_plain->security.empty());
+}
+
+/**
+ * A version byte that does not match the presence of the security state is
+ * refused, and so is a security state of another size.
+ */
+TEST(ResumeSnapshotCodecTest, SecurityStateMustMatchTheVersion) {
+    constexpr size_t kVersionOffset = 4;
+    ResumeSnapshot snapshot = MakeSnapshot();
+    auto plain = EncodeOrFail(snapshot);
+    plain[kVersionOffset] = ResumeSnapshotCodec::kFormatVersionAuthenticated;
+    FixCrc(plain);
+    EXPECT_FALSE(ResumeSnapshotCodec::Decode(plain).has_value());
+
+    snapshot.security.assign(ResumeSnapshot::kSecurityStateSize, 0x11);
+    auto blob = EncodeOrFail(snapshot);
+    blob[kVersionOffset] = ResumeSnapshotCodec::kFormatVersion;
+    FixCrc(blob);
+    EXPECT_FALSE(ResumeSnapshotCodec::Decode(blob).has_value());
+    blob[kVersionOffset] = 8;
+    FixCrc(blob);
+    EXPECT_FALSE(ResumeSnapshotCodec::Decode(blob).has_value());
+
+    // No older version is read, with or without the state of the mode
+    for (const uint8_t version : {0, 1, 2, 3, 4, 5}) {
+        blob[kVersionOffset] = version;
+        FixCrc(blob);
+        EXPECT_FALSE(ResumeSnapshotCodec::Decode(blob).has_value())
+            << static_cast<int>(version);
+    }
+
+    snapshot.security.assign(ResumeSnapshot::kSecurityStateSize - 1, 0x11);
+    EXPECT_FALSE(ResumeSnapshotCodec::Encode(snapshot).has_value());
+    snapshot.security.assign(ResumeSnapshot::kSecurityStateSize + 1, 0x11);
+    EXPECT_FALSE(ResumeSnapshotCodec::Encode(snapshot).has_value());
+}
+
 TEST(SlidingWindowPdrStateTest, StateRoundTripsAndInvalidStateIsRefused) {
     SlidingWindowPDR<16> window;
     window.Expect();
@@ -676,6 +844,96 @@ TEST(SlidingWindowPdrStateTest, StateRoundTripsAndInvalidStateIsRefused) {
 
     SlidingWindowPDR<32> wide;
     EXPECT_TRUE(wide.SetState({0xFFFFFFFFu, 31, 32}));
+}
+
+/// A member that knows @p nodes neighbours with statistics, follows a
+/// superframe of @p slots slots and has every cache full
+ResumeSnapshot MakeFullSnapshot(uint16_t nodes, uint16_t slots) {
+    ResumeSnapshot snapshot = MakeSnapshot();
+    snapshot.routes.clear();
+    snapshot.sequence_streams.clear();
+    for (AddressType i = 0; i < nodes; ++i) {
+        NetworkNodeRoute route = MakeDirectNeighbour();
+        route.routing_entry.destination = static_cast<AddressType>(0x4000 + i);
+        // A node that is heard and reached through another one: its record
+        // holds the statistics and the next hop
+        route.next_hop = 0x3FFF;
+        snapshot.routes.push_back(route);
+        snapshot.sequence_streams.push_back({route.GetAddress(), 1});
+    }
+    snapshot.delivery_streams.clear();
+    for (AddressType i = 0; i < ResumeSnapshotCodec::kMaxDeliveryStreams; ++i) {
+        snapshot.delivery_streams.push_back(
+            {static_cast<AddressType>(0x4000 + i), false, 1, 1, 1});
+    }
+    snapshot.seen_messages.assign(ResumeSnapshotCodec::kMaxSeenMessages,
+                                  {0x4000, 1});
+    snapshot.pending_reliable.clear();
+
+    using SlotType = types::protocols::lora_mesh::SlotAllocation::SlotType;
+    snapshot.schedule.slots.clear();
+    for (uint16_t i = 0; i < slots; ++i) {
+        snapshot.schedule.slots.push_back({i, SlotType::SLEEP, 0});
+    }
+    snapshot.schedule.control_slots = static_cast<uint8_t>(nodes);
+    snapshot.schedule.discovery_slots = 4;
+    snapshot.timing.total_slots = slots;
+    snapshot.member.slots_per_superframe = slots;
+    snapshot.member.beacon_node_count = static_cast<uint8_t>(nodes);
+    snapshot.network.superframe_duration_ms =
+        slots * snapshot.timing.slot_duration_ms;
+    return snapshot;
+}
+
+/**
+ * The worst case is the size of a member's snapshot with a neighbour entry
+ * with statistics for every node, a slot for every superframe slot and full
+ * caches.
+ */
+TEST(ResumeSnapshotCodecTest, WorstCaseSizeIsTheSizeOfAFullSnapshot) {
+    for (const auto& [nodes, slots] : {std::pair<uint16_t, uint16_t>{1, 20},
+                                       {10, 60},
+                                       {50, 156},
+                                       {50, 223},
+                                       {100, 512}}) {
+        SCOPED_TRACE(testing::Message()
+                     << nodes << " nodes, " << slots << " slots");
+        const auto blob = EncodeOrFail(MakeFullSnapshot(nodes, slots));
+        ASSERT_FALSE(blob.empty());
+        EXPECT_EQ(ResumeSnapshotCodec::WorstCaseSize(nodes, slots),
+                  blob.size());
+
+        // With the state of the authenticated mode
+        ResumeSnapshot authenticated = MakeFullSnapshot(nodes, slots);
+        authenticated.security.assign(ResumeSnapshot::kSecurityStateSize, 0x11);
+        EXPECT_EQ(ResumeSnapshotCodec::WorstCaseSize(nodes, slots, true),
+                  EncodeOrFail(authenticated).size());
+    }
+}
+
+/**
+ * 50 neighbours with the active bands of their one-hop network (2 sync, 50
+ * control, 100 data and 4 discovery slots) take more than the 4096 bytes of
+ * an RTC store, and the worst case says so before any snapshot is taken.
+ */
+TEST(ResumeSnapshotCodecTest, WorstCaseSizeTellsThatFiftyNeighboursDoNotFit) {
+    constexpr size_t kRtcCapacity = 4096;
+    const auto blob = EncodeOrFail(MakeFullSnapshot(50, 156));
+    EXPECT_GT(blob.size(), kRtcCapacity);
+    EXPECT_GT(ResumeSnapshotCodec::WorstCaseSize(50, 156), kRtcCapacity);
+    EXPECT_LE(ResumeSnapshotCodec::WorstCaseSize(20, 156), kRtcCapacity);
+}
+
+TEST(ResumeSnapshotCodecTest, WorstCaseSizeStopsAtTheCodecLimits) {
+    EXPECT_EQ(
+        ResumeSnapshotCodec::WorstCaseSize(1000, 100000),
+        ResumeSnapshotCodec::WorstCaseSize(ResumeSnapshotCodec::kMaxRoutes,
+                                           ResumeSnapshotCodec::kMaxSlots));
+    EXPECT_GT(
+        ResumeSnapshotCodec::WorstCaseSize(ResumeSnapshotCodec::kMaxRoutes,
+                                           ResumeSnapshotCodec::kMaxSlots),
+        ResumeSnapshotCodec::WorstCaseSize(ResumeSnapshotCodec::kMaxRoutes - 1,
+                                           ResumeSnapshotCodec::kMaxSlots - 1));
 }
 
 }  // namespace

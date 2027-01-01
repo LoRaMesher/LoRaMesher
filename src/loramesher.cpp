@@ -53,7 +53,8 @@ Result LoraMesher::InitializeProtocol() {
 
     // Create hardware manager
     auto concrete_hw_manager = std::make_shared<hardware::HardwareManager>(
-        config_.getPinConfig(), config_.getRadioConfig());
+        config_.getPinConfig(), config_.getRadioConfig(),
+        config_.getDutyCycleConfig());
     hardware_manager_ = std::static_pointer_cast<hardware::IHardwareManager>(
         concrete_hw_manager);
 
@@ -66,8 +67,39 @@ Result LoraMesher::InitializeProtocol() {
         protocol_config, hardware_manager_);
 
     if (!active_protocol_) {
+        // An incomplete setup of the authenticated mode is reported as such
+        const Result& last_error = protocol_manager_->GetLastError();
+        if (!last_error && (last_error.getErrorCode() ==
+                                LoraMesherErrorCode::kSecurityNotConfigured ||
+                            last_error.getErrorCode() ==
+                                LoraMesherErrorCode::kSecurityNotBuilt ||
+                            last_error.getErrorCode() ==
+                                LoraMesherErrorCode::kSecurityRecordCorrupt)) {
+            return last_error;
+        }
         return Result(LoraMesherErrorCode::kConfigurationError,
                       "Failed to create protocol with configuration");
+    }
+
+    // The protocol holds what it derived from the network key. The copies
+    // of the key in the configuration are erased. The configuration still
+    // says that the node runs with a key, so a later initialization
+    // without the key fails and never builds a node without the mode.
+    if (protocol_config.getProtocolType() ==
+        protocols::ProtocolType::kLoraMesh) {
+        LoRaMeshProtocolConfig mesh_config =
+            protocol_config.getLoRaMeshConfig();
+        if (mesh_config.hasNetworkKey()) {
+            mesh_config.clearNetworkKey();
+            protocol_config.setLoRaMeshConfig(mesh_config);
+            config_.setProtocolConfig(protocol_config);
+        }
+    }
+
+    if (security_event_callback_) {
+        if (auto mesh_protocol = GetLoRaMeshProtocol()) {
+            mesh_protocol->SetSecurityEventCallback(security_event_callback_);
+        }
     }
 
     LOG_INFO("Protocol initialized successfully");
@@ -175,7 +207,7 @@ Result LoraMesher::Send(AddressType destination,
         return mesh_protocol->SendData(destination, data);
     }
 
-    // Fallback for non-mesh protocols (e.g., PingPong)
+    // Fallback when the active protocol is not the mesh protocol
     auto message_opt = BaseMessage::Create(destination, node_address_,
                                            MessageType::DATA, data);
 
@@ -209,6 +241,11 @@ Result LoraMesher::IsReadyToSend() const {
                       "LoRaMesh protocol not active");
     }
     return mesh_protocol->IsReadyToSend();
+}
+
+bool LoraMesher::IsJoinSuspended() const {
+    auto mesh_protocol = GetLoRaMeshProtocol();
+    return mesh_protocol && mesh_protocol->IsJoinSuspended();
 }
 
 Result LoraMesher::IsReadyToSend(AddressType destination) const {
@@ -315,6 +352,45 @@ void LoraMesher::SetDataCallbackEx(DataReceivedExCallback callback) {
     }
 }
 
+void LoraMesher::SetIncompatibleNetworkCallback(
+    IncompatibleNetworkCallback callback) {
+    auto mesh_protocol = GetLoRaMeshProtocol();
+    if (mesh_protocol) {
+        mesh_protocol->SetIncompatibleNetworkCallback(std::move(callback));
+    }
+}
+
+uint32_t LoraMesher::GetIncompatibleBeaconCount() const {
+    auto mesh_protocol = GetLoRaMeshProtocol();
+    return mesh_protocol ? mesh_protocol->GetIncompatibleBeaconCount() : 0;
+}
+
+void LoraMesher::SetSecurityEventCallback(
+    security::SecurityEventCallback callback) {
+    security_event_callback_ = std::move(callback);
+    auto mesh_protocol = GetLoRaMeshProtocol();
+    if (mesh_protocol) {
+        mesh_protocol->SetSecurityEventCallback(security_event_callback_);
+    }
+}
+
+security::SecurityStats LoraMesher::GetSecurityStats() const {
+    auto mesh_protocol = GetLoRaMeshProtocol();
+    return mesh_protocol ? mesh_protocol->GetSecurityStats()
+                         : security::SecurityStats{};
+}
+
+security::SecurityMode LoraMesher::GetSecurityMode() const {
+    auto mesh_protocol = GetLoRaMeshProtocol();
+    return mesh_protocol ? mesh_protocol->GetSecurityMode()
+                         : security::SecurityMode::kDisabled;
+}
+
+size_t LoraMesher::GetMaxDataPayloadSize() const {
+    auto mesh_protocol = GetLoRaMeshProtocol();
+    return mesh_protocol ? mesh_protocol->GetMaxDataPayloadSize() : 0;
+}
+
 void LoraMesher::SetNodeCapabilities(uint8_t capabilities) {
     auto mesh_protocol = GetLoRaMeshProtocol();
     if (mesh_protocol) {
@@ -406,11 +482,63 @@ std::optional<RouteEntry> LoraMesher::GetClosestGateway() const {
     return GetClosestNodeByCapability(NodeCapabilities::GATEWAY);
 }
 
+DutyCycleStatus LoraMesher::GetDutyCycleStatus() const {
+    if (!hardware_manager_) {
+        return {};
+    }
+    DutyCycleStatus status = hardware_manager_->GetDutyCycleStatus();
+    if (auto mesh_protocol = GetLoRaMeshProtocol()) {
+        const auto held = mesh_protocol->GetDutyHoldStats();
+        status.held_frames = held.held_frames;
+        status.holding = held.holding;
+    }
+    return status;
+}
+
+TaskHealth LoraMesher::GetTaskHealth() const {
+    auto protocol = GetLoRaMeshProtocol();
+    if (!protocol) {
+        return {};
+    }
+    return protocol->GetTaskHealth();
+}
+
+uint32_t LoraMesher::GetAirtimeUsedMs() const {
+    return GetDutyCycleStatus().airtime_ms;
+}
+
+uint32_t LoraMesher::GetTimeUntilFrameAllowed(uint8_t frame_size) const {
+    if (!hardware_manager_) {
+        return 0;
+    }
+    return hardware_manager_->GetTimeUntilFrameAllowed(frame_size);
+}
+
 uint32_t LoraMesher::GetTimeUntilNextDataSlot(uint32_t guard_time_ms) const {
     auto protocol = GetLoRaMeshProtocol();
     if (!protocol)
         return 0;
     return protocol->GetTimeUntilNextDataSlot(guard_time_ms);
+}
+
+std::optional<SilentWindow> LoraMesher::GetNextSilentWindow(
+    uint32_t airtime_ms, uint32_t guard_ms, bool network_wide_only) const {
+    auto protocol = GetLoRaMeshProtocol();
+    if (!protocol) {
+        return std::nullopt;
+    }
+    return protocol->GetNextSilentWindow(airtime_ms, guard_ms,
+                                         network_wide_only);
+}
+
+uint32_t LoraMesher::GetSilentWindowGeneration() const {
+    auto protocol = GetLoRaMeshProtocol();
+    return protocol ? protocol->GetSilentWindowGeneration() : 0;
+}
+
+bool LoraMesher::IsSilentWindowValid(const SilentWindow& window) const {
+    auto protocol = GetLoRaMeshProtocol();
+    return protocol && protocol->IsSilentWindowValid(window);
 }
 
 uint8_t LoraMesher::GetDataSlotsPerSuperframe() const {
@@ -528,18 +656,9 @@ LoraMesher::GetSlotTable() const {
 protocols::ProtocolType LoraMesher::GetActiveProtocolType() const {
     if (!active_protocol_) {
         // Return a default if no protocol is active
-        return protocols::ProtocolType::kPingPong;
+        return protocols::ProtocolType::kLoraMesh;
     }
     return active_protocol_->GetProtocolType();
-}
-
-std::shared_ptr<protocols::PingPongProtocol> LoraMesher::GetPingPongProtocol() {
-    if (!protocol_manager_) {
-        return nullptr;
-    }
-
-    return protocol_manager_->GetProtocolAs<protocols::PingPongProtocol>(
-        protocols::ProtocolType::kPingPong);
 }
 
 std::shared_ptr<protocols::LoRaMeshProtocol> LoraMesher::GetLoRaMeshProtocol() {
@@ -558,7 +677,7 @@ LoraMesher::GetLoRaMeshProtocol() const {
     return non_const_this->GetLoRaMeshProtocol();
 }
 
-void LoraMesher::OnRadioEvent(std::unique_ptr<radio::RadioEvent> event) {
+void LoraMesher::OnRadioEvent(radio::RadioEventPtr event) {
     (void)event;
     // Skip if the event is not a received message
     // if (event->getType() != radio::RadioEventType::kReceived) {

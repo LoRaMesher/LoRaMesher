@@ -180,8 +180,9 @@ class RTOS {
                                    uint32_t value) = 0;
 
     /**
-     * @brief Wait for notification given a timeout
-     * @param task_handle Timeout
+     * @brief Wait for a notification of the calling task
+     * @param timeout Longest wait in milliseconds, MAX_DELAY for no limit
+     * @return kOk when notified, kTimeout when the time passed
      */
     virtual QueueResult WaitForNotify(uint32_t timeout) = 0;
 
@@ -373,15 +374,18 @@ class RTOS {
     virtual bool GiveSemaphoreFromISR(SemaphoreHandle_t semaphore) = 0;
 
     /**
-     * @brief Creates a system-level binary semaphore that always uses real-time
+     * @brief Creates a system-level lock that always uses real-time
      *
      * System semaphores are intended for infrastructure operations (logging,
      * internal state management) that should not be affected by virtual time
      * in testing scenarios. They always use wall-clock time regardless of
      * time mode setting.
      *
-     * On ESP32/FreeRTOS, this is identical to CreateBinarySemaphore().
-     * On desktop mock, this bypasses virtual time mode.
+     * The lock is a mutex: it is created available, the task that takes it
+     * is the one that gives it back, and it must not be used from an
+     * interrupt handler. On ESP32/FreeRTOS it is a mutex with priority
+     * inheritance. On desktop mock it is a timed mutex that bypasses virtual
+     * time mode.
      *
      * @return Handle to the created system semaphore
      */
@@ -452,6 +456,62 @@ class RTOS {
      * @return The node address, or "" if not set. Valid until next Set call.
      */
     virtual const char* GetCurrentTaskNodeAddress() const = 0;
+
+    /**
+     * @brief Put a task under the platform's task watchdog
+     *
+     * Once subscribed, the task has to call WatchdogFeed() within the
+     * watchdog timeout, or the platform reports it (on ESP-IDF: panic and
+     * restart, as configured there). Subscribing a task twice is harmless.
+     * While WatchdogPauseAll() is in effect the subscription is recorded
+     * and takes effect at WatchdogResumeAll().
+     *
+     * @param task The task, nullptr for the calling task
+     * @return true if the task is, or will be at WatchdogResumeAll(),
+     *         watched. false on a platform without a task watchdog
+     */
+    virtual bool WatchdogSubscribe(TaskHandle_t task = nullptr) {
+        (void)task;
+        return false;
+    }
+
+    /**
+     * @brief Take a task out of the platform's task watchdog
+     *
+     * Harmless for a task that is not subscribed.
+     *
+     * @param task The task, nullptr for the calling task
+     */
+    virtual void WatchdogUnsubscribe(TaskHandle_t task = nullptr) {
+        (void)task;
+    }
+
+    /**
+     * @brief Restart the watchdog timeout of the calling task
+     *
+     * Does nothing for a task that is not subscribed.
+     */
+    virtual void WatchdogFeed() {}
+
+    /**
+     * @brief Stop watching every subscribed task, before the MCU sleeps
+     *
+     * No task runs while the MCU sleeps, so none could feed.
+     */
+    virtual void WatchdogPauseAll() {}
+
+    /**
+     * @brief Watch the subscribed tasks again, each with a fresh timeout
+     */
+    virtual void WatchdogResumeAll() {}
+
+    /**
+     * @brief Timeout the platform's task watchdog was built with
+     *
+     * @return Timeout in milliseconds, 0 when the platform has no task
+     *         watchdog or its timeout is not known
+     */
+    virtual uint32_t GetWatchdogTimeoutMs() { return 0; }
 
    protected:
     RTOS() = default;

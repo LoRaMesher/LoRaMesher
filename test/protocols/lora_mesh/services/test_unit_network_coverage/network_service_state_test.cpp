@@ -60,8 +60,8 @@ class NetworkServiceStateCoverageTest : public ::testing::Test {
         config.node_address = addr;
         config.max_hops = 10;
         config.max_packet_size = 255;
-        config.default_data_slots = 4;
-        config.max_network_nodes = 50;
+        config.slots.default_data_slots = 4;
+        config.slots.max_network_nodes = 50;
         config.node_role = role;
         ASSERT_TRUE(service_->Configure(config));
     }
@@ -147,8 +147,8 @@ TEST_F(NetworkServiceStateCoverageTest, ProcessNMClaimNMStateYields) {
     config.node_address = 0x1004;
     config.max_hops = 5;
     config.max_packet_size = 255;
-    config.default_data_slots = 2;
-    config.max_network_nodes = 20;
+    config.slots.default_data_slots = 2;
+    config.slots.max_network_nodes = 20;
     config.node_role = NodeRole::NETWORK_MANAGER;
     ASSERT_TRUE(svc2->Configure(config));
 
@@ -157,8 +157,9 @@ TEST_F(NetworkServiceStateCoverageTest, ProcessNMClaimNMStateYields) {
     ASSERT_EQ(svc2->GetState(),
               INetworkService::ProtocolState::NETWORK_MANAGER);
 
-    // Send claim with priority 0 (highest) — forces svc2 to yield
-    auto claim_opt = NMClaimMessage::Create(0x0001, 0, 2, 0xBEEF);
+    // Claim for the same network with priority 0 (highest) — forces svc2 to
+    // yield
+    auto claim_opt = NMClaimMessage::Create(0x0001, 0, 2, svc2->GetNetworkId());
     ASSERT_TRUE(claim_opt.has_value());
     BaseMessage base_msg = claim_opt->ToBaseMessage();
 
@@ -214,8 +215,8 @@ TEST_F(NetworkServiceStateCoverageTest, ProcessNMClaimFaultRecoveryWins) {
     config.node_address = 0x0100;
     config.max_hops = 5;
     config.max_packet_size = 255;
-    config.default_data_slots = 2;
-    config.max_network_nodes = 20;
+    config.slots.default_data_slots = 2;
+    config.slots.max_network_nodes = 20;
     config.node_role = NodeRole::AUTO;
     ASSERT_TRUE(svc->Configure(config));
     svc->SetState(INetworkService::ProtocolState::FAULT_RECOVERY);
@@ -294,6 +295,28 @@ TEST_F(NetworkServiceStateCoverageTest,
     for (int i = 0; i < 6; i++) {
         service_->HandleSuperframeStart();
     }
+    EXPECT_EQ(service_->GetState(),
+              INetworkService::ProtocolState::FAULT_RECOVERY);
+}
+
+TEST_F(NetworkServiceStateCoverageTest, FaultRecoveryAfterFiveLostBeacons) {
+    Configure();
+    service_->SetState(INetworkService::ProtocolState::NORMAL_OPERATION);
+
+    // The first start opens a superframe whose beacon can still arrive.
+    // Each later start closes one superframe that brought no beacon.
+    service_->HandleSuperframeStart();
+    EXPECT_EQ(service_->GetMissedSyncBeaconCount(), 0u);
+    for (uint8_t lost = 1; lost < kMaxNoReceivedSyncBeacons; lost++) {
+        service_->HandleSuperframeStart();
+        EXPECT_EQ(service_->GetMissedSyncBeaconCount(), lost);
+        EXPECT_EQ(service_->GetState(),
+                  INetworkService::ProtocolState::NORMAL_OPERATION)
+            << "left the network after " << static_cast<int>(lost)
+            << " lost beacons";
+    }
+    service_->HandleSuperframeStart();
+    EXPECT_EQ(service_->GetMissedSyncBeaconCount(), kMaxNoReceivedSyncBeacons);
     EXPECT_EQ(service_->GetState(),
               INetworkService::ProtocolState::FAULT_RECOVERY);
 }
@@ -520,6 +543,8 @@ TEST_F(NetworkServiceStateCoverageTest, ResetLeavesNoStaleProtocolState) {
             outcomes.push_back(result);
         });
     const std::vector<uint8_t> payload = {1, 2, 3};
+    ASSERT_TRUE(service_->GetRoutingTable()->UpdateRoute(
+        0x3003, 0x3003, 1, 255, 1, 0, GetRTOS().getTickCount()));
     ASSERT_NE(service_->SendReliable(0x3003, payload, 2).source, 0u);
     ASSERT_EQ(service_->GetReliablePendingCount(), 1u);
 

@@ -13,8 +13,9 @@
  * only after the previous one has been delivered or has failed.
  */
 
+#include <Arduino.h>
+
 #include <atomic>
-#include <iostream>
 #include <string>
 
 #include "loramesher.hpp"
@@ -48,8 +49,9 @@ using namespace loramesher;
 #define LORA_CRC true             // Enable CRC checking
 #define LORA_PREAMBLE_LENGTH 8U   // Preamble symbols
 
-// The node with this address is the Network Manager; all others only join
-#define NODE_MANAGER_ADDRESS 0x3ADF
+// Set to true on ONE board of the network, the Network Manager, and to false
+// on all the others, which join its network
+constexpr bool kIsNetworkManager = true;
 
 // =============================================================================
 // Send Pacing
@@ -95,17 +97,17 @@ void OnDeliveryResult(const LoraMesher::DeliveryResult& result) {
 
     switch (result.outcome) {
         case Outcome::Delivered:
-            std::cout << "Message seq=" << static_cast<int>(result.id.seq)
-                      << " to 0x" << std::hex << result.id.dest
-                      << " delivered (acknowledged by 0x" << result.by
-                      << std::dec << ", RTT " << result.rtt_ms << " ms)"
-                      << std::endl;
+            Serial.printf(
+                "Message seq=%u to 0x%x delivered (acknowledged by 0x%x, "
+                "RTT %lu ms)\n",
+                result.id.seq, result.id.dest, result.by,
+                static_cast<unsigned long>(result.rtt_ms));
             break;
         case Outcome::Failed:
-            std::cout << "Message seq=" << static_cast<int>(result.id.seq)
-                      << " to 0x" << std::hex << result.id.dest << std::dec
-                      << " failed: no acknowledgement after all retries"
-                      << std::endl;
+            Serial.printf(
+                "Message seq=%u to 0x%x failed: no acknowledgement after all "
+                "retries\n",
+                result.id.seq, result.id.dest);
             break;
         case Outcome::GroupWindowClosed:
             // Reported only for group sends.
@@ -122,10 +124,8 @@ void OnDeliveryResult(const LoraMesher::DeliveryResult& result) {
  */
 void OnDataReceived(const ReceivedData& message) {
     std::string text(message.payload.begin(), message.payload.end());
-    std::cout << "Received from 0x" << std::hex << message.source << std::dec
-              << " (seq=" << static_cast<int>(message.seq)
-              << ", hops=" << static_cast<int>(message.hops) << "): " << text
-              << std::endl;
+    Serial.printf("Received from 0x%x (seq=%u, hops=%u): %s\n", message.source,
+                  message.seq, message.hops, text.c_str());
 }
 
 // =============================================================================
@@ -139,7 +139,7 @@ void OnDataReceived(const ReceivedData& message) {
 bool sendReliableMessage() {
     auto routes = mesher->GetRoutingTable();
     if (routes.empty()) {
-        std::cout << "No peers known yet" << std::endl;
+        Serial.printf("No peers known yet\n");
         return false;
     }
 
@@ -151,8 +151,8 @@ bool sendReliableMessage() {
 
     Result ready = mesher->IsReadyToSend(dest);
     if (!ready) {
-        std::cout << "Not ready to send to 0x" << std::hex << dest << std::dec
-                  << ": " << ready.GetErrorMessage() << std::endl;
+        Serial.printf("Not ready to send to 0x%x: %s\n", dest,
+                      ready.GetErrorMessage().c_str());
         return false;
     }
 
@@ -169,14 +169,12 @@ bool sendReliableMessage() {
     LoraMesher::MessageId id = mesher->SendReliable(dest, payload, options);
     if (id.source == 0) {
         awaiting_outcome = false;
-        std::cerr << "SendReliable to 0x" << std::hex << dest << std::dec
-                  << " was rejected" << std::endl;
+        Serial.printf("SendReliable to 0x%x was rejected\n", dest);
         return false;
     }
 
     // The outcome arrives later through OnDeliveryResult with this id.
-    std::cout << "Sent \"" << text << "\" to 0x" << std::hex << dest << std::dec
-              << " (seq=" << static_cast<int>(id.seq) << ")" << std::endl;
+    Serial.printf("Sent \"%s\" to 0x%x (seq=%u)\n", text.c_str(), dest, id.seq);
     return true;
 }
 
@@ -193,7 +191,7 @@ void ConfigureAndUseLoraMesher() {
                             LORA_CRC, LORA_PREAMBLE_LENGTH);
 
     LoRaMeshProtocolConfig mesh_config;
-    if (LoraMesher::GenerateAddressFromHardware() == NODE_MANAGER_ADDRESS) {
+    if (kIsNetworkManager) {
         mesh_config.setNodeRole(NodeRole::NETWORK_MANAGER);
     } else {
         mesh_config.setNodeRole(NodeRole::NODE_ONLY);
@@ -204,14 +202,20 @@ void ConfigureAndUseLoraMesher() {
                  .withPinConfig(pinConfig)
                  .withLoRaMeshProtocol(mesh_config)
                  .Build();
+    if (!mesher) {
+        // Build() gives no instance when a setting was refused. The log
+        // line of the library names the setting.
+        Serial.printf("LoraMesher was not built: configuration refused\n");
+        return;
+    }
 
     mesher->SetDataCallbackEx(OnDataReceived);
     mesher->SetDeliveryCallback(OnDeliveryResult);
 
     Result start_result = mesher->Start();
     if (!start_result) {
-        std::cerr << "Failed to start LoraMesher: "
-                  << start_result.GetErrorMessage() << std::endl;
+        Serial.printf("Failed to start LoraMesher: %s\n",
+                      start_result.GetErrorMessage().c_str());
     }
 }
 
@@ -219,7 +223,6 @@ void ConfigureAndUseLoraMesher() {
 // Arduino Entry Points
 // =============================================================================
 
-#ifdef ARDUINO
 void setup() {
     Serial.begin(115200);
     ConfigureAndUseLoraMesher();
@@ -236,4 +239,3 @@ void loop() {
     }
     delay(kPollIntervalMs);
 }
-#endif

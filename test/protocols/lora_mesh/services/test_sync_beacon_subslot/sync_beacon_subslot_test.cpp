@@ -215,6 +215,10 @@ TEST_F(SyncBeaconSubslotTests, AddressHashCongruentAddressesDownstreamJoins) {
  * C and C joins normally.
  */
 TEST_F(SyncBeaconSubslotTests, AddressModuloDistinctAddressesNoCollision) {
+    // With seed 1 the join requests of A and B use different random discovery
+    // subslots. When they share one, they collide at C as well, and the
+    // collision count below also counts those frames
+    UseTestSeed(1);
     // 0x0005 % 5 == 0, 0x0006 % 5 == 1 -> A and B occupy different subslots.
     auto nodes =
         BuildDiamond(SubslotAssignment::ADDRESS_MODULO, 0x0005, 0x0006);
@@ -228,27 +232,23 @@ TEST_F(SyncBeaconSubslotTests, AddressModuloDistinctAddressesNoCollision) {
 }
 
 // ---------------------------------------------------------------------------
-// Reproduction: both forwarders established before C joins.
+// Both forwarders established before C joins.
 //
-// With A and B both in NORMAL_OPERATION and phase-aligned to the NM, two
-// congruent-address forwarders transmit in the same subslot at the same time
-// every superframe. Their on-air windows overlap at C and the simulator drops
-// both, so C never obtains a clean beacon and cannot join.
+// A and B are in NORMAL_OPERATION and phase-aligned to the NM, and their
+// addresses are congruent, so ADDRESS_MODULO gives both the same place
+// inside a position group. Their control slot indices differ, so the groups
+// keep them apart in most superframes and C joins.
 // ---------------------------------------------------------------------------
 
-/**
- * The reproduction of the starvation defect under ADDRESS_MODULO.
- */
-TEST_F(SyncBeaconSubslotTests, AddressModuloCongruentStarvesLateJoiner) {
+TEST_F(SyncBeaconSubslotTests,
+       AddressModuloCongruentForwardersLetALateNodeJoin) {
     auto nodes = BuildDiamondEstablishedForwarders(
         SubslotAssignment::ADDRESS_MODULO, 0x0005, 0x0041);
     TestNode& c = *nodes[3];
 
-    EXPECT_FALSE(WaitForNormalOperation(c, 30))
-        << "C must NOT join: A and B collide in the same subslot every frame";
-    EXPECT_NE(c.protocol->GetState(), ProtocolState::NORMAL_OPERATION);
-    EXPECT_GT(virtual_network_.GetCollisionCount(c.address), 0u)
-        << "C should be observing beacon collisions";
+    EXPECT_TRUE(WaitForNormalOperation(c, 30))
+        << "the position groups did not keep two congruent forwarders apart";
+    EXPECT_EQ(c.protocol->GetState(), ProtocolState::NORMAL_OPERATION);
 }
 
 /**

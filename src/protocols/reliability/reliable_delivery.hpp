@@ -31,23 +31,29 @@ namespace reliability {
 /**
  * @brief Framing prefix of reliable DATA and reliable GROUP payloads.
  *
- * Wire layout: [msg_seq:1][send_ts:4][application payload]. Every
- * transmission attempt is a distinct link-layer packet with its own sequence
- * number; msg_seq is the sequence allocated when the message was first sent
- * and stays the same across attempts, so the destination can de-duplicate
- * delivery and the acknowledgement can be matched to the tracked message.
- * send_ts is the attempt's own send time, echoed by the acknowledgement for a
- * round-trip sample.
+ * Wire layout: [msg_seq:1][stream_epoch:1][send_ts:4][application payload].
+ * Every transmission attempt is a distinct link-layer packet with its own
+ * sequence number; msg_seq is the sequence allocated when the message was
+ * first sent and stays the same across attempts, so the destination can
+ * de-duplicate delivery and the acknowledgement can be matched to the tracked
+ * message. stream_epoch names the run of the sender that numbers its streams:
+ * it changes whenever the sender starts its streams anew, so the destination
+ * tells a new stream from the retransmissions of the previous one. send_ts is
+ * the attempt's own send time, echoed by the acknowledgement for a round-trip
+ * sample.
  */
 struct ReliablePrefix {
-    static constexpr size_t kSize = sizeof(uint8_t) + sizeof(uint32_t);
+    static constexpr size_t kSize =
+        sizeof(uint8_t) + sizeof(uint8_t) + sizeof(uint32_t);
 
-    uint8_t msg_seq = 0;   ///< Stable end-to-end message sequence
-    uint32_t send_ts = 0;  ///< Send time of this attempt (ms)
+    uint8_t msg_seq = 0;       ///< Stable end-to-end message sequence
+    uint8_t stream_epoch = 0;  ///< Run of the sender's sequence streams
+    uint32_t send_ts = 0;      ///< Send time of this attempt (ms)
 
     /// Write the prefix into @p serializer.
     void Write(utils::ByteSerializer& serializer) const {
         serializer.WriteUint8(msg_seq);
+        serializer.WriteUint8(stream_epoch);
         serializer.WriteUint32(send_ts);
     }
 
@@ -59,11 +65,12 @@ struct ReliablePrefix {
         }
         utils::ByteDeserializer deserializer(payload);
         auto seq = deserializer.ReadUint8();
+        auto epoch = deserializer.ReadUint8();
         auto ts = deserializer.ReadUint32();
-        if (!seq || !ts) {
+        if (!seq || !epoch || !ts) {
             return std::nullopt;
         }
-        return ReliablePrefix{*seq, *ts};
+        return ReliablePrefix{*seq, *epoch, *ts};
     }
 };
 

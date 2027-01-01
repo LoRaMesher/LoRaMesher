@@ -11,6 +11,7 @@
 #include <mutex>
 #include <vector>
 #include "os/rtos.hpp"
+#include "os/task_progress.hpp"
 #include "os/task_run_gate.hpp"
 #include "protocols/lora_mesh/interfaces/i_superframe_service.hpp"
 #include "types/protocols/lora_mesh/slot_allocation.hpp"
@@ -95,6 +96,44 @@ class SuperframeService : public ISuperframeService {
     bool IsSynchronized() const override;
 
     bool IsRunning() const { return is_running_; }
+
+    /**
+     * @brief Count of the times the superframe was put at slot 0 on request
+     *
+     * Changes when StartSuperframe() begins a superframe on this node's own
+     * time base and when UpdateSuperframeConfig() restarts the superframe. A
+     * slot reported under an earlier value belongs to a superframe that no
+     * longer runs.
+     *
+     * @return uint32_t Current schedule epoch
+     */
+    uint32_t GetScheduleEpoch() const { return schedule_epoch_; }
+
+    /**
+     * @brief Loop counter and task watchdog subscription of the update task
+     */
+    os::TaskProgress& GetTaskProgress() { return update_progress_; }
+
+    /**
+     * @brief Time since the service last handled the start of a slot
+     *
+     * A running schedule handles a slot start once per slot, so the value
+     * stays below one slot. It grows when the schedule stops firing, for
+     * example when the superframe start lies far ahead of the clock. The
+     * value comes from the 32-bit millisecond clock and wraps with it.
+     *
+     * @return Milliseconds since the last handled slot start, 0 when the
+     *         service is not running
+     */
+    uint32_t GetTimeSinceLastSlotMs() const;
+
+    /**
+     * @brief Make the update task run a loop pass now
+     *
+     * The task leaves its wait for the next slot boundary, comes round its
+     * loop and computes the wait again. The superframe state is not touched.
+     */
+    void WakeUpdateTask();
 
     /**
      * @brief Tell the update task that the MCU woke from sleep
@@ -468,6 +507,10 @@ class SuperframeService : public ISuperframeService {
     /// Default 5000ms provides sufficient spread for nodes starting within 1-10s.
     uint32_t discovery_jitter_max_ms_ = 5000;
 
+    /// Random value drawn at every discovery start. The discovery jitter is
+    /// this value reduced to [0, discovery_jitter_max_ms_].
+    std::atomic<uint32_t> discovery_jitter_draw_ = 0;
+
     std::atomic<bool> is_running_;
     bool is_synchronized_;
     std::atomic<bool> auto_advance_ = true;
@@ -480,6 +523,9 @@ class SuperframeService : public ISuperframeService {
     std::atomic<SuperframeNotificationType> last_notification_{
         SuperframeNotificationType::STARTED};  ///< Last notification sent
     std::atomic<uint16_t> last_slot_;
+    /// Clock value when the start of a slot was last handled
+    std::atomic<uint32_t> last_slot_handled_ms_{0};
+    std::atomic<uint32_t> schedule_epoch_{0};  ///< See GetScheduleEpoch()
     uint32_t service_start_time_;
     SuperframeCallback superframe_callback_;
     mutable std::mutex callback_mutex_;
@@ -488,7 +534,8 @@ class SuperframeService : public ISuperframeService {
     uint32_t update_interval_ms_;
     os::TaskHandle_t update_task_handle_;
     os::QueueHandle_t notification_queue_;
-    os::TaskRunGate update_gate_;  ///< Parks and stops the update task
+    os::TaskRunGate update_gate_;       ///< Parks and stops the update task
+    os::TaskProgress update_progress_;  ///< Loop counter of the update task
 
     // Statistics
     std::atomic<uint32_t> superframes_completed_;

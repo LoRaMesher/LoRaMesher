@@ -4,14 +4,18 @@
 #include <stdexcept>
 
 #include "hal_factory.hpp"
+#include "os/os_port.hpp"
 #include "radiolib/radiolib_radio.hpp"
 #include "utils/logger.hpp"
+#include "utils/lora_airtime.hpp"
 
 namespace loramesher {
 namespace hardware {
 
 HardwareManager::HardwareManager(const PinConfig& pin_config,
-                                 const RadioConfig& radio_config) {
+                                 const RadioConfig& radio_config,
+                                 const DutyCycleConfig& duty_cycle_config)
+    : duty_cycle_ledger_(duty_cycle_config) {
     pin_config_ = pin_config;
     radio_config_ = radio_config;
 }
@@ -19,6 +23,14 @@ HardwareManager::HardwareManager(const PinConfig& pin_config,
 Result HardwareManager::Initialize() {
     if (is_initialized_) {
         return Result::Success();
+    }
+
+    // The radio settings are stored as given, so they are checked here,
+    // before any of them reaches the radio module.
+    if (!radio_config_.IsValid()) {
+        return Result(
+            LoraMesherErrorCode::kInvalidParameter,
+            "Invalid radio configuration: " + radio_config_.Validate());
     }
 
     Result result = InitializeHalModules();
@@ -116,31 +128,59 @@ Result HardwareManager::SendMessage(const BaseMessage& message) {
                       "Hardware not running");
     }
 
-    LOG_INFO("PKT_TX dst=0x%04X src=0x%04X type=0x%02X size=%u",
-             message.GetHeader().GetDestination(),
-             message.GetHeader().GetSource(),
-             static_cast<int>(message.GetHeader().GetType()),
-             static_cast<unsigned>(message.GetTotalSize()));
+    if (interrupt_driven_transmit_) {
+        return StartMessage(message);
+    }
 
-    auto serialized_data = message.Serialize();
-    if (!serialized_data) {
+    const size_t frame_size = message.SerializeInto(tx_buffer_);
+    if (frame_size == 0) {
         return Result(LoraMesherErrorCode::kSerializationError,
                       "Serialization error when sending a message");
     }
 
-    Result result =
-        radio_->Send(serialized_data->data(), message.GetTotalSize());
+    const uint32_t send_time_ms = GetRTOS().getTickCount();
+    Result result = radio_->Send(tx_buffer_.data(), frame_size);
     if (!result) {
         return result;
     }
 
-    if (event_callback_) {
-        auto event = radio::CreateTransmittedEvent(
-            std::make_unique<BaseMessage>(message));
+    duty_cycle_ledger_.Record(
+        send_time_ms,
+        GetFrameAirtimeUs(static_cast<uint8_t>(message.GetTotalSize())));
 
-        event_callback_(std::move(event));
+    if (event_callback_) {
+        // With a pool the event carries no copy of the frame
+        radio::RadioEventPtr event =
+            message_pool_
+                ? message_pool_->MakeEvent(radio::RadioEventType::kTransmitted)
+                : radio::CreateTransmittedEvent(NewHeapMessage(message));
+        if (event) {
+            event_callback_(std::move(event));
+        }
     }
 
+    return Result::Success();
+}
+
+Result HardwareManager::StartMessage(const BaseMessage& message) {
+    const size_t frame_size = message.SerializeInto(tx_buffer_);
+    if (frame_size == 0) {
+        return Result(LoraMesherErrorCode::kSerializationError,
+                      "Serialization error when sending a message");
+    }
+
+    const uint32_t send_time_ms = GetRTOS().getTickCount();
+    Result result = radio_->StartSend(tx_buffer_.data(), frame_size);
+
+    if (!result) {
+        return result;
+    }
+
+    duty_cycle_ledger_.Record(
+        send_time_ms,
+        GetFrameAirtimeUs(static_cast<uint8_t>(message.GetTotalSize())));
+
+    // The radio delivers the event of the end of the frame
     return Result::Success();
 }
 
@@ -150,6 +190,68 @@ uint32_t HardwareManager::getTimeOnAir(uint8_t length) {
     }
 
     return radio_->getTimeOnAir(length);
+}
+
+uint32_t HardwareManager::getFrameLatencyMs() {
+    if (!is_initialized_) {
+        return 0;
+    }
+
+    return radio_->getFrameLatencyMs();
+}
+
+uint32_t HardwareManager::GetFrameAirtimeUs(uint8_t length) const {
+    return airtime::CalculateTimeOnAirUs(
+        radio_config_.getSpreadingFactor(), radio_config_.getBandwidth(),
+        radio_config_.getCodingRate(), length,
+        radio_config_.getPreambleLength(), radio_config_.getCRC(),
+        /*explicit_header=*/true,
+        airtime::ShouldEnableLdro(radio_config_.getSpreadingFactor(),
+                                  radio_config_.getBandwidth()));
+}
+
+DutyCycleStatus HardwareManager::GetDutyCycleStatus() {
+    const uint64_t airtime_us =
+        duty_cycle_ledger_.GetAirtimeUs(GetRTOS().getTickCount());
+    const uint64_t budget_us = duty_cycle_ledger_.GetBudgetUs();
+
+    DutyCycleStatus status;
+    status.airtime_ms = static_cast<uint32_t>((airtime_us + 999u) / 1000u);
+    status.budget_ms = static_cast<uint32_t>(budget_us / 1000u);
+    status.window_ms = duty_cycle_ledger_.GetWindowMs();
+    status.limit =
+        static_cast<float>(duty_cycle_ledger_.GetLimitPpm()) / 1000000.0f;
+    status.duty_cycle =
+        static_cast<float>(static_cast<double>(airtime_us) /
+                           (static_cast<double>(status.window_ms) * 1000.0));
+    status.usage = static_cast<float>(static_cast<double>(airtime_us) /
+                                      static_cast<double>(budget_us));
+    status.frames = duty_cycle_ledger_.GetRecordedFrames();
+    return status;
+}
+
+uint32_t HardwareManager::GetTimeUntilFrameAllowed(uint8_t length) {
+    return duty_cycle_ledger_.GetTimeUntilAvailableMs(
+        GetRTOS().getTickCount(), GetFrameAirtimeUs(length));
+}
+
+Result HardwareManager::ConfigureDutyCycle(const DutyCycleConfig& config) {
+    if (!duty_cycle_ledger_.Configure(config)) {
+        return Result(LoraMesherErrorCode::kInvalidParameter,
+                      "Duty cycle window or limit out of range");
+    }
+    return Result::Success();
+}
+
+void HardwareManager::SetAcceptProtectedFrames(bool accept) {
+    if (radio_) {
+        radio_->SetAcceptProtectedFrames(accept);
+    }
+}
+
+radio::ProtectedFrameDrops HardwareManager::GetProtectedFrameDrops() const {
+    return radio_ ? radio_->GetProtectedFrameDrops()
+                  : radio::ProtectedFrameDrops{};
 }
 
 Result HardwareManager::setPinConfig(const PinConfig& pin_config) {
@@ -173,6 +275,13 @@ Result HardwareManager::setState(radio::RadioState state) {
     }
 
     return Result::Success();
+}
+
+radio::ReceiveActivity HardwareManager::GetReceiveActivity() {
+    if (!is_initialized_) {
+        return radio::ReceiveActivity::kUnsupported;
+    }
+    return radio_->getReceiveActivity();
 }
 
 Result HardwareManager::updateRadioConfig(const RadioConfig& radio_config) {
@@ -207,6 +316,10 @@ Result HardwareManager::InitializeRadioModule() {
 
     if (local_address_ != 0)
         radio_->SetLocalAddress(local_address_);
+    radio_->SetMessagePool(message_pool_);
+    if (task_watchdog_prepared_) {
+        radio_->PrepareTaskWatchdog();
+    }
 
     Result result = radio_->Configure(radio_config_);
     if (!result) {
@@ -220,6 +333,13 @@ void HardwareManager::SetLocalAddress(AddressType address) {
     local_address_ = address;
     if (radio_)
         radio_->SetLocalAddress(address);
+}
+
+void HardwareManager::SetMessagePool(std::shared_ptr<MessagePool> pool) {
+    message_pool_ = pool;
+    if (radio_) {
+        radio_->SetMessagePool(std::move(pool));
+    }
 }
 
 Result HardwareManager::ValidateConfiguration() const {

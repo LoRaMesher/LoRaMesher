@@ -32,8 +32,7 @@ void loop() {
 #else
 int main(int argc, char** argv) {
     ::testing::InitGoogleTest(&argc, argv);
-    if (RUN_ALL_TESTS()) {}
-    // Always return zero-code and allow PlatformIO to parse results
-    return 0;
+    // The exit code is non-zero when a test case fails.
+    return RUN_ALL_TESTS();
 }
 #endif

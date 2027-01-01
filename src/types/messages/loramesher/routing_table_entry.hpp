@@ -31,6 +31,9 @@ struct RoutingTableEntry {
         0;  ///< Sender's raw EWMA reception quality for direct neighbors
     AddressType next_hop =
         0;  ///< Sender's next_hop for this destination (loop prevention)
+    /// Table version of the last routing frame of the destination that this
+    /// route stands for, passed on hop by hop
+    uint8_t sequence = 0;
 
     /**
      * @brief Constructor with all fields
@@ -70,7 +73,8 @@ struct RoutingTableEntry {
                sizeof(uint8_t) +      // Capabilities
                sizeof(uint8_t) +      // Control slot index
                sizeof(uint8_t) +      // Reception quality
-               sizeof(AddressType);   // Next hop (loop prevention)
+               sizeof(AddressType) +  // Next hop (loop prevention)
+               sizeof(uint8_t);       // Sequence
     }
 
     /**
@@ -88,6 +92,7 @@ struct RoutingTableEntry {
         serializer.WriteUint8(control_slot_index);
         serializer.WriteUint8(reception_quality);
         serializer.WriteUint16(next_hop);
+        serializer.WriteUint8(sequence);
         return Result::Success();
     }
 
@@ -108,9 +113,10 @@ struct RoutingTableEntry {
         auto ctrl_slot = deserializer.ReadUint8();
         auto rx_quality = deserializer.ReadUint8();
         auto nh = deserializer.ReadUint16();
+        auto seq = deserializer.ReadUint8();
 
         if (!dest || !hops || !quality || !data_slots || !caps || !ctrl_slot ||
-            !rx_quality || !nh) {
+            !rx_quality || !nh || !seq) {
             return std::nullopt;
         }
 
@@ -118,6 +124,46 @@ struct RoutingTableEntry {
                                 *ctrl_slot);
         entry.reception_quality = *rx_quality;
         entry.next_hop = *nh;
+        entry.sequence = *seq;
+        return entry;
+    }
+};
+
+/**
+ * @brief Short routing table entry that keeps a known route alive
+ *
+ * Stands for a full entry whose other fields the receiver holds from the
+ * last full entry of the same sender. A receiver acts on it only for a
+ * route whose next hop is the sender.
+ */
+struct RoutingRefreshEntry {
+    AddressType destination = 0;  ///< Destination address
+    uint8_t sequence = 0;         ///< As RoutingTableEntry::sequence
+    uint8_t hop_count = 0;        ///< Number of hops to destination
+
+    /// Size of a serialized refresh entry in bytes
+    static constexpr size_t Size() {
+        return sizeof(AddressType) + sizeof(uint8_t) + sizeof(uint8_t);
+    }
+
+    void Serialize(utils::ByteSerializer& serializer) const {
+        serializer.WriteUint16(destination);
+        serializer.WriteUint8(sequence);
+        serializer.WriteUint8(hop_count);
+    }
+
+    static std::optional<RoutingRefreshEntry> Deserialize(
+        utils::ByteDeserializer& deserializer) {
+        auto dest = deserializer.ReadUint16();
+        auto seq = deserializer.ReadUint8();
+        auto hops = deserializer.ReadUint8();
+        if (!dest || !seq || !hops) {
+            return std::nullopt;
+        }
+        RoutingRefreshEntry entry;
+        entry.destination = *dest;
+        entry.sequence = *seq;
+        entry.hop_count = *hops;
         return entry;
     }
 };

@@ -7,8 +7,11 @@
 #define LORAMESHER_TEST_STORE_LOGS  // If defined it will enable file logging for tests
 
 #include <gtest/gtest.h>
+
 #include <algorithm>
 #include <atomic>
+#include <cstdio>
+#include <cstdlib>
 #include <filesystem>
 #include <functional>
 #include <limits>
@@ -80,6 +83,43 @@ class LoRaMeshTestFixture : public ::testing::Test {
         : time_controller_(virtual_network_),
           log_directory_(TestLogDirectoryFromEnvironment()) {}
 
+    /**
+     * @brief Forces a mode of the library on every node of the test
+     *
+     * LORAMESHER_TEST_MESSAGE_POOL=0 or 1 turns the message pool off or on
+     * whatever the test configured, and LORAMESHER_TEST_INTERRUPT_TRANSMIT=0
+     * or 1 forces the blocking or the interrupt-driven transmit. A run of a
+     * suite in each mode, compared by the AIRDIGEST lines, shows whether
+     * the mode changes a frame on the air.
+     */
+    static void ApplyModeOverrides(LoRaMeshProtocolConfig& config) {
+        if (const char* pool = std::getenv("LORAMESHER_TEST_MESSAGE_POOL")) {
+            config.setMessagePoolEnabled(pool[0] == '1');
+        }
+        if (const char* transmit =
+                std::getenv("LORAMESHER_TEST_INTERRUPT_TRANSMIT")) {
+            config.setInterruptDrivenTransmit(transmit[0] == '1');
+        }
+    }
+
+    /**
+     * @brief Prints the digest of the frames the test put on the air
+     */
+    void PrintAirDigest() {
+        const ::testing::TestInfo* info =
+            ::testing::UnitTest::GetInstance()->current_test_info();
+        if (info == nullptr || virtual_network_.GetAirFrameCount() == 0) {
+            return;
+        }
+        // No "[ ... ]" prefix: PlatformIO parses those as gtest status lines
+        std::printf(
+            "AIRDIGEST %s.%s frames=%llu digest=%016llx\n",
+            info->test_suite_name(), info->name(),
+            static_cast<unsigned long long>(
+                virtual_network_.GetAirFrameCount()),
+            static_cast<unsigned long long>(virtual_network_.GetAirDigest()));
+    }
+
     void SetUp() override {
         GetRTOS().SetCurrentTaskNodeAddress("0xFFFF");
         test_seed_ = TestSeedFromEnvironment();
@@ -122,6 +162,7 @@ class LoRaMeshTestFixture : public ::testing::Test {
             std::cout << "Reproduce with LORAMESHER_TEST_SEED=" << test_seed_
                       << std::endl;
         }
+        PrintAirDigest();
 
         // Stop every protocol while the clock runs, so tasks finish their
         // current slot work and park before the protocols are destroyed
@@ -282,6 +323,7 @@ class LoRaMeshTestFixture : public ::testing::Test {
         if (node.config_customizer) {
             node.config_customizer(config);
         }
+        ApplyModeOverrides(config);
         result = node.protocol->Configure(config);
         if (!result) {
             std::cerr << "Failed to configure protocol for " << node.name
@@ -1147,23 +1189,22 @@ class LoRaMeshTestFixture : public ::testing::Test {
         // Create unique log filename
         std::string log_filename = log_directory_ + "/" + test_name + ".log";
 
-        try {
-            // Create file log handler
-            auto handler =
-                std::make_unique<FileLogHandler>(log_filename, false, true);
-            file_log_handler_ = handler.get();
-
-            // Set the file handler as the active logger
-            LOG.SetHandler(std::move(handler));
-
-            // Log test start
-            LOG_INFO("=== Test Started: %s ===", test_name.c_str());
-
-        } catch (const std::exception& e) {
+        // Create file log handler
+        auto handler =
+            std::make_unique<FileLogHandler>(log_filename, false, true);
+        if (!handler->IsOpen()) {
             // If file logging fails, continue with console logging
-            std::cerr << "Warning: Could not set up file logging: " << e.what()
-                      << std::endl;
+            std::cerr << "Warning: Could not set up file logging: "
+                      << log_filename << std::endl;
+            return;
         }
+        file_log_handler_ = handler.get();
+
+        // Set the file handler as the active logger
+        LOG.SetHandler(std::move(handler));
+
+        // Log test start
+        LOG_INFO("=== Test Started: %s ===", test_name.c_str());
     }
 
     /**

@@ -18,6 +18,7 @@
 #include "types/messages/loramesher/routing_table_message.hpp"
 #include "types/messages/loramesher/slot_request_message.hpp"
 #include "types/protocols/lora_mesh/slot_allocation.hpp"
+#include "utils/log_capture.hpp"
 
 namespace loramesher {
 namespace test {
@@ -33,14 +34,13 @@ namespace slot_utils = types::protocols::lora_mesh::slot_utils;
  */
 class MockMessageQueueService : public protocols::IMessageQueueService {
    public:
-    Result AddMessageToQueue(
-        SlotAllocation::SlotType type,
-        std::unique_ptr<BaseMessage> /* message */) override {
+    Result AddMessageToQueue(SlotAllocation::SlotType type,
+                             MessagePtr /* message */) override {
         queued_message_types_.push_back(type);
         return Result::Success();
     }
 
-    std::unique_ptr<BaseMessage> ExtractMessageOfType(
+    MessagePtr ExtractMessageOfType(
         SlotAllocation::SlotType /* type */) override {
         return nullptr;
     }
@@ -122,8 +122,8 @@ class ComprehensiveSlotAllocationTest : public ::testing::Test {
 
         // Configure basic network settings
         config.node_address = test_node_address_;
-        config.max_network_nodes = 10;
-        config.default_data_slots = 1;
+        config.slots.max_network_nodes = 10;
+        config.slots.default_data_slots = 1;
         network_service_->Configure(config);
     }
 
@@ -156,8 +156,8 @@ class ComprehensiveSlotAllocationTest : public ::testing::Test {
         if (state == ProtocolState::NORMAL_OPERATION ||
             state == ProtocolState::NETWORK_MANAGER) {
             routing_table->UpdateRoute(test_node_address_, test_node_address_,
-                                       0, 100, config.default_data_slots, 0,
-                                       current_time);
+                                       0, 100, config.slots.default_data_slots,
+                                       0, current_time);
             LOG_INFO("Added local service node 0x%04X to network",
                      test_node_address_);
         }
@@ -166,7 +166,7 @@ class ComprehensiveSlotAllocationTest : public ::testing::Test {
         for (const auto& [addr, hop_distance] : other_nodes) {
             // TODO:
             routing_table->UpdateRoute(network_manager, addr, hop_distance, 100,
-                                       config.default_data_slots, 0,
+                                       config.slots.default_data_slots, 0,
                                        current_time);
             LOG_INFO("Added node 0x%04X at hop distance %d", addr,
                      hop_distance);
@@ -322,7 +322,7 @@ TEST_F(ComprehensiveSlotAllocationTest, SyncBeacon_NetworkManagerAllocation) {
             {0, SlotAllocation::SlotType::
                     SYNC_BEACON_TX},  // Slot 0: NM transmits original
             {1, SlotAllocation::SlotType::
-                    SLEEP},  // Slot 1: Forward to hop-1 nodes
+                    SYNC_BEACON_RX},  // Slot 1: a beacon of another manager
             // Note: Only 2 sync slots allocated for 2 node network
         },
         2);  // max_hop_count
@@ -617,8 +617,8 @@ TEST_F(ComprehensiveSlotAllocationTest, DataSlots_MultipleDataSlots) {
     // Configure more data slots per node
     NetworkConfig config;
     config.node_address = node_address;
-    config.max_network_nodes = 10;
-    config.default_data_slots = 3;  // More data slots
+    config.slots.max_network_nodes = 10;
+    config.slots.default_data_slots = 3;  // More data slots
     network_service_->Configure(config);
 
     SetupNetworkTopology(node_address, ProtocolState::NORMAL_OPERATION,
@@ -1075,7 +1075,8 @@ TEST_F(ComprehensiveSlotAllocationTest,
 
 TEST_F(ComprehensiveSlotAllocationTest,
        ProcessNMClaimNetworkManagerWinsOnLowerPriority) {
-    // election_priority_ = 0xFF; claim with 0xFF is not strictly less → we win
+    // election_priority_ = 0xFF; a claim with 0xFF from a higher address
+    // does not outrank us → we win
     network_service_->SetState(ProtocolState::NETWORK_MANAGER);
 
     auto claim = NMClaimMessage::Create(0x2000, /*priority=*/0xFF, 3, 0xBEEF);
@@ -1233,8 +1234,8 @@ TEST_F(ComprehensiveSlotAllocationTest,
 
     NetworkConfig cfg;
     cfg.node_address = test_node_address_;
-    cfg.max_network_nodes = 10;
-    cfg.default_data_slots = 1;
+    cfg.slots.max_network_nodes = 10;
+    cfg.slots.default_data_slots = 1;
     service->Configure(cfg);
 
     Result result = service->SendRoutingTableUpdate();
@@ -1306,7 +1307,7 @@ TEST_F(ComprehensiveSlotAllocationTest, ConfigureWithValidParamsSucceeds) {
     NetworkConfig valid_config;
     valid_config.node_address = 0xABCD;
     valid_config.max_hops = 4;
-    valid_config.max_network_nodes = 8;
+    valid_config.slots.max_network_nodes = 8;
 
     Result result = network_service_->Configure(valid_config);
     EXPECT_TRUE(result.IsSuccess());
@@ -1457,9 +1458,9 @@ TEST_F(ComprehensiveSlotAllocationTest, DataSlotBudgetIndependentOfNodeCap) {
     // admitted regardless of how many nodes the node cap alone would permit.
     NetworkConfig cfg;
     cfg.node_address = test_node_address_;
-    cfg.max_network_nodes = 50;  // node cap is not the limiter here
-    cfg.max_data_slots = 6;      // budget allows 3 nodes * 2 slots
-    cfg.default_data_slots = 2;
+    cfg.slots.max_network_nodes = 50;  // node cap is not the limiter here
+    cfg.slots.max_data_slots = 6;      // budget allows 3 nodes * 2 slots
+    cfg.slots.default_data_slots = 2;
     ASSERT_TRUE(network_service_->Configure(cfg).IsSuccess());
 
     network_service_->SetState(ProtocolState::NETWORK_MANAGER);
@@ -1504,11 +1505,10 @@ TEST_F(ComprehensiveSlotAllocationTest,
 
 TEST_F(ComprehensiveSlotAllocationTest,
        ProcessReceivedMessageUnknownTypeReturnsError) {
-    // Use DATA_MSG category raw byte as unknown type via direct BaseMessage
+    // 0x23 is a reserved type that the NetworkService switch does not handle
     uint8_t dummy_payload[1] = {0xFF};
     auto msg_opt = BaseMessage::Create(
-        test_node_address_, 0x2000,
-        MessageType::PING,  // PING is not handled in NetworkService switch
+        test_node_address_, 0x2000, static_cast<MessageType>(0x23),
         std::span<const uint8_t>(dummy_payload, 1));
     ASSERT_TRUE(msg_opt.has_value());
 
@@ -1669,8 +1669,8 @@ TEST_F(ComprehensiveSlotAllocationTest,
 
     NetworkConfig cfg;
     cfg.node_address = test_node_address_;
-    cfg.max_network_nodes = 10;
-    cfg.default_data_slots = 1;
+    cfg.slots.max_network_nodes = 10;
+    cfg.slots.default_data_slots = 1;
     service->Configure(cfg);
 
     Result result = service->NotifySuperframeOfNetworkChanges();
@@ -1896,6 +1896,252 @@ TEST_F(ComprehensiveSlotAllocationTest, FollowerClampsBadBeaconNodeCount) {
         CountSlotsOfType(SlotAllocation::SlotType::CONTROL_RX);
     EXPECT_LE(control_slots, 10u)
         << "Follower control slots must stay bounded by max_network_nodes";
+}
+
+// =============================================================================
+// Routing log lines: RT_TX, RT_RX, RT_TABLE and NM_COUNTS
+// =============================================================================
+
+/**
+ * @brief Fixture with a network service whose routing log can be switched
+ */
+class RoutingLogServiceTest : public ::testing::Test {
+   protected:
+    static constexpr AddressType kLocal = 0x1000;
+    static constexpr AddressType kNeighbor = 0x1001;
+    static constexpr AddressType kRemote = 0x2000;
+
+    std::unique_ptr<protocols::lora_mesh::NetworkService> MakeService(
+        bool routing_log) {
+        auto service = std::make_unique<protocols::lora_mesh::NetworkService>(
+            kLocal, std::make_shared<MockMessageQueueService>(),
+            std::make_shared<MockSuperframeService>(), nullptr);
+        NetworkConfig cfg;
+        cfg.node_address = kLocal;
+        cfg.slots.max_network_nodes = 10;
+        cfg.slots.default_data_slots = 1;
+        cfg.routing_log = routing_log;
+        service->Configure(cfg);
+        return service;
+    }
+
+    /// A routing frame from kNeighbor that offers kRemote and this node.
+    static BaseMessage FrameFromNeighbor(AddressType network_manager = 0) {
+        RoutingTableEntry remote(kRemote, 1, 180, 1, 0x01, 4);
+        remote.next_hop = kRemote;
+        RoutingTableEntry self(kLocal, 1, 250, 1);
+        self.next_hop = kLocal;
+        self.reception_quality = 240;
+        auto message = RoutingTableMessage::Create(
+            0xFFFF, kNeighbor, network_manager, 7, {remote, self}, 0x02, 3, 5);
+        return message->ToBaseMessage();
+    }
+};
+
+TEST_F(RoutingLogServiceTest, ReceivedFrameAtInfoListsNotableEntries) {
+    auto service = MakeService(true);
+    LogCapture log;
+
+    ASSERT_TRUE(service->ProcessRoutingTableMessage(FrameFromNeighbor(), 5000));
+
+    // The added route is listed, the entry that is this node is not
+    EXPECT_EQ(
+        log.StartingWith("RT_RX"),
+        std::vector<std::string>{
+            "RT_RX n=2 p=1/1 nr=0 from=1001 nm=0000 v=7 ci=5 caps=02 ds=3 "
+            "rq=240 res=ok e=2000:1:2000:180:0:4:01:A:0"});
+    EXPECT_EQ(log.Count("Received routing table update"), 0u);
+
+    // A frame that only refreshes routes still has its line
+    log.Clear();
+    ASSERT_TRUE(service->ProcessRoutingTableMessage(FrameFromNeighbor(), 6000));
+    EXPECT_EQ(
+        log.StartingWith("RT_RX"),
+        std::vector<std::string>{
+            "RT_RX n=2 p=1/1 nr=0 from=1001 nm=0000 v=7 ci=5 caps=02 ds=3 "
+            "rq=240 res=ok e=-"});
+}
+
+TEST_F(RoutingLogServiceTest, ReceivedFrameAtDebugListsEveryEntry) {
+    auto service = MakeService(true);
+    LogCapture log(LogLevel::kDebug);
+
+    ASSERT_TRUE(service->ProcessRoutingTableMessage(FrameFromNeighbor(), 5000));
+
+    EXPECT_EQ(
+        log.StartingWith("RT_RX"),
+        std::vector<std::string>{
+            "RT_RX n=2 p=1/1 nr=0 from=1001 nm=0000 v=7 ci=5 caps=02 ds=3 "
+            "rq=240 res=ok "
+            "e=2000:1:2000:180:0:4:01:A:0,1000:1:1000:250:240:-:00:S:0"});
+
+    log.Clear();
+    ASSERT_TRUE(service->ProcessRoutingTableMessage(FrameFromNeighbor(), 6000));
+    const auto lines = log.StartingWith("RT_RX");
+    ASSERT_EQ(lines.size(), 1u);
+    EXPECT_NE(lines[0].find("e=2000:1:2000:180:0:4:01:F:0,"), std::string::npos)
+        << lines[0];
+}
+
+TEST_F(RoutingLogServiceTest, FrameOfAnotherNetworkIsLoggedAsForeign) {
+    auto service = MakeService(true);
+    service->SetState(ProtocolState::NORMAL_OPERATION);
+    service->SetNetworkManager(0x3000);
+    LogCapture log(LogLevel::kDebug);
+
+    ASSERT_TRUE(
+        service->ProcessRoutingTableMessage(FrameFromNeighbor(0x4000), 5000));
+
+    EXPECT_EQ(
+        log.StartingWith("RT_RX"),
+        std::vector<std::string>{
+            "RT_RX n=2 p=1/1 nr=0 from=1001 nm=4000 v=7 ci=5 caps=02 ds=3 "
+            "rq=240 res=foreign "
+            "e=2000:1:2000:180:0:4:01:-:0,1000:1:1000:250:240:-:00:-:0"});
+    EXPECT_FALSE(service->GetRoutingTable()->IsNodePresent(kRemote));
+
+    // At INFO the line keeps the frame fields and lists no entry
+    LOG.SetLogLevel(LogLevel::kInfo);
+    log.Clear();
+    ASSERT_TRUE(
+        service->ProcessRoutingTableMessage(FrameFromNeighbor(0x4000), 6000));
+    EXPECT_EQ(
+        log.StartingWith("RT_RX"),
+        std::vector<std::string>{
+            "RT_RX n=2 p=1/1 nr=0 from=1001 nm=4000 v=7 ci=5 caps=02 ds=3 "
+            "rq=240 res=foreign e=-"});
+}
+
+TEST_F(RoutingLogServiceTest, SentFrameIsLoggedAfterTheRadioTookIt) {
+    auto service = MakeService(true);
+    service->SetMyControlSlotIndex(2);
+    service->ProcessRoutingTableMessage(FrameFromNeighbor(), 5000);
+    LogCapture log;
+
+    auto frame = service->CreateRoutingTableMessage(0xFFFF);
+    ASSERT_NE(frame, nullptr);
+
+    // Building the frame and running its pre-send hook write nothing
+    service->WriteDeferredRoutingLog(true);
+    EXPECT_EQ(log.Count("RT_TX"), 0u);
+    frame->ToBaseMessage().InvokePreSendCallback();
+    EXPECT_EQ(log.Count("RT_TX"), 0u);
+
+    service->WriteDeferredRoutingLog(true);
+
+    // The 100 ms slot of the mock leaves room for one entry in the frame
+    EXPECT_EQ(log.StartingWith("RT_TX"),
+              std::vector<std::string>{
+                  "RT_TX n=1 p=1/1 nr=0 to=FFFF nm=0000 v=1 ci=2 caps=00 ds=0 "
+                  "e=1001:1:1001:64:0:5:02:7"});
+
+    // The line is written once
+    service->WriteDeferredRoutingLog(true);
+    EXPECT_EQ(log.Count("RT_TX"), 1u);
+}
+
+TEST_F(RoutingLogServiceTest, FrameTheRadioRefusedHasNoSentLine) {
+    auto service = MakeService(true);
+    LogCapture log;
+
+    auto frame = service->CreateRoutingTableMessage(0xFFFF);
+    ASSERT_NE(frame, nullptr);
+    frame->ToBaseMessage().InvokePreSendCallback();
+    service->WriteDeferredRoutingLog(false);
+    service->WriteDeferredRoutingLog(true);
+
+    EXPECT_EQ(log.Count("RT_TX"), 0u);
+}
+
+TEST_F(RoutingLogServiceTest, OnlyTheFrameBuiltLastIsLogged) {
+    auto service = MakeService(true);
+    LogCapture log;
+
+    auto older = service->CreateRoutingTableMessage(0xFFFF);
+    auto newer = service->CreateRoutingTableMessage(0xFFFF);
+    ASSERT_NE(older, nullptr);
+    ASSERT_NE(newer, nullptr);
+
+    older->ToBaseMessage().InvokePreSendCallback();
+    service->WriteDeferredRoutingLog(true);
+    EXPECT_EQ(log.Count("RT_TX"), 0u);
+
+    newer->ToBaseMessage().InvokePreSendCallback();
+    service->WriteDeferredRoutingLog(true);
+    EXPECT_EQ(log.Count("RT_TX"), 1u);
+}
+
+TEST_F(RoutingLogServiceTest, TableIsDumpedWithTheDeferredLines) {
+    auto service = MakeService(true);
+    LogCapture log;
+
+    service->WriteDeferredRoutingLog(true);
+    EXPECT_EQ(log.Count("RT_TABLE n=0 p=1/1 why=change e=-"), 1u);
+
+    service->ProcessRoutingTableMessage(FrameFromNeighbor(), 5000);
+    // Receiving does not dump the table, the next transmission does
+    EXPECT_EQ(log.Count("RT_TABLE"), 1u);
+    service->WriteDeferredRoutingLog(true);
+    EXPECT_EQ(log.Count("RT_TABLE n=2 p=1/1 why=change e=1001:1:1001:A:"), 1u);
+
+    service->WriteDeferredRoutingLog(true);
+    EXPECT_EQ(log.Count("RT_TABLE"), 2u);
+}
+
+TEST_F(RoutingLogServiceTest, ManagerCountsAreLoggedWhenTheyChange) {
+    auto service = MakeService(true);
+    service->SetState(ProtocolState::NETWORK_MANAGER);
+    service->SetNetworkManager(kLocal);
+    service->SetNumberOfSlotsPerSuperframe(20);
+    LogCapture log;
+
+    ASSERT_TRUE(service->SendSyncBeacon());
+    // Queuing the beacon writes nothing
+    EXPECT_EQ(log.Count("NM_COUNTS"), 0u);
+    service->WriteDeferredRoutingLog(true);
+
+    auto lines = log.StartingWith("NM_COUNTS");
+    ASSERT_EQ(lines.size(), 1u);
+    EXPECT_EQ(lines[0].rfind("NM_COUNTS slots=->", 0), 0u) << lines[0];
+    EXPECT_NE(lines[0].find(" slot_ms=->100 why=first"), std::string::npos)
+        << lines[0];
+
+    // The same counts again are not logged
+    ASSERT_TRUE(service->SendSyncBeacon());
+    service->WriteDeferredRoutingLog(true);
+    EXPECT_EQ(log.Count("NM_COUNTS"), 1u);
+}
+
+TEST_F(RoutingLogServiceTest, SwitchOffWritesNoRoutingLine) {
+    auto service = MakeService(false);
+    service->SetState(ProtocolState::NETWORK_MANAGER);
+    service->SetNetworkManager(kLocal);
+    LogCapture log(LogLevel::kDebug);
+
+    service->ProcessRoutingTableMessage(FrameFromNeighbor(kLocal), 5000);
+    auto frame = service->CreateRoutingTableMessage(0xFFFF);
+    ASSERT_NE(frame, nullptr);
+    frame->ToBaseMessage().InvokePreSendCallback();
+    service->SendSyncBeacon();
+    service->WriteDeferredRoutingLog(true);
+
+    EXPECT_EQ(log.Count("RT_"), 0u);
+    EXPECT_EQ(log.Count("NM_COUNTS"), 0u);
+    // The other lines of the same paths are still there
+    EXPECT_GE(log.Count("Received routing table update"), 1u);
+}
+
+TEST_F(RoutingLogServiceTest, LevelAboveInfoWritesNoRoutingLine) {
+    auto service = MakeService(true);
+    LogCapture log(LogLevel::kWarning);
+
+    service->ProcessRoutingTableMessage(FrameFromNeighbor(), 5000);
+    auto frame = service->CreateRoutingTableMessage(0xFFFF);
+    ASSERT_NE(frame, nullptr);
+    frame->ToBaseMessage().InvokePreSendCallback();
+    service->WriteDeferredRoutingLog(true);
+
+    EXPECT_EQ(log.Count("RT_"), 0u);
 }
 
 }  // namespace test

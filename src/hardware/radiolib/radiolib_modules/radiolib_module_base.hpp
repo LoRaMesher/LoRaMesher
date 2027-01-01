@@ -6,7 +6,6 @@
 #ifdef LORAMESHER_BUILD_ARDUINO
 
 #include <memory>
-#include <stdexcept>
 #include <string>
 
 #include "RadioLib.h"
@@ -110,7 +109,7 @@ class RadioLibModuleBase : public IRadio {
             return Result::Error(LoraMesherErrorCode::kNotInitialized);
         }
 
-        int status = radio_module_->startReceive();
+        int status = ModemStartReceive();
         if (status == RADIOLIB_ERR_NONE) {
             return Result::Success();
         }
@@ -245,6 +244,57 @@ class RadioLibModuleBase : public IRadio {
         return Result::Success();
     }
 
+    /// The end of a frame is reported on the interrupt line of the module
+    /// (DIO0 on SX127x, DIO1 on SX126x), the line that reports a received
+    /// frame
+    bool SupportsStartSend() override { return irq_pin_ >= 0; }
+
+    Result StartSend(const uint8_t* data, size_t len) override {
+        if (!initialized_) {
+            return Result::Error(LoraMesherErrorCode::kNotInitialized);
+        }
+
+        int status = radio_module_->startTransmit(data, len);
+        if (status == RADIOLIB_ERR_NONE) {
+            return Result::Success();
+        }
+        return RadioLibCodeErrors::ConvertStatus(status);
+    }
+
+    bool IsSendDone() override {
+        // A radio that cannot report the flag counts as done
+        return !initialized_ ||
+               radio_module_->checkIrq(RADIOLIB_IRQ_TX_DONE) != 0;
+    }
+
+    Result FinishSend() override {
+        if (!initialized_) {
+            return Result::Error(LoraMesherErrorCode::kNotInitialized);
+        }
+
+        int status = radio_module_->finishTransmit();
+        if (status == RADIOLIB_ERR_NONE) {
+            return Result::Success();
+        }
+        return RadioLibCodeErrors::ConvertStatus(status);
+    }
+
+    Result setActionSent(void (*callback)(void)) override {
+        if (!initialized_) {
+            return Result::Error(LoraMesherErrorCode::kNotInitialized);
+        }
+        radio_module_->setPacketSentAction(callback);
+        return Result::Success();
+    }
+
+    Result ClearActionSent() override {
+        if (!initialized_) {
+            return Result::Error(LoraMesherErrorCode::kNotInitialized);
+        }
+        radio_module_->clearPacketSentAction();
+        return Result::Success();
+    }
+
     float getRSSI() override {
         return initialized_ ? radio_module_->getRSSI() : 0.0f;
     }
@@ -304,45 +354,77 @@ class RadioLibModuleBase : public IRadio {
         return RadioLibCodeErrors::ConvertStatus(status);
     }
 
-    // Operations not supported by the low-level RadioLib modules.
+    // Operations not supported by the low-level RadioLib modules. Each one
+    // writes an error line. A Result operation returns kNotImplemented, a
+    // getter returns zero, false or RadioState::kError.
 
     Result Configure(const RadioConfig& config) override {
         (void)config;
-        throw Unsupported("Configure");
+        return Unsupported("Configure");
     }
 
     Result setActionReceive(
-        std::function<void(std::unique_ptr<RadioEvent>)> callback) override {
+        std::function<void(RadioEventPtr)> callback) override {
         (void)callback;
-        throw Unsupported("setActionReceive");
+        return Unsupported("setActionReceive");
     }
 
     float getLastPacketRSSI() override {
-        throw Unsupported("getLastPacketRSSI");
+        (void)Unsupported("getLastPacketRSSI");
+        return 0.0F;
     }
 
-    float getLastPacketSNR() override { throw Unsupported("getLastPacketSNR"); }
+    float getLastPacketSNR() override {
+        (void)Unsupported("getLastPacketSNR");
+        return 0.0F;
+    }
 
-    bool IsTransmitting() override { throw Unsupported("IsTransmitting"); }
+    bool IsTransmitting() override {
+        (void)Unsupported("IsTransmitting");
+        return false;
+    }
 
-    float getFrequency() override { throw Unsupported("getFrequency"); }
+    float getFrequency() override {
+        (void)Unsupported("getFrequency");
+        return 0.0F;
+    }
 
     uint8_t getSpreadingFactor() override {
-        throw Unsupported("getSpreadingFactor");
+        (void)Unsupported("getSpreadingFactor");
+        return 0;
     }
 
-    float getBandwidth() override { throw Unsupported("getBandwidth"); }
+    float getBandwidth() override {
+        (void)Unsupported("getBandwidth");
+        return 0.0F;
+    }
 
-    uint8_t getCodingRate() override { throw Unsupported("getCodingRate"); }
+    uint8_t getCodingRate() override {
+        (void)Unsupported("getCodingRate");
+        return 0;
+    }
 
-    uint8_t getPower() override { throw Unsupported("getPower"); }
+    uint8_t getPower() override {
+        (void)Unsupported("getPower");
+        return 0;
+    }
 
     Result setState(RadioState state) override {
         (void)state;
-        throw Unsupported("setState");
+        return Unsupported("setState");
     }
 
-    RadioState getState() override { throw Unsupported("getState"); }
+    RadioState getState() override {
+        (void)Unsupported("getState");
+        return RadioState::kError;
+    }
+
+    ReceiveActivity getReceiveActivity() override {
+        if (!initialized_) {
+            return ReceiveActivity::kUnsupported;
+        }
+        return ModemReceiveActivity();
+    }
 
    protected:
     /// Family-specific RadioLib modem initialization (signatures differ).
@@ -353,6 +435,16 @@ class RadioLibModuleBase : public IRadio {
 
     /// Family-specific OCP current-limit configuration (float vs. uint8_t).
     virtual int16_t ApplyCurrentLimit(float current_limit_ma) = 0;
+
+    /// Family-specific start of continuous receive.
+    virtual int16_t ModemStartReceive() {
+        return radio_module_->startReceive();
+    }
+
+    /// Family-specific report of an arriving frame.
+    virtual ReceiveActivity ModemReceiveActivity() {
+        return ReceiveActivity::kUnsupported;
+    }
 
     const int8_t cs_pin_;
     const int8_t irq_pin_;
@@ -387,9 +479,11 @@ class RadioLibModuleBase : public IRadio {
         return Result::Success();
     }
 
-    std::runtime_error Unsupported(const char* operation) const {
-        return std::runtime_error(std::string(operation) +
-                                  " not supported in " + module_name_);
+    /// Writes an error line for an operation this module does not offer and
+    /// returns the matching error.
+    Result Unsupported(const char* operation) const {
+        LOG_ERROR("%s not supported in %s", operation, module_name_);
+        return Result::Error(LoraMesherErrorCode::kNotImplemented);
     }
 
     const RadioType radio_type_;
@@ -430,6 +524,27 @@ class RadioLibSx126xModule : public RadioLibModuleBase<RadioLibType> {
     int16_t ApplyCurrentLimit(float current_limit_ma) override {
         return this->radio_module_->setCurrentLimit(current_limit_ma);
     }
+
+    // Continuous receive with the preamble flag raised in the status
+    // register. The flag is not routed to the interrupt pin.
+    int16_t ModemStartReceive() override {
+        return this->radio_module_->startReceive(
+            RADIOLIB_SX126X_RX_TIMEOUT_INF,
+            RADIOLIB_IRQ_RX_DEFAULT_FLAGS |
+                (1UL << RADIOLIB_IRQ_PREAMBLE_DETECTED),
+            RADIOLIB_IRQ_RX_DEFAULT_MASK, 0);
+    }
+
+    // The flags are cleared by every start of receive, so they tell of a
+    // frame that began after the last one was read, and stay set while a
+    // complete frame waits to be read.
+    ReceiveActivity ModemReceiveActivity() override {
+        const uint32_t flags = this->radio_module_->getIrqFlags();
+        const uint32_t frame_flags = RADIOLIB_SX126X_IRQ_PREAMBLE_DETECTED |
+                                     RADIOLIB_SX126X_IRQ_HEADER_VALID;
+        return (flags & frame_flags) != 0 ? ReceiveActivity::kFrame
+                                          : ReceiveActivity::kIdle;
+    }
 };
 
 /**
@@ -463,6 +578,21 @@ class RadioLibSx127xModule : public RadioLibModuleBase<RadioLibType> {
     int16_t ApplyCurrentLimit(float current_limit_ma) override {
         return this->radio_module_->setCurrentLimit(
             static_cast<uint8_t>(current_limit_ma));
+    }
+
+    // Modem status bits: signal detected (0), signal synchronised (1) and
+    // header info valid (3). Interrupt flags: a valid header, and a frame
+    // that is complete and not read yet.
+    ReceiveActivity ModemReceiveActivity() override {
+        constexpr uint8_t kFrameBits = 0x0B;
+        constexpr uint16_t kFrameFlags =
+            RADIOLIB_SX127X_CLEAR_IRQ_FLAG_RX_DONE |
+            RADIOLIB_SX127X_CLEAR_IRQ_FLAG_VALID_HEADER;
+        if ((this->radio_module_->getModemStatus() & kFrameBits) != 0 ||
+            (this->radio_module_->getIRQFlags() & kFrameFlags) != 0) {
+            return ReceiveActivity::kFrame;
+        }
+        return ReceiveActivity::kIdle;
     }
 };
 

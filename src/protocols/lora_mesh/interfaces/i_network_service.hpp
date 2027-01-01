@@ -8,10 +8,12 @@
 #include <functional>
 #include <vector>
 #include "types/configurations/protocol_configuration.hpp"
+#include "types/configurations/slot_config.hpp"
 #include "types/error_codes/result.hpp"
 #include "types/messages/base_message.hpp"
 #include "types/protocols/lora_mesh/network_node_route.hpp"
 #include "types/protocols/lora_mesh/protocol_state.hpp"
+#include "types/protocols/lora_mesh/subslot_config.hpp"
 
 namespace loramesher {
 namespace protocols {
@@ -52,21 +54,14 @@ class INetworkService {
         AddressType node_address = 0;  ///< Local node address
         uint32_t hello_interval_ms =
             60000;  ///< Interval between hello messages
-        uint32_t route_timeout_ms = 180000;   ///< Route expiration timeout
-        uint32_t node_timeout_ms = 300000;    ///< Node expiration timeout
-        uint8_t max_hops = 5;                 ///< Maximum hops for routing
-        uint8_t max_packet_size = 255;        ///< Maximum packet size
-        uint8_t max_network_nodes = 50;       ///< Maximum network nodes
-        uint8_t max_data_slots = 100;         ///< Ceiling on total data slots
-        uint8_t default_data_slots = 2;       ///< Data slots per node
+        uint32_t route_timeout_ms = 180000;  ///< Route expiration timeout
+        uint32_t node_timeout_ms = 300000;   ///< Node expiration timeout
+        uint8_t max_hops = 5;                ///< Maximum hops for routing
+        uint8_t max_packet_size = 255;       ///< Maximum packet size
+        SlotConfig slots;  ///< Layout parameters of the superframe
         uint8_t default_control_slots = 1;    ///< Default control slots
         uint8_t default_discovery_slots = 1;  ///< Default discovery slots
-        uint32_t guard_time_ms = 50;      ///< TX guard time for RX readiness
-        float target_duty_cycle = 0.01f;  ///< Target TX duty cycle (default 1%)
-        float min_sleep_fraction =
-            0.30f;  ///< Minimum sleep fraction (0.0–1.0, default 30%)
-        uint8_t churn_margin_slots =
-            2;  ///< Absolute extra slots reserved by NM to absorb routing churn
+        uint32_t guard_time_ms = 50;  ///< TX guard time for RX readiness
         float link_quality_ewma_alpha =
             0.30f;  ///< EWMA smoothing factor for link quality
         uint8_t consecutive_missed_for_inactivation =
@@ -90,6 +85,26 @@ class INetworkService {
 
         /// When true, RTENTRY log lines include capability/data-slot fields.
         bool log_routing_capabilities = false;
+
+        /// Bytes the authenticated mode adds to every frame on air: 0 with
+        /// the mode off, 4 with it on. max_packet_size counts them.
+        uint8_t frame_overhead = 0;
+
+        /// Subslot layout of the sync beacon slots
+        types::protocols::lora_mesh::SubslotConfig sync_subslots;
+
+        /// Error bound of the sleep clock before and after its calibration,
+        /// parts per million. The authenticated mode counts it as honest
+        /// drift of a node that sleeps.
+        uint32_t sleep_clock_ppm = 10000;
+        uint32_t sleep_clock_calibrated_ppm = 3000;
+
+        /// When true, the node writes the RT_TX, RT_RX, RT_TABLE and
+        /// NM_COUNTS log lines (INFO).
+        bool routing_log = true;
+
+        /// Longest time between two RT_TABLE dumps, 0 for changes only.
+        uint32_t routing_log_table_interval_ms = 300000;
     };
 
     // Node management methods
@@ -326,7 +341,7 @@ class INetworkService {
     /**
      * @brief Set the number of slots per superframe
      */
-    virtual void SetNumberOfSlotsPerSuperframe(uint8_t slots) = 0;
+    virtual void SetNumberOfSlotsPerSuperframe(SlotCount slots) = 0;
 
     /**
      * @brief Set the max number of hops of the actual network
@@ -373,8 +388,8 @@ class INetworkService {
      *  - Promotion to NETWORK_MANAGER while in DISCOVERY / FAULT_RECOVERY /
      *    NM_ELECTION / INITIALIZING: call CreateNetwork().
      *  - Promotion to NETWORK_MANAGER while in NORMAL_OPERATION: broadcast
-     *    NM_CLAIM with updated priority so the incumbent yields via the
-     *    standard merge path.
+     *    NM_CLAIM with updated priority so the incumbent yields to the
+     *    claim.
      *  - Demotion from NETWORK_MANAGER: surrender and enter DISCOVERY,
      *    reusing surrendered_in_election_; the rest of the network runs an
      *    election to pick a new NM.

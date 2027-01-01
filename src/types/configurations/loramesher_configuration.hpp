@@ -3,6 +3,7 @@
 
 #include <cstdint>
 
+#include "duty_cycle_config.hpp"
 #include "pin_configuration.hpp"
 #include "protocol_configuration.hpp"
 #include "radio_configuration.hpp"
@@ -64,6 +65,10 @@ class Config {
 
     /**
      * @brief Sets the pin configuration
+     *
+     * Like every setter of this class it stores the value as given. IsValid(),
+     * Validate() and Check() report a value that is out of range.
+     *
      * @param config New pin configuration to apply
      */
     void setPinConfig(const PinConfig& config);
@@ -109,6 +114,22 @@ class Config {
     }
 
     /**
+     * @brief Gets the window and limit of the duty cycle ledger
+     * @return Reference to the current duty cycle settings
+     */
+    const DutyCycleConfig& getDutyCycleConfig() const {
+        return dutyCycleConfig_;
+    }
+
+    /**
+     * @brief Sets the window and limit of the duty cycle ledger
+     * @param config New duty cycle settings
+     */
+    void setDutyCycleConfig(const DutyCycleConfig& config) {
+        dutyCycleConfig_ = config;
+    }
+
+    /**
      * @brief Creates a configuration with default values
      * @return Default configuration object
      */
@@ -126,10 +147,17 @@ class Config {
      */
     std::string Validate() const;
 
+    /**
+     * @brief Validates the configuration and returns the outcome as a Result
+     * @return Result Success, or kInvalidParameter with the text of Validate()
+     */
+    [[nodiscard]] Result Check() const;
+
    private:
-    PinConfig pinConfig_;            ///< Pin configuration settings
-    RadioConfig radioConfig_;        ///< Radio hardware configuration
-    ProtocolConfig protocolConfig_;  ///< Protocol-specific settings
+    PinConfig pinConfig_;              ///< Pin configuration settings
+    RadioConfig radioConfig_;          ///< Radio hardware configuration
+    ProtocolConfig protocolConfig_;    ///< Protocol-specific settings
+    DutyCycleConfig dutyCycleConfig_;  ///< Duty cycle ledger settings
 
     uint32_t sleepDuration_;  ///< Sleep duration in milliseconds
     bool enableDeepSleep_;    ///< Flag controlling deep sleep functionality

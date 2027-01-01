@@ -29,6 +29,8 @@ Result SlotScheduler::UpdateSlotTableIfDirty(const Context& ctx, bool force) {
 void SlotScheduler::Reset() {
     std::lock_guard<std::mutex> lock(mutex_);
     slot_count_ = 0;
+    sleep_band_slot_count_ = 0;
+    ++silent_generation_;
 }
 
 storage::SlotSchedule SlotScheduler::GetSchedule() const {
@@ -53,6 +55,9 @@ bool SlotScheduler::RestoreSchedule(const storage::SlotSchedule& schedule) {
     allocated_control_slots_ = schedule.control_slots;
     allocated_discovery_slots_ = schedule.discovery_slots;
     slot_table_dirty_ = schedule.rebuild_pending;
+    // A saved schedule does not say where its sleep band lies
+    sleep_band_slot_count_ = 0;
+    ++silent_generation_;
     return true;
 }
 
@@ -69,6 +74,86 @@ void SlotScheduler::ForEachSlot(
     }
 }
 
+SlotScheduler::SlotLookup SlotScheduler::LookUpSlot(uint16_t slot) const {
+    std::lock_guard<std::mutex> lock(mutex_);
+    SlotLookup lookup;
+    if (slot >= slot_count_) {
+        return lookup;
+    }
+    lookup.type = slot_table_[slot].type;
+    if (slot_table_[slot].IsDiscoverySlot()) {
+        const auto discovery_slots_before =
+            std::count_if(slot_table_.begin(), slot_table_.begin() + slot,
+                          [](const SlotAllocation& allocation) {
+                              return allocation.IsDiscoverySlot();
+                          });
+        lookup.discovery_index = static_cast<uint8_t>(discovery_slots_before);
+    }
+    return lookup;
+}
+
+std::optional<SlotScheduler::SilentRun> SlotScheduler::FindSilentRun(
+    uint16_t from_slot, uint16_t total_slots, uint16_t min_slot_count,
+    bool sleep_band_only) const {
+    if (total_slots == 0) {
+        return std::nullopt;
+    }
+    std::lock_guard<std::mutex> lock(mutex_);
+    // Slot number of the slot @p offset slots after from_slot
+    auto SlotAt = [&](uint32_t offset) {
+        return static_cast<uint16_t>((from_slot + offset) % total_slots);
+    };
+    auto Counts = [&](uint16_t slot) {
+        return IsSleepSlotLocked(slot) &&
+               (!sleep_band_only || IsInSleepBandLocked(slot));
+    };
+
+    uint32_t offset = 0;
+    while (offset < total_slots) {
+        if (!Counts(SlotAt(offset))) {
+            ++offset;
+            continue;
+        }
+        SilentRun run;
+        run.first_slot = SlotAt(offset);
+        run.slots_ahead = static_cast<uint16_t>(offset);
+        run.in_sleep_band = true;
+        uint32_t length = 0;
+        while (length < total_slots && Counts(SlotAt(offset + length))) {
+            run.in_sleep_band = run.in_sleep_band &&
+                                IsInSleepBandLocked(SlotAt(offset + length));
+            ++length;
+        }
+        if (length >= min_slot_count) {
+            run.slot_count = static_cast<uint16_t>(length);
+            if (offset == 0) {
+                uint32_t elapsed = 0;
+                while (elapsed + length < total_slots &&
+                       Counts(SlotAt(total_slots - 1 - elapsed))) {
+                    ++elapsed;
+                }
+                run.slots_elapsed = static_cast<uint16_t>(elapsed);
+            }
+            run.generation = silent_generation_;
+            return run;
+        }
+        offset += length;
+    }
+    return std::nullopt;
+}
+
+uint32_t SlotScheduler::GetSilentGeneration() const {
+    std::lock_guard<std::mutex> lock(mutex_);
+    return silent_generation_;
+}
+
+bool SlotScheduler::SetSlotTypeLocked(SlotAllocation& slot,
+                                      SlotAllocation::SlotType type) {
+    const bool was_sleep = slot.type == SlotAllocation::SlotType::SLEEP;
+    slot.type = type;
+    return was_sleep != (type == SlotAllocation::SlotType::SLEEP);
+}
+
 uint16_t SlotScheduler::GetSlotCount() const {
     std::lock_guard<std::mutex> lock(mutex_);
     return slot_count_;
@@ -79,134 +164,70 @@ uint8_t SlotScheduler::GetAllocatedControlSlots() const {
     return allocated_control_slots_;
 }
 
-SlotScheduler::SlotPlan SlotScheduler::ComputeBandSizes(
+uint8_t SlotScheduler::ComputeControlSlots(
+    const Context& ctx, const std::vector<NetworkNodeRoute>& nodes) {
+    const uint8_t max_nodes = ctx.slots.max_network_nodes;
+    if (ctx.network_manager != ctx.node_address) {
+        // The sync beacon carries the authoritative node count
+        return std::min<uint8_t>(ctx.beacon_node_count, max_nodes);
+    }
+
+    // The manager counts the indices it assigned. An index outside the
+    // configured range is ignored.
+    uint8_t max_index =
+        (ctx.my_control_slot_index != 0xFF) ? ctx.my_control_slot_index : 0;
+    if (ctx.reserved_control_slot_max < max_nodes) {
+        max_index = std::max(max_index, ctx.reserved_control_slot_max);
+    }
+    for (const auto& node : nodes) {
+        if (node.control_slot_index != 0xFF &&
+            node.control_slot_index < max_nodes &&
+            node.control_slot_index > max_index) {
+            max_index = node.control_slot_index;
+        }
+    }
+    return static_cast<uint8_t>(
+        std::min<uint16_t>(static_cast<uint16_t>(max_index) + 1,
+                           static_cast<uint16_t>(max_nodes)));
+}
+
+SlotPlan SlotScheduler::ComputeBandSizes(
     const Context& ctx, const std::vector<NetworkNodeRoute>& nodes) const {
-    SlotPlan plan;
-
-    // Use max_hops from received sync beacons
-    const uint16_t max_hops_count = ctx.current_network_depth;
-
-    if (ctx.network_manager == ctx.node_address) {
-        // NM: compute from actual assignments. Ignore any out-of-range index
-        // (a corrupted/garbage value would otherwise inflate the control band
-        // and overflow the superframe arithmetic).
-        uint8_t max_index =
-            (ctx.my_control_slot_index != 0xFF) ? ctx.my_control_slot_index : 0;
-        if (ctx.reserved_control_slot_max < ctx.max_network_nodes) {
-            max_index = std::max(max_index, ctx.reserved_control_slot_max);
-        }
-        for (const auto& node : nodes) {
-            if (node.control_slot_index != 0xFF &&
-                node.control_slot_index < ctx.max_network_nodes &&
-                node.control_slot_index > max_index) {
-                max_index = node.control_slot_index;
-            }
-        }
-        plan.control_slots = static_cast<uint8_t>(
-            std::min<uint16_t>(static_cast<uint16_t>(max_index) + 1,
-                               static_cast<uint16_t>(ctx.max_network_nodes)));
-    } else {
-        // Non-NM: use authoritative node_count from sync beacon, clamped to the
-        // configured maximum so a corrupt beacon can't inflate the control band.
-        plan.control_slots =
-            std::min<uint8_t>(ctx.beacon_node_count, ctx.max_network_nodes);
-    }
-
-    // Every control index owns default_data_slots consecutive data slots, so
-    // the data band size depends only on network-wide agreed values.
-    plan.total_data_slots = static_cast<uint8_t>(std::min<uint16_t>(
-        static_cast<uint16_t>(plan.control_slots) * ctx.default_data_slots,
-        ctx.max_data_slots));
-
-    // Add discovery slots, (max hops + 1) * 2 to get a full round trip message to the request
-    plan.discovery_slots = static_cast<uint16_t>((max_hops_count + 1) * 2);
-
-    // Add sync beacon slots 1 per hop layer
-    plan.sync_beacon_slots = static_cast<uint16_t>(max_hops_count + 1);
-
-    // Calculate active slots (non-sleep). Computed in a wider type so the sum
-    // cannot silently wrap uint8_t even if an input slipped past the clamps.
-    plan.total_active_slots =
-        static_cast<uint16_t>(plan.sync_beacon_slots + plan.control_slots +
-                              plan.discovery_slots + plan.total_data_slots);
-
-    plan.total_superframe_slots =
-        std::max<uint16_t>(ctx.number_of_slots_per_superframe, kMinSlots);
-
-    // TX time used for both NM duty cycle computation and logging
-    plan.tx_time_ms = 0;
-
+    SlotPlanInput input;
+    input.config = ctx.slots;
+    input.network_creator = ctx.network_creator;
+    input.control_slots = ComputeControlSlots(ctx, nodes);
+    input.network_depth = ctx.current_network_depth;
+    input.sync_slots_per_layer = ctx.sync_slots_per_layer;
+    input.announced_slots = ctx.number_of_slots_per_superframe;
+    input.slot_duration_ms = host_.get_slot_duration();
     if (ctx.network_creator) {
-        // Duty cycle applies only to TX time (not RX or sleep slots).
-        // NM is the worst case: it transmits sync beacon + routing table + data.
-
-        // Calculate total NM TX time using Time-on-Air for each packet
-        plan.tx_time_ms = host_.calculate_nm_tx_time(plan.control_slots,
-                                                     ctx.default_data_slots);
-
-        // Compute superframe size: total_tx_time / (slot_duration * duty_cycle)
-        uint32_t slot_duration_ms = host_.get_slot_duration();
-        if (slot_duration_ms == 0)
-            slot_duration_ms = 1000;
-
-        float required_superframe_ms =
-            static_cast<float>(plan.tx_time_ms) / ctx.target_duty_cycle;
-        uint8_t computed_slots = static_cast<uint8_t>(
-            std::min(std::ceil(required_superframe_ms / slot_duration_ms),
-                     static_cast<float>(255)));
-
-        uint16_t min_for_sleep = plan.total_active_slots;
-        if (ctx.min_sleep_fraction > 0.0f && ctx.min_sleep_fraction < 1.0f) {
-            min_for_sleep = static_cast<uint16_t>(
-                std::min(std::ceil(static_cast<float>(plan.total_active_slots) /
-                                   (1.0f - ctx.min_sleep_fraction)),
-                         255.0f));
-        }
-        uint16_t min_with_margin = std::min<uint16_t>(
-            plan.total_active_slots + ctx.churn_margin_slots, 255);
-        plan.total_superframe_slots =
-            std::max<uint16_t>({static_cast<uint16_t>(computed_slots),
-                                kMinSlots, min_for_sleep, min_with_margin});
+        // The manager is the worst case for the duty cycle: it sends the sync
+        // beacon, its routing table and its data
+        input.nm_tx_time_ms = host_.calculate_nm_tx_time(
+            input.control_slots, ctx.slots.default_data_slots);
     }
 
-    // Hard cap: the beacon advertises the superframe size in a uint8_t wire
-    // field, so the schedule must never exceed 255 slots. If the active band
-    // alone would not fit, refuse to build a corrupt schedule.
-    if (plan.total_active_slots > 255) {
-        LOG_WARNING(
-            "Active slot count %u exceeds wire limit; capping superframe",
-            plan.total_active_slots);
+    const SlotPlan plan = ComputeSlotPlanWithRenewals(
+        input, ctx.network_creator && host_.renewal_duty_share
+                   ? host_.renewal_duty_share(input.control_slots)
+                   : 0.0f);
+
+    if (plan.active_band_truncated) {
+        LOG_WARNING("Active slots %u do not fit in a superframe of %u slots",
+                    plan.total_active_slots, plan.slot_count);
     }
-    plan.total_superframe_slots =
-        std::min<uint16_t>(plan.total_superframe_slots, 255);
-
-    plan.sleep_slots =
-        (plan.total_superframe_slots > plan.total_active_slots)
-            ? plan.total_superframe_slots - plan.total_active_slots
-            : 0;
-    uint32_t slot_duration_ms_log = host_.get_slot_duration();
-    plan.actual_tx_duty_cycle =
-        (slot_duration_ms_log > 0 && plan.tx_time_ms > 0)
-            ? static_cast<float>(plan.tx_time_ms) /
-                  (plan.total_superframe_slots * slot_duration_ms_log)
-            : 0.0f;
-
     LOG_DEBUG("Total slots in the superframe %d (target TX duty cycle: %.2f%%)",
-              plan.total_superframe_slots, ctx.target_duty_cycle * 100.0f);
+              plan.total_superframe_slots,
+              ctx.slots.target_duty_cycle * 100.0f);
     LOG_DEBUG("Active slots %d: sync %d, control %d, discovery %d, data %d",
               plan.total_active_slots, plan.sync_beacon_slots,
               plan.control_slots, plan.discovery_slots, plan.total_data_slots);
     LOG_DEBUG("SLEEP slots %d | actual TX duty cycle: %.2f%%", plan.sleep_slots,
               plan.actual_tx_duty_cycle * 100.0f);
-
-    plan.slot_count = plan.total_superframe_slots;
-
-    // Never shrink below the NM-announced superframe size: an incomplete local
-    // routing table can compute fewer slots than the rest of the network uses.
-    if (plan.slot_count < ctx.number_of_slots_per_superframe) {
-        LOG_DEBUG("Clamping slot count from %d to NM-announced %d",
-                  plan.slot_count, ctx.number_of_slots_per_superframe);
-        plan.slot_count = ctx.number_of_slots_per_superframe;
+    if (plan.slot_count != plan.total_superframe_slots) {
+        LOG_DEBUG("Slot count %d follows the announced superframe, not %d",
+                  plan.slot_count, plan.total_superframe_slots);
     }
 
     return plan;
@@ -236,7 +257,10 @@ AddressType SlotScheduler::FindDataSlotOwner(
         }
         // Two neighbours can claim the same index while a freed index is
         // being reassigned; the most recently heard one is the current owner.
-        if (owner == 0 || node.last_seen > owner_last_seen) {
+        // Both were heard within the node timeout, so the signed tick
+        // difference orders them across a wrap of the counter.
+        if (owner == 0 ||
+            static_cast<int32_t>(node.last_seen - owner_last_seen) > 0) {
             owner = node.GetAddress();
             owner_last_seen = node.last_seen;
         }
@@ -249,26 +273,45 @@ void SlotScheduler::FillSlotTableLocked(
     const SlotPlan& plan, uint8_t our_hop_distance) {
     allocated_control_slots_ = plan.control_slots;
     allocated_discovery_slots_ = plan.discovery_slots;
+    // Slots the old table did not hold counted as SLEEP
+    const uint16_t previous_slot_count = slot_count_;
+    bool silent_slots_changed = previous_slot_count != plan.slot_count;
     slot_count_ = plan.slot_count;
 
     // Single slot_index advances through all allocation phases
     size_t slot_index = 0;
     auto AllocateSlot = [&](SlotAllocation::SlotType type,
                             AddressType addr = 0) {
+        const bool was_sleep =
+            slot_index >= previous_slot_count ||
+            slot_table_[slot_index].type == SlotAllocation::SlotType::SLEEP;
+        if (was_sleep != (type == SlotAllocation::SlotType::SLEEP)) {
+            silent_slots_changed = true;
+        }
         slot_table_[slot_index] = SlotAllocation(slot_index, type, addr);
         slot_index++;
     };
 
     // ── Phase 1: Sync beacon slots (hop-layered forwarding) ──────────────────
-    for (size_t hop_layer = 0;
-         hop_layer < plan.sync_beacon_slots && slot_index < slot_count_;
-         hop_layer++) {
+    const size_t slots_per_layer =
+        std::max<uint8_t>(ctx.sync_slots_per_layer, 1);
+    for (size_t sync_slot = 0;
+         sync_slot < plan.sync_beacon_slots && slot_index < slot_count_;
+         sync_slot++) {
+        // Slot 0 is layer 0, then every layer has slots_per_layer slots
+        const size_t hop_layer =
+            sync_slot == 0 ? 0 : 1 + (sync_slot - 1) / slots_per_layer;
         SlotAllocation::SlotType sync_type;
+        const bool is_manager = ctx.in_network_manager_state &&
+                                ctx.network_manager == ctx.node_address;
         if (hop_layer == 0) {
-            sync_type = (ctx.in_network_manager_state &&
-                         ctx.network_manager == ctx.node_address)
-                            ? SlotAllocation::SlotType::SYNC_BEACON_TX
-                            : SlotAllocation::SlotType::SYNC_BEACON_RX;
+            sync_type = is_manager ? SlotAllocation::SlotType::SYNC_BEACON_TX
+                                   : SlotAllocation::SlotType::SYNC_BEACON_RX;
+        } else if (is_manager) {
+            // The manager listens in the rest of the sync band. A beacon
+            // forwarded there under another manager of its network is how
+            // it learns that the network has two managers.
+            sync_type = SlotAllocation::SlotType::SYNC_BEACON_RX;
         } else if (our_hop_distance == hop_layer) {
             sync_type = SlotAllocation::SlotType::SYNC_BEACON_TX;
         } else if (our_hop_distance == hop_layer + 1) {
@@ -293,13 +336,14 @@ void SlotScheduler::FillSlotTableLocked(
     }
 
     // ── Phase 3: Data slots (control-index indexed TX/RX/SLEEP) ──────────────
-    // Data slot k belongs to control index k / default_data_slots, so every
-    // node derives the same owner for each slot regardless of which nodes its
-    // routing table knows.
+    // The owner of data slot k follows from the configured band order, the
+    // size of the control band and default_data_slots, so every node derives
+    // the same owner for each slot regardless of which nodes its routing
+    // table knows.
     for (uint16_t k = 0; k < plan.total_data_slots && slot_index < slot_count_;
          k++) {
         uint8_t control_index =
-            static_cast<uint8_t>(k / ctx.default_data_slots);
+            DataSlotControlIndex(ctx.slots, plan.control_slots, k);
         if (control_index == ctx.my_control_slot_index) {
             AllocateSlot(SlotAllocation::SlotType::TX, ctx.node_address);
             continue;
@@ -318,6 +362,13 @@ void SlotScheduler::FillSlotTableLocked(
     size_t discovery_reserve =
         std::min(static_cast<size_t>(allocated_discovery_slots_), remaining);
     size_t sleep_to_write = remaining - discovery_reserve;
+    // No node has an active slot in this band, whatever its role and hop
+    if (sleep_band_first_slot_ != slot_index ||
+        sleep_band_slot_count_ != sleep_to_write) {
+        silent_slots_changed = true;
+    }
+    sleep_band_first_slot_ = static_cast<uint16_t>(slot_index);
+    sleep_band_slot_count_ = static_cast<uint16_t>(sleep_to_write);
     for (size_t i = 0; i < sleep_to_write; i++) {
         AllocateSlot(SlotAllocation::SlotType::SLEEP, 0);
     }
@@ -326,10 +377,29 @@ void SlotScheduler::FillSlotTableLocked(
     for (size_t i = 0; i < discovery_reserve; i++) {
         AllocateSlot(SlotAllocation::SlotType::DISCOVERY_RX, 0);
     }
+
+    if (silent_slots_changed) {
+        ++silent_generation_;
+    }
+}
+
+void SlotScheduler::ReserveWorkingMemory() {
+    std::lock_guard<std::mutex> rebuild_lock(rebuild_mutex_);
+    if (host_.copy_routing_nodes) {
+        host_.copy_routing_nodes(rebuild_nodes_);
+    }
 }
 
 Result SlotScheduler::RebuildSlotTable(const Context& ctx) {
-    const std::vector<NetworkNodeRoute> nodes = host_.get_routing_nodes();
+    // One rebuild at a time owns the node copy. The host closures called
+    // below do not rebuild, so this lock is never taken twice by one task.
+    std::lock_guard<std::mutex> rebuild_lock(rebuild_mutex_);
+    if (host_.copy_routing_nodes) {
+        host_.copy_routing_nodes(rebuild_nodes_);
+    } else {
+        rebuild_nodes_ = host_.get_routing_nodes();
+    }
+    const std::vector<NetworkNodeRoute>& nodes = rebuild_nodes_;
     const uint8_t our_hop_distance = host_.get_hop_distance_to_nm();
     const SlotPlan plan = ComputeBandSizes(ctx, nodes);
     {
@@ -365,11 +435,18 @@ void SlotScheduler::LogSlotTable(const Context& ctx,
     (void)our_hop_distance;
     return;
 #else
-    // 256 slots * 3 chars + row prefixes + header + detail ≈ 1024 max
-    constexpr size_t kBufSize = 1024;
+    if (!LOG.IsEnabled(LogLevel::kDebug)) {
+        return;
+    }
+
+    // The table is written one log line at a time from this buffer: a
+    // header, one grid row per 20 slots, then the data slot detail.
+    constexpr size_t kLineSize = 128;
     constexpr size_t kSlotsPerRow = 20;
-    std::string text(kBufSize, '\0');
-    char* buf = text.data();
+    // Longest detail item, "RX:#65535-65535(FFFF)", plus its separator
+    constexpr size_t kMaxDetailItem = 24;
+    char line[kLineSize];
+    line[0] = '\0';
 
     auto Abbrev = [](SlotAllocation::SlotType t) -> const char* {
         switch (t) {
@@ -399,19 +476,27 @@ void SlotScheduler::LogSlotTable(const Context& ctx,
     size_t off = 0;
     auto Append = [&](const char* fmt,
                       ...) __attribute__((format(printf, 2, 3))) {
-        if (off >= kBufSize)
+        if (off + 1 >= kLineSize)
             return;
         va_list args;
         va_start(args, fmt);
-        int n = vsnprintf(buf + off, kBufSize - off, fmt, args);
+        int n = vsnprintf(line + off, kLineSize - off, fmt, args);
         va_end(args);
         if (n > 0)
-            off += std::min(static_cast<size_t>(n), kBufSize - off);
+            off += std::min(static_cast<size_t>(n), kLineSize - off - 1);
+    };
+    auto EmitLine = [&]() {
+        if (off > 0) {
+            LOG.LogRaw(LogLevel::kDebug, line);
+        }
+        off = 0;
+        line[0] = '\0';
     };
 
     std::lock_guard<std::mutex> lock(mutex_);
-    Append("SlotTable[%u] NM=%04X hop=%u:\n", slot_count_, ctx.network_manager,
+    Append("SlotTable[%u] NM=%04X hop=%u:", slot_count_, ctx.network_manager,
            our_hop_distance);
+    EmitLine();
 
     // Grid rows, 20 slots per row
     for (size_t row_start = 0; row_start < slot_count_;
@@ -422,11 +507,10 @@ void SlotScheduler::LogSlotTable(const Context& ctx,
         for (size_t i = row_start; i < row_end; i++) {
             Append(i > row_start ? " %s" : "%s", Abbrev(slot_table_[i].type));
         }
-        Append("\n");
+        EmitLine();
     }
 
     // Data slot detail: group consecutive same-type slots with addresses
-    bool has_detail = false;
     size_t i = 0;
     while (i < slot_count_) {
         const auto& slot = slot_table_[i];
@@ -442,11 +526,9 @@ void SlotScheduler::LogSlotTable(const Context& ctx,
             i++;
         }
 
-        if (!has_detail)
-            Append("  ");
-        else
-            Append(" ");
-        has_detail = true;
+        if (off + kMaxDetailItem >= kLineSize)
+            EmitLine();
+        Append(off == 0 ? "  " : " ");
 
         if (slot.type == SlotAllocation::SlotType::TX) {
             if (run_start == i)
@@ -461,8 +543,7 @@ void SlotScheduler::LogSlotTable(const Context& ctx,
         }
         i++;
     }
-
-    loramesher::LOG.LogRaw(LogLevel::kDebug, buf);
+    EmitLine();
 #endif
 }
 
@@ -473,6 +554,8 @@ Result SlotScheduler::SetDiscoverySlots() {
                  static_cast<uint32_t>(slot_count_)));
 
     slot_count_ = static_cast<uint16_t>(allocated_discovery_slots_);
+    sleep_band_slot_count_ = 0;
+    ++silent_generation_;
     for (size_t i = 0; i < allocated_discovery_slots_; i++) {
         SlotAllocation slot;
         slot.slot_number = i;
@@ -506,6 +589,7 @@ Result SlotScheduler::SetJoiningSlots(const Context& ctx) {
 
     size_t discovery_tx_added = 0;
     size_t active_slots = 0;
+    bool silent_slots_changed = false;
 
     std::lock_guard<std::mutex> lock(mutex_);
     for (auto& slot : ActiveSlotsLocked()) {
@@ -560,12 +644,17 @@ Result SlotScheduler::SetJoiningSlots(const Context& ctx) {
                 // Convert data slots to sleep (no data transmission while joining)
                 slot.type = SlotAllocation::SlotType::SLEEP;
                 slot.target_address = 0;
+                silent_slots_changed = true;
                 break;
 
             case SlotAllocation::SlotType::SLEEP:
                 // Already sleep, no change
                 break;
         }
+    }
+
+    if (silent_slots_changed) {
+        ++silent_generation_;
     }
 
     const size_t total = slot_count_;
@@ -581,23 +670,70 @@ Result SlotScheduler::SetJoiningSlots(const Context& ctx) {
 }
 
 void SlotScheduler::ExpandSyncBeaconListening(const Context& ctx) {
-    const uint16_t sync_beacon_slots =
-        static_cast<uint16_t>(ctx.current_network_depth + 1);
+    const uint16_t sync_beacon_slots = static_cast<uint16_t>(
+        SyncBandSlots(ctx.current_network_depth, ctx.sync_slots_per_layer));
     std::lock_guard<std::mutex> lock(mutex_);
     const uint16_t limit = std::min(sync_beacon_slots, slot_count_);
 
+    bool silent_slots_changed = false;
     for (uint16_t i = 0; i < limit; i++) {
         auto& slot = slot_table_[i];
         if (slot.type == SlotAllocation::SlotType::SLEEP ||
             slot.type == SlotAllocation::SlotType::SYNC_BEACON_TX) {
-            slot.type = SlotAllocation::SlotType::SYNC_BEACON_RX;
+            silent_slots_changed |= SetSlotTypeLocked(
+                slot, SlotAllocation::SlotType::SYNC_BEACON_RX);
         }
+    }
+    if (silent_slots_changed) {
+        ++silent_generation_;
     }
 
     LOG_WARNING(
         "Expanded sync beacon listening to all %d sync slots after %d "
         "missed beacons",
         limit, ctx.no_received_sync_beacon_count);
+}
+
+void SlotScheduler::ListenInEverySlot(const Context& ctx) {
+    const uint16_t sync_beacon_slots = static_cast<uint16_t>(
+        SyncBandSlots(ctx.current_network_depth, ctx.sync_slots_per_layer));
+    std::lock_guard<std::mutex> lock(mutex_);
+    const uint16_t sync_limit = std::min(sync_beacon_slots, slot_count_);
+
+    uint16_t changed = 0;
+    for (uint16_t i = 0; i < slot_count_; i++) {
+        auto& slot = slot_table_[i];
+        if (slot.type == SlotAllocation::SlotType::SLEEP ||
+            (i < sync_limit &&
+             slot.type == SlotAllocation::SlotType::SYNC_BEACON_TX)) {
+            SetSlotTypeLocked(slot, SlotAllocation::SlotType::SYNC_BEACON_RX);
+            changed++;
+        }
+    }
+    if (changed > 0) {
+        ++silent_generation_;
+    }
+
+    LOG_WARNING(
+        "Listening for a sync beacon in %d more of %d slots after %d missed "
+        "beacons",
+        changed, slot_count_, ctx.no_received_sync_beacon_count);
+}
+
+uint16_t SlotScheduler::ListenInSleepSlots() {
+    std::lock_guard<std::mutex> lock(mutex_);
+    uint16_t changed = 0;
+    for (uint16_t i = 0; i < slot_count_; i++) {
+        auto& slot = slot_table_[i];
+        if (slot.type == SlotAllocation::SlotType::SLEEP) {
+            SetSlotTypeLocked(slot, SlotAllocation::SlotType::SYNC_BEACON_RX);
+            changed++;
+        }
+    }
+    if (changed > 0) {
+        ++silent_generation_;
+    }
+    return changed;
 }
 
 void SlotScheduler::RestoreSyncBeaconTxSlot(const Context& ctx) {
@@ -612,19 +748,23 @@ void SlotScheduler::RestoreSyncBeaconTxSlot(const Context& ctx) {
     if (our_hop_distance == 0) {
         return;
     }
-    uint16_t tx_index = static_cast<uint16_t>(our_hop_distance);
+    const uint16_t slots_per_layer =
+        std::max<uint8_t>(ctx.sync_slots_per_layer, 1);
+    const uint16_t first =
+        static_cast<uint16_t>(1 + (our_hop_distance - 1) * slots_per_layer);
     std::lock_guard<std::mutex> lock(mutex_);
-    if (tx_index >= slot_count_) {
-        return;
-    }
-    auto& slot = slot_table_[tx_index];
     using SlotType = SlotAllocation::SlotType;
-    if (slot.type == SlotType::SYNC_BEACON_RX) {
-        slot.type = SlotType::SYNC_BEACON_TX;
-        LOG_DEBUG(
-            "Restored SYNC_BEACON_TX at slot %u after receiving beacon in "
-            "expanded-listening mode",
-            tx_index);
+    for (uint16_t tx_index = first;
+         tx_index < first + slots_per_layer && tx_index < slot_count_;
+         tx_index++) {
+        auto& slot = slot_table_[tx_index];
+        if (slot.type == SlotType::SYNC_BEACON_RX) {
+            slot.type = SlotType::SYNC_BEACON_TX;
+            LOG_DEBUG(
+                "Restored SYNC_BEACON_TX at slot %u after receiving beacon "
+                "in expanded-listening mode",
+                tx_index);
+        }
     }
 }
 

@@ -25,27 +25,42 @@ TEST_F(RadioConfigTest, DefaultConstructorCreatesValidConfig) {
 }
 
 TEST_F(RadioConfigTest, FrequencyValidation) {
-    EXPECT_THROW(defaultConfig.setFrequency(100.0F), std::invalid_argument);
-    EXPECT_THROW(defaultConfig.setFrequency(1100.0F), std::invalid_argument);
-    EXPECT_NO_THROW(defaultConfig.setFrequency(868.0F));
+    defaultConfig.setFrequency(100.0F);
+    EXPECT_FALSE(defaultConfig.IsValid());
+    EXPECT_EQ(defaultConfig.Validate(), "Frequency out of range. ");
+    defaultConfig.setFrequency(1100.0F);
+    EXPECT_FALSE(defaultConfig.IsValid());
+    defaultConfig.setFrequency(868.0F);
+    EXPECT_TRUE(defaultConfig.IsValid());
 }
 
 TEST_F(RadioConfigTest, SpreadingFactorValidation) {
-    EXPECT_THROW(defaultConfig.setSpreadingFactor(5), std::invalid_argument);
-    EXPECT_THROW(defaultConfig.setSpreadingFactor(13), std::invalid_argument);
-    EXPECT_NO_THROW(defaultConfig.setSpreadingFactor(7));
+    defaultConfig.setSpreadingFactor(5);
+    EXPECT_FALSE(defaultConfig.IsValid());
+    EXPECT_EQ(defaultConfig.Validate(), "Invalid spreading factor. ");
+    defaultConfig.setSpreadingFactor(13);
+    EXPECT_FALSE(defaultConfig.IsValid());
+    defaultConfig.setSpreadingFactor(7);
+    EXPECT_TRUE(defaultConfig.IsValid());
 }
 
 TEST_F(RadioConfigTest, CodingRateValidation) {
-    EXPECT_THROW(defaultConfig.setCodingRate(4), std::invalid_argument);
-    EXPECT_THROW(defaultConfig.setCodingRate(9), std::invalid_argument);
-    EXPECT_NO_THROW(defaultConfig.setCodingRate(5));
+    defaultConfig.setCodingRate(4);
+    EXPECT_FALSE(defaultConfig.IsValid());
+    EXPECT_EQ(defaultConfig.Validate(), "Invalid coding rate. ");
+    defaultConfig.setCodingRate(9);
+    EXPECT_FALSE(defaultConfig.IsValid());
+    defaultConfig.setCodingRate(5);
+    EXPECT_TRUE(defaultConfig.IsValid());
 }
 
 TEST_F(RadioConfigTest, ValidationMessages) {
-    EXPECT_THROW(
-        RadioConfig config(RadioType::kSx1276, 100.0F, 5, -1.0F, 4, 25),
-        std::invalid_argument);
+    RadioConfig config(RadioType::kSx1276, 100.0F, 5, -1.0F, 4, 25);
+    EXPECT_FALSE(config.IsValid());
+    EXPECT_EQ(config.Validate(),
+              "Frequency out of range. Invalid spreading factor. "
+              "Invalid bandwidth. Invalid coding rate. "
+              "Power exceeds maximum. ");
 }
 
 // ===========================================================================
@@ -99,35 +114,40 @@ TEST_F(RadioConfigCoverageTest, SetterMethodsSucceedOnValidConfig) {
     EXPECT_TRUE(c.setPreambleLength(16).IsSuccess());
 }
 
-TEST_F(RadioConfigCoverageTest, SetBandwidthInvalidThrows) {
+TEST_F(RadioConfigCoverageTest, SetBandwidthInvalidIsReported) {
     RadioConfig c = RadioConfig::CreateDefaultSx1276();
-    EXPECT_THROW(c.setBandwidth(-1.0f), std::invalid_argument);
-    EXPECT_THROW(c.setBandwidth(0.0f), std::invalid_argument);
+    c.setBandwidth(-1.0f);
+    EXPECT_FALSE(c.IsValid());
+    EXPECT_EQ(c.Validate(), "Invalid bandwidth. ");
+    c.setBandwidth(0.0f);
+    EXPECT_FALSE(c.IsValid());
 }
 
 TEST_F(RadioConfigCoverageTest, SetBandwidthValid) {
     RadioConfig c = RadioConfig::CreateDefaultSx1276();
-    EXPECT_NO_THROW(c.setBandwidth(250.0f));
+    c.setBandwidth(250.0f);
+    EXPECT_FLOAT_EQ(c.getBandwidth(), 250.0f);
+    EXPECT_TRUE(c.IsValid());
 }
 
 TEST_F(RadioConfigCoverageTest, SetPowerValid) {
     RadioConfig c = RadioConfig::CreateDefaultSx1276();
-    EXPECT_NO_THROW(c.setPower(14));
+    c.setPower(14);
+    EXPECT_EQ(c.getPower(), 14);
+    EXPECT_TRUE(c.IsValid());
 }
 
-TEST_F(RadioConfigCoverageTest, SetPowerTooHighThrows) {
+TEST_F(RadioConfigCoverageTest, SetPowerTooHighIsReported) {
     RadioConfig c = RadioConfig::CreateDefaultSx1276();
-    EXPECT_THROW(c.setPower(21), std::invalid_argument);
+    c.setPower(21);
+    EXPECT_FALSE(c.IsValid());
+    EXPECT_EQ(c.Validate(), "Power exceeds maximum. ");
 }
 
 TEST_F(RadioConfigCoverageTest, ValidateMultipleErrors) {
-    try {
-        RadioConfig bad(RadioType::kSx1276, 100.0f, 5, -1.0f, 4, 25);
-        FAIL() << "Expected std::invalid_argument";
-    } catch (const std::invalid_argument& e) {
-        std::string msg = e.what();
-        EXPECT_FALSE(msg.empty());
-    }
+    RadioConfig bad(RadioType::kSx1276, 100.0f, 5, -1.0f, 4, 25);
+    EXPECT_FALSE(bad.IsValid());
+    EXPECT_FALSE(bad.Validate().empty());
 }
 
 TEST_F(RadioConfigCoverageTest, GetRadioTypeReturnsConfiguredType) {
@@ -198,8 +218,13 @@ TEST_F(RadioConfigCoverageTest, SetTcxoVoltageValidRange) {
 
 TEST_F(RadioConfigCoverageTest, SetTcxoVoltageRejectsInvalid) {
     RadioConfig c;
-    EXPECT_THROW(c.setTcxoVoltage(-0.1F), std::invalid_argument);
-    EXPECT_THROW(c.setTcxoVoltage(3.4F), std::invalid_argument);
+    c.setTcxoVoltage(-0.1F);
+    EXPECT_FALSE(c.IsValid());
+    EXPECT_EQ(c.Validate(), "TCXO voltage must be between 0.0 and 3.3. ");
+    c.setTcxoVoltage(3.4F);
+    EXPECT_FALSE(c.IsValid());
+    c.setTcxoVoltage(1.8F);
+    EXPECT_TRUE(c.IsValid());
 }
 
 // ===========================================================================
@@ -278,22 +303,30 @@ TEST(RadioConfigCurrentLimitTest, SetAutoExplicitlyKeepsAuto) {
     EXPECT_TRUE(c.IsCurrentLimitAuto());
 }
 
-TEST(RadioConfigCurrentLimitTest, SetTooLowThrows) {
+TEST(RadioConfigCurrentLimitTest, SetTooLowIsReported) {
     RadioConfig c = RadioConfig::CreateDefaultSx1276();
-    EXPECT_THROW(c.setCurrentLimit(44.0F), std::invalid_argument);
+    c.setCurrentLimit(44.0F);
+    EXPECT_FALSE(c.IsValid());
+    EXPECT_EQ(c.Validate(),
+              "Current limit must be 0 (auto) or between 45 and 240 mA. ");
 }
 
-TEST(RadioConfigCurrentLimitTest, SetTooHighThrows) {
+TEST(RadioConfigCurrentLimitTest, SetTooHighIsReported) {
     RadioConfig c = RadioConfig::CreateDefaultSx1276();
-    EXPECT_THROW(c.setCurrentLimit(241.0F), std::invalid_argument);
+    c.setCurrentLimit(241.0F);
+    EXPECT_FALSE(c.IsValid());
+    c.setCurrentLimit(RadioConfig::kAutoCurrentLimit);
+    EXPECT_TRUE(c.IsValid());
 }
 
 TEST(RadioConfigCurrentLimitTest, SetAtBoundariesSucceeds) {
     RadioConfig c = RadioConfig::CreateDefaultSx1276();
-    EXPECT_NO_THROW(c.setCurrentLimit(45.0F));
+    c.setCurrentLimit(45.0F);
     EXPECT_FLOAT_EQ(c.getCurrentLimit(), 45.0F);
-    EXPECT_NO_THROW(c.setCurrentLimit(240.0F));
+    EXPECT_TRUE(c.IsValid());
+    c.setCurrentLimit(240.0F);
     EXPECT_FLOAT_EQ(c.getCurrentLimit(), 240.0F);
+    EXPECT_TRUE(c.IsValid());
 }
 
 // ===========================================================================

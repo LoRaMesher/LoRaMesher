@@ -44,6 +44,7 @@ struct SubslotTiming {
     uint32_t subslot_duration_ms =
         0;                      ///< Duration per subslot (guard + TX window)
     uint32_t tx_window_ms = 0;  ///< Actual TX time within subslot
+    uint8_t subslot_count = 0;  ///< Subslots the layout divides the slot into
     bool is_valid = false;      ///< Whether timing is feasible
 };
 

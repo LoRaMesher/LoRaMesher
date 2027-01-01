@@ -57,7 +57,7 @@ Both callbacks run on the protocol task. Keep them short or hand the data to you
 
 A fixed send interval that works for two nodes side by side breaks as the network grows. Keep these limits in mind:
 
-- **Slots are shared.** Each node transmits in its own data slots, `GetDataSlotsPerSuperframe()` per superframe (2 by default). The same slots carry the node's own messages, the messages it forwards for others and the ACKs it returns. A superframe lasts several seconds and gets longer with more nodes and higher spreading factors.
+- **Slots are shared.** Each node transmits in its own data slots, `GetDataSlotsPerSuperframe()` per superframe (2 by default). The same slots carry the node's own messages, the messages it forwards for others and the ACKs it returns. A superframe lasts from about 25 seconds to several minutes: it gets longer with larger packets, more nodes and higher spreading factors. The [sensor network example](../sensor_network_example/README.md#how-often-can-i-send) has the numbers.
 - **A reliable message is not one packet.** Over `h` hops it costs about `h` data transmissions plus `h` ACK transmissions, and more for every retry. The nodes in the middle of the path pay for it too.
 - **Overload shows up as:**
   - `SendReliable()` returning an id with `source == 0` (at most 8 reliable messages can be pending);
@@ -82,7 +82,7 @@ Received from 0x3adf (seq=0, hops=1): Reliable hello #1
 
 ## Hardware and Radio Settings
 
-Pins and radio parameters are set at the top of `src/main.cpp`, as in `simple_example`; see its README for the board table, regional frequencies and troubleshooting.
+Pins and radio parameters are set at the top of `src/main.cpp`, as in `simple_example`; see its README for the board table, regional frequencies and troubleshooting. Set `kIsNetworkManager` to `true` on the one board that manages the network and to `false` on all the others.
 
 ## Building and Uploading
 

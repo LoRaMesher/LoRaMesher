@@ -15,8 +15,9 @@
  * acknowledge each message.
  */
 
+#include <Arduino.h>
+
 #include <atomic>
-#include <iostream>
 #include <string>
 
 #include "loramesher.hpp"
@@ -50,8 +51,9 @@ using namespace loramesher;
 #define LORA_CRC true             // Enable CRC checking
 #define LORA_PREAMBLE_LENGTH 8U   // Preamble symbols
 
-// The node with this address is the Network Manager; all others only join
-#define NODE_MANAGER_ADDRESS 0x3ADF
+// Set to true on ONE board of the network, the Network Manager, and to false
+// on all the others, which join its network
+constexpr bool kIsNetworkManager = true;
 
 // =============================================================================
 // Group Configuration
@@ -108,22 +110,18 @@ void OnDeliveryResult(const LoraMesher::DeliveryResult& result) {
 
     switch (result.outcome) {
         case Outcome::Delivered:
-            std::cout << "Group 0x" << std::hex << result.id.dest << std::dec
-                      << " seq=" << static_cast<int>(result.id.seq)
-                      << ": member 0x" << std::hex << result.by << std::dec
-                      << " acknowledged (RTT " << result.rtt_ms << " ms)"
-                      << std::endl;
+            Serial.printf(
+                "Group 0x%x seq=%u: member 0x%x acknowledged (RTT %lu ms)\n",
+                result.id.dest, result.id.seq, result.by,
+                static_cast<unsigned long>(result.rtt_ms));
             return;
         case Outcome::GroupWindowClosed:
-            std::cout << "Group 0x" << std::hex << result.id.dest << std::dec
-                      << " seq=" << static_cast<int>(result.id.seq) << ": "
-                      << static_cast<int>(result.ack_count)
-                      << " member(s) acknowledged" << std::endl;
+            Serial.printf("Group 0x%x seq=%u: %u member(s) acknowledged\n",
+                          result.id.dest, result.id.seq, result.ack_count);
             break;
         case Outcome::Failed:
-            std::cout << "Group 0x" << std::hex << result.id.dest << std::dec
-                      << " seq=" << static_cast<int>(result.id.seq)
-                      << ": send failed" << std::endl;
+            Serial.printf("Group 0x%x seq=%u: send failed\n", result.id.dest,
+                          result.id.seq);
             break;
     }
     awaiting_window = false;
@@ -139,13 +137,11 @@ void OnDataReceived(const ReceivedData& message) {
     std::string text(message.payload.begin(), message.payload.end());
 
     if (IsGroupAddress(message.dest)) {
-        std::cout << "Group 0x" << std::hex << message.dest
-                  << " message from 0x" << message.source << std::dec
-                  << " (hops=" << static_cast<int>(message.hops)
-                  << "): " << text << std::endl;
+        Serial.printf("Group 0x%x message from 0x%x (hops=%u): %s\n",
+                      message.dest, message.source, message.hops, text.c_str());
     } else {
-        std::cout << "Unicast message from 0x" << std::hex << message.source
-                  << std::dec << ": " << text << std::endl;
+        Serial.printf("Unicast message from 0x%x: %s\n", message.source,
+                      text.c_str());
     }
 }
 
@@ -174,13 +170,12 @@ bool sendGroupMessage() {
     if (id.source == 0) {
         awaiting_window = false;
         // Rejected, e.g. the node has not joined a network yet.
-        std::cout << "Group send not accepted yet" << std::endl;
+        Serial.printf("Group send not accepted yet\n");
         return false;
     }
 
-    std::cout << "Sent \"" << text << "\" to group 0x" << std::hex << kGroup
-              << std::dec << " (seq=" << static_cast<int>(id.seq) << ")"
-              << std::endl;
+    Serial.printf("Sent \"%s\" to group 0x%x (seq=%u)\n", text.c_str(), kGroup,
+                  id.seq);
     return true;
 }
 
@@ -197,7 +192,7 @@ void ConfigureAndUseLoraMesher() {
                             LORA_CRC, LORA_PREAMBLE_LENGTH);
 
     LoRaMeshProtocolConfig mesh_config;
-    if (LoraMesher::GenerateAddressFromHardware() == NODE_MANAGER_ADDRESS) {
+    if (kIsNetworkManager) {
         mesh_config.setNodeRole(NodeRole::NETWORK_MANAGER);
     } else {
         mesh_config.setNodeRole(NodeRole::NODE_ONLY);
@@ -208,22 +203,28 @@ void ConfigureAndUseLoraMesher() {
                  .withPinConfig(pinConfig)
                  .withLoRaMeshProtocol(mesh_config)
                  .Build();
+    if (!mesher) {
+        // Build() gives no instance when a setting was refused. The log
+        // line of the library names the setting.
+        Serial.printf("LoraMesher was not built: configuration refused\n");
+        return;
+    }
 
     mesher->SetDataCallbackEx(OnDataReceived);
     mesher->SetDeliveryCallback(OnDeliveryResult);
 
     Result start_result = mesher->Start();
     if (!start_result) {
-        std::cerr << "Failed to start LoraMesher: "
-                  << start_result.GetErrorMessage() << std::endl;
+        Serial.printf("Failed to start LoraMesher: %s\n",
+                      start_result.GetErrorMessage().c_str());
         return;
     }
 
     // Membership is kept across network re-joins.
     Result join_result = mesher->JoinGroup(kGroup);
     if (!join_result) {
-        std::cerr << "Failed to join group: " << join_result.GetErrorMessage()
-                  << std::endl;
+        Serial.printf("Failed to join group: %s\n",
+                      join_result.GetErrorMessage().c_str());
     }
 }
 
@@ -231,7 +232,6 @@ void ConfigureAndUseLoraMesher() {
 // Arduino Entry Points
 // =============================================================================
 
-#ifdef ARDUINO
 void setup() {
     Serial.begin(115200);
     ConfigureAndUseLoraMesher();
@@ -247,4 +247,3 @@ void loop() {
     }
     delay(kPollIntervalMs);
 }
-#endif

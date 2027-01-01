@@ -1,5 +1,4 @@
 #include "radio_configuration.hpp"
-#include <stdexcept>
 #include <string>
 
 namespace loramesher {
@@ -18,45 +17,25 @@ RadioConfig::RadioConfig(RadioType type, float frequency,
       sync_word_(sync_word),
       crc_(crc),
       preamble_length_(preamble_length),
-      tcxo_voltage_(0.0F) {
-    if (!IsValid()) {
-        throw std::invalid_argument("Invalid radio configuration:" +
-                                    Validate());
-    }
-}
+      tcxo_voltage_(0.0F) {}
 
 void RadioConfig::setFrequency(float frequency) {
-    if (frequency < kMinFrequency || frequency > kMaxFrequency) {
-        throw std::invalid_argument("Frequency out of valid range");
-    }
     frequency_ = frequency;
 }
 
 void RadioConfig::setSpreadingFactor(uint8_t sf) {
-    if (sf < kMinSpreadingFactor || sf > kMaxSpreadingFactor) {
-        throw std::invalid_argument("Invalid spreading factor");
-    }
     spreadingFactor_ = sf;
 }
 
 void RadioConfig::setBandwidth(float bandwidth) {
-    if (bandwidth <= 0) {
-        throw std::invalid_argument("Bandwidth must be positive");
-    }
     bandwidth_ = bandwidth;
 }
 
 void RadioConfig::setCodingRate(uint8_t codingRate) {
-    if (codingRate < 5 || codingRate > 8) {
-        throw std::invalid_argument("Coding rate must be between 5 and 8");
-    }
     codingRate_ = codingRate;
 }
 
 void RadioConfig::setPower(int8_t power) {
-    if (power > 20) {  // Typical LoRa limit
-        throw std::invalid_argument("Power exceeds maximum allowed value");
-    }
     power_ = power;
 }
 
@@ -111,14 +90,6 @@ Result RadioConfig::setPreambleLength(uint16_t preamble_length) {
 }
 
 void RadioConfig::setCurrentLimit(float current_limit_ma) {
-    if (current_limit_ma == kAutoCurrentLimit) {
-        current_limit_ma_ = kAutoCurrentLimit;
-        return;
-    }
-    if (current_limit_ma < 45.0F || current_limit_ma > 240.0F) {
-        throw std::invalid_argument(
-            "Current limit must be 0 (auto) or between 45 and 240 mA");
-    }
     current_limit_ma_ = current_limit_ma;
 }
 
@@ -184,9 +155,6 @@ float RadioConfig::RecommendedCurrentLimit(RadioType type, int8_t power) {
 }
 
 void RadioConfig::setTcxoVoltage(float voltage) {
-    if (voltage < 0.0F || voltage > 3.3F) {
-        throw std::invalid_argument("TCXO voltage must be between 0.0 and 3.3");
-    }
     tcxo_voltage_ = voltage;
 }
 
@@ -194,7 +162,18 @@ bool RadioConfig::IsValid() const {
     return frequency_ >= kMinFrequency && frequency_ <= kMaxFrequency &&
            spreadingFactor_ >= kMinSpreadingFactor &&
            spreadingFactor_ <= kMaxSpreadingFactor && bandwidth_ > 0 &&
-           codingRate_ >= 5 && codingRate_ <= 8 && power_ <= 20;
+           codingRate_ >= 5 && codingRate_ <= 8 && power_ <= kMaxPower &&
+           IsCurrentLimitInRange() && IsTcxoVoltageInRange();
+}
+
+bool RadioConfig::IsCurrentLimitInRange() const {
+    return current_limit_ma_ == kAutoCurrentLimit ||
+           (current_limit_ma_ >= kMinCurrentLimitMa &&
+            current_limit_ma_ <= kMaxCurrentLimitMa);
+}
+
+bool RadioConfig::IsTcxoVoltageInRange() const {
+    return tcxo_voltage_ >= 0.0F && tcxo_voltage_ <= kMaxTcxoVoltage;
 }
 
 std::string RadioConfig::Validate() const {
@@ -212,8 +191,14 @@ std::string RadioConfig::Validate() const {
     if (codingRate_ < 5 || codingRate_ > 8) {
         errors += "Invalid coding rate. ";
     }
-    if (power_ > 20) {
+    if (power_ > kMaxPower) {
         errors += "Power exceeds maximum. ";
+    }
+    if (!IsCurrentLimitInRange()) {
+        errors += "Current limit must be 0 (auto) or between 45 and 240 mA. ";
+    }
+    if (!IsTcxoVoltageInRange()) {
+        errors += "TCXO voltage must be between 0.0 and 3.3. ";
     }
 
     return errors;

@@ -77,8 +77,8 @@ TEST_F(NetworkServiceLifecycleTest, Configure) {
     config.node_timeout_ms = 5000;
     config.max_hops = 10;
     config.max_packet_size = 255;
-    config.default_data_slots = 4;
-    config.max_network_nodes = 50;
+    config.slots.default_data_slots = 4;
+    config.slots.max_network_nodes = 50;
 
     // Configure service
     Result result = service_->Configure(config);
@@ -97,8 +97,8 @@ TEST_F(NetworkServiceLifecycleTest, DiscoveryLifecycle) {
     config.node_timeout_ms = 5000;
     config.max_hops = 10;
     config.max_packet_size = 255;
-    config.default_data_slots = 4;
-    config.max_network_nodes = 50;
+    config.slots.default_data_slots = 4;
+    config.slots.max_network_nodes = 50;
 
     Result result = service_->Configure(config);
     ASSERT_TRUE(result);

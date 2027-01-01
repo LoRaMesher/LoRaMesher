@@ -6,6 +6,7 @@
 #pragma once
 
 #include "types/messages/base_header.hpp"
+#include "types/messages/wire_version.hpp"
 
 namespace loramesher {
 
@@ -15,6 +16,10 @@ namespace loramesher {
  * Extends BaseHeader with multi-hop synchronization fields including timing,
  * forwarding information, and network topology data for collision-free
  * sync beacon propagation across mesh networks.
+ *
+ * The payload starts with a version and flags byte and a hash of the shared
+ * slot configuration. The hop count and the hop limit share one byte and the
+ * propagation delay has 3 bytes.
  */
 class SyncBeaconHeader : public BaseHeader {
    public:
@@ -34,7 +39,7 @@ class SyncBeaconHeader : public BaseHeader {
      * @param network_manager Address of the network manager
      */
     SyncBeaconHeader(AddressType dest, AddressType src, uint16_t network_id,
-                     uint8_t total_slots, uint16_t slot_duration_ms,
+                     uint16_t total_slots, uint16_t slot_duration_ms,
                      AddressType network_manager);
 
     /**
@@ -52,7 +57,7 @@ class SyncBeaconHeader : public BaseHeader {
      * @param node_count Number of active nodes in network
      */
     SyncBeaconHeader(AddressType dest, AddressType src, uint16_t network_id,
-                     uint8_t total_slots, uint16_t slot_duration_ms,
+                     uint16_t total_slots, uint16_t slot_duration_ms,
                      AddressType network_manager, uint8_t hop_count,
                      uint32_t propagation_delay_ms, uint8_t max_hops,
                      uint8_t node_count = 1);
@@ -60,7 +65,7 @@ class SyncBeaconHeader : public BaseHeader {
     // Core synchronization field getters (optimized)
     uint16_t GetNetworkId() const { return network_id_; }
 
-    uint8_t GetTotalSlots() const { return total_slots_; }
+    uint16_t GetTotalSlots() const { return total_slots_; }
 
     uint16_t GetSlotDuration() const { return slot_duration_ms_; }
 
@@ -75,9 +80,72 @@ class SyncBeaconHeader : public BaseHeader {
 
     uint8_t GetNodeCount() const { return node_count_; }
 
+    /// Superframe counter of the manager, copied by every forwarder
+    uint8_t GetSuperframeCounter() const { return superframe_counter_; }
+
+    /// Sets the superframe counter (the manager, once per superframe)
+    void SetSuperframeCounter(uint8_t superframe_counter) {
+        superframe_counter_ = superframe_counter;
+    }
+
+    /// Election priority of the manager (lower wins), copied by forwarders
+    uint8_t GetManagerPriority() const { return manager_priority_; }
+
+    /// Term of the manager, copied by forwarders. 0: no term
+    uint8_t GetManagerTerm() const { return nm_term_; }
+
+    /// Sets the election priority and the term of the manager
+    void SetManagerRank(uint8_t manager_priority, uint8_t nm_term) {
+        manager_priority_ = manager_priority;
+        nm_term_ = nm_term;
+    }
+
+    /// Version and layout flags byte
+    uint8_t GetVerFlags() const { return ver_flags_; }
+
+    /// Wire version
+    uint8_t GetWireVersion() const { return wire::GetWireVersion(ver_flags_); }
+
+    /// Layout flags
+    uint8_t GetLayoutFlags() const { return wire::GetLayoutFlags(ver_flags_); }
+
+    /// Hash of the shared slot configuration
+    uint8_t GetConfigHash() const { return config_hash_; }
+
+    /**
+     * @brief Sets the two leading bytes of the payload
+     *
+     * A header that was not given them carries this firmware's wire version,
+     * no layout flag and the hash value that is not checked.
+     *
+     * @param ver_flags Wire version in bits 7 to 5, layout flags in bits 4 to 0
+     * @param config_hash Hash of the shared configuration
+     */
+    void SetVersioned(uint8_t ver_flags, uint8_t config_hash);
+
+    /**
+     * @brief Whether the beacon carries a network time (authenticated mode)
+     */
+    bool HasNetTime() const { return has_net_time_; }
+
+    /**
+     * @brief Network time carried by the beacon, 0 without one
+     */
+    uint32_t GetNetTime() const { return net_time_; }
+
+    /**
+     * @brief Adds the network time of the authenticated mode to a versioned
+     * beacon
+     *
+     * Sets the PROTECTED layout flag. The 4 bytes follow the node count.
+     *
+     * @param net_time term << 12 | superframe number
+     */
+    void SetNetTime(uint32_t net_time);
+
     // Calculated/derived field getters
-    uint16_t GetSuperframeDuration() const {
-        return total_slots_ * slot_duration_ms_;
+    uint32_t GetSuperframeDuration() const {
+        return static_cast<uint32_t>(total_slots_) * slot_duration_ms_;
     }
 
     /**
@@ -88,7 +156,7 @@ class SyncBeaconHeader : public BaseHeader {
      * @param slot_duration_ms Individual slot duration
      * @return Result Success if setting succeeded, error otherwise
      */
-    Result SetSyncInfo(uint16_t network_id, uint8_t total_slots,
+    Result SetSyncInfo(uint16_t network_id, uint16_t total_slots,
                        uint16_t slot_duration_ms);
 
     /**
@@ -165,26 +233,44 @@ class SyncBeaconHeader : public BaseHeader {
      */
     static constexpr size_t SyncBeaconFieldsSize() {
         return sizeof(uint16_t) +     // network_id
-               sizeof(uint8_t) +      // total_slots
+               sizeof(uint16_t) +     // total_slots
                sizeof(uint16_t) +     // slot_duration_ms
                sizeof(AddressType) +  // network_manager
                sizeof(uint8_t) +      // hop_count
                sizeof(uint32_t) +     // propagation_delay_ms
                sizeof(uint8_t) +      // max_hops
-               sizeof(uint8_t);       // node_count
+               sizeof(uint8_t) +      // node_count
+               sizeof(uint8_t) +      // superframe_counter
+               sizeof(uint8_t) +      // manager_priority
+               sizeof(uint8_t);       // nm_term
     }
 
     /// Byte offset of propagation_delay_ms within the serialized payload
     static constexpr size_t kPropagationDelayPayloadOffset =
+        sizeof(uint8_t) +      // ver_flags
+        sizeof(uint8_t) +      // config_hash
         sizeof(uint16_t) +     // network_id
-        sizeof(uint8_t) +      // total_slots
+        sizeof(uint16_t) +     // total_slots
         sizeof(uint16_t) +     // slot_duration_ms
         sizeof(AddressType) +  // network_manager
-        sizeof(uint8_t);       // hop_count
-    // = 8
+        sizeof(uint8_t);       // hops
 
-    static_assert(kPropagationDelayPayloadOffset == 8,
+    /// Size of propagation_delay_ms on the wire, in bytes
+    static constexpr size_t kPropagationDelaySize = 3;
+
+    static_assert(kPropagationDelayPayloadOffset == 11,
                   "Offset must match serialization order in Serialize()");
+
+    /**
+     * @brief Reads the sync beacon fields of a payload
+     *
+     * @param base Base header the payload belongs to
+     * @param deserializer Deserializer positioned at the first payload byte
+     * @return std::optional<SyncBeaconHeader> Header if the type is a sync
+     *         beacon type and every field could be read
+     */
+    static std::optional<SyncBeaconHeader> DeserializeFields(
+        const BaseHeader& base, utils::ByteDeserializer& deserializer);
 
     /**
      * @brief Gets the total size of this header type
@@ -192,13 +278,14 @@ class SyncBeaconHeader : public BaseHeader {
      * @return size_t Size of the header in bytes (base + sync beacon fields)
      */
     size_t GetSize() const override {
-        return BaseHeader::Size() + SyncBeaconFieldsSize();
+        return BaseHeader::Size() + SyncBeaconFieldsSize() +
+               (has_net_time_ ? wire::kBeaconNetTimeSize : 0);
     }
 
    private:
     // Core synchronization fields
-    uint16_t network_id_ = 0;   ///< Network identifier
-    uint8_t total_slots_ = 10;  ///< Number of slots in superframe
+    uint16_t network_id_ = 0;    ///< Network identifier
+    uint16_t total_slots_ = 10;  ///< Number of slots in superframe
     uint16_t slot_duration_ms_ =
         1000;  ///< Individual slot duration (optimized from uint32_t)
     AddressType network_manager_ = 0;  ///< Address of the network manager
@@ -211,6 +298,20 @@ class SyncBeaconHeader : public BaseHeader {
     // Network topology field
     uint8_t node_count_ =
         1;  ///< Active nodes in network (authoritative from NM)
+
+    /// Superframe counter of the manager
+    uint8_t superframe_counter_ = 0;
+    /// Election priority of the manager (lower wins)
+    uint8_t manager_priority_ = 0xFF;
+    /// Term of the manager (0: no term)
+    uint8_t nm_term_ = 0;
+
+    /// Wire version and layout flags
+    uint8_t ver_flags_ = wire::MakeVerFlags(wire::kWireVersion, 0);
+    /// Hash of the shared configuration
+    uint8_t config_hash_ = wire::kConfigHashUnchecked;
+    bool has_net_time_ = false;  ///< Serialize the network time
+    uint32_t net_time_ = 0;      ///< Network time, authenticated mode only
 };
 
 }  // namespace loramesher

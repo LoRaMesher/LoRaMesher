@@ -171,7 +171,7 @@ TEST_F(RoutingLimitsTests, RoutingTableCapacity) {
 
     // Get max network nodes from config
     auto config = nodes[0]->protocol->GetServiceConfiguration();
-    size_t max_network_nodes = config.network_config.max_network_nodes;
+    size_t max_network_nodes = config.network_config.slots.max_network_nodes;
 
     std::cout << "Max network nodes configured: " << max_network_nodes
               << std::endl;
@@ -350,6 +350,62 @@ TEST_F(RoutingLimitsTests, RouteTimeoutAfterNodeFailure) {
 
     EXPECT_TRUE(route_expired || !route_is_active)
         << "Route did not expire after configured timeout";
+}
+
+/**
+ * @brief The route timeout set in the protocol configuration decides when a
+ *        route expires
+ *
+ * Topology: 3-node line. The manager is configured with a route timeout of
+ * 20 minutes. The last node leaves, the relay stops advertising it, and the
+ * manager keeps its route until the configured timeout has passed.
+ */
+TEST_F(RoutingLimitsTests, ConfiguredRouteTimeoutDecidesRouteExpiry) {
+    constexpr uint32_t kRouteTimeoutMs = 20 * 60 * 1000;
+    constexpr uint32_t kDefaultRouteTimeoutMs = 3 * 60 * 1000;
+
+    auto& manager =
+        CreateNode("Manager", 0x1000, NodeRole::NETWORK_MANAGER, PinConfig(),
+                   RadioConfig(), [](LoRaMeshProtocolConfig& config) {
+                       config.setRouteTimeout(kRouteTimeoutMs);
+                   });
+    auto& relay = CreateJoiningNode("Relay", 0x1001);
+    auto& leaf = CreateJoiningNode("Leaf", 0x1002);
+    SetLinkStatus(manager, relay, true);
+    SetLinkStatus(relay, leaf, true);
+    std::vector<TestNode*> nodes = {&manager, &relay, &leaf};
+    for (auto* node : nodes) {
+        ASSERT_TRUE(StartNode(*node)) << "Failed to start " << node->name;
+    }
+    ASSERT_TRUE(WaitForNetworkFormation(nodes, 2));
+    ASSERT_TRUE(WaitForRoutingStabilization(nodes));
+    ASSERT_EQ(GetHopCount(manager, leaf.address), 2);
+
+    SimulateNodeFailure(leaf);
+
+    // The relay drops its neighbour after the default timeout at the latest
+    // and stops advertising it.
+    const uint32_t superframe_ms = GetSuperframeDuration(manager);
+    const uint32_t relay_budget_ms =
+        kDefaultRouteTimeoutMs + 12 * superframe_ms + 2 * 60000;
+    ASSERT_TRUE(AdvanceTime(relay_budget_ms, relay_budget_ms, 50u, 0, [&]() {
+        return !HasRouteTo(relay, leaf.address);
+    })) << "the relay kept its route to the node that left";
+
+    // A manager using the default would drop the route in this window.
+    const uint32_t default_window_ms =
+        kDefaultRouteTimeoutMs + 4 * superframe_ms + 2 * 60000;
+    AdvanceTime(default_window_ms, default_window_ms, 50u);
+    EXPECT_TRUE(HasRouteTo(manager, leaf.address))
+        << "the manager dropped the route " << default_window_ms
+        << " ms after the relay stopped advertising it, with a configured "
+           "route timeout of "
+        << kRouteTimeoutMs << " ms";
+
+    const uint32_t remaining_ms = kRouteTimeoutMs + 2 * 60000;
+    EXPECT_TRUE(AdvanceTime(remaining_ms, remaining_ms, 50u, 0, [&]() {
+        return !HasRouteTo(manager, leaf.address);
+    })) << "the route outlived the configured route timeout";
 }
 
 }  // namespace test

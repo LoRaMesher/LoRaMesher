@@ -361,6 +361,43 @@ TEST_F(ProtocolLifecycleTest, ConfigureValidConfigUpdatesSettings) {
     protocol.reset();
 }
 
+// ---- Configure() hands the route timeout to the network service ----
+
+TEST_F(ProtocolLifecycleTest, ConfigureAppliesRouteTimeout) {
+    auto protocol = std::make_unique<protocols::LoRaMeshProtocol>();
+    ASSERT_TRUE(protocol->Init(hardware_manager_, 0x1008));
+
+    LoRaMeshProtocolConfig cfg(0x1008);
+    cfg.setRouteTimeout(600000);
+    Result result = protocol->Configure(cfg);
+    ASSERT_TRUE(result) << result.GetErrorMessage();
+
+    const auto& network_config =
+        protocol->GetServiceConfiguration().network_config;
+    EXPECT_EQ(network_config.route_timeout_ms, 600000u);
+    EXPECT_GE(network_config.node_timeout_ms, network_config.route_timeout_ms);
+
+    protocol->Stop();
+    GetRTOS().delay(50);
+    protocol.reset();
+}
+
+TEST_F(ProtocolLifecycleTest, DefaultRouteTimeoutIsThreeMinutes) {
+    auto protocol = std::make_unique<protocols::LoRaMeshProtocol>();
+    ASSERT_TRUE(protocol->Init(hardware_manager_, 0x1009));
+
+    Result result = protocol->Configure(LoRaMeshProtocolConfig(0x1009));
+    ASSERT_TRUE(result) << result.GetErrorMessage();
+
+    EXPECT_EQ(
+        protocol->GetServiceConfiguration().network_config.route_timeout_ms,
+        180000u);
+
+    protocol->Stop();
+    GetRTOS().delay(50);
+    protocol.reset();
+}
+
 // ---- GetDiscoveryTimeout / GetJoinTimeout accessible after Init ----
 
 TEST_F(ProtocolLifecycleTest, TimeoutAccessorsAfterInit) {

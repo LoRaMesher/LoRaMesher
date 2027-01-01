@@ -19,22 +19,15 @@ struct TaskConfig {
     /// Periodic-monitor warning threshold (bytes free).
     static constexpr size_t kStackWarnBytes = 1024;
 
-    /// Radio event task. Measured peak ~2.7 KB on a 13-node ESP32 network.
+    /// Radio event task. Peak use ~2.7 KB on ESP32.
     static constexpr size_t kRadioEventStackSize = 4096;
 
     /// Main protocol task. It also runs the application data callbacks.
-    /// Measured peak ~3.6 KB on a 13-node ESP32 network with data traffic.
+    /// Peak use ~3.6 KB on ESP32 with data traffic.
     static constexpr size_t kProtocolMainStackSize = 6144;
 
-    /// Superframe update task. Measured peak ~1.9 KB on a 13-node ESP32
-    /// network.
+    /// Superframe update task. Peak use ~1.9 KB on ESP32.
     static constexpr size_t kSuperframeStackSize = 3072;
-
-    /// PingPong message-processing task.
-    static constexpr size_t kPingPongProcessStackSize = 2048;
-
-    /// PingPong timeout task.
-    static constexpr size_t kPingPongTimeoutStackSize = 2048;
 };
 
 /**

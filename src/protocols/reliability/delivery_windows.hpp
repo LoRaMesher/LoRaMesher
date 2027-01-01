@@ -34,8 +34,17 @@ enum class StreamKind : uint8_t {
  *  - a sequence ahead of the highest (by less than half the 8-bit space) is new;
  *  - a sequence inside the window is new unless its bit is set;
  *  - a sequence a full window or more behind cannot be a retransmission and
- *    starts the stream afresh, as does a send timestamp that went back by more
- *    than the restart threshold (the sender rebooted).
+ *    starts the stream afresh;
+ *  - a send timestamp more than the idle threshold ahead of the newest one
+ *    seen also starts the stream afresh: every attempt of the messages the
+ *    window remembers was sent before, so the frame is a new message even if
+ *    its sequence is remembered. This covers a sender whose 8-bit sequence
+ *    came round while this node heard none of the messages in between.
+ *
+ * A sender that restarts numbers its streams anew. Each stream remembers the
+ * stream epoch of its sender: a message with another epoch starts the stream
+ * afresh, as does a send timestamp that went back by more than the restart
+ * threshold.
  *
  * Fixed capacity; when full, the least recently used stream is replaced.
  */
@@ -49,14 +58,19 @@ class DeliveryWindows {
      *
      * @param source Sender of the message
      * @param kind Stream the message belongs to
+     * @param epoch Stream epoch of the sender
      * @param seq Message sequence within the stream
      * @param send_ts Sender's timestamp of this transmission (ms)
      * @param restart_regression_ms Backward jump of @p send_ts that marks a
      *        sender restart
+     * @param idle_restart_ms Forward jump of @p send_ts beyond which no
+     *        remembered message can still be retransmitted (at most
+     *        INT32_MAX; larger values never restart the stream)
      * @return true if the message has not been delivered before
      */
-    bool Accept(AddressType source, StreamKind kind, uint8_t seq,
-                uint32_t send_ts, uint32_t restart_regression_ms);
+    bool Accept(AddressType source, StreamKind kind, uint8_t epoch, uint8_t seq,
+                uint32_t send_ts, uint32_t restart_regression_ms,
+                uint32_t idle_restart_ms = UINT32_MAX);
 
     /**
      * @brief Get every stream, least recently used first
@@ -78,6 +92,7 @@ class DeliveryWindows {
         bool valid = false;
         AddressType source = 0;
         StreamKind kind = StreamKind::kUnicast;
+        uint8_t epoch = 0;  ///< Stream epoch of the sender
         uint8_t highest = 0;
         uint32_t bitmap = 0;     ///< Bit b set: highest - b has been seen
         uint32_t last_ts = 0;    ///< Newest send timestamp seen
@@ -86,7 +101,8 @@ class DeliveryWindows {
 
     Stream* Find(AddressType source, StreamKind kind);
     Stream& Allocate();
-    static void Start(Stream& stream, uint8_t seq, uint32_t send_ts);
+    static void Start(Stream& stream, uint8_t epoch, uint8_t seq,
+                      uint32_t send_ts);
 
     std::array<Stream, kCapacity> streams_{};
     uint32_t use_clock_ = 0;

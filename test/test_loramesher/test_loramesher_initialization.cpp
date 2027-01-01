@@ -67,6 +67,24 @@ class LoraMesherInitializationTest : public ::testing::Test {
         mesh_config_.setMaxHops(10);
     }
 
+    /**
+     * @brief Poll a condition until it holds or the deadline passes
+     *
+     * @return Whether the condition held before the deadline
+     */
+    template <typename Condition>
+    static bool WaitFor(Condition condition, uint32_t deadline_ms = 10000) {
+        const auto deadline = std::chrono::steady_clock::now() +
+                              std::chrono::milliseconds(deadline_ms);
+        while (!condition()) {
+            if (std::chrono::steady_clock::now() >= deadline) {
+                return false;
+            }
+            std::this_thread::sleep_for(std::chrono::milliseconds(5));
+        }
+        return true;
+    }
+
     void TearDown() override {
         // Ensure proper cleanup
         if (mesher_) {
@@ -111,12 +129,12 @@ class LoraMesherInitializationTest : public ::testing::Test {
  */
 TEST_F(LoraMesherInitializationTest, CreateAndDestroy) {
     // Should not throw
-    EXPECT_NO_THROW({ mesher_ = CreateValidLoraMesher(); });
+    { mesher_ = CreateValidLoraMesher(); }
 
     EXPECT_NE(mesher_, nullptr);
 
     // Destructor should handle cleanup properly
-    EXPECT_NO_THROW({ mesher_.reset(); });
+    { mesher_.reset(); }
 }
 
 /**
@@ -247,7 +265,7 @@ TEST_F(LoraMesherInitializationTest, StopWithoutStart) {
     ASSERT_NE(mesher_, nullptr);
 
     // Stop() without Start() should not crash
-    EXPECT_NO_THROW({ mesher_->Stop(); });
+    { mesher_->Stop(); }
 }
 
 /**
@@ -310,11 +328,142 @@ TEST_F(LoraMesherInitializationTest, StartReturnsErrorWhenProtocolStartFails) {
  * @brief Test configuration validation in Builder
  */
 TEST_F(LoraMesherInitializationTest, ConfigurationValidation) {
-    // Invalid pin configuration should throw during Build()
-    EXPECT_THROW(
-        { auto invalid_mesher = CreateInvalidPinLoraMesher(); },
-        std::invalid_argument);
+    // An invalid pin configuration gives no instance
+    auto invalid_mesher = CreateInvalidPinLoraMesher();
+    EXPECT_EQ(invalid_mesher, nullptr);
+
+    // The builder names the reason
+    PinConfig invalid_pins(-1, -1, -1, -1);
+    const Result check = LoraMesher::Builder()
+                             .withRadioConfig(radio_config_)
+                             .withPinConfig(invalid_pins)
+                             .withLoRaMeshProtocol(mesh_config_)
+                             .Validate();
+    EXPECT_FALSE(check.IsSuccess());
+    EXPECT_EQ(check.getErrorCode(), LoraMesherErrorCode::kInvalidParameter);
+    EXPECT_NE(check.GetErrorMessage().find("Invalid NSS pin"),
+              std::string::npos);
+
+    // A valid configuration passes the same check
+    EXPECT_TRUE(LoraMesher::Builder()
+                    .withRadioConfig(radio_config_)
+                    .withPinConfig(pin_config_)
+                    .withLoRaMeshProtocol(mesh_config_)
+                    .Validate()
+                    .IsSuccess());
 }
+
+#if LORAMESHER_ENABLE_AUTHENTICATED_MODE
+/**
+ * @brief A configuration the authenticated mode refuses gives no instance:
+ * here a node with a key that deep sleeps on the default sleep clock. The
+ * reason is in the log and in Validate().
+ */
+TEST_F(LoraMesherInitializationTest, InvalidModeConfigurationGivesNoInstance) {
+    security::Key128 key{};
+    key.fill(0x42);
+    mesh_config_.setNodeAddress(0x1001);
+    power::DeepSleepPolicy policy;
+    policy.enabled = true;
+    std::unique_ptr<LoraMesher> mesher =
+        LoraMesher::Builder()
+            .withRadioConfig(radio_config_)
+            .withPinConfig(pin_config_)
+            .withLoRaMeshProtocol(mesh_config_)
+            .withNetworkKey(key)
+            .withSecurityStore(
+                std::make_shared<security::MemorySecurityStore>())
+            .withDeepSleep(policy)
+            .Build();
+    EXPECT_EQ(mesher, nullptr);
+}
+
+/**
+ * @brief A node built with withNetworkKey() starts in authenticated mode.
+ */
+TEST_F(LoraMesherInitializationTest, NetworkKeyStartsTheAuthenticatedMode) {
+    security::Key128 key{};
+    key.fill(0x42);
+    mesh_config_.setNodeAddress(0x1001);
+    mesher_ = LoraMesher::Builder()
+                  .withRadioConfig(radio_config_)
+                  .withPinConfig(pin_config_)
+                  .withLoRaMeshProtocol(mesh_config_)
+                  .withNetworkKey(key)
+                  .withSecurityStore(
+                      std::make_shared<security::MemorySecurityStore>())
+                  .Build();
+    ASSERT_NE(mesher_, nullptr);
+    EXPECT_TRUE(mesher_->Start());
+    EXPECT_EQ(mesher_->GetSecurityMode(),
+              security::SecurityMode::kAuthenticated);
+}
+
+/**
+ * @brief Section 10. A node that was given a key and whose record cannot
+ * be read does not start, at the first try and at every later one. It
+ * never comes up without the mode. Once the record can be read, the same
+ * object starts in authenticated mode.
+ */
+TEST_F(LoraMesherInitializationTest,
+       KeyedNodeWithACorruptRecordNeverRunsPlain) {
+    auto store = std::make_shared<security::MemorySecurityStore>();
+    store->CorruptRecord();
+    security::Key128 key{};
+    key.fill(0x42);
+    mesh_config_.setNodeAddress(0x1001);
+    mesher_ = LoraMesher::Builder()
+                  .withRadioConfig(radio_config_)
+                  .withPinConfig(pin_config_)
+                  .withLoRaMeshProtocol(mesh_config_)
+                  .withNetworkKey(key)
+                  .withSecurityStore(store)
+                  .Build();
+    ASSERT_NE(mesher_, nullptr);
+
+    for (int attempt = 0; attempt < 3; ++attempt) {
+        SCOPED_TRACE(attempt);
+        const Result started = mesher_->Start();
+        EXPECT_FALSE(started);
+        EXPECT_EQ(started.getErrorCode(),
+                  LoraMesherErrorCode::kSecurityRecordCorrupt);
+        EXPECT_FALSE(mesher_->Send(0x1002, {0x01}));
+    }
+
+    // The owner clears the record. The key was kept for this.
+    ASSERT_TRUE(store->Store(security::SecurityRecord{}));
+    EXPECT_TRUE(mesher_->Start());
+    EXPECT_EQ(mesher_->GetSecurityMode(),
+              security::SecurityMode::kAuthenticated);
+}
+
+/**
+ * @brief Section 10. The same without a store on a platform that has none
+ * of its own.
+ */
+TEST_F(LoraMesherInitializationTest, KeyedNodeWithoutAStoreNeverRunsPlain) {
+    security::Key128 key{};
+    key.fill(0x42);
+    mesh_config_.setNodeAddress(0x1001);
+    mesher_ = LoraMesher::Builder()
+                  .withRadioConfig(radio_config_)
+                  .withPinConfig(pin_config_)
+                  .withLoRaMeshProtocol(mesh_config_)
+                  .withNetworkKey(key)
+                  .Build();
+    ASSERT_NE(mesher_, nullptr);
+    for (int attempt = 0; attempt < 3; ++attempt) {
+        SCOPED_TRACE(attempt);
+        const Result started = mesher_->Start();
+        EXPECT_FALSE(started);
+        EXPECT_EQ(started.getErrorCode(),
+                  LoraMesherErrorCode::kSecurityNotConfigured);
+        EXPECT_NE(mesher_->GetSecurityMode(),
+                  security::SecurityMode::kAuthenticated);
+        EXPECT_FALSE(mesher_->Send(0x1002, {0x01}));
+    }
+}
+#endif  // LORAMESHER_ENABLE_AUTHENTICATED_MODE
 
 /**
  * @brief Test basic data sending interface
@@ -353,44 +502,33 @@ TEST_F(LoraMesherInitializationTest, NetworkStatusAccess) {
     EXPECT_TRUE(start_result);
 
     // These methods should not crash and return valid data structures
-    EXPECT_NO_THROW({
+    {
         (void)mesher_->GetRoutingTable();
         (void)mesher_->GetNetworkStatus();
         (void)mesher_->GetSlotTable();
-    });
+    }
 }
 
 /**
- * @brief Test PingPong protocol configuration
+ * @brief Test that a builder without a protocol step uses the LoRaMesh protocol
  */
-TEST_F(LoraMesherInitializationTest, PingPongProtocolConfiguration) {
-    // Create LoraMesher with PingPong protocol instead of LoRaMesh
-    auto ping_pong_mesher =
-        LoraMesher::Builder()
-            .withRadioConfig(radio_config_)
-            .withPinConfig(pin_config_)
-            .withPingPongProtocol()  // Use PingPong instead of LoRaMesh
-            .Build();
+TEST_F(LoraMesherInitializationTest, DefaultProtocolIsLoRaMesh) {
+    auto default_mesher = LoraMesher::Builder()
+                              .withRadioConfig(radio_config_)
+                              .withPinConfig(pin_config_)
+                              .Build();
 
-    ASSERT_NE(ping_pong_mesher, nullptr);
+    ASSERT_NE(default_mesher, nullptr);
 
-    Result start_result = ping_pong_mesher->Start();
+    Result start_result = default_mesher->Start();
     EXPECT_TRUE(start_result)
-        << "PingPong protocol start failed: " << start_result.GetErrorMessage();
+        << "Start failed: " << start_result.GetErrorMessage();
 
-    // Should have PingPong protocol active
-    EXPECT_EQ(ping_pong_mesher->GetActiveProtocolType(),
-              protocols::ProtocolType::kPingPong);
+    EXPECT_EQ(default_mesher->GetActiveProtocolType(),
+              protocols::ProtocolType::kLoraMesh);
+    EXPECT_NE(default_mesher->GetLoRaMeshProtocol(), nullptr);
 
-    // PingPong protocol should be available
-    auto ping_pong_protocol = ping_pong_mesher->GetPingPongProtocol();
-    EXPECT_NE(ping_pong_protocol, nullptr);
-
-    // LoRaMesh protocol should not be available
-    auto lora_mesh_protocol = ping_pong_mesher->GetLoRaMeshProtocol();
-    EXPECT_EQ(lora_mesh_protocol, nullptr);
-
-    ping_pong_mesher->Stop();
+    default_mesher->Stop();
 }
 
 /**
@@ -525,7 +663,7 @@ TEST_F(LoraMesherInitializationTest, SendMessageNotRunning) {
     ASSERT_NE(mesher_, nullptr);
     // Not started yet
 
-    auto msg = BaseMessage::Create(0x1234, 0x5678, MessageType::PING,
+    auto msg = BaseMessage::Create(0x1234, 0x5678, MessageType::DATA,
                                    std::vector<uint8_t>{0x01});
     ASSERT_TRUE(msg.has_value());
     Result result = mesher_->SendMessage(*msg);
@@ -573,7 +711,7 @@ TEST_F(LoraMesherInitializationTest, SendMessageWhenRunning) {
 
     auto msg =
         BaseMessage::Create(0x1234, mesher_->GetNodeAddress(),
-                            MessageType::PING, std::vector<uint8_t>{0x01});
+                            MessageType::DATA, std::vector<uint8_t>{0x01});
     ASSERT_TRUE(msg.has_value());
     // SendMessage when running should not crash — protocol may succeed or fail
     Result result = mesher_->SendMessage(*msg);
@@ -623,43 +761,6 @@ TEST_F(LoraMesherInitializationTest, SendBeforeStartFails) {
 }
 
 /**
- * @brief Test SendMessage() with no active protocol but instance is running
- *
- * Exercises the else-branch in SendMessage() (loramesher.cpp lines 151-153)
- * where active_protocol_ is nullptr. Achieved by building with PingPong
- * protocol (active_protocol_ set), starting, then verifying SendMessage
- * routes through the protocol. Separately, we test the null-protocol path
- * via GetRoutingTable/GetNetworkStatus on a non-mesh instance.
- */
-TEST_F(LoraMesherInitializationTest, SendMessageWithPingPongProtocol) {
-    // Build with PingPong — no LoRaMesh active_protocol_
-    auto ping_pong_mesher = LoraMesher::Builder()
-                                .withRadioConfig(radio_config_)
-                                .withPinConfig(pin_config_)
-                                .withPingPongProtocol()
-                                .Build();
-    ASSERT_NE(ping_pong_mesher, nullptr);
-    ASSERT_TRUE(ping_pong_mesher->Start());
-
-    // GetRoutingTable and GetNetworkStatus should handle no-mesh gracefully
-    auto table = ping_pong_mesher->GetRoutingTable();
-    EXPECT_EQ(table.size(), 0u);
-
-    NetworkStatus status = ping_pong_mesher->GetNetworkStatus();
-    EXPECT_EQ(
-        status.current_state,
-        protocols::lora_mesh::INetworkService::ProtocolState::INITIALIZING);
-    EXPECT_EQ(status.network_manager, 0u);
-    EXPECT_FALSE(status.is_synchronized);
-
-    // GetSlotTable should return empty span
-    auto slot_table = ping_pong_mesher->GetSlotTable();
-    EXPECT_EQ(slot_table.size(), 0u);
-
-    ping_pong_mesher->Stop();
-}
-
-/**
  * @brief SaveState() needs a state store
  */
 TEST_F(LoraMesherInitializationTest, SaveStateWithoutStoreFails) {
@@ -706,6 +807,79 @@ TEST_F(LoraMesherInitializationTest, SavedStateSurvivesRebuild) {
     EXPECT_EQ(mesher_->GetNetworkId(), network_id);
 }
 
+/**
+ * @brief Without withTaskWatchdog() no task subscribes, and the progress
+ *        counters still count
+ */
+TEST_F(LoraMesherInitializationTest, TaskHealthWithTheWatchdogSwitchOff) {
+    mesher_ = CreateValidLoraMesher();
+    ASSERT_NE(mesher_, nullptr);
+    EXPECT_FALSE(mesher_->GetTaskHealth().watchdog_enabled);
+    ASSERT_TRUE(mesher_->Start());
+
+    const TaskHealth before = mesher_->GetTaskHealth();
+    ASSERT_TRUE(WaitFor([&]() {
+        return mesher_->GetTaskHealth().protocol_task_loops !=
+               before.protocol_task_loops;
+    }));
+    const TaskHealth after = mesher_->GetTaskHealth();
+
+    EXPECT_FALSE(after.watchdog_enabled);
+    EXPECT_FALSE(after.watchdog_active);
+    EXPECT_FALSE(after.protocol_task_watched);
+    EXPECT_FALSE(after.superframe_task_watched);
+    EXPECT_FALSE(after.radio_task_watched);
+    EXPECT_NE(after.protocol_task_loops, before.protocol_task_loops);
+    EXPECT_GT(after.watchdog_required_timeout_ms, 0u);
+}
+
+/**
+ * @brief withTaskWatchdog() puts the library's tasks under the watchdog
+ */
+TEST_F(LoraMesherInitializationTest, WithTaskWatchdogSubscribesTheTasks) {
+    mesher_ = LoraMesher::Builder()
+                  .withRadioConfig(radio_config_)
+                  .withPinConfig(pin_config_)
+                  .withLoRaMeshProtocol(mesh_config_)
+                  .withTaskWatchdog(60000)
+                  .Build();
+    ASSERT_NE(mesher_, nullptr);
+    Result start_result = mesher_->Start();
+    ASSERT_TRUE(start_result) << start_result.GetErrorMessage();
+
+    // Each task subscribes at its own next loop pass
+    EXPECT_TRUE(WaitFor([&]() {
+        const TaskHealth now = mesher_->GetTaskHealth();
+        return now.protocol_task_watched && now.superframe_task_watched;
+    }));
+    const TaskHealth health = mesher_->GetTaskHealth();
+    EXPECT_TRUE(health.watchdog_enabled);
+    EXPECT_TRUE(health.watchdog_active);
+    EXPECT_EQ(health.watchdog_platform_timeout_ms, 60000u);
+    EXPECT_LE(health.watchdog_required_timeout_ms, 60000u);
+    EXPECT_TRUE(health.protocol_task_watched);
+    EXPECT_TRUE(health.superframe_task_watched);
+}
+
+/**
+ * @brief Start() refuses a watchdog timeout the configuration does not fit
+ */
+TEST_F(LoraMesherInitializationTest, WithTaskWatchdogTooShortFailsStart) {
+    mesher_ = LoraMesher::Builder()
+                  .withRadioConfig(radio_config_)
+                  .withPinConfig(pin_config_)
+                  .withLoRaMeshProtocol(mesh_config_)
+                  .withTaskWatchdog(10)
+                  .Build();
+    ASSERT_NE(mesher_, nullptr);
+    Result start_result = mesher_->Start();
+    ASSERT_FALSE(start_result);
+    EXPECT_NE(start_result.GetErrorMessage().find("too short"),
+              std::string::npos)
+        << start_result.GetErrorMessage();
+    EXPECT_FALSE(mesher_->GetTaskHealth().watchdog_active);
+}
+
 }  // namespace test
 }  // namespace loramesher
 
@@ -731,8 +905,7 @@ void loop() {
 #else
 int main(int argc, char** argv) {
     ::testing::InitGoogleTest(&argc, argv);
-    if (RUN_ALL_TESTS()) {}
-    // Always return zero-code and allow PlatformIO to parse results
-    return 0;
+    // The exit code is non-zero when a test case fails.
+    return RUN_ALL_TESTS();
 }
 #endif

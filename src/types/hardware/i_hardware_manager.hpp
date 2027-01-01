@@ -4,6 +4,7 @@
  */
 #pragma once
 
+#include "types/configurations/duty_cycle_config.hpp"
 #include "types/error_codes/result.hpp"
 #include "types/radio/radio.hpp"
 #include "types/radio/radio_state.hpp"
@@ -68,8 +69,7 @@ class IHardwareManager {
     /**
       * @brief Callback type for radio events
       */
-    using EventCallback =
-        std::function<void(std::unique_ptr<radio::RadioEvent>)>;
+    using EventCallback = std::function<void(radio::RadioEventPtr)>;
 
     /**
       * @brief Virtual destructor
@@ -220,6 +220,15 @@ class IHardwareManager {
      */
     virtual uint32_t getTimeOnAir(uint8_t length) = 0;
 
+    /// Whether received frames with an authentication tag are passed on.
+    /// See radio::IRadio::SetAcceptProtectedFrames().
+    virtual void SetAcceptProtectedFrames(bool /*accept*/) {}
+
+    /// Frames the radio dropped because of the protected bit
+    virtual radio::ProtectedFrameDrops GetProtectedFrameDrops() const {
+        return {};
+    }
+
     /**
      * @brief Change the radio operational state
      *
@@ -264,6 +273,62 @@ class IHardwareManager {
     virtual void SetLocalAddress(AddressType address) = 0;
 
     /**
+     * @brief Give the hardware the pool its messages and radio events come
+     *        from
+     *
+     * Hardware without a pool takes them from the heap.
+     *
+     * @param pool Pool of the node, nullptr to use the heap
+     */
+    virtual void SetMessagePool(std::shared_ptr<MessagePool> pool) {
+        (void)pool;
+    }
+
+    /**
+     * @brief Choose how SendMessage() transmits
+     *
+     * Off, the state of new hardware: SendMessage() returns when the frame
+     * has left the radio and has delivered the kTransmitted event. On, set
+     * by the protocol when the radio can do it: SendMessage()
+     * returns when the transmission has started, and the radio delivers
+     * kTransmitted, or kTransmittedTimeout, when it has ended.
+     *
+     * @param enabled True to return while the frame is in the air
+     */
+    virtual void SetInterruptDrivenTransmit(bool enabled) { (void)enabled; }
+
+    /**
+     * @brief Whether the radio can end a transmission by interrupt
+     *
+     * @return bool True if SetInterruptDrivenTransmit(true) can be used,
+     *         false if the hardware can only send and wait
+     */
+    virtual bool SupportsInterruptDrivenTransmit() { return false; }
+
+    /**
+     * @brief Whether a frame is in the air
+     *
+     * @return bool True from the start of a transmission to its end
+     */
+    virtual bool IsTransmitting() { return false; }
+
+    /**
+     * @brief Time until the frame in the air has left it
+     *
+     * @return uint32_t Milliseconds left by the time on air of the frame, 0
+     *         with no frame in the air
+     */
+    virtual uint32_t GetTransmitRemainingMs() { return 0; }
+
+    /**
+     * @brief Counters of the transmissions that returned while the frame was
+     *        in the air
+     *
+     * @return radio::TransmitStats Started, completed and timed out
+     */
+    virtual radio::TransmitStats GetTransmitStats() const { return {}; }
+
+    /**
      * @brief Get the configured LoRa spreading factor
      *
      * Non-pure to keep test mocks minimal: returns a sensible default (SF7)
@@ -284,6 +349,104 @@ class IHardwareManager {
      * @return float Bandwidth in kHz
      */
     virtual float getBandwidth() const { return 125.0F; }
+
+    /**
+     * @brief Read the duty cycle ledger of this node's transmissions
+     *
+     * Non-pure to keep test mocks minimal: a hardware manager without a
+     * ledger reports an empty status.
+     *
+     * @return DutyCycleStatus Airtime used in the sliding window and its
+     *         share of the configured limit
+     */
+    virtual DutyCycleStatus GetDutyCycleStatus() { return {}; }
+
+    /**
+     * @brief Make the radio's event task able to feed the task watchdog
+     *
+     * From this call on the event task wakes at regular intervals, also
+     * when no interrupt arrives. Called before Start(). Non-pure to keep
+     * test mocks minimal: a hardware manager without a radio event task
+     * ignores the call.
+     */
+    virtual void PrepareTaskWatchdog() {}
+
+    /**
+     * @brief Put the radio's event task under the task watchdog, or take it
+     * out
+     *
+     * Takes effect at the event task's next loop pass.
+     *
+     * @param enabled Whether the event task is to be watched
+     */
+    virtual void SetTaskWatchdogEnabled(bool enabled) { (void)enabled; }
+
+    /**
+     * @brief Loop passes of the radio's event task so far
+     *
+     * @return uint32_t Count that wraps at 2^32, 0 without an event task
+     */
+    virtual uint32_t GetRadioTaskLoopCount() const { return 0; }
+
+    /**
+     * @brief Whether the radio's event task was under the task watchdog at
+     * its last loop pass
+     */
+    virtual bool IsRadioTaskWatched() const { return false; }
+
+    /**
+     * @brief Time until a frame of @p length bytes fits the duty cycle limit
+     *
+     * SendMessage() never waits for it. The protocol asks it before it
+     * sends a frame of a discovery slot.
+     *
+     * @param length Frame length in bytes, as given to getTimeOnAir()
+     * @return 0 if the frame fits now (also without a ledger), the wait in
+     *         milliseconds otherwise, UINT32_MAX if the frame alone exceeds
+     *         the budget of a window
+     */
+    virtual uint32_t GetTimeUntilFrameAllowed(uint8_t /* length */) {
+        return 0;
+    }
+
+    /**
+     * @brief Whether a frame is arriving while the radio is in receive mode
+     *
+     * Non-pure to keep test mocks minimal: a hardware manager that cannot
+     * tell reports kUnsupported.
+     *
+     * @return radio::ReceiveActivity kFrame from the preamble of a frame
+     *         until the frame was read, kIdle otherwise
+     */
+    virtual radio::ReceiveActivity GetReceiveActivity() {
+        return radio::ReceiveActivity::kUnsupported;
+    }
+
+    /**
+     * @brief Get the configured LoRa preamble length in symbols
+     *
+     * Non-pure to keep test mocks minimal: returns the LoRa default when not
+     * overridden.
+     *
+     * @return uint16_t Preamble length in symbols
+     */
+    virtual uint16_t getPreambleLength() const { return 8; }
+
+    /**
+     * @brief Latency of a frame between two nodes that is safe to take off
+     * a receive tick
+     *
+     * A lower bound of the time from the tick the sender takes before a
+     * transmission to the first symbol, plus from the last symbol to the
+     * tick of the receive event. The protocol takes it off the receive
+     * tick of every frame.
+     *
+     * Non-pure to keep test mocks minimal: without a radio that knows its
+     * latency there is none.
+     *
+     * @return The latency in milliseconds
+     */
+    virtual uint32_t getFrameLatencyMs() { return 0; }
 };
 
 }  // namespace hardware

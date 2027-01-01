@@ -23,7 +23,7 @@ class BaseMessageTest : public ::testing::Test {
 
     void CreateMessage() {
         auto opt_msg =
-            BaseMessage::Create(dest, src, MessageType::PING, payload);
+            BaseMessage::Create(dest, src, MessageType::DATA, payload);
         ASSERT_TRUE(opt_msg.has_value()) << "Failed to create test message";
         msg_ptr = std::make_unique<BaseMessage>(*opt_msg);
     }
@@ -50,7 +50,7 @@ TEST_F(BaseMessageTest, SerializationTest) {
 
     EXPECT_EQ(stored_dest, dest) << "Incorrect destination in serialized data";
     EXPECT_EQ(stored_src, src) << "Incorrect source in serialized data";
-    EXPECT_EQ(data[4], static_cast<uint8_t>(MessageType::PING))
+    EXPECT_EQ(data[4], static_cast<uint8_t>(MessageType::DATA))
         << "Incorrect message type in serialized data";
     EXPECT_EQ(data[5], payload.size())
         << "Incorrect payload size in serialized data";
@@ -81,7 +81,7 @@ TEST_F(BaseMessageTest, DeserializationTest) {
     EXPECT_EQ(header.GetDestination(), dest)
         << "Incorrect deserialized destination";
     EXPECT_EQ(header.GetSource(), src) << "Incorrect deserialized source";
-    EXPECT_EQ(header.GetType(), MessageType::PING)
+    EXPECT_EQ(header.GetType(), MessageType::DATA)
         << "Incorrect deserialized message type";
     EXPECT_EQ(header.GetPayloadSize(), payload.size())
         << "Incorrect deserialized payload size";
@@ -140,7 +140,7 @@ TEST_F(BaseMessageTest, CopyConstructorTest) {
 TEST_F(BaseMessageTest, CopyAssignmentTest) {
     {
         std::optional<loramesher::BaseMessage> opt_copy = BaseMessage::Create(
-            0x0000, 0x0000, MessageType::PING, std::vector<uint8_t>{0xFF});
+            0x0000, 0x0000, MessageType::DATA, std::vector<uint8_t>{0xFF});
         if (!opt_copy) {
             FAIL() << "Failed to create message";
         }
@@ -177,7 +177,7 @@ TEST_F(BaseMessageTest, MoveAssignmentTest) {
     BaseMessage source_msg = *msg_ptr;
 
     // Create target with different content
-    auto opt_target = BaseMessage::Create(0x0000, 0x0000, MessageType::PING,
+    auto opt_target = BaseMessage::Create(0x0000, 0x0000, MessageType::DATA,
                                           std::vector<uint8_t>{0xFF});
     ASSERT_TRUE(opt_target.has_value()) << "Failed to create target message";
     BaseMessage target_msg = std::move(*opt_target);
@@ -210,7 +210,7 @@ TEST_F(BaseMessageTest, CreateErrorTest) {
     std::vector<uint8_t> invalidPayload;
     invalidPayload.resize(std::numeric_limits<uint8_t>::max() + 1);
     std::optional<loramesher::BaseMessage> opt_msg =
-        BaseMessage::Create(0, 0, MessageType::PING, invalidPayload);
+        BaseMessage::Create(0, 0, MessageType::DATA, invalidPayload);
 
     if (opt_msg) {
         FAIL() << "Expected optional to be empty";
@@ -227,7 +227,7 @@ TEST_F(BaseMessageTest, ChainedOperationsTest) {
     // Create and move messages in a chain
     for (int i = 0; i < 10; ++i) {
         auto opt_msg =
-            BaseMessage::Create(dest, src, MessageType::PING, payload);
+            BaseMessage::Create(dest, src, MessageType::DATA, payload);
         if (!opt_msg) {
             FAIL() << "Failed to create message";
         }
@@ -248,7 +248,7 @@ TEST_F(BaseMessageTest, ChainedOperationsTest) {
 TEST_F(BaseMessageTest, BoundaryConditionsTest) {
     // Empty payload
     {
-        Result result = msg_ptr->SetMessage(dest, src, MessageType::PING, {});
+        Result result = msg_ptr->SetMessage(dest, src, MessageType::DATA, {});
         EXPECT_TRUE(result.IsSuccess());
 
         EXPECT_EQ(msg_ptr->GetPayload().size(), 0);
@@ -260,7 +260,7 @@ TEST_F(BaseMessageTest, BoundaryConditionsTest) {
         uint8_t max_payload_size = std::numeric_limits<uint8_t>::max();
         std::vector<uint8_t> max_payload(max_payload_size);
         Result result =
-            msg_ptr->SetMessage(dest, src, MessageType::PING, max_payload);
+            msg_ptr->SetMessage(dest, src, MessageType::DATA, max_payload);
         EXPECT_TRUE(result.IsSuccess());
         EXPECT_EQ(msg_ptr->GetPayload().size(),
                   std::numeric_limits<uint8_t>::max());
@@ -273,13 +273,13 @@ TEST_F(BaseMessageTest, PayloadSizeValidationTest) {
     std::vector<uint8_t> maxPayload(BaseMessage::kMaxPayloadSize, 0xFF);
 
     Result result =
-        msg_ptr->SetMessage(dest, src, MessageType::PING, maxPayload);
+        msg_ptr->SetMessage(dest, src, MessageType::DATA, maxPayload);
     EXPECT_TRUE(result.IsSuccess());
 
     // Test one byte over the limit
     std::vector<uint8_t> tooLargePayload(BaseMessage::kMaxPayloadSize + 1,
                                          0xFF);
-    result = msg_ptr->SetMessage(dest, src, MessageType::PING, tooLargePayload);
+    result = msg_ptr->SetMessage(dest, src, MessageType::DATA, tooLargePayload);
     EXPECT_FALSE(result.IsSuccess());
 }
 
@@ -299,19 +299,13 @@ TEST_F(BaseMessageTest, MessageTypeIsDataMessage) {
     // JOIN_REQUEST (0x42) has high nibble 0x40 == SYSTEM_MSG, not DATA_MSG
     EXPECT_FALSE(message_type::IsDataMessage(MessageType::JOIN_REQUEST));
 
-    // PING (0x23) is a control message, not data
-    EXPECT_FALSE(message_type::IsDataMessage(MessageType::PING));
+    // ACK (0x21) is a control message, not data
+    EXPECT_FALSE(message_type::IsDataMessage(MessageType::ACK));
 }
 
 TEST_F(BaseMessageTest, MessageTypeIsControlMessage) {
-    // PING (0x23) has high nibble 0x20 == CONTROL_MSG
-    EXPECT_TRUE(message_type::IsControlMessage(MessageType::PING));
-
-    // ACK (0x21) is also a control message
+    // ACK (0x21) has high nibble 0x20 == CONTROL_MSG
     EXPECT_TRUE(message_type::IsControlMessage(MessageType::ACK));
-
-    // PONG (0x24) is a control message
-    EXPECT_TRUE(message_type::IsControlMessage(MessageType::PONG));
 
     // DATA (0x11) is not a control message
     EXPECT_FALSE(message_type::IsControlMessage(MessageType::DATA));
@@ -348,10 +342,10 @@ TEST_F(BaseMessageTest, MessageTypeCreateType) {
         MessageType::DATA_MSG, static_cast<MessageType>(0x01));
     EXPECT_EQ(created, MessageType::DATA);
 
-    // Combine CONTROL_MSG (0x20) with subtype 0x03 -> should equal PING (0x23)
-    MessageType created_ping = message_type::CreateType(
-        MessageType::CONTROL_MSG, static_cast<MessageType>(0x03));
-    EXPECT_EQ(created_ping, MessageType::PING);
+    // Combine CONTROL_MSG (0x20) with subtype 0x01 -> should equal ACK (0x21)
+    MessageType created_ack = message_type::CreateType(
+        MessageType::CONTROL_MSG, static_cast<MessageType>(0x01));
+    EXPECT_EQ(created_ack, MessageType::ACK);
 
     // Verify the main type and subtype are preserved correctly
     EXPECT_EQ(message_type::GetMainType(created), MessageType::DATA_MSG);

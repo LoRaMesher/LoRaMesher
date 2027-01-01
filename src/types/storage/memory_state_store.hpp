@@ -21,7 +21,18 @@ namespace storage {
  */
 class MemoryStateStore : public IStateStore {
    public:
+    /**
+     * @param capacity Largest blob the store accepts, to stand in for a
+     *        store with a fixed size
+     */
+    explicit MemoryStateStore(size_t capacity = SIZE_MAX)
+        : capacity_(capacity) {}
+
     Result Save(std::span<const uint8_t> data) override {
+        if (data.size() > capacity_) {
+            return Result(LoraMesherErrorCode::kBufferOverflow,
+                          "State does not fit in the store");
+        }
         std::lock_guard<std::mutex> lock(mutex_);
         blob_.emplace(data.begin(), data.end());
         ++save_count_;
@@ -38,6 +49,8 @@ class MemoryStateStore : public IStateStore {
         blob_.reset();
     }
 
+    size_t Capacity() const override { return capacity_; }
+
     /**
      * @brief Number of successful Save() calls
      */
@@ -47,6 +60,7 @@ class MemoryStateStore : public IStateStore {
     }
 
    private:
+    const size_t capacity_;
     mutable std::mutex mutex_;
     std::optional<std::vector<uint8_t>> blob_;
     uint32_t save_count_ = 0;

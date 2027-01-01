@@ -80,6 +80,7 @@ mesher = LoraMesher::Builder()
              .withWakeUpCallback(OnWakeUp)
              // ... other config
              .Build();
+if (!mesher) return;  // a setting was refused, see the log
 ```
 
 ## Periodic Tasks and Light Sleep
@@ -124,6 +125,7 @@ mesher = LoraMesher::Builder()
              .withStateStore(std::make_shared<storage::NvsStateStore>())
              // ... other config
              .Build();
+if (!mesher) return;  // a setting was refused, see the log
 
 mesher->SaveState();  // right before the reset
 esp_restart();
@@ -180,6 +182,8 @@ uint8_t percent = PMU->getBatteryPercent();
 | `initDevices.cpp` | PMU detection and power channel configuration |
 
 ## Building
+
+Set `kIsNetworkManager` to `true` on the one board that manages the network and to `false` on all the others.
 
 ```bash
 pio run -e ttgo-t-beam

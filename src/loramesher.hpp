@@ -6,16 +6,21 @@
 
 #include <functional>
 #include <memory>
+#include <new>
 #include <optional>
 #include <vector>
 
 #include "config/system_config.hpp"
 #include "hardware/hardware_manager.hpp"
 #include "protocols/lora_mesh_protocol.hpp"
-#include "protocols/ping_pong_protocol.hpp"
 #include "protocols/protocol_manager.hpp"
+#include "security/memory_security_store.hpp"
+#include "security/nvs_security_store.hpp"
+#include "security/security_events.hpp"
+#include "security/security_store.hpp"
 #include "types/application/application_types.hpp"
 #include "types/configurations/loramesher_configuration.hpp"
+#include "types/configurations/network_preset.hpp"
 #include "types/messages/base_message.hpp"
 #include "types/node_capabilities.hpp"
 #include "types/storage/memory_state_store.hpp"
@@ -28,7 +33,9 @@ namespace loramesher {
 
 /// Options for reliable unicast sends.
 struct ReliableOptions {
-    uint32_t timeout_ms = 0;  ///< 0 = derive from hop count and superframe
+    /// Timeout of each attempt. 0 = derive from hop count and superframe.
+    /// Capped at INT32_MAX ms (about 24.8 days).
+    uint32_t timeout_ms = 0;
     uint8_t max_retries = 3;
 };
 
@@ -36,7 +43,8 @@ struct ReliableOptions {
 struct GroupSendOptions {
     bool request_acks = false;
     /// How long acknowledgements are collected. 0 = derive from the network
-    /// depth, the superframe duration and max_retries.
+    /// depth, the superframe duration and max_retries. Capped at INT32_MAX ms
+    /// (about 24.8 days).
     uint32_t window_ms = 0;
     uint8_t max_retries = 0;
 };
@@ -126,6 +134,9 @@ class LoraMesher {
      * synchronized, and at least one TX data slot is allocated. Otherwise
      * returns a Result whose error code identifies the unmet condition.
      *
+     * A node that has just joined is not ready until its second sync beacon
+     * as a member: its neighbours start listening to its data slots then.
+     *
      * @return Result Success if Send() / SendBroadcast() is expected to
      *                succeed at the API boundary
      */
@@ -137,14 +148,27 @@ class LoraMesher {
      * Same conditions as the no-arg overload plus self-send rejection and
      * (for unicast destinations) a route-table lookup. Broadcast
      * destinations short-circuit to the base predicate. A non-Success
-     * result does not preclude Send() from succeeding — direct delivery to
-     * a one-hop neighbor is attempted as a best-effort fallback.
+     * result for a missing route means Send() to that destination returns
+     * the same error.
      *
      * @param destination Destination node address
      * @return Result Success if Send(destination, ...) is expected to
      *                succeed
      */
     [[nodiscard]] Result IsReadyToSend(AddressType destination) const;
+
+    /**
+     * @brief True once the node has given up joining the network it hears
+     *
+     * The network rejected the node (it is full, or the node is beyond its
+     * hop limit), or never answered, in three join rounds in a row. A
+     * NODE_ONLY node then stays in DISCOVERY and asks again about every 256
+     * superframes. A node with another role creates a network of its own,
+     * which clears the flag.
+     *
+     * @return true while the node has given the network up
+     */
+    bool IsJoinSuspended() const;
 
     /**
      * @brief Generate address from hardware ID without full initialization
@@ -171,13 +195,6 @@ class LoraMesher {
      * @return protocols::ProtocolType The active protocol type
      */
     protocols::ProtocolType GetActiveProtocolType() const;
-
-    /**
-     * @brief Get the ping-pong protocol interface if active
-     * 
-     * @return std::shared_ptr<protocols::PingPongProtocol> The protocol instance or nullptr
-     */
-    std::shared_ptr<protocols::PingPongProtocol> GetPingPongProtocol();
 
     /**
      * @brief Get the LoRaMesh protocol instance
@@ -207,6 +224,9 @@ class LoraMesher {
 
     /**
      * @brief Simple data send method for application layer
+     *
+     * A destination without a route in the routing table is refused with
+     * kNoRoute and nothing is transmitted.
      *
      * @param destination Destination node address
      * @param data Data payload to send
@@ -242,6 +262,11 @@ class LoraMesher {
 
     /**
      * @brief Send data reliably (acknowledged) to a destination
+     *
+     * Refused with {0,0} when the routing table holds no route to the
+     * destination. If the route is lost while the message is pending, its
+     * retransmissions are held back and the message ends as Failed.
+     *
      * @return Assigned message id, or {0,0} on failure
      */
     MessageId SendReliable(AddressType destination,
@@ -302,6 +327,67 @@ class LoraMesher {
      */
     void SetDataCallbackEx(DataReceivedExCallback callback);
 
+    /// Callback that reports a network whose sync beacons this node refuses
+    using IncompatibleNetworkCallback =
+        std::function<void(const wire::IncompatibleNetwork&)>;
+
+    /**
+     * @brief Set callback for networks this node hears and cannot join
+     *
+     * Reports, once per network and reason, a sync beacon with another
+     * format, wire version, layout flag or shared slot configuration than
+     * this node. The node does not synchronise to such a network.
+     *
+     * @warning Runs on the protocol task; keep it short.
+     *
+     * @param callback Function to call with the network and the reason
+     */
+    void SetIncompatibleNetworkCallback(IncompatibleNetworkCallback callback);
+
+    /**
+     * @brief Number of sync beacons refused as incompatible since Start()
+     */
+    uint32_t GetIncompatibleBeaconCount() const;
+
+    /**
+     * @brief Register a callback for the events of the authenticated mode
+     *
+     * The callback runs in the protocol task and gets the event and one
+     * value that belongs to it (a count or a network time). A node with the
+     * mode off gets kProtectedNetworkOnChannel when tagged frames are heard
+     * in three superframes in a row.
+     *
+     * Set it before Start(): the protocol task reads the callback without
+     * a lock, so setting it while the node runs is not safe. The callback
+     * runs inside the handling of a beacon or a frame. Keep it short and
+     * light on stack: set a flag or post to a queue, and do the work in a
+     * task of the application.
+     *
+     * @param callback Function to call, or nullptr to remove it
+     */
+    void SetSecurityEventCallback(security::SecurityEventCallback callback);
+
+    /**
+     * @brief Counters of the authenticated mode
+     *
+     * With the mode off only rx_protected_dropped counts: tagged frames the
+     * node heard and dropped.
+     */
+    security::SecurityStats GetSecurityStats() const;
+
+    /**
+     * @brief Frame protection the node runs with
+     */
+    security::SecurityMode GetSecurityMode() const;
+
+    /**
+     * @brief Largest application payload of one DATA message, in bytes
+     *
+     * The maximum packet size less the DATA header. In authenticated mode
+     * the 4-byte tag is taken off as well.
+     */
+    size_t GetMaxDataPayloadSize() const;
+
     /**
      * @brief Get current routing table with raw entry data
      *
@@ -342,6 +428,71 @@ class LoraMesher {
             protocols::LoRaMeshProtocol::kDefaultDataSlotGuardTimeMs) const;
 
     /**
+     * @brief Get the next stretch of the schedule in which this node is silent
+     *
+     * In a silent window the node neither transmits nor listens on the mesh
+     * channel: all its slots there are SLEEP slots. An application can use
+     * the time for something that must not overlap the node's own mesh
+     * activity, such as a transmission on a second radio.
+     *
+     * The window is taken from the slot table: the next run of SLEEP slots
+     * that holds @p airtime_ms with @p guard_ms kept clear at each end. The
+     * sleep band of the superframe is such a run for every node, and
+     * SilentWindow::network_wide tells whether the window lies in it. A run
+     * that is under way is reported with time_until_start_ms 0 when enough
+     * of it is left.
+     *
+     * A transmission of at most @p airtime_ms that starts between the start
+     * of the window and start_slack_ms later ends before the window does.
+     * Whatever the application does in the window must be over when it
+     * ends: the library does not wait for it and does not move a slot.
+     *
+     * The window describes the schedule at the time of the call. Check it
+     * with IsSilentWindowValid() before using it, or call this method again.
+     *
+     * With a prepare-sleep callback the MCU light-sleeps through runs of
+     * SLEEP slots. An application that works in the window vetoes that
+     * sleep from the callback.
+     *
+     * @param airtime_ms Longest transmission to place in the window (0: any)
+     * @param guard_ms Margin kept clear after the node's last active slot
+     *        and before its next one (default 100 ms)
+     * @param network_wide_only Only report windows in the sleep band
+     * @return The window, or nullopt when the node is not a synchronized
+     *         member of a network (NORMAL_OPERATION or NETWORK_MANAGER), the
+     *         active protocol is not LoRaMesh, or no run of SLEEP slots is
+     *         long enough
+     */
+    std::optional<SilentWindow> GetNextSilentWindow(
+        uint32_t airtime_ms = 0,
+        uint32_t guard_ms =
+            protocols::LoRaMeshProtocol::kDefaultSilentWindowGuardMs,
+        bool network_wide_only = false) const;
+
+    /**
+     * @brief Counter of the changes to this node's SLEEP slots
+     *
+     * Grows whenever the slot table is rebuilt or reshaped in a way that
+     * changes which slots are SLEEP. A SilentWindow whose generation differs
+     * from this value was read from a table that no longer holds.
+     *
+     * @return uint32_t Current generation, 0 if the active protocol is not
+     *         LoRaMesh
+     */
+    uint32_t GetSilentWindowGeneration() const;
+
+    /**
+     * @brief Whether a window from GetNextSilentWindow() can still be used
+     *
+     * @param window Window to check
+     * @return true while the node is still a synchronized member, its SLEEP
+     *         slots are the ones the window was read from, the schedule has
+     *         not moved by more than the window's guard, and the window has
+     *         not ended
+     */
+    bool IsSilentWindowValid(const SilentWindow& window) const;
+
+    /**
      * @brief Get number of TX data slots allocated to this node per superframe
      *
      * @return uint8_t Number of TX slots, or 0 if not in NORMAL_OPERATION
@@ -363,6 +514,64 @@ class LoraMesher {
      *         the active protocol is not LoRaMesh
      */
     uint16_t GetNetworkId() const;
+
+    /**
+     * @brief Read the duty cycle ledger of this node
+     *
+     * The ledger adds up the time on air of every frame this node hands to
+     * its radio (beacons, routing, data, acknowledgements, forwarded frames)
+     * over a sliding window, one hour by default, and compares it with the
+     * limit set with Builder::withDutyCycleLimit(), 1 % by default. The time
+     * on air is computed from the radio configuration and the frame length.
+     *
+     * A join frame (any frame of a discovery slot) that does not fit the
+     * limit waits in its queue for a later discovery slot: held_frames and
+     * holding of the status report it. Beacons, routing frames and data
+     * are never delayed or refused.
+     *
+     * The account is kept in RAM: it starts empty after a reset, a power
+     * loss or a wake-up from deep sleep. The old edge of the window moves in
+     * steps of one sixtieth of the window, so the reported airtime can
+     * include up to that much time before the window and is never below the
+     * airtime of the window itself.
+     *
+     * @return DutyCycleStatus Airtime used, budget, and their ratio
+     */
+    DutyCycleStatus GetDutyCycleStatus() const;
+
+    /**
+     * @brief Read the progress counters of the library's tasks
+     *
+     * Works with the task watchdog switch on or off. An application that
+     * runs its own supervisor reads the counters periodically and acts when
+     * one stands still, see TaskHealth.
+     *
+     * @return TaskHealth Loop counters, watchdog state and the watchdog
+     *         timeout the live configuration needs
+     */
+    TaskHealth GetTaskHealth() const;
+
+    /**
+     * @brief Time on air this node used inside the duty cycle window
+     *
+     * @return uint32_t Airtime in milliseconds, rounded up
+     */
+    uint32_t GetAirtimeUsedMs() const;
+
+    /**
+     * @brief Time until a frame of a given size fits the duty cycle limit
+     *
+     * Assumes the node sends nothing else in the meantime, which a mesh
+     * member does every superframe (beacon forwarding, routing), so read it
+     * as a lower bound. Informative only: Send() does not wait for it.
+     *
+     * @param frame_size Length of the frame on the air in bytes: the
+     *        application payload plus the protocol headers
+     * @return uint32_t 0 if the frame fits now, the wait in milliseconds
+     *         otherwise, UINT32_MAX if the frame alone exceeds the budget of
+     *         a whole window
+     */
+    uint32_t GetTimeUntilFrameAllowed(uint8_t frame_size) const;
 
     /**
      * @brief Save the mesh state into the state store before a planned reset
@@ -412,8 +621,7 @@ class LoraMesher {
      *  - NODE_ONLY/AUTO -> NETWORK_MANAGER while already joined: the node
      *    broadcasts NM_CLAIM with its new priority; an incumbent NM with a
      *    worse priority surrenders and the network re-elects the claimant.
-     *    This is same-network election, independent of the disabled
-     *    cross-network merge.
+     *    This is an election inside one network.
      *  - NETWORK_MANAGER -> NODE_ONLY/AUTO while acting as NM: the node
      *    surrenders and enters DISCOVERY; the rest of the network runs an
      *    election to pick a new NM (~5 superframes of disruption).
@@ -421,9 +629,8 @@ class LoraMesher {
      * Typical use: boot all nodes as NODE_ONLY; promote one to
      * NETWORK_MANAGER from an external event (e.g. Wi-Fi connect).
      *
-     * Do not switch nodes to AUTO: while cross-network merge is disabled, an
-     * election among AUTO nodes can split the mesh into networks that never
-     * merge.
+     * Do not switch nodes to AUTO: an election among AUTO nodes can split
+     * the mesh into networks that stay separate.
      *
      * @param role Desired NodeRole
      * @return Result Success if queued; error if LoraMesher is not running
@@ -518,11 +725,13 @@ class LoraMesher {
      * 
      * @param event The radio event
      */
-    void OnRadioEvent(std::unique_ptr<radio::RadioEvent> event);
+    void OnRadioEvent(radio::RadioEventPtr event);
 
     // Core components
     std::shared_ptr<hardware::IHardwareManager> hardware_manager_;
     std::unique_ptr<protocols::ProtocolManager> protocol_manager_;
+    /// Kept so that it reaches a protocol created after it was set
+    security::SecurityEventCallback security_event_callback_;
     std::shared_ptr<protocols::Protocol> active_protocol_;
 
     // Configuration
@@ -672,6 +881,90 @@ class LoraMesher::Builder {
     }
 
     /**
+     * @brief Turn on the authenticated mode with a 16-byte network key
+     *
+     * Every frame then carries a tag made with the key: 4 bytes, and 8 on a
+     * sync beacon, and the content of the frame is encrypted with the key.
+     * Install the same key on every node of the network. Any holder of the
+     * key can read the frames and make frames that are accepted.
+     * On a native build a store must be set with withSecurityStore(). Must
+     * follow withLoRaMeshProtocol().
+     *
+     * @param key Network key
+     * @return Builder& Reference to this builder for method chaining
+     */
+#if LORAMESHER_ENABLE_AUTHENTICATED_MODE
+    Builder& withNetworkKey(const security::Key128& key) {
+        auto protocol_config = config_.getProtocolConfig();
+        if (protocol_config.getProtocolType() ==
+            protocols::ProtocolType::kLoraMesh) {
+            auto lora_config = protocol_config.getLoRaMeshConfig();
+            lora_config.setNetworkKey(key);
+            protocol_config.setLoRaMeshConfig(lora_config);
+            config_.setProtocolConfig(protocol_config);
+        }
+        return *this;
+    }
+#else
+    template <typename Key = security::Key128>
+    Builder& withNetworkKey(const Key& /*key*/) {
+        static_assert(sizeof(Key) == 0,
+                      "withNetworkKey() needs a build with "
+                      "-DLORAMESHER_ENABLE_AUTHENTICATED_MODE=1");
+        return *this;
+    }
+#endif
+
+    /**
+     * @brief Set where the authenticated mode keeps its record across
+     * power loss
+     *
+     * The record holds the terms the node used as manager, a boot number
+     * and the count of failed tag checks. On ESP32 the default is
+     * non-volatile storage (NVS). Must follow withLoRaMeshProtocol().
+     *
+     * @param store Store of the 20-byte record
+     * @return Builder& Reference to this builder for method chaining
+     */
+    Builder& withSecurityStore(
+        std::shared_ptr<security::ISecurityStore> store) {
+        auto protocol_config = config_.getProtocolConfig();
+        if (protocol_config.getProtocolType() ==
+            protocols::ProtocolType::kLoraMesh) {
+            auto lora_config = protocol_config.getLoRaMeshConfig();
+            lora_config.setSecurityStore(std::move(store));
+            protocol_config.setLoRaMeshConfig(lora_config);
+            config_.setProtocolConfig(protocol_config);
+        }
+        return *this;
+    }
+
+    /**
+     * @brief Lets a node start when its stored security record cannot be
+     * decoded
+     *
+     * Without this call such a node does not start and Start() returns
+     * kSecurityRecordCorrupt. With it the record is replaced by one that
+     * has no term left: the node reports kSecurityRecordReplaced, works as
+     * a member, and does not take the manager role until the network key
+     * changes. Must follow withLoRaMeshProtocol().
+     *
+     * @param enabled Replace a record that cannot be decoded
+     * @return Builder& Reference to this builder for method chaining
+     */
+    Builder& withSecurityRecordRecovery(bool enabled = true) {
+        auto protocol_config = config_.getProtocolConfig();
+        if (protocol_config.getProtocolType() ==
+            protocols::ProtocolType::kLoraMesh) {
+            auto lora_config = protocol_config.getLoRaMeshConfig();
+            lora_config.setSecurityRecordRecovery(enabled);
+            protocol_config.setLoRaMeshConfig(lora_config);
+            config_.setProtocolConfig(protocol_config);
+        }
+        return *this;
+    }
+
+    /**
      * @brief Set the store that keeps the mesh state across resets
      *
      * Use an RtcStateStore to survive deep sleep and an NvsStateStore to
@@ -718,16 +1011,65 @@ class LoraMesher::Builder {
     }
 
     /**
-     * @brief Configure for PingPong protocol
-     * 
-     * @param config The PingPong protocol configuration
+     * @brief Put the library's tasks under the platform's task watchdog
+     *
+     * Off unless this is called. The protocol task, the superframe task and
+     * the radio event task then subscribe to the task watchdog (ESP-IDF:
+     * esp_task_wdt) and feed it once per pass of their own loop. They
+     * unsubscribe while the protocol is paused or stopped, while the radio
+     * event task is suspended and while the MCU sleeps. A task that stops
+     * looping is reported by the platform, which by default panics and
+     * restarts the node.
+     *
+     * The library does not change the watchdog's timeout. Start() fails
+     * when @p platform_timeout_ms is shorter than the configuration needs,
+     * and its message names the value to set. GetTaskHealth() reports that
+     * value too. Must follow withLoRaMeshProtocol().
+     *
+     * @param platform_timeout_ms Timeout the application gave the task
+     *        watchdog, in milliseconds. 0, the default, takes the value the
+     *        SDK was built with (CONFIG_ESP_TASK_WDT_TIMEOUT_S, 5 s in the
+     *        Arduino core). That is a compile-time value: pass the real one
+     *        when the application changed the timeout at run time with
+     *        esp_task_wdt_reconfigure() or esp_task_wdt_init()
      * @return Builder& Reference to this builder for method chaining
      */
-    Builder& withPingPongProtocol(
-        const PingPongProtocolConfig& config = PingPongProtocolConfig()) {
-        ProtocolConfig protocol_config;
-        protocol_config.setPingPongConfig(config);
-        config_.setProtocolConfig(protocol_config);
+    Builder& withTaskWatchdog(uint32_t platform_timeout_ms = 0) {
+        auto protocol_config = config_.getProtocolConfig();
+        if (protocol_config.getProtocolType() ==
+            protocols::ProtocolType::kLoraMesh) {
+            auto lora_config = protocol_config.getLoRaMeshConfig();
+            TaskWatchdogConfig task_watchdog;
+            task_watchdog.enabled = true;
+            task_watchdog.platform_timeout_ms = platform_timeout_ms;
+            lora_config.setTaskWatchdog(task_watchdog);
+            protocol_config.setLoRaMeshConfig(lora_config);
+            config_.setProtocolConfig(protocol_config);
+        }
+        return *this;
+    }
+
+    /**
+     * @brief Set the limit and window of the duty cycle ledger
+     *
+     * The ledger reports this node's time on air against the limit, see
+     * LoraMesher::GetDutyCycleStatus(). Join frames that do not fit the
+     * limit wait, every other frame is sent on schedule. Independent of
+     * the protocol's target_duty_cycle, which sizes the superframe: a
+     * limit below that target cannot be met.
+     *
+     * @param limit Share of the window the node may transmit, in (0, 1]
+     *        (0.01 is 1 %, the default)
+     * @param window_ms Length of the sliding window, 1 s to 24 h (default:
+     *        one hour)
+     * @return Builder& Reference to this builder for method chaining
+     */
+    Builder& withDutyCycleLimit(
+        float limit, uint32_t window_ms = DutyCycleConfig::kDefaultWindowMs) {
+        DutyCycleConfig duty_cycle;
+        duty_cycle.limit = limit;
+        duty_cycle.window_ms = window_ms;
+        config_.setDutyCycleConfig(duty_cycle);
         return *this;
     }
 
@@ -746,17 +1088,31 @@ class LoraMesher::Builder {
     }
 
     /**
+     * @brief Check the configuration collected so far
+     *
+     * @return Result Success, or kInvalidParameter with a message that names
+     *         each value that is out of range
+     */
+    [[nodiscard]] Result Validate() const { return config_.Check(); }
+
+    /**
      * @brief Build the LoraMesher instance
      *
-     * @return std::unique_ptr<LoraMesher> The created instance
-     * @throws std::invalid_argument If configuration is invalid
+     * An invalid configuration gives no instance: the reasons are written to
+     * the log as an error and Validate() returns them. The caller must test
+     * the pointer before use.
+     *
+     * @return std::unique_ptr<LoraMesher> The created instance, or nullptr
+     *         when the configuration is invalid or memory ran out
      */
     [[nodiscard]] std::unique_ptr<LoraMesher> Build() {
-        if (!config_.IsValid()) {
-            throw std::invalid_argument("Invalid configuration: " +
-                                        config_.Validate());
+        const Result check = Validate();
+        if (!check) {
+            LOG_ERROR("%s", check.GetErrorMessage().c_str());
+            return nullptr;
         }
-        return std::unique_ptr<LoraMesher>(new LoraMesher(config_));
+        return std::unique_ptr<LoraMesher>(new (std::nothrow)
+                                               LoraMesher(config_));
     }
 
    private:

@@ -51,6 +51,7 @@ class RoutingTableMessage : public IConvertibleToBaseMessage {
      * @param source_allocated_data_slots Source node's allocated data slots
      * @param source_control_slot_index Source node's own control slot index
      *        (0xFF = unassigned)
+     * @param refresh Refresh entries, sent after the full entries
      * @return std::optional<RoutingTableMessage> Valid message if creation succeeded,
      *         std::nullopt otherwise
      */
@@ -59,7 +60,8 @@ class RoutingTableMessage : public IConvertibleToBaseMessage {
         uint8_t table_version, const std::vector<RoutingTableEntry>& entries,
         uint8_t source_capabilities = 0,
         uint8_t source_allocated_data_slots = 0,
-        uint8_t source_control_slot_index = 0xFF);
+        uint8_t source_control_slot_index = 0xFF,
+        const std::vector<RoutingRefreshEntry>& refresh = {});
 
     /**
      * @brief Creates a routing table message from serialized data
@@ -88,10 +90,28 @@ class RoutingTableMessage : public IConvertibleToBaseMessage {
     /**
      * @brief Maximum number of routing table entries that fit in one message
      *
-     * (255 - BaseHeader::Size(6) - RoutingTableFieldsSize(7)) / RoutingTableEntry::Size(10) = 24
+     * (255 - BaseHeader::Size(6) - RoutingTableFieldsSize(7)) / RoutingTableEntry::Size(11) = 22
      */
-    // TODO: Make it programatically
-    static constexpr uint8_t kMaxRoutingEntries = 24;
+    static constexpr uint8_t kMaxRoutingEntries = 22;
+
+    /**
+     * @brief Maximum number of refresh entries that fit in one message
+     *
+     * (255 - BaseHeader::Size(6) - RoutingTableFieldsSize(7)) / RoutingRefreshEntry::Size(4) = 60
+     */
+    static constexpr uint8_t kMaxRefreshEntries = 60;
+
+    /**
+     * @brief Gets the refresh entries, which follow the full entries
+     *
+     * @return Span over the refresh entries (valid for message lifetime)
+     */
+    std::span<const RoutingRefreshEntry> GetRefreshEntries() const;
+
+    /**
+     * @brief Whether the message names a node in a full or a refresh entry
+     */
+    bool Lists(AddressType node_address) const;
 
     /**
      * @brief Gets the list of routing table entries as a span
@@ -183,12 +203,24 @@ class RoutingTableMessage : public IConvertibleToBaseMessage {
      * @param entries The network node routes as a span
      */
     RoutingTableMessage(const RoutingTableHeader& header,
-                        std::span<const RoutingTableEntry> entries);
+                        std::span<const RoutingTableEntry> entries,
+                        std::span<const RoutingRefreshEntry> refresh = {});
+
+    /// Entries of both kinds that follow the routing table fields
+    static bool ReadEntries(
+        utils::ByteDeserializer& deserializer, uint8_t entry_count,
+        size_t bytes_after_header,
+        std::array<RoutingTableEntry, kMaxRoutingEntries>& entries,
+        std::array<RoutingRefreshEntry, kMaxRefreshEntries>& refresh,
+        uint8_t& refresh_count);
 
     RoutingTableHeader header_;  ///< Routing table message header
     std::array<RoutingTableEntry, kMaxRoutingEntries>
         entries_{};            ///< Network node routes
     uint8_t entry_count_ = 0;  ///< Number of valid entries
+    std::array<RoutingRefreshEntry, kMaxRefreshEntries>
+        refresh_{};              ///< Refresh entries
+    uint8_t refresh_count_ = 0;  ///< Number of valid refresh entries
 };
 
 }  // namespace loramesher
