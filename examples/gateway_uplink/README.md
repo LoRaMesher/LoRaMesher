@@ -5,7 +5,7 @@ link, and uses that link only while the mesh schedule leaves the node silent.
 
 ## What This Example Does
 
-1. One node (the one whose address is `GATEWAY_ADDRESS`) is the **gateway**
+1. One node (the one with `kIsGateway = true`) is the **gateway**
    and the Network Manager. It announces the `GATEWAY` capability.
 2. Every other node is a **sensor**: it looks up the closest gateway with
    `GetClosestGateway()` and sends it a small reading every 30 seconds.
@@ -116,9 +116,8 @@ Not provided:
 ## Hardware Requirements
 
 Two or more boards supported by the simple example. Update the pin
-definitions in `src/main.cpp` for your board, and set `GATEWAY_ADDRESS` to
-the address of the board that is the gateway (each board logs its address
-at start).
+definitions in `src/main.cpp` for your board, and set `kIsGateway` to
+`true` on the board that is the gateway and to `false` on all the others.
 
 ## Building and Uploading
 

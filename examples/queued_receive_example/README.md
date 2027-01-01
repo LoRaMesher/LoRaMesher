@@ -62,6 +62,8 @@ If using a different board, update the pin definitions in `main.cpp`:
 | AU915 | 915-928 MHz | 915.0 MHz |
 | AS923 | 920-923 MHz | 920.0 MHz |
 
+Set `kIsNetworkManager` to `true` on the one board that manages the network and to `false` on all the others.
+
 ## Building and Uploading
 
 ### Using PlatformIO CLI
@@ -95,7 +97,7 @@ LoRaMesher started. Node address: 0x82df
 ### Receiving a Message
 
 ```
-App received 16 bytes from 0x3adf
+App received 6 bytes from 0x3adf
 ```
 
 ### Queue Full (burst scenario)

@@ -85,7 +85,7 @@ Group 0x8001 message from 0x3adf (hops=1): Group hello #1
 
 ## Hardware and Radio Settings
 
-Pins and radio parameters are set at the top of `src/main.cpp`, as in `simple_example`; see its README for the board table, regional frequencies and troubleshooting.
+Pins and radio parameters are set at the top of `src/main.cpp`, as in `simple_example`; see its README for the board table, regional frequencies and troubleshooting. Set `kIsNetworkManager` to `true` on the one board that manages the network and to `false` on all the others.
 
 ## Building and Uploading
 

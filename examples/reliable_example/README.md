@@ -82,7 +82,7 @@ Received from 0x3adf (seq=0, hops=1): Reliable hello #1
 
 ## Hardware and Radio Settings
 
-Pins and radio parameters are set at the top of `src/main.cpp`, as in `simple_example`; see its README for the board table, regional frequencies and troubleshooting.
+Pins and radio parameters are set at the top of `src/main.cpp`, as in `simple_example`; see its README for the board table, regional frequencies and troubleshooting. Set `kIsNetworkManager` to `true` on the one board that manages the network and to `false` on all the others.
 
 ## Building and Uploading
 

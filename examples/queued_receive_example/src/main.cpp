@@ -54,8 +54,13 @@ using namespace loramesher;
 #define LORA_CRC true             // Enable CRC checking
 #define LORA_PREAMBLE_LENGTH 8U   // Preamble symbols
 
-// The node with this address is the Network Manager; all others only join
-#define NODE_MANAGER_ADDRESS 0x3ADF
+// Set to true on ONE board of the network, the Network Manager, and to false
+// on all the others, which join its network
+constexpr bool kIsNetworkManager = true;
+
+/// Time between two messages of this node. The README of
+/// sensor_network_example says how often a network can send.
+constexpr uint32_t kSendIntervalMs = 60000;
 
 // =============================================================================
 // Application message struct stored in the queue (pointer-based)
@@ -135,7 +140,10 @@ void ConfigureAndStart() {
     // RadioConfig radioConfig(RadioType::kSx1262, 868.0F, 7U, 125.0, 7U, 14, 20U, true, 8U);
     // radioConfig.setTcxoVoltage(1.8F);
     LoRaMeshProtocolConfig mesh_config;
-    if (LoraMesher::GenerateAddressFromHardware() == NODE_MANAGER_ADDRESS) {
+    // Short messages give each node its turn to send more often. The same
+    // value on every node.
+    mesh_config.setMaxPacketSize(32);
+    if (kIsNetworkManager) {
         mesh_config.setNodeRole(NodeRole::NETWORK_MANAGER);
     } else {
         mesh_config.setNodeRole(NodeRole::NODE_ONLY);
@@ -192,20 +200,27 @@ void setup() {
 }
 
 void loop() {
-    // Application main loop — freely runs here while LoRaMesher
-    // handles the radio in background and ReceiveTask handles messages.
+    // Application main loop: runs freely here while LoRaMesher handles the
+    // radio in the background and ReceiveTask handles the messages.
+    delay(kSendIntervalMs);
 
-    auto routes = mesher->GetRoutingTable();
-    if (!routes.empty()) {
-        AddressType dest = routes[0].destination;
-        if (dest != mesher->GetNodeAddress()) {
-            std::string hello = "Hello!";
-            mesher->Send(dest,
-                         std::vector<uint8_t>(hello.begin(), hello.end()));
-        }
+    // This node also passes on the messages of others. Let those go first.
+    if (!mesher || mesher->GetTxQueueSize() > 0) {
+        return;
     }
 
-    // Use GetTimeUntilNextDataSlot to avoid sending before the TX window
-    uint32_t wait_ms = mesher->GetTimeUntilNextDataSlot();
-    delay(wait_ms > 0 ? wait_ms : 10000);
+    for (const auto& route : mesher->GetRoutingTable()) {
+        if (route.destination == mesher->GetNodeAddress()) {
+            continue;
+        }
+        const std::string hello = "Hello!";
+        Result sent =
+            mesher->Send(route.destination,
+                         std::vector<uint8_t>(hello.begin(), hello.end()));
+        if (!sent) {
+            Serial.printf("Not sent to 0x%x: %s\n", route.destination,
+                          sent.GetErrorMessage().c_str());
+        }
+        return;
+    }
 }

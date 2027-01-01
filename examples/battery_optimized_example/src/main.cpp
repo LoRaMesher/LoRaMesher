@@ -45,8 +45,9 @@ using namespace loramesher;
 #define LORA_CRC true
 #define LORA_PREAMBLE_LENGTH 8U
 
-// Network configuration
-#define NODE_MANAGER_ADDRESS 0x3ADF
+// Set to true on ONE board of the network, the Network Manager, and to false
+// on all the others, which join its network
+constexpr bool kIsNetworkManager = true;
 
 // Members deep-sleep through SLEEP runs of 30 s or more (low duty cycles)
 #ifndef ENABLE_DEEP_SLEEP
@@ -195,10 +196,9 @@ void configureLoraMesher() {
                              LORA_CRC, LORA_PREAMBLE_LENGTH);
 
     // 3. Mesh protocol configuration
-    AddressType my_address = LoraMesher::GenerateAddressFromHardware();
     LoRaMeshProtocolConfig mesh_config(0, 60000, 180000, 10);
 
-    if (my_address == NODE_MANAGER_ADDRESS) {
+    if (kIsNetworkManager) {
         mesh_config.setNodeRole(NodeRole::NETWORK_MANAGER);
     } else {
         mesh_config.setNodeRole(NodeRole::NODE_ONLY);
@@ -212,7 +212,7 @@ void configureLoraMesher() {
         .withLoRaMeshProtocol(mesh_config)
         .withPrepareSleepCallback(OnSleep)
         .withWakeUpCallback(OnWakeUp);
-    if (ENABLE_DEEP_SLEEP && my_address != NODE_MANAGER_ADDRESS) {
+    if (ENABLE_DEEP_SLEEP && !kIsNetworkManager) {
         // RTC memory survives deep sleep and takes a save before every sleep
         builder.withStateStore(std::make_shared<storage::RtcStateStore>())
             .withDeepSleep();
@@ -277,6 +277,12 @@ void loop() {
     // counting through the sleep: the send time is a millis() deadline, and
     // the loop waits for it in short delay() steps.
     if (static_cast<int32_t>(millis() - next_send_ms) < 0) {
+        delay(kWaitStepMs);
+        return;
+    }
+
+    // This node also passes on the messages of others. Let those go first.
+    if (mesher->GetTxQueueSize() > 0) {
         delay(kWaitStepMs);
         return;
     }

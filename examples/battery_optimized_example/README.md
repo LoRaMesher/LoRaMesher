@@ -183,6 +183,8 @@ uint8_t percent = PMU->getBatteryPercent();
 
 ## Building
 
+Set `kIsNetworkManager` to `true` on the one board that manages the network and to `false` on all the others.
+
 ```bash
 pio run -e ttgo-t-beam
 pio run -e ttgo-t-beam -t upload

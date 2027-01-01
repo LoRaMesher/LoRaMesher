@@ -51,8 +51,9 @@ using namespace loramesher;
 // apply where the network runs are your responsibility.
 #define LORA_FREQUENCY kPresetFrequencyMhz
 
-// The node with this address is the Network Manager; all others only join
-#define NODE_MANAGER_ADDRESS 0x3ADF
+// Set to true on ONE board of the network, the Network Manager, and to false
+// on all the others, which join its network
+constexpr bool kIsNetworkManager = true;
 
 std::unique_ptr<LoraMesher> mesher = nullptr;
 
@@ -115,7 +116,7 @@ void ConfigureAndUseLoraMesher() {
     PrintFigures(config, 10, 3);
 
     // Step 3: What belongs to this node: its role
-    if (LoraMesher::GenerateAddressFromHardware() == NODE_MANAGER_ADDRESS) {
+    if (kIsNetworkManager) {
         config.protocol.setNodeRole(NodeRole::NETWORK_MANAGER);
     } else {
         config.protocol.setNodeRole(NodeRole::NODE_ONLY);

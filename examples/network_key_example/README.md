@@ -13,7 +13,7 @@ It is one key for the whole network. Every node with the key, and anyone who ext
 1. Takes the key from `kNetworkKey`, a placeholder array in `src/main.cpp`
 2. Turns the mode on with one call, `withNetworkKey(kNetworkKey)`
 3. Checks `Build()` and `Start()`: a node that was given a key never runs without it
-4. Sends "Hello" to another node every 10 seconds and prints what it receives
+4. Sends "Hello" to another node, one at a time, and prints what it receives
 5. Prints the counters of accepted frames and of frames with a bad tag
 
 ## The Key
@@ -44,7 +44,7 @@ A Network Manager with the wrong key starts a network of its own that the other 
 
 ## Hardware
 
-The pins are those of a TTGO T-Beam v1.x. See the simple example for other boards. Set `NODE_MANAGER_ADDRESS` to the address of the node that manages the network.
+The pins are those of a TTGO T-Beam v1.x. See the simple example for other boards. Set `kIsNetworkManager` to `true` on the one board that manages the network and to `false` on all the others.
 
 ## Building
 

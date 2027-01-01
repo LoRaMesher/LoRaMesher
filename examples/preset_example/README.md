@@ -32,7 +32,7 @@ Figures for 10 nodes, 3 hops deep. A message can wait up to one superframe at ev
 
 ## Hardware
 
-The pins are those of a TTGO T-Beam v1.x. See the simple example for other boards. Set `NODE_MANAGER_ADDRESS` to the address of the node that manages the network.
+The pins are those of a TTGO T-Beam v1.x. See the simple example for other boards. Set `kIsNetworkManager` to `true` on the one board that manages the network and to `false` on all the others.
 
 ## Building
 

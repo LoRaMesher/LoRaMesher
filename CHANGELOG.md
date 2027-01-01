@@ -285,7 +285,10 @@ Other changes:
   times out after `route_timeout_ms`, and a longer path through the same next
   hop is taken up only after that timeout. See `PROTOCOL_SPEC.md` §4.
 - `simple_example` and the `SimpleMesh` sketch are the smallest node: join,
-  send to everyone, receive. The network manager is chosen with one constant.
+  send to everyone, receive.
+- In every example the network manager is chosen with one constant,
+  `kIsNetworkManager` (`kIsGateway` in `gateway_uplink`), and no longer by a
+  fixed address. The examples that send often wait for an empty TX queue.
 - The examples are Arduino programs only: the `#ifdef ARDUINO` guards and the
   `test_native` environments are gone.
 - The examples print with `Serial.printf` and no longer include `<iostream>`.

@@ -44,8 +44,9 @@ const security::Key128 kNetworkKey = {'P', 'L', 'A', 'C', 'E', 'H', 'O', 'L',
 #define LORA_CRC true             // Enable CRC checking
 #define LORA_PREAMBLE_LENGTH 8U   // Preamble symbols
 
-// The node with this address is the Network Manager; all others only join
-#define NODE_MANAGER_ADDRESS 0x3ADF
+// Set to true on ONE board of the network, the Network Manager, and to false
+// on all the others, which join its network
+constexpr bool kIsNetworkManager = true;
 
 std::unique_ptr<LoraMesher> mesher = nullptr;
 
@@ -67,7 +68,7 @@ void ConfigureAndStart() {
                              LORA_CRC, LORA_PREAMBLE_LENGTH);
 
     LoRaMeshProtocolConfig mesh_config;
-    if (LoraMesher::GenerateAddressFromHardware() == NODE_MANAGER_ADDRESS) {
+    if (kIsNetworkManager) {
         mesh_config.setNodeRole(NodeRole::NETWORK_MANAGER);
     } else {
         mesh_config.setNodeRole(NodeRole::NODE_ONLY);
@@ -108,6 +109,10 @@ void ConfigureAndStart() {
 
 /** @brief Sends "Hello" to the first other node of the routing table */
 void SendHello() {
+    // This node also passes on the messages of others. Let those go first.
+    if (mesher->GetTxQueueSize() > 0) {
+        return;
+    }
     for (const auto& route : mesher->GetRoutingTable()) {
         if (route.destination == mesher->GetNodeAddress() ||
             !mesher->IsReadyToSend(route.destination)) {

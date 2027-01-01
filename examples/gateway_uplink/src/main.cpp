@@ -54,9 +54,9 @@ using namespace loramesher;
 #define LORA_CRC true             // Enable CRC checking
 #define LORA_PREAMBLE_LENGTH 8U   // Preamble symbols
 
-// The node with this address is the gateway and the Network Manager; all
-// other nodes join its network and send their readings to it
-#define GATEWAY_ADDRESS 0x3ADF
+// Set to true on ONE board, the gateway and Network Manager, and to false on
+// all the others, which join its network and send their readings to it
+constexpr bool kIsGateway = true;
 
 // =============================================================================
 // Uplink settings
@@ -162,7 +162,6 @@ std::unique_ptr<LoraMesher> mesher = nullptr;
 UplinkQueue uplink_queue;
 // A link that needs 400 ms to start and 8 ms per byte
 PrintingUplinkLink uplink(400, 8);
-bool is_gateway = false;
 uint32_t reading = 0;
 
 // =============================================================================
@@ -176,7 +175,7 @@ uint32_t reading = 0;
  * is used from loop().
  */
 void OnDataReceived(AddressType source, const std::vector<uint8_t>& data) {
-    if (is_gateway) {
+    if (kIsGateway) {
         uplink_queue.Push(source, data);
     }
 }
@@ -268,10 +267,8 @@ void ConfigureAndUseLoraMesher() {
                             LORA_CODING_RATE, LORA_POWER, LORA_SYNC_WORD,
                             LORA_CRC, LORA_PREAMBLE_LENGTH);
 
-    is_gateway = (LoraMesher::GenerateAddressFromHardware() == GATEWAY_ADDRESS);
-
     LoRaMeshProtocolConfig mesh_config;
-    mesh_config.setNodeRole(is_gateway ? NodeRole::NETWORK_MANAGER
+    mesh_config.setNodeRole(kIsGateway ? NodeRole::NETWORK_MANAGER
                                        : NodeRole::NODE_ONLY);
 
     // The gateway announces its capability, so that the other nodes find it
@@ -280,7 +277,7 @@ void ConfigureAndUseLoraMesher() {
                  .withRadioConfig(radioConfig)
                  .withPinConfig(pinConfig)
                  .withLoRaMeshProtocol(mesh_config)
-                 .withNodeCapabilities(is_gateway ? NodeCapabilities::GATEWAY
+                 .withNodeCapabilities(kIsGateway ? NodeCapabilities::GATEWAY
                                                   : NodeCapabilities::NONE)
                  .Build();
     if (!mesher) {
@@ -292,7 +289,7 @@ void ConfigureAndUseLoraMesher() {
 
     mesher->SetDataCallback(OnDataReceived);
 
-    if (is_gateway && !uplink.Begin()) {
+    if (kIsGateway && !uplink.Begin()) {
         Serial.printf("Uplink not available\n");
     }
 
@@ -313,7 +310,7 @@ void setup() {
 }
 
 void loop() {
-    if (is_gateway) {
+    if (kIsGateway) {
         delay(ForwardInSilentWindow());
         return;
     }
